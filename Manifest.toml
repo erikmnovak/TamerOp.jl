@@ -2,7 +2,7 @@
 
 julia_version = "1.12.1"
 manifest_format = "2.0"
-project_hash = "4601ad878d229cd837a68521fff3ce50977f733c"
+project_hash = "50673b082fe95294a202f82feae12fe676767888"
 
 [[deps.AbstractAlgebra]]
 deps = ["LinearAlgebra", "MacroTools", "Preferences", "Random", "RandomExtensions", "SparseArrays"]
@@ -413,7 +413,7 @@ version = "1.0.3"
 deps = ["Base64", "CDDLib", "Dates", "JSON3", "LinearAlgebra", "Logging", "Nemo", "Polyhedra", "PrecompileTools", "Random", "SHA", "SparseArrays", "Statistics", "TOML", "UUIDs"]
 path = "."
 uuid = "40830518-3340-46e0-bdcb-56edef4036ff"
-version = "0.1.0"
+version = "0.2.1"
 
     [deps.TamerOp.extensions]
     TamerOpArrowExt = ["Arrow", "Tables"]
@@ -423,7 +423,9 @@ version = "0.1.0"
     TamerOpDelaunayTriangulationExt = "DelaunayTriangulation"
     TamerOpDistancesExt = "Distances"
     TamerOpFoldsExt = "Folds"
+    TamerOpHeckeExt = "Hecke"
     TamerOpKernelFunctionsExt = "KernelFunctions"
+    TamerOpMiniQhullExt = "MiniQhull"
     TamerOpNPZExt = "NPZ"
     TamerOpNearestNeighborsExt = "NearestNeighbors"
     TamerOpParquet2Ext = ["Parquet2", "Tables"]
@@ -439,7 +441,9 @@ version = "0.1.0"
     DelaunayTriangulation = "927a84f5-c5f4-47a5-9785-b46e178433df"
     Distances = "b4f34e82-e78d-54a5-968a-f98e89d6e8f7"
     Folds = "41a02a25-b8f0-4f67-bc48-60067656b558"
+    Hecke = "3e1990a7-5d81-5526-99ce-9ba3ff248f21"
     KernelFunctions = "ec8451be-7e33-11e9-00cf-bbf324bd1392"
+    MiniQhull = "978d7f02-9e05-4691-894f-ae31a51d76ca"
     NPZ = "15e1cf62-19b3-5cfa-8e77-841668bca605"
     NearestNeighbors = "b8a86587-4115-5ab1-83bc-aa920d37bbce"
     Parquet2 = "98572fba-bba0-415d-956f-fa77e587d26d"

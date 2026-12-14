@@ -83,6 +83,36 @@ task examples, local API lookup and an optional skill for Codex or Claude Code.
 The guide and its runnable examples accompany the package, so an agent can
 read the instructions for the version used by your analysis.
 
+## When do two peaks join?
+
+Suppose three observations agree in their first two angles. The two with the
+highest density scores have third angles of 359° and 1°. At a radius of 1°
+we can connect them through the observation at 0° if we lower the density
+cutoff. At a radius of 2° we can connect them directly.
+
+```julia
+import TamerOp as OP
+
+cloud = OP.PointCloud([10 20 359; 10 20 1; 10 20 0])
+h = OP.component_filtration(cloud; periods=(360,360,360), scores=[9,9,4],
+                            cutoffs=[9,4], radii=[1,2])
+@assert OP.component_members(h; grade=(4,1), component=1) == [1,2,3]
+@assert OP.component_map(h; source=(9,1), target=(4,1)) == [1,1]
+@assert OP.merge_grades(h; peaks=(1,2)) == [(4,1), (9,2)]
+
+p = OP.project_components(h; coordinates=(1,2))
+g = OP.grade_index(h, (9,1))
+@assert OP.Advanced.component(p.morphism, g) == [1 1]
+```
+
+A grade is a pair `(cutoff, radius)`. The two minimal merger grades are
+incomparable because each relaxes a different constraint. Forgetting the
+third angle already identifies the two peaks at `(9,1)`. The two columns of
+the projection matrix show where their classes go. Use `OP.component_module(h)`
+for the full H₀ module or `OP.h0_presentation(h)` for its minimal presentation
+on this grid. For an irregular sample, pass `grades=[...]` in place of both
+axes. Merger grades are minimal among the grades you supply.
+
 ## The three repositories
 
 | Repository | What lives there |

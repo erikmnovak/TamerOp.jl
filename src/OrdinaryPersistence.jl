@@ -16,6 +16,7 @@ import ..DataTypes
 using ..Options: ConstructionOptions
 import ..Options
 import ..DataIngestion
+import ..DataIngestion: components_at, component_count, component_members
 import ..ChainComplexes: describe
 import ..ChainComplexes: dimensions, basis
 import ..ChainComplexes

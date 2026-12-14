@@ -9982,3 +9982,225 @@ end
         @test DI._StructuralInclusionMap{K}(3,0,Int[])*zeros(K,0,2)==zeros(K,3,2)
     end
 end
+
+@testset "Periodic components on a square of grades" begin
+    # Two peaks across the seam have a direct link at radius 2 and a
+    # two-step path at radius 1 through the lower-scoring third observation.
+    x = DT.PointCloud([359 0; 1 0; 0 0; 40 0; 60 0])
+    for field in FIELDS_FULL
+        h = DI.component_filtration(x; periods=(360,nothing), scores=[9,9,4,4,2],
+                                    cutoffs=[4,9], radii=[2,1], field)
+        @test h isa TOA.ComponentFiltration
+        @test DI.component_grades(h) == [(9,1),(4,1),(9,2),(4,2)]
+        @test DI.grade_index(h,(9,2)) == 3
+        @test DI.component_count(h;grade=(4,1)) == 2
+        @test OP.components_at(h;grade=(9,1)) == [(component=1,vertices=[1]),(component=2,vertices=[2])]
+        @test OP.component_members(h;grade=(4,1),component=1) == [1,2,3]
+        @test TOA.component_labels(h;grade=(4,1)) == [1,1,1,2,0]
+        @test DI.component_map(h;source=(9,1),target=(4,1)) == [1,1]
+        @test DI.component_map(h;source=(9,1),target=(9,1)) == [1,2]
+        @test DI.merge_grades(h;peaks=(1,2)) == [(4,1),(9,2)]
+        @test DI.merge_grades(h;peaks=(1,1)) == [(9,1)]
+        @test isempty(DI.merge_grades(h;peaks=(2,4)))
+        @test isempty(DI.merge_grades(h;peaks=(5,5)))
+        @test TamerOp.describe(h) == DI.component_summary(h)
+        @test occursin("4 grades",sprint(show,h))
+        @test DI.check_component_filtration(h;throw=true).valid
+        M = DI.component_module(h)
+        @test M.dims == [2,2,1,2]
+        @test MD.check_module_functoriality(M).valid
+        @test MD.structure_map(M;source=1,target=4) == [1 1; 0 0]
+        @test TamerOp.rank_map(M,1,4) == 1
+        p = DI.h0_presentation(h;syzygies=true)
+        @test TOA.check_h0_presentation(p;throw=true).valid
+        @test TOA.presentation_module(p).dims == M.dims
+        @test length(p.second) == 1
+        h.labels[1,1] = 0
+        @test !DI.check_component_filtration(h).valid
+        @test_throws ArgumentError DI.check_component_filtration(h;throw=true)
+    end
+end
+
+@testset "Periodic components retain only the requested grades" begin
+    x = DT.PointCloud([0 0; 1 0; 2 0; 3 0; 4 0])
+    h = TamerOp.component_filtration(x; scores=[8,5,2,5,8],
+        grades=[(5,2),(2,1),(8,4),(2,4),(8,0),(9,0)])
+    @test h isa TOA.ComponentFiltration
+    @test TamerOp.component_count(h;grade=(9,0)) == 0
+    @test TamerOp.merge_grades(h;peaks=(1,5)) == [(2,1),(5,2),(8,4)]
+    @test TamerOp.component_map(h;source=(8,0),target=(2,4)) == [1,1]
+    @test TamerOp.component_map(h;source=(9,0),target=(2,4)) == Int[]
+    @test TOA.check_component_filtration(h).valid
+    @test MD.check_module_functoriality(DI.component_module(h)).valid
+    @test_throws ArgumentError DI.h0_presentation(h)
+    @test_throws ArgumentError DI.component_map(h;source=(2,1),target=(5,2))
+    @test_throws ArgumentError DI.grade_index(h,(5,1))
+    @test_throws ArgumentError OP.component_members(h;grade=(9,0),component=1)
+    @test_throws ArgumentError DI.merge_grades(h;peaks=(0,1))
+    @test_throws ArgumentError DI.merge_grades(h;peaks=(true,1))
+end
+
+@testset "Periodic components agree with direct graph connectivity" begin
+    # Explicit adjacency and breadth first search, independent of the tree,
+    # the union-find forest and the choice of component representatives.
+    function direct_labels(X, periods, scores, q, r)
+        n, d = size(X)
+        adj = [Int[] for _ in 1:n]
+        for i in 1:n, j in 1:i-1
+            min(scores[i],scores[j]) >= q || continue
+            dist2 = 0
+            for k in 1:d
+                delta = abs(X[i,k] - X[j,k])
+                p = periods[k]
+                if p !== nothing
+                    delta = minimum(abs(delta + t*p) for t in -12:12)
+                end
+                dist2 += delta^2
+            end
+            if dist2 <= r^2
+                push!(adj[i],j)
+                push!(adj[j],i)
+            end
+        end
+        labels = zeros(Int,n)
+        count = 0
+        for i in 1:n
+            scores[i] >= q && labels[i] == 0 || continue
+            count += 1
+            labels[i] = count
+            queue = [i]
+            for v in queue, w in adj[v]
+                labels[w] == 0 || continue
+                labels[w] = count
+                push!(queue,w)
+            end
+        end
+        return labels
+    end
+    rng = MersenneTwister(812)
+    for periods in ((7,), (12,9), (nothing,11,7), (7,9,11,13)), trial in 1:4
+        X = rand(rng,-30:30,17,length(periods))
+        X[2,:] = X[1,:]
+        scores = rand(rng,-1:3,17)
+        sample = [(q,r) for r in (0,1,2,5,10) for q in (4,3,1,0,-1) if rand(rng) < 0.8]
+        h = DI.component_filtration(DT.PointCloud(X); scores, periods, grades=reverse(sample))
+        @test DI.component_grades(h) == sample
+        @test DI.component_summary(h).edges <= (length(scores)-1)*length(unique(last.(sample)))
+        expected = [direct_labels(X,periods,scores,q,r) for (q,r) in sample]
+        for (g,grade) in enumerate(sample)
+            @test DI.component_labels(h;grade) == expected[g]
+            @test [a.vertices for a in OP.components_at(h;grade)] ==
+                [findall(==(k),expected[g]) for k in 1:maximum(expected[g])]
+        end
+        M = DI.component_module(h)
+        for (u,source) in enumerate(sample), (v,target) in enumerate(sample)
+            source[1] >= target[1] && source[2] <= target[2] || continue
+            rows = DI.component_map(h;source,target)
+            A = MD.structure_map(M;source=u,target=v)
+            @test size(A) == (maximum(expected[v]),maximum(expected[u]))
+            for i in findall(!iszero,expected[u])
+                @test rows[expected[u][i]] == expected[v][i]
+                @test findall(!iszero,A[:,expected[u][i]]) == [expected[v][i]]
+            end
+        end
+        for a in 1:3, b in 4:10
+            equal = [sample[g] for (g,x) in enumerate(expected) if x[a] != 0 && x[a] == x[b]]
+            minima = filter(g -> !any(t -> t != g && t[1] >= g[1] && t[2] <= g[2], equal), equal)
+            @test DI.merge_grades(h;peaks=(a,b)) == minima
+        end
+    end
+end
+
+@testset "Periodic components at exact boundaries and construction limits" begin
+    # Differences that Float64 would round away, and a sum of squares
+    # exceeding a machine integer, must not change the inclusion test.
+    for t in (big(2)^60, big(2)^150)
+        cloud = DT.PointCloud(reshape([t,t+1,-t],3,1))
+        h = DI.component_filtration(cloud;scores=ones(3),cutoffs=[1],radii=[0,1,2t])
+        @test DI.component_labels(h;grade=(1,0)) == [1,2,3]
+        @test DI.component_labels(h;grade=(1,1)) == [1,1,2]
+        @test DI.component_labels(h;grade=(1,2t)) == [1,1,1]
+    end
+    near = DT.PointCloud(reshape([0.0,nextfloat(1.0),1.0],3,1))
+    z = DI.component_filtration(near;scores=[2,2,1],cutoffs=[2,1],radii=[1])
+    @test DI.component_labels(z;grade=(2,1)) == [1,2,0]
+    @test DI.component_labels(z;grade=(1,1)) == [1,1,1]
+    x = DT.PointCloud(reshape([-1//3,2//3,4//3],3,1))
+    h = DI.component_filtration(x;scores=[1,1,1],periods=(1,),grades=[(1,0),(1,1//3)])
+    @test DI.component_labels(h;grade=(1,0)) == [1,1,2]
+    @test DI.component_labels(h;grade=(1,1//3)) == [1,1,1]
+    @test DI.component_edges(h;grade=(1,0)) == [(2,1)]
+    for periods in ((0,),(-1,),(NaN,),(Inf,),(true,),(1,2))
+        @test_throws ArgumentError DI.component_filtration(x;scores=ones(3),periods,grades=[(1,0)])
+    end
+    for grades in ([],[(0,-1)],[(0,NaN)],[(0,0),(0,0)],[(1,)],[(false,1)])
+        @test_throws ArgumentError DI.component_filtration(x;scores=ones(3),grades)
+    end
+    @test_throws ArgumentError DI.component_filtration(x;scores=ones(2),grades=[(1,0)])
+    @test_throws ArgumentError DI.component_filtration(x;scores=[1,2,Inf],grades=[(1,0)])
+    @test_throws ArgumentError DI.component_filtration(x;scores=ones(3),grades=[(1,0)],radii=[1])
+    @test_throws ArgumentError DI.component_filtration(DT.PointCloud([0 NaN]);scores=[1],grades=[(1,0)])
+    for budget in (OPT.ConstructionBudget(max_edges=1),OPT.ConstructionBudget(max_simplices=4),
+                   OPT.ConstructionBudget(memory_budget_bytes=1))
+        @test_throws ArgumentError DI.component_filtration(x;scores=ones(3),grades=[(1,2)],budget)
+    end
+    # A complete threshold graph still needs only a spanning tree.
+    many = DT.PointCloud(zeros(4096,3))
+    f = DI.component_filtration(many;scores=ones(4096),periods=(1,1,1),
+        cutoffs=[1],radii=[0,1],budget=OPT.ConstructionBudget(max_edges=4095))
+    @test DI.component_summary(f).edges == 4095
+    @test DI.component_count(f;grade=(1,0)) == 1
+end
+
+@testset "Periodic components induce morphisms on the observation bases" begin
+    # Rows 1 and 2 differ only in the third coordinate. Rows 3 and 4
+    # are close in the projection but have different scores.
+    x = DT.PointCloud([359 0 0; -1 0 90; 21 0 0; 22 0 1])
+    sample = [(7,0),(7,2),(3,0),(3,2),(3,90)]
+    for field in FIELDS_FULL
+        h = DI.component_filtration(x; scores=[7,7,7,3],periods=(360,nothing,360),
+                                    grades=sample,field)
+        p = TamerOp.project_components(h; coordinates=(1,2))
+        f = p.morphism
+        @test f isa MD.PMorphism
+        @test f.dom === DI.component_module(h)
+        @test f.cod === DI.component_module(p.target)
+        @test DI.component_summary(p.target).periods == [360,nothing]
+        @test MD.check_morphism(f;throw=true).valid
+        @test DI.component_labels(p.target;grade=(7,0)) == [1,1,2,0]
+        @test MD.component(f,DI.grade_index(h,(7,0))) == [1 1 0; 0 0 1]
+        @test MD.component(f,DI.grade_index(h,(3,2))) == [1 1 0; 0 0 1]
+        @test MD.component(f,DI.grade_index(h,(3,90))) == ones(Int,1,1)
+        for (u,v) in FF.cover_edges(f.dom.Q)
+            @test MD.component(f,v)*MD.structure_map(f.dom;source=u,target=v) ==
+                  MD.structure_map(f.cod;source=u,target=v)*MD.component(f,u)
+        end
+        # Recompute the target independently and identify duplicate rows.
+        y = DT.PointCloud([-1 0; 21 0; 22 0])
+        t = DI.component_filtration(y; scores=[8,7,3],periods=(360,nothing),
+                                    grades=reverse(sample),field)
+        a = TamerOp.component_morphism(h,t;vertex_map=[1,1,2,3])
+        @test MD.check_morphism(a).valid
+        @test all(g -> MD.component(a,g) == MD.component(f,g), eachindex(sample))
+        z = DI.project_components(h; coordinates=[1,2],scores=[7,7,7,7])
+        @test MD.check_morphism(z.morphism).valid
+        @test DI.component_count(z.target;grade=(7,0)) == 3
+        @test_throws ArgumentError DI.project_components(h;coordinates=[1,2],scores=[0,7,7,3])
+        for coords in ((), (1,1), (2,4), (true,))
+            @test_throws ArgumentError DI.project_components(h;coordinates=coords)
+        end
+        for ids in ([1,1,2], [1,1,2,4], [1,1,2,0], [1,3,2,3])
+            @test_throws ArgumentError DI.component_morphism(h,t;vertex_map=ids)
+        end
+    end
+    # The target has a path, but the source has the direct edge (1,3).
+    # That edge must be checked even if a spanning forest discarded it.
+    build(X;field=FIELD_F2,r=1) = DI.component_filtration(DT.PointCloud(reshape(X,3,1));
+        scores=ones(3),grades=[(1,r)],field)
+    triangle = build([0,0,0])
+    path = build([0,1,2])
+    @test_throws ArgumentError DI.component_morphism(triangle,path;vertex_map=1:3)
+    @test_throws ArgumentError DI.component_morphism(triangle,build([0,0,0];field=FIELD_QQ);vertex_map=1:3)
+    @test_throws ArgumentError DI.component_morphism(triangle,build([0,0,0];r=2);vertex_map=1:3)
+    @test MD.check_morphism(DI.component_morphism(path,triangle;vertex_map=[2,2,2])).valid
+end

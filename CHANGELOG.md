@@ -1,6 +1,40 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.1 (unreleased)
+
+### Connected components of periodic point clouds
+
+A pair of density peaks may join when we increase the connection radius or
+when we lower the cutoff and admit more observations. The
+[example in the README](README.md#when-do-two-peaks-join) shows both possibilities.
+`merge_grades` returns every minimal pair of parameters on the chosen sample.
+
+- `component_filtration` takes fixed scores, optional periods for each coordinate
+  and either a grid of cutoffs and radii or a list of grades. A spatial search
+  retains edges sufficient to recover H₀ without building a distance matrix.
+- `components_at` and `component_members` recover the original row IDs.
+  `component_map` follows those components through an inclusion.
+  `component_module` returns the module in that basis. On a full grid,
+  `h0_presentation` also accepts the filtration directly.
+- `project_components` returns the projected filtration and the morphism
+  induced by forgetting coordinates. `component_morphism` accepts a map of row
+  IDs between two clouds and checks that it preserves vertices and edges at
+  every sampled grade.
+
+These additions leave the existing slice and degree–Rips interfaces unchanged.
+They require no new dependencies or changes to the supported Julia versions.
+
+### Compression and package guidance
+
+- Uptight compression now includes relations obtained by passing through several
+  regions. The default structured encoding and `coarsen` use the same transitive
+  order as the dense construction, with validation of region partitions and cycles.
+  Compression also accepts posets that expose their order through scalar queries.
+- The [coding agent guide](agent/README.md) now ships with the library. Its
+  runnable examples cover building an encoding, inspecting module maps and
+  saving a figure. The optional skill uses the installed package's own guide.
+
+## 0.2.0 (2026-10-16)
 
 This release broadens the mathematics we can explore with TamerOp and gives the
 project a clearer home for each part of that work. The library has gained new
@@ -405,9 +439,6 @@ repository contains the procedures and measurements needed to repeat them.
 
 ### Corrections and details for existing users
 
-- Uptight compression now includes relations obtained by passing through several
-  regions. The default structured encoding and `coarsen` use the same transitive
-  order as the dense construction, with validation of region partitions and cycles.
 - Superlevel image cells now receive the minimum of their incident vertex
   values, correcting the previous use of the sublevel maximum rule.
 - Fast axis-aligned encodings retain closed faces and isolated points at shared

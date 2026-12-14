@@ -204,3 +204,18 @@ end
     end
 end
 
+
+@testset "Component filtration API and help" begin
+    for name in (:component_filtration, :component_grades, :grade_index, :component_module,
+                 :component_map, :component_summary, :merge_grades, :component_morphism,
+                 :project_components, :components_at, :component_count, :component_members)
+        @test name in TamerOp.SIMPLE_API
+        @test getfield(TamerOp,name) === getfield(DI,name) === getfield(TOA,name)
+        @test Base.Docs.hasdoc(TamerOp,name)
+    end
+    for name in (:ComponentFiltration, :component_edges, :check_component_filtration, :component_labels)
+        @test name in TamerOp.ADVANCED_ONLY_API
+        @test getfield(TOA,name) === getfield(DI,name)
+        @test Base.Docs.hasdoc(TOA,name)
+    end
+end

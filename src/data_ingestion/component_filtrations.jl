@@ -74,7 +74,9 @@ function _component_edge_limit(budget, n, d, sample)
     end
     if budget.memory_budget_bytes !== nothing
         g = length(sample.grades)
-        order = sample.poset isa FinitePoset ? cld(big(g)^2,8) : 0
+        # The module caches the cover relation. A restricted poset also
+        # keeps the order and its own copy of the cover adjacency.
+        order = cld(big(g)^2,8) * (sample.poset isa FinitePoset ? 3 : 1)
         base = order + sizeof(Int)*big(n)*(12 + 10d + 2g)
         remaining = budget.memory_budget_bytes - base
         remaining >= 0 || throw(ArgumentError("Component construction exceeds memory_budget_bytes."))
@@ -150,7 +152,8 @@ A spatial tree searches for edges joining distinct components. The retained
 graph has at most `n-1` new edges per radius for `n` observations. It preserves
 H0 and its maps at every requested grade. Higher homology can change.
 The membership table uses one integer per observation and sampled grade.
-An irregular sample also stores its order as a bit matrix. `budget.max_edges`
+The module caches covers in a bit matrix on grades. An irregular sample
+also stores its order. `budget.max_edges`
 bounds retained edges, `max_simplices` counts those edges and all observations,
 and `memory_budget_bytes` guards estimated storage for the search and table.
 

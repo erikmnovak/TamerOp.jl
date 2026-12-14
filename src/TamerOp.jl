@@ -328,6 +328,7 @@ _bind_api_list!(@__MODULE__, _ROOT, SIMPLE_API)
 
 # Advanced-only symbols come from explicit module bindings.
 _bind_api_bindings!(@__MODULE__, ADVANCED_ONLY_API_BINDINGS)
+@doc (@doc DataIngestion.ComponentFiltration) ComponentFiltration
 _assert_api_list_defined!(@__MODULE__, ADVANCED_API; label="ADVANCED_API")
 
 end # module Advanced

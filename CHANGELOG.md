@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.2.2 (unreleased)
 
-- The spatial tree for `component_filtration` and `project_components` now
-  separates the two halves along the widest coordinate. This lets a search
-  skip distant points in large clouds. The retained witness edges may change.
-  Component memberships, maps and merger grades are unchanged.
+- In `component_filtration` and `project_components`, the spatial tree now
+  separates points along the widest coordinate at each split. This lets
+  a search skip distant points in large clouds. The edges retained to
+  witness connectivity may change. Component memberships, maps and minimal
+  merger grades stay the same. Existing calls need no changes.
 
 ## 0.2.1 (2026-12-14)
 

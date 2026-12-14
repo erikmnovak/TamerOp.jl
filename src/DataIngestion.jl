@@ -86,7 +86,7 @@ using ..FlangeZn: Face, IndFlat, IndInj, Flange
 import ..Workflow: encode, fringe_presentation, flange_presentation, _specialized_betti_table
 import ..H0Presentations
 import ..H0Presentations: h0_presentation
-import ..ChainComplexes: describe, filtration_summary
+import ..ChainComplexes: describe, filtration_summary, component_labels
 
 include("data_ingestion/provenance.jl")
 
@@ -13898,6 +13898,9 @@ include("data_ingestion/local_queries.jl")
 include("data_ingestion/filtered_geometry.jl")
 include("data_ingestion/geometric_inspection.jl")
 include("data_ingestion/source_chains.jl")
+include("data_ingestion/component_geometry.jl")
+include("data_ingestion/component_filtrations.jl")
+include("data_ingestion/component_morphisms.jl")
 include("data_ingestion/slice_bases.jl")
 
 import ..CoreModules: _register_runtime_cache!

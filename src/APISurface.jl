@@ -44,6 +44,7 @@ const SIMPLE_API = (
     :GradedComplex, :MultiCriticalGradedComplex,
     :FiltrationSpec, :ConstructionBudget, :ConstructionOptions, :PipelineOptions, :DataFileOptions,
     :GradedFiltration,
+    :component_filtration, :component_grades, :grade_index, :component_module, :component_map, :component_summary, :merge_grades, :component_morphism, :project_components,
     :RipsFiltration, :RipsDensityFiltration, :RipsCodensityFiltration, :RipsLowerStarFiltration, :FunctionRipsFiltration, :LandmarkRipsFiltration,
     :GraphLowerStarFiltration, :CliqueLowerStarFiltration, :EdgeWeightedFiltration,
     :GraphCentralityFiltration, :GraphGeodesicFiltration, :GraphFunctionGeodesicBifiltration,
@@ -206,6 +207,7 @@ const SIMPLE_API_BINDINGS = (
     )),
     (:DataIngestion, (
         :GradedFiltration,
+        :component_filtration, :component_grades, :grade_index, :component_module, :component_map, :component_summary, :merge_grades, :component_morphism, :project_components,
         :RipsFiltration, :RipsDensityFiltration, :RipsCodensityFiltration, :RipsLowerStarFiltration, :FunctionRipsFiltration, :LandmarkRipsFiltration,
         :GraphLowerStarFiltration, :CliqueLowerStarFiltration, :EdgeWeightedFiltration,
         :GraphCentralityFiltration, :GraphGeodesicFiltration, :GraphFunctionGeodesicBifiltration,
@@ -621,6 +623,7 @@ const _ADVANCED_ONLY_API_RAW = (
     :check_feature_set, :check_experiment_spec, :check_loaded_experiment, :check_featurizer_spec,
     :ResultValidationSummary, :result_validation_summary,
     :IngestionPlan, :IngestionEstimate, :GradedComplexBuildResult, :FilteredComplex, :cell_geometry, :cell_source, :face_incidence, :check_filtered_complex, :geometric_data, :coverage_at, :radius_slice,
+    :ComponentFiltration, :component_edges, :check_component_filtration,
     :SourceCorrespondence, :SourceChain, :SourceValidationSummary, :source_correspondence,
     :SourceHomologyBasis, :source_homology_basis,
     :propagation_source_chain, :lift_source_chain, :source_chain_data, :check_source_chain, :check_source_correspondence, :optimize_representative,
@@ -973,6 +976,7 @@ const ADVANCED_ONLY_API_BINDINGS = (
     )),
     (:DataIngestion, (
         :IngestionPlan, :IngestionEstimate, :GradedComplexBuildResult, :FilteredComplex, :cell_geometry, :cell_source, :face_incidence, :check_filtered_complex, :geometric_data, :coverage_at, :radius_slice,
+    :ComponentFiltration, :component_edges, :check_component_filtration,
     :SourceCorrespondence, :SourceChain, :SourceValidationSummary, :source_correspondence,
     :SourceHomologyBasis, :source_homology_basis,
     :propagation_source_chain, :lift_source_chain, :source_chain_data, :check_source_chain, :check_source_correspondence, :optimize_representative,

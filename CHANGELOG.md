@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.2.1 (unreleased)
+## Unreleased
+
+- The spatial tree for `component_filtration` and `project_components` now
+  separates the two halves along the widest coordinate. This lets a search
+  skip distant points in large clouds. The retained witness edges may change.
+  Component memberships, maps and merger grades are unchanged.
+
+## 0.2.1 (2026-12-14)
 
 ### Connected components of periodic point clouds
 

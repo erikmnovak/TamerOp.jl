@@ -10111,6 +10111,49 @@ end
     end
 end
 
+@testset "Periodic components separate spatial child boxes" begin
+    # Two circles at different heights, in scrambled row order. Repeat row 1
+    # so that the root has odd size and equal coordinates occur at a split.
+    ids = mod.(1597 .* (0:4096),4096)
+    angle = mod.(ids,2048)
+    height = 4096 .* div.(ids,2048)
+    cloud = DT.PointCloud(hcat(angle,height))
+    scores = ifelse.(iseven.(angle),2,1)
+    h = DI.component_filtration(cloud; periods=(2048,nothing), scores,
+                                cutoffs=[2,1], radii=[0,1,2])
+
+    # A correct median without a partition can still give correct H0.
+    # Check separation directly, without depending on time or tie order.
+    tree = DI._component_tree(h.metric)
+    function separated(node, lo, hi)
+        lo == hi && return true
+        axis = argmax(k -> tree.high[k,node] - tree.low[k,node], 1:2)
+        mid = div(lo + hi,2)
+        left, right = node + 1, node + 2*(mid-lo+1)
+        return tree.high[axis,left] <= tree.low[axis,right] &&
+            separated(left,lo,mid) && separated(right,mid+1,hi)
+    end
+    @test tree.position[tree.ids] == 1:length(ids)
+    @test separated(1,1,length(ids))
+
+    # Even angles join at radius two. With odd angles present radius one
+    # suffices. The circles remain separate at all these grades.
+    @test DI.component_members(h; grade=(2,0), component=1) == [1,4097]
+    @test DI.component_count(h; grade=(2,1)) == 2048
+    @test DI.component_count(h; grade=(1,1)) == 2
+    @test DI.merge_grades(h; peaks=(1,findfirst(==(2046),ids))) == [(1,1),(2,2)]
+    @test isempty(DI.merge_grades(h; peaks=(1,findfirst(==(2048),ids))))
+    @test DI.component_map(h; source=(1,1), target=(1,2)) == [1,2]
+
+    # Dropping the height identifies the two circles. Checking the same
+    # projection as a general vertex map also traverses the spatial tree.
+    p = DI.project_components(h; coordinates=(1,))
+    f = DI.component_morphism(h,p.target; vertex_map=eachindex(ids))
+    g = DI.grade_index(h,(1,1))
+    @test MD.component(p.morphism,g) == [1 1]
+    @test all(i -> MD.component(f,i) == MD.component(p.morphism,i), 1:6)
+end
+
 @testset "Periodic components at exact boundaries and construction limits" begin
     # Differences that Float64 would round away, and a sum of squares
     # exceeding a machine integer, must not change the inclusion test.

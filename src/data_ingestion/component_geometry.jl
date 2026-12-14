@@ -77,7 +77,10 @@ function _component_tree!(tree, x, node, first, last)
         return
     end
     mid = div(first + last, 2)
-    partialsort!(view(ids,first:last), mid-first+1; by=i -> x[axis,i])
+    # A median at mid alone need not separate the two halves. Sorting the
+    # IDs ensures the child boxes meet at most at a tie on the chosen axis.
+    coords = view(x,axis,:)
+    sort!(view(ids,first:last); by=i -> coords[i])
     _component_tree!(tree, x, node+1, first, mid)
     _component_tree!(tree, x, node+2*(mid-first+1), mid+1, last)
     return

@@ -1,10 +1,18 @@
 # From a Fringe presentation to a persistence module
 
-Use `doc = read_fringe("module.fringe")` to read the presentation and
-`enc = encode(doc)` to compute its module. A grade is a tuple of real
-coordinates in the order listed after `parameters`. At each grade the file
-selects rows and columns of a matrix. The span of the selected columns,
-restricted to the selected rows, is the vector space at that grade.
+`read_fringe(path)` reads a presentation. Use `rank_map(doc, p, q)`
+to compute one map rank or `encode(doc)` to construct a finite encoding.
+Set `q = p` to compute the dimension at `p`.
+
+| Header | Grade | Region language |
+| --- | --- | --- |
+| `fringe` | [Tuple of real coordinates](#two-generators-merge) | PolynomialQQ or RestrictedAnalytic |
+| `fringe lattice` | [Tuple of integers](#integer-grades) | Flange |
+| `fringe finite` | [Vertex name or index](#finite-grades) | Finite |
+
+RestrictedAnalytic supports [reading and writing with syntax checks](#reading-checking-and-writing-files).
+The [Fringe manual](https://github.com/erikmnovak/fringe-format/blob/main/FORMAT.md)
+specifies the records, the region languages and the matrix conventions.
 
 ## Two generators merge
 
@@ -98,32 +106,159 @@ column 1 and coefficient `7/3`. To query the boundary exactly, use
 `AlgebraicReal`. A floating point coordinate represents its stored binary
 value, so `sqrt(2.0)` misses this single point.
 
+## Integer grades
+
+In this strip the first coordinate ranges from 0 through 2. The star
+leaves the second coordinate free. Both bounds are inclusive.
+
+```julia
+using TamerOp
+
+strip = read_fringe(IOBuffer("""
+fringe lattice
+field Q
+parameters x y
+
+region F = flat(0, *)
+region E = injective(2, *)
+
+columns F
+rows E
+
+matrix dense
+1
+"""))
+
+@assert rank_map(strip, (0,-1000), (2,1000)) == 1
+@assert rank_map(strip, (2,1), (3,1)) == 0
+enc = encode(strip)
+@assert rank_map(enc, (0,0), (2,1)) == 1
+```
+
+The first call keeps the only column at `(0,-1000)` and the only row at
+`(2,1000)`. The next call loses the row at `(3,1)`. The reader checks
+that every nonzero coefficient has a common grade in its two regions
+before `encode` constructs a flange.
+
+## Finite grades
+
+A finite file lists the vertices and gives pairs that generate the order.
+With named vertices, pass their names to `rank_map`.
+
+```julia
+using TamerOp
+
+doc = read_fringe(IOBuffer("""
+fringe finite
+field Fp 5
+vertices (a b c)
+relations 2
+  a c
+  b c
+
+region U = up(a, b)
+region D = down(c)
+
+columns U
+rows D
+
+matrix identity
+"""))
+
+@assert rank_map(doc, "a", "c") == 1
+@assert rank_map(encode(doc), "b", "c") == 1
+```
+
+The region `U` contains all three vertices. The two paths to `c` still
+give just one column there. The vertices `a` and `b` are incomparable,
+so there is no structure map from one to the other.
+
+With `vertices 6` the grades are the integers 1 through 6. The order
+still comes from `relations`. For example, `relations grid 2 3` numbers
+the first row 1, 2, 3 and the second row 4, 5, 6. Vertex 2 lies below
+3 and 5. It is incomparable with 4.
+
+## A chain of 20,000 vertices
+
+```julia
+using TamerOp
+
+chain = read_fringe(IOBuffer("""
+fringe finite
+field Q
+vertices 20000
+relations chain
+
+region U[i in vertices] = up(i)
+region D[i in vertices] = down(i)
+
+columns U[*]
+rows D[*]
+
+matrix identity
+"""))
+
+@assert rank_map(chain, 3, 3) == 1
+@assert rank_map(chain, 3, 4) == 0
+enc = encode(chain)
+@assert all(==(1), dimensions(enc))
+```
+
+At 3, columns 1 through 3 and rows 3 through 20,000 remain. The only
+diagonal entry they share is entry 3. On the way to 4 we also lose row
+3, leaving no shared diagonal entry.
+
+If we replace both families with `region everywhere = true` and write
+`columns everywhere*20000` and `rows everywhere*20000`, every diagonal
+entry survives every comparison. All these maps have rank 20,000.
+
+For a chain with an identity or diagonal matrix, `encode` stores one
+interval per nonzero entry. For a nonzero constant matrix with at least
+one column and row, every column is the same. The module has one interval
+from the first column birth through the last grade with a row.
+`dimensions(enc)` and `rank_map(enc, p, q)` use the intervals directly. Request `encoding_module(enc)` to construct
+the matrices for consecutive vertices. On other finite orders, `encode`
+constructs the module over the declared poset. For a single query on a
+large poset, `rank_map(doc, p, q)` avoids constructing the module and
+the full order matrix. A full encoding on an arbitrary finite poset can
+require quadratic storage for its order. The native flange constructor
+stores the coefficient matrix densely.
+
 ## Reading, checking and writing files
 
 | Task | Julia call |
 | --- | --- |
-| Inspect the field, parameters and language | `TamerOp.DataFileIO.detail(inspect_data_file(path))` |
+| Inspect the field, grades and language | `TamerOp.DataFileIO.detail(inspect_data_file(path))` |
 | Read a file by its suffix | `load_data("module.fringe")` |
 | Read a file with another suffix | `read_fringe(path)` or `load_data(path; format=:fringe)` |
 | Inspect the dimensions and number of nonzeros | `describe(doc)` |
+| Inspect the projected columns | `TamerOp.Advanced.fringe_coefficients(doc; source=p, target=q)` |
 | Check an edited document | `TamerOp.Advanced.check_fringe(doc)` |
 | Write a document or a rational `PLFringe` | `write_fringe(path, doc)` |
 | Write every coefficient in row order | `write_fringe(path, doc; storage=:dense)` |
 
-The writer defaults to sparse storage. It preserves the field, formulas,
-assignments and matrix entries of a document. It omits comments and normalizes
-spacing and scalars. A matrix with rows and no columns requires sparse storage.
+The writer preserves identity, diagonal and constant matrices. It writes
+other matrices as sparse triples by default. To request a particular form,
+set `storage` to `:dense`, `:sparse`, `:identity`, `:diagonal` or `:constant`.
+The chosen form must represent every entry exactly. A dense row needs
+at least one column.
+
+Writing preserves the field, grade labels and order, unused region definitions,
+assignments and matrix entries. Spacing and scalar notation may change.
+Comments are omitted.
 
 By default, `read_fringe` and `write_fringe` verify the three geometric
 conditions in the [Fringe specification](https://github.com/erikmnovak/fringe-format/blob/main/spec/fringe.md#4-validity-conditions).
 A column stays present as grades increase. A row stays absent once it
 disappears. Each nonzero entry has a grade where its row and column are both
-present. TamerOp uses Z3 to decide these conditions over the reals.
+present. For PolynomialQQ, TamerOp uses Z3 to check these conditions over the reals.
 
-`encode` checks the document and finds each combination of active rows and
+For PolynomialQQ, `encode` finds each combination of active rows and
 columns that occurs at a real grade. The number of combinations can grow
 exponentially. The default limit is 10,000. Change it with
 `encode(doc; max_regions=20_000)` or remove it with `max_regions=nothing`.
+For lattice and finite files there is no default limit. On a finite poset
+an explicit limit bounds the number of declared vertices.
 
 Use `validation=:syntax` with the reader or writer to check the records,
 names, formulas and matrix without checking geometry. This also lets you

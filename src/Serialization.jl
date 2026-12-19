@@ -45,6 +45,7 @@ using ..ExactReals: AlgebraicReal
 
 import ..CoreModules
 import ..DataTypes
+import ..FiniteFringe
 import ..FiniteFringe: field, fringe_summary, fringe_coefficients
 import ..SimplicialReduction
 using ..CoreModules: QQ, AbstractCoeffField, QQField, RealField, PrimeField,
@@ -61,7 +62,7 @@ using ..DataTypes: PointCloud, ImageNd, GraphData, EmbeddedPlanarGraph2D, Graded
 using ..Options: FiltrationSpec, ConstructionBudget, ConstructionOptions, PipelineOptions, EncodingOptions
 using ..EncodingCore: GridEncodingMap, CompiledEncoding
 using ..Results: EncodingResult
-import ..Results: materialize_module, provenance
+import ..Results: materialize_module, provenance, _result_payload_poset, _module_materialized
 import ..ChainComplexes: describe
 import ..ZnEncoding
 import ..PLPolyhedra
@@ -84,7 +85,9 @@ include("serialization/fringe_lists.jl")
 include("serialization/fringe_matrices.jl")
 include("serialization/fringe_finite.jl")
 include("serialization/fringe_discrete.jl")
+include("serialization/fringe_chains.jl")
 include("serialization/fringe_geometry.jl")
+include("serialization/fringe_queries.jl")
 include("serialization/external_cas.jl")
 include("serialization/owned_mppi.jl")
 include("serialization/owned_persistence.jl")

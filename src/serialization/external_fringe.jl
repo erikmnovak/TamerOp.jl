@@ -37,7 +37,6 @@ end
 
 field(d::FringeDocument) = d.field
 DataTypes.parameter_dim(d::FringeDocument) = isnothing(d.order) ? length(d.parameters) : nothing
-fringe_coefficients(d::FringeDocument) = d.matrix
 function fringe_summary(d::FringeDocument)
     n = _fringe_nvertices(d.order)
     return (kind=:fringe, field=d.field, domain=d.domain,
@@ -183,7 +182,7 @@ function _fringe_prepare(d, validation)
     spec = _fringe_resolve(d, defs)
     validation === :strict && d.language === :RestrictedAnalytic &&
         _fringe_unsupported("RestrictedAnalytic supports syntax checks only, use validation=:syntax")
-    return spec
+    return (; spec..., order=nothing)
 end
 
 function _fringe_definition(defs, name, text)

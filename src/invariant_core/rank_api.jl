@@ -115,3 +115,10 @@ function rank_map(H::FringeModule{K}, pi, x, y, opts::InvariantOptions;
     end
     return rank_map(H, a, b; cache, memo)
 end
+
+# For p <= q, an interval contributes exactly when it contains both grades.
+function rank_map(M::_FringeIntervals, p::Int, q::Int; cache=nothing, memo=nothing)
+    1 <= p <= q <= length(M.dims) || throw(ArgumentError("expected 1 <= source <= target <= n"))
+    p == q && return M.dims[p]
+    return count(r -> first(r) <= p && q <= last(r), M.intervals)
+end

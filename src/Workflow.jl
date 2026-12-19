@@ -201,7 +201,7 @@ using ..EncodingCore: AbstractPLikeEncodingMap, CompiledEncoding, GridEncodingMa
 using ..Results: EncodingResult, EncodedComplexResult, CohomologyDimsResult, ModuleTranslationResult, ResolutionResult, InvariantResult,
                  _encoding_with_session_cache, materialize_module, module_dims, encoding_complex, _materialize_complex,
                  _presentation_encoding_meta, provenance
-import ..EncodingCore: locate, dimension, representatives, axes_from_encoding, _grid_strides,
+import ..EncodingCore: check_encoding_map, check_query_point, locate, dimension, representatives, axes_from_encoding, _grid_strides,
                       GridEncodingMap
 import ..Serialization
 import ..Serialization: TAMER_FEATURE_SCHEMA_VERSION, feature_schema_header, validate_feature_metadata_schema
@@ -922,7 +922,43 @@ function encode(FGs::Union{AbstractVector{<:Flange}, Tuple{Vararg{Flange}}};
 end
 
 # -----------------------
-# R^n presentations
+# Map the declared grades to the vertices of the computed module.
+struct _FiniteFringeMap
+    order::Serialization._FiniteGrades
+end
+dimension(::_FiniteFringeMap) = nothing
+locate(pi::_FiniteFringeMap, x) = Serialization._fringe_grade(pi.order, x)
+
+function check_encoding_map(pi::_FiniteFringeMap; throw::Bool=false)
+    P = pi.order
+    issues = String[]
+    if P.labels !== nothing && sort!(collect(values(P.labels))) != (1:P.n)
+        push!(issues, "vertex names must correspond bijectively to the finite grades")
+    end
+    throw && !isempty(issues) && Base.throw(ArgumentError(first(issues)))
+    return (; kind=:encoding_map, valid=isempty(issues), issues, parameter_dim=nothing,
+            map_type=typeof(pi), vertices=P.n)
+end
+function check_query_point(pi::_FiniteFringeMap, x; throw::Bool=false)
+    issues = String[]
+    try
+        locate(pi, x)
+    catch err
+        (throw || !(err isa ArgumentError)) && rethrow()
+        push!(issues, sprint(showerror, err))
+    end
+    return (; kind=:encoding_query_point, valid=isempty(issues), issues, parameter_dim=nothing,
+            map_type=typeof(pi))
+end
+
+"""
+    rank_map(doc::FringeDocument, p, q)
+
+Compute the map rank at `p <= q` directly from the presentation. Set `q = p`
+for the dimension at `p`. Use a coordinate tuple for real or integer grades,
+a string for a named vertex, and an integer for a numbered vertex.
+"""
+rank_map(d::Serialization.FringeDocument, p, q) = Serialization._fringe_rank(d, p, q)
 
 struct _FringeEncodingMap <: AbstractPLikeEncodingMap
     n::Int
@@ -933,9 +969,7 @@ end
 dimension(pi::_FringeEncodingMap) = pi.n
 
 function _locate_fringe(pi, x)
-    length(x) == pi.n || throw(DimensionMismatch("expected $(pi.n) coordinates"))
-    all(isfinite, x) || throw(ArgumentError("Fringe coordinates must be finite"))
-    grade = map(t -> t isa AlgebraicReal ? t : QQ(t), x)
+    grade = Serialization._fringe_coordinates(pi.n, x, false)
     bits = BitVector(Serialization._fringe_eval(e, grade) for e in pi.exprs)
     return pi.labels[bits]
 end
@@ -945,22 +979,48 @@ locate(pi::_FringeEncodingMap, x::NTuple{N,<:Real}) where {N} = _locate_fringe(p
 locate(pi::_FringeEncodingMap, x::Tuple{Vararg{Real}}) = _locate_fringe(pi, x)
 
 """
-    encode(document::FringeDocument; max_regions=10_000, output=:result, cache=:auto)
+    encode(document::FringeDocument; max_regions, output=:result, cache=:auto)
 
-Check the PolynomialQQ presentation and find every combination of active
-columns and rows that occurs at a real grade. Each combination gives one
-vertex of the finite encoding. `rank_map(enc, p, q)` gives the rank from
-grade `p` to grade `q` for `p <= q`. At `p == q` it gives the dimension.
-
-`max_regions` limits the number of vertices. Exceeding the limit raises
-`UnsupportedFringe` before constructing the module. Use `nothing` for no limit.
+Compute the module of a PolynomialQQ, Flange or Finite presentation over
+its declared field. For real grades the default limit is 10,000 membership
+patterns. Integer and finite grades have no default limit. Pass a positive
+`max_regions` to bound the size of the encoding or `nothing` for no limit.
+Use `rank_map(document, p, q)` to query a map without constructing the module.
 """
-function encode(d::Serialization.FringeDocument; max_regions::Union{Nothing,Int}=10_000,
+function encode(d::Serialization.FringeDocument;
+                max_regions::Union{Nothing,Int}=d.domain === :real ? 10_000 : nothing,
                 output::Symbol=:result, cache=:auto)
     normalized = _normalize_encoding_output(output)
     max_regions === nothing || max_regions > 0 ||
         throw(ArgumentError("max_regions must be positive or nothing"))
     session_cache = _resolve_workflow_session_cache(cache)
+    if d.domain === :lattice
+        spec = Serialization._fringe_checked(d)
+        fg = Serialization._fringe_flange(d, spec)
+        native = encode(fg; max_regions, cache=session_cache)
+        res = EncodingResult(native.P, native.M, native.pi; H=native.H,
+            presentation=d, opts=native.opts, backend=native.backend, meta=native.meta)
+        return _return_encoding(res, normalized)
+    elseif d.domain === :finite
+        spec = Serialization._fringe_checked(d)
+        max_regions !== nothing && spec.order.n > max_regions &&
+            Serialization._fringe_unsupported("encoding exceeds max_regions=$max_regions")
+        P = Serialization._fringe_poset(spec.order)
+        pi = _compile_encoding_cached(P, _FiniteFringeMap(spec.order), session_cache)
+        if normalized === :result && spec.order.n > 0 && length(spec.order.sizes) == 1 &&
+           d.matrix isa Serialization._FringeMatrix
+            H = nothing
+            M = Serialization._fringe_intervals(d, spec, P)
+        else
+            H = Serialization._fringe_native(d, spec, P)
+            normalized === :raw && return (P, H, pi)
+            M = pmodule_from_fringe(H)
+        end
+        opts = EncodingOptions(; field=d.field, max_regions)
+        res = EncodingResult(P, M, pi; H, presentation=d, opts, backend=:finite,
+                             meta=_presentation_encoding_meta(opts, :finite))
+        return _return_encoding(res, normalized)
+    end
     spec = Serialization._fringe_prepare(d, :strict)
     limit = something(max_regions, typemax(Int))
     patterns = Serialization._fringe_geometry(d, spec; max_regions=limit)
@@ -970,7 +1030,7 @@ function encode(d::Serialization.FringeDocument; max_regions::Union{Nothing,Int}
     deaths = BitVector[.!b[spec.rows] for b in patterns]
     P = ZnEncoding.SignaturePoset(births, deaths)
     U, D = PLPolyhedra._images_on_P(P, births, deaths, eachindex(d.columns), eachindex(d.rows))
-    H = FringeModule{eltype(d.matrix)}(P, U, D, copy(d.matrix); field=d.field)
+    H = FringeModule{eltype(d.matrix)}(P, U, D, Serialization._fringe_native_matrix(d.matrix); field=d.field)
     M = pmodule_from_fringe(H)
     pi = _FringeEncodingMap(length(d.parameters), spec.exprs, Dict(b=>i for (i,b) in enumerate(patterns)))
     compiled = _compile_encoding_cached(P, pi, session_cache)
@@ -2756,7 +2816,16 @@ function rank_map(enc::EncodingResult; source::Int, target::Int)
 end
 
 function rank_map(enc::EncodingResult, x, y; opts::InvariantOptions=InvariantOptions())
+    if enc.presentation isa Serialization.FringeDocument
+        d = enc.presentation
+        if d.domain !== :finite
+            x, y = Serialization._fringe_coordinate_pair(length(d.parameters), d.domain === :lattice, x, y)
+        end
+    end
     a, b = locate(enc.pi, x), locate(enc.pi, y)
+    if enc.presentation isa Serialization.FringeDocument && enc.presentation.domain === :finite
+        leq(enc.P, a, b) || throw(ArgumentError("Fringe: expected source <= target"))
+    end
     if a == 0 || b == 0
         (opts.strict === nothing || opts.strict) &&
             error("rank_map: points must lie in the encoding")

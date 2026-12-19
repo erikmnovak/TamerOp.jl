@@ -115,6 +115,12 @@ function _fringe_order(o, validation)
             _fringe_generator!(P, record)
         end
         validation === :strict && _fringe_acyclic(P)
+        # The same chain can be spelled with one range, with adjacent
+        # pairs, or with redundant comparisons in addition to those pairs.
+        if n > 1 && length(P.succ) == n-1 &&
+           all(i -> haskey(P.succ,i) && i+1 in P.succ[i] && all(>(i), P.succ[i]), 1:n-1)
+            push!(P.sizes, n)
+        end
         return P
     end
     length(o.relations) == 1 || _fringe_error("extra order records")
@@ -218,9 +224,11 @@ end
 function _fringe_intersect(P, u::_FiniteRegion, d::_FiniteRegion)
     (P.n == 0 || u.kind === :empty || d.kind === :empty) && return false
     (u.kind === :all || d.kind === :all) && return true
-    # After checking closure, it suffices to test the minimal generators
-    # of the column or the maximal generators of the row.
-    u.kind === :up && return any(v -> _fringe_contains(P, d, v), u.generators)
-    d.kind === :down && return any(v -> _fringe_contains(P, u, v), d.generators)
+    # For a shared vertex, some column generator lies below it, hence
+    # belongs to the downset. A column generated downward has also passed
+    # the upset test. Its generators then lie in the same order components.
+    if u.kind === :down && d.kind === :down
+        return any(v -> _fringe_contains(P, u, v), d.generators)
+    end
     return any(v -> _fringe_contains(P, d, v), u.generators)
 end

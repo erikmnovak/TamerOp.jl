@@ -58,3 +58,60 @@ function _fringe_discrete_checks(d, spec)
             _fringe_error("entry ($i, $j) is nonzero but '$(spec.names[r])' and '$(spec.names[c])' are disjoint")
     end
 end
+
+# The native integer backend stores translations as machine integers.
+# Reading, checking and direct queries retain arbitrary integer bounds.
+function _fringe_summand(T, e, n)
+    free = BitVector(isnothing(b) for b in e.bounds)
+    translation = ntuple(n) do i
+        b = e.bounds[i]
+        isnothing(b) && return 0
+        typemin(Int) < b < typemax(Int) ||
+            _fringe_unsupported("lattice bound $b exceeds the native encoding range")
+        return Int(b)
+    end
+    return T(Face(n, free), translation)
+end
+
+function _fringe_flange(d, spec)
+    n = length(d.parameters)
+    flats = IndFlat{n}[_fringe_summand(IndFlat, spec.exprs[i], n) for i in spec.cols]
+    injectives = IndInj{n}[_fringe_summand(IndInj, spec.exprs[i], n) for i in spec.rows]
+    return Flange(n, flats, injectives, d.matrix; field=d.field)
+end
+
+function _fringe_poset(order)
+    if order.n > 0 && !isempty(order.sizes)
+        # Julia's product changes the first coordinate fastest.
+        return ProductOfChainsPoset(Tuple(reverse(order.sizes)))
+    end
+    L = falses(order.n, order.n)
+    for i in 1:order.n
+        L[i,i] = true
+    end
+    for i in keys(order.succ), j in _fringe_reachable(order.succ, (i,))
+        L[i,j] = true
+    end
+    # The graph has already passed the acyclicity check.
+    return FinitePoset(L; check=false)
+end
+
+function _fringe_native(d, spec, P)
+    order = spec.order
+    masks = map(spec.exprs) do e
+        e.kind === :all && return trues(order.n)
+        e.kind === :empty && return falses(order.n)
+        if isempty(order.sizes)
+            mask = falses(order.n)
+            edges = e.kind === :up ? order.succ : order.pred
+            for i in _fringe_reachable(edges, e.generators)
+                mask[i] = true
+            end
+            return mask
+        end
+        return BitVector(_fringe_contains(order, e, i) for i in 1:order.n)
+    end
+    U = FiniteFringe.Upset{typeof(P)}[FiniteFringe.Upset(P, masks[i]) for i in spec.cols]
+    D = FiniteFringe.Downset{typeof(P)}[FiniteFringe.Downset(P, masks[i]) for i in spec.rows]
+    return FringeModule{eltype(d.matrix)}(P, U, D, _fringe_native_matrix(d.matrix); field=d.field)
+end

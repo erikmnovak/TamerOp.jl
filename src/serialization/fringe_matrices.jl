@@ -199,10 +199,14 @@ function _fringe_write_matrix(io, A, storage)
     end
 end
 
-_fringe_sparse(A::SparseMatrixCSC) = copy(A)
-function _fringe_sparse(A::_FringeMatrix{K}) where K
-    A.form === :constant && return iszero(only(A.values)) ? spzeros(K, size(A)...) :
-        sparse(fill(only(A.values), size(A)))
+_fringe_native_matrix(A::SparseMatrixCSC) = copy(A)
+function _fringe_native_matrix(A::_FringeMatrix{K}) where K
+    if A.form === :constant
+        iszero(only(A.values)) && return spzeros(K, size(A)...)
+        # An explicit nonzero constant block is dense. Avoid a second,
+        # larger copy with a sparse index for every coefficient.
+        return fill(only(A.values), size(A))
+    end
     return spdiagm(size(A)..., 0 => (A.form === :identity ?
         fill(one(K), size(A,1)) : A.values))
 end

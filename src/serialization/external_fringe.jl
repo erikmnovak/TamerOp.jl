@@ -1,38 +1,63 @@
+# Shared Fringe records and public file operations.
+struct _FringeOrder
+    vertices::Union{Int,Vector{String}}
+    relations::Vector{String}
+end
+_fringe_nvertices(o::_FringeOrder) = o.vertices isa Int ? o.vertices : length(o.vertices)
+_fringe_nvertices(::Nothing) = 0
+
+struct _FringeFamily
+    name::String
+    index::String
+    formula::String
+end
+
 """
     FringeDocument
 
-A presentation read by `read_fringe`. The ordered `parameters` name real
-coordinates. Each pair in `regions` gives a name and its formula. The lists
-`columns` and `rows` refer to those names in matrix order, with repetitions
-allowed. `matrix` stores the coefficients over `field`. Use `encode` to
-compute the spaces and structure maps of a PolynomialQQ presentation.
+A presentation read by `read_fringe`. The header selects real coordinates,
+integer coordinates or the vertices of a finite poset. `regions` holds
+ordinary definitions and `families` holds indexed definitions. Index
+`columns` and `rows` in matrix order to obtain the expanded region names.
+Use `rank_map(doc, p, q)` for a single map or `encode(doc)` for the module.
 """
-struct FringeDocument{F<:Union{QQField,PrimeField},K}
+struct FringeDocument{F<:Union{QQField,PrimeField},K,M<:AbstractMatrix{K},
+                      C<:AbstractVector{String},R<:AbstractVector{String}}
     field::F
+    domain::Symbol
     parameters::Vector{String}
+    order::Union{Nothing,_FringeOrder}
     language::Symbol
     regions::Vector{Pair{String,String}}
-    columns::Vector{String}
-    rows::Vector{String}
-    matrix::SparseMatrixCSC{K,Int}
+    families::Vector{_FringeFamily}
+    columns::C
+    rows::R
+    matrix::M
 end
 
 field(d::FringeDocument) = d.field
-DataTypes.parameter_dim(d::FringeDocument) = length(d.parameters)
+DataTypes.parameter_dim(d::FringeDocument) = isnothing(d.order) ? length(d.parameters) : nothing
 fringe_coefficients(d::FringeDocument) = d.matrix
-fringe_summary(d::FringeDocument) =
-    (kind=:fringe, field=d.field, parameter_dim=length(d.parameters), language=d.language,
-     regions=length(d.regions), matrix_size=size(d.matrix), nonzeros=count(!iszero, nonzeros(d.matrix)))
+function fringe_summary(d::FringeDocument)
+    n = _fringe_nvertices(d.order)
+    return (kind=:fringe, field=d.field, domain=d.domain,
+            parameter_dim=DataTypes.parameter_dim(d), language=d.language,
+            vertices=isnothing(d.order) ? nothing : n,
+            regions=length(d.regions) + n*length(d.families),
+            matrix_size=size(d.matrix), nonzeros=_fringe_nnz(d.matrix))
+end
 describe(d::FringeDocument) = fringe_summary(d)
 function Base.show(io::IO, d::FringeDocument)
-    print(io, "FringeDocument(", d.language, ", ", d.field, ", parameters=",
-          d.parameters, ", matrix=", size(d.matrix), ", nonzeros=", nnz(d.matrix), ")")
+    print(io, "FringeDocument(", d.language, ", ", d.field, ", ")
+    isnothing(d.order) ? print(io, "parameters=", d.parameters) :
+        print(io, "vertices=", _fringe_nvertices(d.order))
+    print(io, ", matrix=", size(d.matrix), ", nonzeros=", _fringe_nnz(d.matrix), ")")
 end
 
 const _FRINGE_ANALYTIC = "fringe.restricted-analytic"
 
 # A physical line ends in LF, CRLF or EOF. Strip comments before counting
-# parentheses. Only a region definition can span several physical lines.
+# parentheses. Only expressions and lists can continue.
 function _fringe_record(io)
     buf = IOBuffer()
     depth = 0
@@ -45,18 +70,18 @@ function _fringe_record(io)
         occursin(r"[^\t -~]", body) && _fringe_error("invalid character outside a comment")
         line = strip(body)
         isempty(line) && continue
-        if depth == 0 && !occursin(r"^region[ \t]", line)
+        if depth == 0 && !occursin(r"^(?:region[ \t]|(?:vertices|parameters|columns|rows)[ \t]+\()", line)
             return String(line)
         end
         depth > 0 && write(buf, " ")
         write(buf, line)
         for c in line
             depth += (c == '(') - (c == ')')
-            depth < 0 && _fringe_error("unexpected ')' in region definition")
+            depth < 0 && _fringe_error("unexpected ')' in record")
         end
         depth == 0 && return String(take!(buf))
     end
-    depth == 0 || _fringe_error("unclosed '(' in region definition")
+    depth == 0 || _fringe_error("unclosed '(' in record")
     return nothing
 end
 
@@ -81,7 +106,9 @@ function _fringe_parameters(names)
 end
 
 function _fringe_preamble(io)
-    _fringe_record(io) == "fringe" || _fringe_error("expected 'fringe' on the first record")
+    header = _fringe_words(_fringe_record(io), "fringe")
+    domain = isempty(header) ? :real : header == ["lattice"] ? :lattice :
+        header == ["finite"] ? :finite : _fringe_unsupported("unknown grading domain $(join(header, ' '))")
     f = _fringe_words(_fringe_record(io), "field")
     F = if f == ["Q"]
         QQField()
@@ -90,11 +117,17 @@ function _fringe_preamble(io)
     else
         _fringe_error("expected 'field Q' or 'field Fp p' with prime p")
     end
-    names = _fringe_words(_fringe_record(io), "parameters")
+    if domain === :finite
+        order = _fringe_read_order(io)
+        return (; field=F, domain, parameters=String[], parameter_dim=nothing,
+                 vertices=_fringe_nvertices(order), order, language=:Finite), _fringe_record(io)
+    end
+    names = _fringe_list(_fringe_record(io), "parameters")
     _fringe_parameters(names)
     line = _fringe_record(io)
-    language = :PolynomialQQ
+    language = domain === :real ? :PolynomialQQ : :Flange
     if line !== nothing && first(split(line)) == "requires"
+        domain === :real || _fringe_error("only real grades admit requires")
         req = _fringe_words(line, "requires")
         length(req) == 1 && occursin(r"\A[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+\z", req[1]) ||
             _fringe_error("malformed region language identifier")
@@ -104,7 +137,7 @@ function _fringe_preamble(io)
         req[1] == _FRINGE_ANALYTIC || _fringe_unsupported("unknown language $(req[1])")
         language = :RestrictedAnalytic
     end
-    return (; field=F, parameters=names, parameter_dim=length(names), language), line
+    return (; field=F, domain, order=nothing, parameters=names, parameter_dim=length(names), language), line
 end
 
 fringe_header(path::AbstractString) = open(io -> first(_fringe_preamble(io)), path)
@@ -122,102 +155,71 @@ function _fringe_scalar(F::PrimeField, s)
     return coerce(F, parse(BigInt, s))
 end
 
-function _fringe_matrix(io, F, m, n)
-    header = _fringe_words(_fringe_record(io), "matrix")
-    I, J, V = Int[], Int[], coeff_type(F)[]
-    if header == ["dense"]
-        m > 0 && n == 0 && _fringe_error("use 'matrix sparse 0' for rows with no columns")
-        for i in 1:m
-            line = _fringe_record(io)
-            line === nothing && _fringe_error("missing matrix row $i")
-            cells = split(line)
-            length(cells) == n || _fringe_error("expected $n entries in row $i")
-            for (j, s) in enumerate(cells)
-                v = _fringe_scalar(F, s)
-                iszero(v) && continue
-                push!(I, i); push!(J, j); push!(V, v)
-            end
-        end
-    elseif length(header) == 2 && header[1] == "sparse"
-        count = _fringe_nat(header[2])
-        count <= widen(m)*n || _fringe_error("too many sparse entries for a $m by $n matrix")
-        seen = Set{Tuple{Int,Int}}()
-        for k in 1:count
-            line = _fringe_record(io)
-            line === nothing && _fringe_error("missing sparse entry $k")
-            triple = split(line)
-            length(triple) == 3 || _fringe_error("expected row, column and value for entry $k")
-            i, j = _fringe_nat(triple[1]), _fringe_nat(triple[2])
-            1 <= i <= m && 1 <= j <= n || _fringe_error("entry ($i, $j) out of range")
-            (i,j) in seen && _fringe_error("duplicate entry ($i, $j)")
-            push!(seen, (i,j))
-            v = _fringe_scalar(F, triple[3])
-            iszero(v) && _fringe_error("sparse entry ($i, $j) is zero in the declared field")
-            push!(I, i); push!(J, j); push!(V, v)
-        end
-    else
-        _fringe_error("expected 'matrix dense' or 'matrix sparse N'")
-    end
-    _fringe_record(io) === nothing || _fringe_error("extra record after the matrix")
-    return sparse(I, J, V, m, n)
-end
-
-# Parse every definition, even an unused one. Give each region in use one
-# membership bit, then keep separate indices for the positions in both lists.
+# Resolve the assigned names once. Keep unused definitions in the document.
 function _fringe_prepare(d, validation)
     validation in (:strict, :syntax) || _fringe_error("validation must be :strict or :syntax")
-    params = _fringe_parameters(d.parameters)
-    d.language in (:PolynomialQQ, :RestrictedAnalytic) ||
-        _fringe_unsupported("unknown language $(d.language)")
     size(d.matrix) == (length(d.rows), length(d.columns)) ||
         _fringe_error("matrix size disagrees with the row and column lists")
     eltype(d.matrix) === coeff_type(d.field) || _fringe_error("wrong coefficient field")
-    # Editing a sparse matrix in Julia may leave stored zeros. Ignore them
-    # for overlap tests and omit them from the sparse output.
-    A = d.matrix
-    ptr = A.colptr
-    length(ptr) == size(A, 2)+1 && first(ptr) == 1 && issorted(ptr) &&
-        last(ptr) == length(rowvals(A))+1 == length(nonzeros(A))+1 ||
-        _fringe_error("invalid sparse column pointers")
-    for j in axes(A, 2)
-        prev = 0
-        for k in nzrange(A, j)
-            i = rowvals(A)[k]
-            prev < i <= size(A, 1) || _fringe_error("invalid sparse row in column $j")
-            prev = i
-            d.field isa QQField && !isfinite(nonzeros(A)[k]) &&
-                _fringe_error("nonfinite coefficient at ($i, $j)")
-        end
+    _fringe_check_matrix(d.matrix)
+    if d.domain === :finite
+        d.order !== nothing && isempty(d.parameters) && d.language === :Finite ||
+            _fringe_error("invalid finite preamble")
+        return _fringe_finite_spec(d, validation)
     end
+    d.order === nothing && isempty(d.families) || _fringe_error("unexpected finite records")
+    params = _fringe_parameters(d.parameters)
+    if d.domain === :lattice
+        d.language === :Flange || _fringe_error("lattice grades require Flange")
+        return _fringe_lattice_spec(d)
+    end
+    d.domain === :real && d.language in (:PolynomialQQ, :RestrictedAnalytic) ||
+        _fringe_unsupported("unknown domain or language")
     defs = Dict{String,_FringeExpr}()
     for (name, text) in d.regions
-        _fringe_name(name) && !haskey(defs, name) || _fringe_error("invalid or repeated region '$name'")
-        occursin(r"[^\t -~]|#", text) && _fringe_error("invalid character in region '$name'")
+        _fringe_definition(defs, name, text)
         defs[name] = _fringe_formula(text, name, params, d.language === :RestrictedAnalytic)
     end
-    names = unique(vcat(d.columns, d.rows))
-    indices = Dict(s => i for (i,s) in enumerate(names))
-    for s in names
-        haskey(defs, s) || _fringe_error("undefined region '$s'")
-    end
-    exprs = _FringeExpr[defs[s] for s in names]
-    cols, rows = Int[indices[s] for s in d.columns], Int[indices[s] for s in d.rows]
+    spec = _fringe_resolve(d, defs)
     validation === :strict && d.language === :RestrictedAnalytic &&
         _fringe_unsupported("RestrictedAnalytic supports syntax checks only, use validation=:syntax")
+    return spec
+end
+
+function _fringe_definition(defs, name, text)
+    _fringe_name(name) && !haskey(defs, name) || _fringe_error("invalid or repeated region '$name'")
+    occursin(r"[^\t -~]|#", text) && _fringe_error("invalid character in region '$name'")
+end
+
+function _fringe_resolve(d, defs::Dict{String,T}) where T
+    names = String[]
+    indices = Dict{String,Int}()
+    function resolve(s)
+        get!(indices, s) do
+            haskey(defs, s) || _fringe_error("undefined region '$s'")
+            push!(names, s)
+            length(names)
+        end
+    end
+    cols = map(resolve, d.columns)
+    rows = map(resolve, d.rows)
+    exprs = T[defs[s] for s in names]
     return (; names, exprs, cols, rows)
 end
 
-function _fringe_validate(d, validation)
+function _fringe_checked(d, validation=:strict)
     spec = _fringe_prepare(d, validation)
-    validation === :strict && _fringe_geometry(d, spec)
-    return d
+    if validation === :strict
+        d.domain === :real ? _fringe_geometry(d, spec) : _fringe_discrete_checks(d, spec)
+    end
+    return spec
 end
 
 """
     read_fringe(path_or_io; validation=:strict) -> FringeDocument
 
 Read a `.fringe` file. Strict validation verifies the upset, downset and
-nonzero overlap conditions over all real grades. Use `validation=:syntax`
+nonzero overlap conditions over the declared grades. Use `validation=:syntax`
 to check records, formulas, references and matrix entries without deciding
 geometric conditions. RestrictedAnalytic supports this mode only. Unknown
 languages and unsupported operations raise `UnsupportedFringe`. Invalid
@@ -226,17 +228,30 @@ presentations raise `ArgumentError`. Call `encode(document)` for a module.
 function read_fringe(io::IO; validation::Symbol=:strict)
     header, line = _fringe_preamble(io)
     regions = Pair{String,String}[]
+    families = _FringeFamily[]
+    sizes = Dict{String,Int}()
+    n = _fringe_nvertices(header.order)
     while line !== nothing && first(split(line)) == "region"
-        m = match(r"\Aregion[ \t]+([A-Za-z_][A-Za-z_0-9]*)[ \t]*=[ \t]*(.*)\z", line)
-        m === nothing && _fringe_error("expected 'region name = formula'")
-        push!(regions, m[1] => m[2])
+        m = match(r"\Aregion[ \t]+([A-Za-z_][A-Za-z_0-9]*)(?:\[([A-Za-z_][A-Za-z_0-9]*)[ \t]+in[ \t]+vertices\])?[ \t]*=[ \t]*(.*)\z", line)
+        m === nothing && _fringe_error("expected a region definition")
+        name, index, formula = m.captures
+        if index === nothing
+            push!(regions, name => formula)
+        else
+            header.order !== nothing && header.order.vertices isa Int ||
+                _fringe_error("region families require numbered vertices")
+            push!(families, _FringeFamily(name, index, formula))
+            sizes[name] = n
+        end
         line = _fringe_record(io)
     end
-    columns = _fringe_words(line, "columns")
-    rows = _fringe_words(_fringe_record(io), "rows")
+    columns = _fringe_assignments(line, "columns", sizes, n)
+    rows = _fringe_assignments(_fringe_record(io), "rows", sizes, n)
     A = _fringe_matrix(io, header.field, length(rows), length(columns))
-    d = FringeDocument(header.field, header.parameters, header.language, regions, columns, rows, A)
-    return _fringe_validate(d, validation)
+    d = FringeDocument(header.field, header.domain, header.parameters, header.order,
+                       header.language, regions, families, columns, rows, A)
+    _fringe_checked(d, validation)
+    return d
 end
 read_fringe(path::AbstractString; kwargs...) = open(io -> read_fringe(io; kwargs...), path)
 
@@ -249,7 +264,7 @@ error. An unsupported check always raises `UnsupportedFringe`.
 """
 function check_fringe(d::FringeDocument; throw::Bool=false)
     try
-        _fringe_validate(d, :strict)
+        _fringe_checked(d)
         return _serialization_report(:check_fringe, true)
     catch err
         (throw || !(err isa ArgumentError)) && rethrow()
@@ -261,51 +276,49 @@ _fringe_text(v::QQ) = denominator(v) == 1 ? string(numerator(v)) : rational_to_s
 _fringe_text(v::FpElem) = string(v.val)
 
 function _write_fringe(io, d, storage)
-    println(io, "fringe")
+    println(io, d.domain === :real ? "fringe" : "fringe $(d.domain)")
     println(io, "field ", d.field isa QQField ? "Q" : "Fp $(d.field.p)")
-    println(io, "parameters ", join(d.parameters, ' '))
-    d.language === :RestrictedAnalytic && println(io, "requires ", _FRINGE_ANALYTIC)
-    if !isempty(d.regions)
-        println(io)
-        for (name, formula) in d.regions
-            println(io, "region ", name, " = ", formula)
-        end
-    end
-    println(io)
-    println(io, join(["columns"; d.columns], ' '))
-    println(io, join(["rows"; d.rows], ' '))
-    println(io)
-    A = d.matrix
-    if storage === :sparse
-        println(io, "matrix sparse ", count(!iszero, nonzeros(A)))
-        for j in axes(A, 2), k in nzrange(A, j)
-            iszero(nonzeros(A)[k]) && continue
-            println(io, rowvals(A)[k], ' ', j, ' ', _fringe_text(nonzeros(A)[k]))
-        end
+    if isnothing(d.order)
+        println(io, "parameters ", join(d.parameters, ' '))
+        d.language === :RestrictedAnalytic && println(io, "requires ", _FRINGE_ANALYTIC)
     else
-        println(io, "matrix dense")
-        for i in axes(A, 1)
-            println(io, join((_fringe_text(A[i,j]) for j in axes(A, 2)), ' '))
+        vertices = d.order.vertices
+        println(io, vertices isa Int ? "vertices $vertices" : join(["vertices"; vertices], ' '))
+        for record in d.order.relations
+            println(io, record)
         end
     end
+    println(io)
+    for (name, formula) in d.regions
+        println(io, "region ", name, " = ", formula)
+    end
+    for f in d.families
+        println(io, "region ", f.name, '[', f.index, " in vertices] = ", f.formula)
+    end
+    println(io)
+    n = _fringe_nvertices(d.order)
+    _fringe_write_list(io, "columns", d.columns, n)
+    _fringe_write_list(io, "rows", d.rows, n)
+    println(io)
+    _fringe_write_matrix(io, d.matrix, storage)
     return nothing
 end
 
 """
-    write_fringe(path_or_io, document; storage=:sparse, validation=:strict)
+    write_fringe(path_or_io, document; storage=:auto, validation=:strict)
     write_fringe(path_or_io, presentation::PLFringe; storage=:sparse)
 
-Write the presentation in matrix order. Sparse triples count rows and
+Write structured matrices in their original form and other matrices as
+sparse triples. Select `:identity`, `:diagonal`, `:constant`, `:sparse` or
+`:dense` explicitly to change the form. Sparse triples count rows and
 columns from one. Use `storage=:dense` to list every entry by row. The
 writer checks the document before opening a path. With `validation=:syntax`
 it checks only the file rules, including RestrictedAnalytic syntax.
 """
 function write_fringe(dest::Union{IO,AbstractString}, d::FringeDocument;
-                      storage::Symbol=:sparse, validation::Symbol=:strict)
-    storage in (:dense, :sparse) || _fringe_error("storage must be :dense or :sparse")
-    storage === :dense && !isempty(d.rows) && isempty(d.columns) &&
-        _fringe_error("use sparse storage for rows with no columns")
-    _fringe_validate(d, validation)
+                      storage::Symbol=:auto, validation::Symbol=:strict)
+    _fringe_checked(d, validation)
+    storage = _fringe_storage(d.matrix, storage)
     dest isa IO && return _write_fringe(dest, d, storage)
     return open(io -> _write_fringe(io, d, storage), dest, "w")
 end
@@ -342,6 +355,7 @@ function write_fringe(dest::Union{IO,AbstractString}, f::PLPolyhedra.PLFringe;
     for (name, d) in zip(rows, f.Downs)
         push!(defs, name => _fringe_poly_formula(d.D, params))
     end
-    doc = FringeDocument(QQField(), params, :PolynomialQQ, defs, columns, rows, sparse(f.Phi))
+    doc = FringeDocument(QQField(), :real, params, nothing, :PolynomialQQ, defs,
+                         _FringeFamily[], columns, rows, sparse(f.Phi))
     return write_fringe(dest, doc; storage)
 end

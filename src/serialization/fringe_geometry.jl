@@ -85,15 +85,9 @@ function _fringe_geometry(d, spec; max_regions=nothing)
                 _fringe_error("row region '$(spec.names[i])' is not a downset")
         end
         _fringe_assert(ctx, "(pop)")
-        checked = Set{Tuple{Int,Int}}()
-        for j in eachindex(spec.cols), k in nzrange(d.matrix, j)
-            iszero(nonzeros(d.matrix)[k]) && continue
-            i = rowvals(d.matrix)[k]
-            a, b = spec.rows[i], spec.cols[j]
-            (a,b) in checked && continue
+        _fringe_overlaps(d.matrix, spec) do i, j, a, b
             _fringe_sat(ctx, "(and xr$a xr$b)") ||
                 _fringe_error("entry ($i, $j) is nonzero but '$(d.rows[i])' and '$(d.columns[j])' are disjoint")
-            push!(checked, (a,b))
         end
         max_regions === nothing && return nothing
         return _fringe_patterns(ctx, length(spec.exprs), max_regions)

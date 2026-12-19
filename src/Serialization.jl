@@ -4,7 +4,7 @@
 TamerOp.Serialization
 
 Read and write TamerOp artifacts and exchange data with other programs.
-Use `read_fringe` and `write_fringe` for real parameter presentations.
+Use `read_fringe` and `write_fringe` for real, lattice and finite grades.
 Use `read_scc` and `write_scc` for SCC2020 graded matrices.
 
 Separation of concerns
@@ -31,7 +31,7 @@ C) Invariant caches (MPPI):
    - Convenience cache formats for expensive derived objects defined in `TamerOp.Invariants`.
 
 D) External text formats
-   - `read_fringe` and `write_fringe` exchange matrix images on real grades.
+   - `read_fringe` and `write_fringe` exchange fringe presentations.
    - `read_scc` and `write_scc` exchange graded presentations and chain complexes.
 """
 module Serialization
@@ -39,6 +39,7 @@ module Serialization
 using JSON3
 using SHA
 using SparseArrays
+import ..FieldLinAlg
 import Nemo
 using ..ExactReals: AlgebraicReal
 
@@ -79,6 +80,10 @@ include("serialization/external_interop.jl")
 include("serialization/external_scc.jl")
 include("serialization/fringe_formulas.jl")
 include("serialization/external_fringe.jl")
+include("serialization/fringe_lists.jl")
+include("serialization/fringe_matrices.jl")
+include("serialization/fringe_finite.jl")
+include("serialization/fringe_discrete.jl")
 include("serialization/fringe_geometry.jl")
 include("serialization/external_cas.jl")
 include("serialization/owned_mppi.jl")

@@ -4,7 +4,8 @@
 TamerOp.Serialization
 
 Read and write TamerOp artifacts and exchange data with other programs.
-For SCC2020 graded matrices, use `read_scc` and `write_scc`.
+Use `read_fringe` and `write_fringe` for real parameter presentations.
+Use `read_scc` and `write_scc` for SCC2020 graded matrices.
 
 Separation of concerns
 ----------------------
@@ -29,18 +30,9 @@ C) Invariant caches (MPPI):
    - `save_mpp_*_json` / `load_mpp_*_json`
    - Convenience cache formats for expensive derived objects defined in `TamerOp.Invariants`.
 
-Private fragment layout
------------------------
-1) `serialization/coordinates.jl` (exact coordinate scalar codecs)
-2) `serialization/shared.jl`
-3) `serialization/owned_datasets.jl`
-4) `serialization/owned_encodings.jl`
-5) `serialization/external_interop.jl`
-6) `serialization/external_cas.jl`
-7) `serialization/owned_mppi.jl`
-8) `serialization/owned_persistence.jl` (ordinary diagrams and retained data)
-
-Keep the owner file thin and place subsystem logic in the private fragments.
+D) External text formats
+   - `read_fringe` and `write_fringe` exchange matrix images on real grades.
+   - `read_scc` and `write_scc` exchange graded presentations and chain complexes.
 """
 module Serialization
 
@@ -52,7 +44,7 @@ using ..ExactReals: AlgebraicReal
 
 import ..CoreModules
 import ..DataTypes
-import ..FiniteFringe: field
+import ..FiniteFringe: field, fringe_summary, fringe_coefficients
 import ..SimplicialReduction
 using ..CoreModules: QQ, AbstractCoeffField, QQField, RealField, PrimeField,
     coeff_type, coerce, FpElem, rational_to_string, string_to_rational
@@ -77,7 +69,6 @@ import ..IndicatorResolutions: pmodule_from_fringe, fringe_presentation
 
 const PIPELINE_SCHEMA_VERSION = 3
 const ENCODING_SCHEMA_VERSION = 1
-const PLFRINGE_SCHEMA_VERSION = 1
 const TAMER_FEATURE_SCHEMA_VERSION = v"0.2.0"
 
 include("serialization/coordinates.jl")
@@ -86,6 +77,9 @@ include("serialization/owned_datasets.jl")
 include("serialization/owned_encodings.jl")
 include("serialization/external_interop.jl")
 include("serialization/external_scc.jl")
+include("serialization/fringe_formulas.jl")
+include("serialization/external_fringe.jl")
+include("serialization/fringe_geometry.jl")
 include("serialization/external_cas.jl")
 include("serialization/owned_mppi.jl")
 include("serialization/owned_persistence.jl")

@@ -1,4 +1,4 @@
-# Canonical external-adapter JSON parsers for finite fringe / PL fringe
+# Canonical external-adapter JSON parsers for finite fringes
 # and related CAS-driven entrypoints.
 
 # =============================================================================
@@ -183,17 +183,6 @@ function parse_finite_fringe_json(json_src;
     Phi = _external_parse_phi(obj["phi"], saved_field, target_field, length(D), length(U))
     K = coeff_type(target_field)
     return FiniteFringe.FringeModule{K}(P, U, D, Phi; field=target_field)
-end
-
-"""
-    parse_pl_fringe_json(json_src) -> PLPolyhedra.PLFringe
-
-Parse canonical TamerOp PL fringe JSON. The payload must match the
-schema emitted by `save_pl_fringe_json`.
-"""
-function parse_pl_fringe_json(json_src)
-    obj = JSON3.read(json_src, _CanonicalPLFringeJSON)
-    return _parse_pl_fringe_typed(obj)
 end
 
 """

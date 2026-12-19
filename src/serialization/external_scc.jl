@@ -11,7 +11,7 @@ be absent even when the corresponding free module has positive rank.
 Use `scc_summary` to inspect the file order. In `TamerOp.Advanced`,
 `cell_counts` lists ranks in increasing degree, `scc_grades(S; degree=k)`
 gives the grades in degree `k` and `boundary_map(S; dim=k)` gives the matrix
-from degree `k` to `k-1`. Julia rows and columns start at one.
+from degree `k` to `k-1`. File and Julia indices start at one.
 """
 struct SCC2020{N,K,F<:Union{QQField,PrimeField}}
     field::F
@@ -77,7 +77,7 @@ function _scc_check_product(A, B, d)
             sums[i] = get(sums, i, zero(eltype(A))) + nonzeros(A)[a] * nonzeros(B)[b]
         end
         all(iszero, values(sums)) ||
-            _scc_error("consecutive boundaries do not compose to zero in degree $d, column $(j-1)")
+            _scc_error("consecutive boundaries do not compose to zero in degree $d, column $j")
     end
 end
 
@@ -106,14 +106,14 @@ function _scc_validate(S::SCC2020{N,K}) where {N,K}
             prev = 0
             for p in nzrange(B, j)
                 i = rowvals(B)[p]
-                prev < i <= size(B, 1) || _scc_error("invalid sparse row in degree $d, column $(j-1)")
+                prev < i <= size(B, 1) || _scc_error("invalid sparse row in degree $d, column $j")
                 prev = i
                 v = nonzeros(B)[p]
                 K === QQ && !isfinite(v) && _scc_error("nonfinite coefficient in degree $d")
                 (iszero(v) || isempty(targets)) && continue
                 g, h = targets[i], S.grades[d+1][j]
                 all(k -> g[k] <= h[k], 1:N) ||
-                    _scc_error("degree $d, column $(j-1), row $(i-1): target grade $g is not below source grade $h")
+                    _scc_error("degree $d, column $j, row $i: target grade $g is not below source grade $h")
             end
         end
         d > 1 && _scc_check_product(S.boundaries[d-1], B, d)
@@ -199,7 +199,7 @@ function _scc_column!(rows, vals, s, line, nrows, F, ::Val{N}) where {N}
     for token in entries
         entry = split(token, ':'; limit=2)
         i = _scc_integer(first(entry), line, "row index")
-        0 <= i < nrows || _scc_line(line, "row $i is outside a block of rank $nrows (rows start at zero)")
+        1 <= i <= nrows || _scc_line(line, "row $i is outside a block of rank $nrows (rows start at one)")
         v = if length(entry) == 1
             one(eltype(vals))
         elseif F isa PrimeField
@@ -207,7 +207,7 @@ function _scc_column!(rows, vals, s, line, nrows, F, ::Val{N}) where {N}
         else
             _scc_number(entry[2], line)
         end
-        push!(rows, i+1)
+        push!(rows, i)
         push!(vals, v)
     end
     return grade
@@ -226,7 +226,7 @@ function _scc_read_blocks(io, line, s, ranks, F, ::Val{N}) where {N}
         for j in 1:ranks[i]
             if s === nothing
                 i == 1 && j == 1 && break
-                _scc_line(line[]+1, "missing column $(j-1) in degree $(i-1)")
+                _scc_line(line[]+1, "missing column $j in degree $(i-1)")
             end
             empty!(rows)
             empty!(vals)
@@ -234,7 +234,7 @@ function _scc_read_blocks(io, line, s, ranks, F, ::Val{N}) where {N}
             push!(grades[i], g)
             prev = 0
             for k in (issorted(rows) ? eachindex(rows) : sortperm(rows))
-                rows[k] == prev && _scc_line(line[], "duplicate row $(prev-1)")
+                rows[k] == prev && _scc_line(line[], "duplicate row $prev")
                 prev = rows[k]
                 iszero(vals[k]) && continue
                 push!(indices, rows[k])
@@ -280,7 +280,7 @@ scc_header(path::AbstractString) = open(io -> first(_scc_read_header(io)), path,
 
 Read a text SCC2020 presentation or graded chain complex. The header gives the
 number of parameters and the free ranks in decreasing degree. Sparse rows
-start at zero. Integers, decimals, scientific notation and fractions in the
+start at one in every block. Integers, decimals, scientific notation and fractions in the
 grades are read exactly. The optional `--field` declaration can specify `QQ`
 or `GF(p)` for prime `p`. If absent, `field` defaults to `F2()`. A supplied
 field must agree with a declaration. The reader supports 1 to 1024
@@ -370,7 +370,7 @@ function _write_scc(io, S)
                 for p in nzrange(B, j)
                     v = nonzeros(B)[p]
                     iszero(v) && continue
-                    print(io, ' ', rowvals(B)[p]-1)
+                    print(io, ' ', rowvals(B)[p])
                     isone(v) || print(io, ':', _scc_coefficient_text(v))
                 end
             end

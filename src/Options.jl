@@ -12,8 +12,8 @@ const _CONSTRUCTION_SPARSIFY_MODES = (:none, :radius, :knn, :greedy_perm)
 const _CONSTRUCTION_COLLAPSE_MODES = (:none, :dominated_edges)
 const _CONSTRUCTION_OUTPUT_STAGES = (:simplex_tree, :graded_complex, :cochain, :encoded_complex,
                                      :module, :fringe, :flange, :cohomology_dims, :encoding_result)
-const _DATAFILE_KINDS = (:auto, :point_cloud, :graph, :image, :distance_matrix, :graded_complex)
-const _DATAFILE_FORMATS = (:auto, :dataset_json, :scc2020, :csv, :tsv, :txt,
+const _DATAFILE_KINDS = (:auto, :point_cloud, :graph, :image, :distance_matrix, :graded_complex, :fringe)
+const _DATAFILE_FORMATS = (:auto, :dataset_json, :fringe, :scc2020, :csv, :tsv, :txt,
                            :ripser_point_cloud, :ripser_distance, :ripser_lower_distance,
                            :ripser_upper_distance, :ripser_sparse_triplet,
                            :ripser_binary_lower_distance, :ripser_lower_distance_streaming)
@@ -203,7 +203,8 @@ end
                     comment_prefix='#', missing_policy=:error, cols=nothing,
                     u_col=:u, v_col=:v, weight_col=nothing)
 
-Canonical parsing controls for `load_data`. For SCC2020, `format=:scc2020`
+Canonical parsing controls for `load_data`. Use `format=:fringe` with
+`kind=:fringe` for a Fringe presentation. For SCC2020, `format=:scc2020`
 selects a graded complex (`kind=:graded_complex`).
 
 These options describe how a file should be *interpreted*:

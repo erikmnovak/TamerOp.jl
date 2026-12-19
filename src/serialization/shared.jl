@@ -433,18 +433,6 @@ function inspect_json(path::AbstractString)
             profile_hint = _owned_profile_hint(pretty_hint),
             size_bytes = size_bytes,
         )
-    elseif kind == "PLFringe"
-        (
-            kind = kind,
-            schema_version = schema,
-            field = haskey(obj, "coeff_field") ? _field_kind_from_obj(obj["coeff_field"]) : nothing,
-            n = haskey(obj, "n") ? Int(obj["n"]) : missing,
-            n_upsets = haskey(obj, "ups") ? length(obj["ups"]) : missing,
-            n_downsets = haskey(obj, "downs") ? length(obj["downs"]) : missing,
-            has_phi = haskey(obj, "phi"),
-            profile_hint = _owned_profile_hint(pretty_hint),
-            size_bytes = size_bytes,
-        )
     elseif kind == "ExtendedPersistenceDiagram"
         (kind=kind,schema_version=schema,field="Fp",
             field_characteristic=get(obj,"field_characteristic",missing),order=get(obj,"order",missing),
@@ -531,7 +519,6 @@ helper: it does not perform full schema validation.
     dataset_json_summary(path) -> JSONArtifactSummary
     pipeline_json_summary(path) -> JSONArtifactSummary
     flange_json_summary(path) -> JSONArtifactSummary
-    pl_fringe_json_summary(path) -> JSONArtifactSummary
     mpp_decomposition_json_summary(path) -> JSONArtifactSummary
     mpp_image_json_summary(path) -> JSONArtifactSummary
 
@@ -554,8 +541,6 @@ expect and want a notebook-friendly summary before deciding whether a strict
     _expect_artifact_kind(inspect_json(path), "PipelineJSON", :pipeline_json_summary)
 @inline flange_json_summary(path::AbstractString) =
     _expect_artifact_kind(inspect_json(path), "FlangeZn", :flange_json_summary)
-@inline pl_fringe_json_summary(path::AbstractString) =
-    _expect_artifact_kind(inspect_json(path), "PLFringe", :pl_fringe_json_summary)
 @inline mpp_decomposition_json_summary(path::AbstractString) =
     _expect_artifact_kind(inspect_json(path), "MPPDecomposition", :mpp_decomposition_json_summary)
 @inline mpp_image_json_summary(path::AbstractString) =
@@ -694,7 +679,6 @@ end
     check_pipeline_json(path; throw=false) -> NamedTuple
     check_encoding_json(path; throw=false) -> NamedTuple
     check_flange_json(path; throw=false) -> NamedTuple
-    check_pl_fringe_json(path; throw=false) -> NamedTuple
     check_mpp_decomposition_json(path; throw=false) -> NamedTuple
     check_mpp_image_json(path; throw=false) -> NamedTuple
 
@@ -850,14 +834,6 @@ end
                              "FlangeZn",
                              () -> load_flange_json(path),
                              :check_flange_json;
-                             throw=throw)
-end
-
-@inline function check_pl_fringe_json(path::AbstractString; throw::Bool=false)
-    return _check_owned_json(path,
-                             "PLFringe",
-                             () -> load_pl_fringe_json(path),
-                             :check_pl_fringe_json;
                              throw=throw)
 end
 
@@ -1236,27 +1212,6 @@ Base.@kwdef mutable struct _FiniteEncodingFringeJSONV1
     mathematical_provenance::Any = nothing
 end
 
-Base.@kwdef mutable struct _CanonicalPLHPolyJSON
-    A::Any = nothing
-    b::Any = nothing
-    strict_mask::Any = nothing
-    strict_eps::Any = nothing
-end
-
-Base.@kwdef mutable struct _CanonicalPLUnionJSON
-    n::Int = 0
-    parts::Vector{_CanonicalPLHPolyJSON} = _CanonicalPLHPolyJSON[]
-end
-
-Base.@kwdef mutable struct _CanonicalPLFringeJSON
-    kind::String = ""
-    schema_version::Int = 0
-    n::Int = 0
-    ups::Vector{_CanonicalPLUnionJSON} = _CanonicalPLUnionJSON[]
-    downs::Vector{_CanonicalPLUnionJSON} = _CanonicalPLUnionJSON[]
-    phi::Any = nothing
-end
-
 JSON3.StructTypes.StructType(::Type{_CoeffFieldJSON}) = JSON3.StructTypes.AbstractType()
 JSON3.StructTypes.subtypekey(::Type{_CoeffFieldJSON}) = :kind
 JSON3.StructTypes.subtypes(::Type{_CoeffFieldJSON}) = (
@@ -1314,9 +1269,6 @@ JSON3.StructTypes.StructType(::Type{_ZnEncodingMapJSON}) = JSON3.StructTypes.Mut
 JSON3.StructTypes.StructType(::Type{_PLEncodingMapBoxesJSON}) = JSON3.StructTypes.Mutable()
 JSON3.StructTypes.StructType(::Type{_FiniteEncodingFringeJSONV1}) = JSON3.StructTypes.Mutable()
 JSON3.StructTypes.StructType(::Type{_CoordinateSemanticsJSON}) = JSON3.StructTypes.Mutable()
-JSON3.StructTypes.StructType(::Type{_CanonicalPLHPolyJSON}) = JSON3.StructTypes.Mutable()
-JSON3.StructTypes.StructType(::Type{_CanonicalPLUnionJSON}) = JSON3.StructTypes.Mutable()
-JSON3.StructTypes.StructType(::Type{_CanonicalPLFringeJSON}) = JSON3.StructTypes.Mutable()
 
 @inline _field_from_typed(obj::_QQFieldJSON) = QQField()
 @inline function _field_from_typed(obj::_RealFieldJSON)

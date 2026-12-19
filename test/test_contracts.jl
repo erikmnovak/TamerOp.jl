@@ -101,9 +101,6 @@ end
     @test isdefined(TOA, :save_flange_json)
     @test isdefined(TOA, :load_flange_json)
     @test isdefined(TOA, :parse_flange_json)
-    @test isdefined(TOA, :save_pl_fringe_json)
-    @test isdefined(TOA, :load_pl_fringe_json)
-    @test isdefined(TOA, :parse_pl_fringe_json)
     @test isdefined(TOA.Serialization, :parse_finite_fringe_json)
     @test isdefined(TOA.Serialization, :finite_fringe_from_m2)
     @test isdefined(TOA.Serialization, :save_encoding_json)
@@ -218,6 +215,20 @@ end
         @test getfield(TOA,name) === getfield(DI,name)
         @test Base.Docs.hasdoc(TOA,name)
     end
+end
+
+@testset "Fringe API and help" begin
+    for name in (:read_fringe, :write_fringe)
+        @test name in TamerOp.SIMPLE_API
+        @test getfield(TamerOp, name) === getfield(SER, name) === getfield(TOA, name)
+        @test Base.Docs.hasdoc(TamerOp, name)
+    end
+    for name in (:FringeDocument, :UnsupportedFringe, :check_fringe)
+        @test name in TamerOp.ADVANCED_ONLY_API
+        @test getfield(TOA, name) === getfield(SER, name)
+        @test Base.Docs.hasdoc(TOA, name)
+    end
+    @test hasmethod(TamerOp.encode, Tuple{TOA.FringeDocument})
 end
 
 @testset "SCC2020 API and help" begin

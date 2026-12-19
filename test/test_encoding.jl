@@ -471,51 +471,6 @@ end
         end
     end
 
-    # PL fringe round-trip
-    Aup = reshape(QQ[-1], 1, 1)
-    bup = QQ[0]
-    hup = PLP.HPoly(1, Aup, bup, nothing, falses(1), PLP.STRICT_EPS_QQ)
-    Upl = PLP.PLUpset(PLP.PolyUnion(1, [hup]))
-
-    Adown = reshape(QQ[1], 1, 1)
-    bdown = QQ[2]
-    hdown = PLP.HPoly(1, Adown, bdown, nothing, falses(1), PLP.STRICT_EPS_QQ)
-    Dpl = PLP.PLDownset(PLP.PolyUnion(1, [hdown]))
-
-    Fpl = PLP.PLFringe(1, [Upl], [Dpl], reshape(QQ[1], 1, 1))
-
-    mktempdir() do dir
-        path = joinpath(dir, "pl_fringe.json")
-        SER.save_pl_fringe_json(path, Fpl)
-        meta = SER.inspect_json(path)
-        @test meta isa SER.JSONArtifactSummary
-        @test meta.kind == "PLFringe"
-        @test meta.n == 1
-        @test meta.n_upsets == 1
-        @test meta.n_downsets == 1
-        @test meta.has_phi == true
-        @test meta.profile_hint == :compact
-        @test SER.pl_fringe_json_summary(path).kind == "PLFringe"
-        @test SER.check_pl_fringe_json(path).valid
-
-        Fpl2 = SER.load_pl_fringe_json(path)
-        Fpl3 = SER.load_pl_fringe_json(path; validation=:trusted)
-        @test Fpl2.n == 1
-        @test length(Fpl2.Ups) == 1
-        @test length(Fpl2.Downs) == 1
-        @test Fpl2.Phi == Fpl.Phi
-        @test Fpl2.Ups[1].U.parts[1].A == Aup
-        @test Fpl2.Ups[1].U.parts[1].b == bup
-        @test Fpl2.Downs[1].D.parts[1].A == Adown
-        @test Fpl2.Downs[1].D.parts[1].b == bdown
-        @test Fpl3.Phi == Fpl2.Phi
-
-        debug_path = joinpath(dir, "pl_fringe_debug.json")
-        SER.save_pl_fringe_json(debug_path, Fpl; profile=:debug)
-        @test filesize(path) < filesize(debug_path)
-        @test SER.inspect_json(debug_path).profile_hint == :debug
-    end
-
     mktempdir() do dir
         path = joinpath(dir, "bad_flange.json")
         write(path, JSON3.write(Dict("kind" => "FlangeZn")))
@@ -525,21 +480,10 @@ end
         @test_throws ArgumentError SER.check_flange_json(path; throw=true)
     end
 
-    mktempdir() do dir
-        path = joinpath(dir, "bad_pl_fringe.json")
-        write(path, JSON3.write(Dict("kind" => "PLFringe", "schema_version" => SER.PLFRINGE_SCHEMA_VERSION)))
-        report = SER.check_pl_fringe_json(path)
-        @test !report.valid
-        @test !isempty(report.issues)
-        @test_throws ArgumentError SER.check_pl_fringe_json(path; throw=true)
-    end
-
     @test TOA.check_flange_json === SER.check_flange_json
-    @test TOA.check_pl_fringe_json === SER.check_pl_fringe_json
     @test TOA.flange_json_summary === SER.flange_json_summary
-    @test TOA.pl_fringe_json_summary === SER.pl_fringe_json_summary
 
-    # Canonical PL fringe parser.
+    # Canonical finite fringe parser.
     function _parse_finite_fringe_json_baseline(json_src;
                                                 field::Union{Nothing,CM.AbstractCoeffField}=nothing,
                                                 validation::Symbol=:strict)
@@ -554,52 +498,6 @@ end
         return FF.FringeModule{CM.coeff_type(target_field)}(P, U, D, Phi; field=target_field)
     end
 
-    _parse_pl_fringe_json_baseline(json_src) = SER._parse_pl_fringe_obj(JSON3.read(json_src))
-
-    pl_json = """
-    {
-      "kind": "PLFringe",
-      "schema_version": $(SER.PLFRINGE_SCHEMA_VERSION),
-      "n": 1,
-      "ups": [ { "n": 1, "parts": [ { "A": [["-1/1"]], "b": ["0/1"] } ] } ],
-      "downs": [ { "n": 1, "parts": [ { "A": [["1/1"]], "b": ["2/1"], "strict_mask": [1] } ] } ],
-      "phi": [ ["1/1"] ]
-    }
-    """
-    Fpl3 = SER.parse_pl_fringe_json(pl_json)
-    Fpl3_old = _parse_pl_fringe_json_baseline(pl_json)
-    @test Fpl3.n == 1
-    @test length(Fpl3.Ups) == 1
-    @test length(Fpl3.Downs) == 1
-    @test Fpl3.Phi == reshape(QQ[1], 1, 1)
-    @test Fpl3.Downs[1].D.parts[1].strict_mask == BitVector([true])
-    @test Fpl3.Phi == Fpl3_old.Phi
-    @test Fpl3.Ups[1].U.parts[1].A == Fpl3_old.Ups[1].U.parts[1].A
-    @test Fpl3.Downs[1].D.parts[1].b == Fpl3_old.Downs[1].D.parts[1].b
-
-    pl_legacy_json = """
-    {
-      "n": 1,
-      "upsets": [ { "A": [["-1/1"]], "b": ["0/1"] } ],
-      "downsets": [ { "parts": [ { "A": [["1/1"]], "b": ["2/1"] } ] } ],
-      "phi": [ ["1/1"] ]
-    }
-    """
-    @test_throws ErrorException SER.parse_pl_fringe_json(pl_legacy_json)
-
-    pl_shorthand_json = """
-    {
-      "kind": "PLFringe",
-      "schema_version": $(SER.PLFRINGE_SCHEMA_VERSION),
-      "n": 1,
-      "ups": [ { "A": [["-1/1"]], "b": ["0/1"] } ],
-      "downs": [ { "n": 1, "parts": [ { "A": [["1/1"]], "b": ["2/1"] } ] } ],
-      "phi": [ ["1/1"] ]
-    }
-    """
-    @test_throws ErrorException SER.parse_pl_fringe_json(pl_shorthand_json)
-
-    # Canonical finite fringe parser.
     finite_json = """
     {
       "poset": {
@@ -2119,6 +2017,24 @@ end
     end
 end
 end # with_fields
+
+@testset "Fringe export of a PL presentation" begin
+    # x >= 1/3, x < 2. The stored bound for a strict halfspace is shifted.
+    eps = QQ(1//16)
+    lo = PLP.HPoly(1, reshape(QQ[-1], 1, 1), QQ[-1//3], nothing, falses(1), eps)
+    hi = PLP.HPoly(1, reshape(QQ[1], 1, 1), QQ[2-eps], nothing, trues(1), eps)
+    U = PLP.PLUpset(PLP.PolyUnion(1, [lo]))
+    D = PLP.PLDownset(PLP.PolyUnion(1, [hi]))
+    presentation = PLP.PLFringe(1, [U], [D], reshape(QQ[7//3], 1, 1))
+    io = IOBuffer()
+    write_fringe(io, presentation)
+    doc = read_fringe(seekstart(io))
+    @test doc.matrix == presentation.Phi
+    enc = encode(doc)
+    @test rank_map(enc, (1//3,), (2-eps/2,)) == 1
+    @test rank_map(enc, (1//3,), (2,)) == 0
+    @test rank_map(enc, (1//4,), (1,)) == 0
+end
 
 @testset "A75 encoding I/O, refinement and explicit natural identifications" begin
     CO = TamerOp.ChangeOfPosets

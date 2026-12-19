@@ -179,6 +179,7 @@ using Dates
 
 # Keep this file self-contained: import the handful of names it mentions
 # in type annotations or uses unqualified.
+using ..ExactReals: AlgebraicReal
 using ..CoreModules: QQ, QQField, AbstractCoeffField, coeff_type, coerce,
                     ResolutionCache, SessionCache, EncodingCache,
                     _encoding_cache!, _session_resolution_cache, _session_hom_cache, _set_session_hom_cache!,
@@ -724,6 +725,7 @@ The two input families below differ in how they reach this object. Data
 ingestion can also stop at an intermediate stage, before a module is built.
 
 Presentation encoding
+- `encode(read_fringe(path))` takes the image of a PolynomialQQ fringe presentation.
 - `encode(read_scc(path))` takes the cokernel of an SCC2020 presentation.
   Use `encode(read_scc(path); degree=k)` for homology of a graded chain
   complex. The final block has degree zero. Query individual ranks with
@@ -921,6 +923,62 @@ end
 
 # -----------------------
 # R^n presentations
+
+struct _FringeEncodingMap <: AbstractPLikeEncodingMap
+    n::Int
+    exprs::Vector{Serialization._FringeExpr}
+    labels::Dict{BitVector,Int}
+end
+
+dimension(pi::_FringeEncodingMap) = pi.n
+
+function _locate_fringe(pi, x)
+    length(x) == pi.n || throw(DimensionMismatch("expected $(pi.n) coordinates"))
+    all(isfinite, x) || throw(ArgumentError("Fringe coordinates must be finite"))
+    grade = map(t -> t isa AlgebraicReal ? t : QQ(t), x)
+    bits = BitVector(Serialization._fringe_eval(e, grade) for e in pi.exprs)
+    return pi.labels[bits]
+end
+
+locate(pi::_FringeEncodingMap, x::AbstractVector{<:Real}) = _locate_fringe(pi, x)
+locate(pi::_FringeEncodingMap, x::NTuple{N,<:Real}) where {N} = _locate_fringe(pi, x)
+locate(pi::_FringeEncodingMap, x::Tuple{Vararg{Real}}) = _locate_fringe(pi, x)
+
+"""
+    encode(document::FringeDocument; max_regions=10_000, output=:result, cache=:auto)
+
+Check the PolynomialQQ presentation and find every combination of active
+columns and rows that occurs at a real grade. Each combination gives one
+vertex of the finite encoding. `rank_map(enc, p, q)` gives the rank from
+grade `p` to grade `q` for `p <= q`. At `p == q` it gives the dimension.
+
+`max_regions` limits the number of vertices. Exceeding the limit raises
+`UnsupportedFringe` before constructing the module. Use `nothing` for no limit.
+"""
+function encode(d::Serialization.FringeDocument; max_regions::Union{Nothing,Int}=10_000,
+                output::Symbol=:result, cache=:auto)
+    normalized = _normalize_encoding_output(output)
+    max_regions === nothing || max_regions > 0 ||
+        throw(ArgumentError("max_regions must be positive or nothing"))
+    session_cache = _resolve_workflow_session_cache(cache)
+    spec = Serialization._fringe_prepare(d, :strict)
+    limit = something(max_regions, typemax(Int))
+    patterns = Serialization._fringe_geometry(d, spec; max_regions=limit)
+    # A larger grade can add columns and remove rows. Both sets of bits
+    # must increase in the signature order, so the row bits mark absence.
+    births = BitVector[b[spec.cols] for b in patterns]
+    deaths = BitVector[.!b[spec.rows] for b in patterns]
+    P = ZnEncoding.SignaturePoset(births, deaths)
+    U, D = PLPolyhedra._images_on_P(P, births, deaths, eachindex(d.columns), eachindex(d.rows))
+    H = FringeModule{eltype(d.matrix)}(P, U, D, copy(d.matrix); field=d.field)
+    M = pmodule_from_fringe(H)
+    pi = _FringeEncodingMap(length(d.parameters), spec.exprs, Dict(b=>i for (i,b) in enumerate(patterns)))
+    compiled = _compile_encoding_cached(P, pi, session_cache)
+    opts = EncodingOptions(; field=d.field, max_regions)
+    res = EncodingResult(P, M, compiled; H, presentation=d, opts, backend=:fringe,
+                         meta=_presentation_encoding_meta(opts, :fringe))
+    return _return_encoding(res, normalized)
+end
 
 function encode(F::PLPolyhedra.PLFringe, enc::EncodingOptions=EncodingOptions();
                 output::Symbol=:result,

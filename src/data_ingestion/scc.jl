@@ -79,13 +79,3 @@ function encode(S::Serialization.SCC2020; degree::Union{Nothing,Integer}=nothing
     enc = EncodingResult(P, M, pi; presentation=S, opts, meta=(provenance=prov,))
     return normalized === :raw ? (P, fringe_presentation(enc), pi) : enc
 end
-
-"""
-    fringe_presentation(enc::EncodingResult)
-
-Compute a fringe presentation on the finite poset of `enc`, materializing
-the module if needed. The ambient classifier remains available through
-`encoding_map(enc)`. To inspect an already retained presentation without
-computing one, use `encoding_presentation(enc)`.
-"""
-fringe_presentation(enc::EncodingResult) = fringe_presentation(materialize_module(enc.M))

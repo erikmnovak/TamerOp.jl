@@ -20,7 +20,9 @@ The project began with Ezra Miller's
 [Homological algebra of modules over posets](https://arxiv.org/abs/2008.00063).
 Its theory of *tameness* explains when a module admits these finite descriptions.
 TamerOp connects this algebra with computations starting from points, images,
-graphs and filtered complexes. The [Using TamerOp overview](https://tamerop.com/collections/using.html)
+graphs and filtered complexes. You can also start with an
+[SCC2020 presentation](#start-with-an-scc2020-presentation) from mpfree.
+The [Using TamerOp overview](https://tamerop.com/collections/using.html)
 shows how those inputs lead to finite encodings and the questions we can ask
 of them.
 
@@ -82,6 +84,38 @@ If you work with a coding agent, the [agent guide](agent/README.md) gives it
 task examples, local API lookup and an optional skill for Codex or Claude Code.
 The guide and its runnable examples accompany the package, so an agent can
 read the instructions for the version used by your analysis.
+
+## Start with an SCC2020 presentation
+
+If you have a presentation from mpfree, use
+`S = read_scc("presentation.scc")` and `enc = encode(S)`. Here is a complete
+example with two generators over the field with two elements.
+
+```julia
+using TamerOp
+
+S = read_scc(IOBuffer("""
+scc2020
+2
+2 2 0
+2 1 ; 0 1
+3 1 ; 0
+0 1 ;
+1 0 ;
+"""))
+enc = encode(S)
+@assert rank_map(enc, (1, 1), (1, 1)) == 2
+@assert rank_map(enc, (1, 1), (2, 1)) == 1
+@assert rank_map(enc, (1, 1), (3, 1)) == 0
+```
+
+The last two lines give the births of the generators. Both are present
+at `(1, 1)`. The first relation identifies them at `(2, 1)`. The second
+kills their common class at `(3, 1)`. Each rank counts independent classes
+from `(1, 1)` that survive at the target grade.
+
+The [SCC2020 guide](SCC2020.md) covers graded chain complexes, coefficient
+fields, exact grades, querying large inputs and writing files.
 
 ## When do two peaks join?
 

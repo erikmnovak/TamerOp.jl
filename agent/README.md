@@ -28,6 +28,13 @@ comparisons, Hom, Ext and resolutions. The
 [Using TamerOp overview](https://tamerop.com/collections/using.html) explains how
 the different computations fit together.
 
+For an SCC2020 presentation from mpfree, start with `S = read_scc(path)`,
+inspect `scc_summary(S)` and call `enc = encode(S)`. For a graded chain
+complex use `encode(S; degree=k)`, counting from zero at the final block.
+Check the field before interpreting coefficients. A file without a field
+declaration defaults to the field with two elements. On large inputs start
+with `rank_map(enc, x, y)` to avoid constructing maps at every grade.
+
 ## Work in the analysis environment
 
 Use Julia from the directory containing the analysis's `Project.toml`. The

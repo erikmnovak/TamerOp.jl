@@ -2088,7 +2088,8 @@ end
     @test rank_map(enc, (1, 1), (1, 1)) == 2
     @test rank_map(enc, (1, 1), (2, 1)) == 1
     @test rank_map(enc, (1, 1), (5, 5)) == 0
-    @test enc.M.cached_module === nothing
+    @test rank_map(enc, (-1, 0), (2, 1); opts=TOA.InvariantOptions(strict=false)) == 0
+    @test !describe(enc).materialized
     @test all(isnothing, enc.M.lazy.active_by_dim)
     @test dimensions(enc) == [0, 1, 1, 1, 1, 2, 1, 0]
     M = encoding_module(enc)
@@ -2096,10 +2097,30 @@ end
     @test Matrix(TOA.structure_map(M; source=6, target=7)) == [1 1]
     @test all(iszero, TOA.structure_map(M; source=6, target=8))
     H = TOA.fringe_presentation(enc)
-    @test TOA.check_fringe_presentation(H; source=M).valid
     P, H2, pi = encode(S; output=:raw)
-    @test TOA.check_fringe_presentation(H2; source=M).valid
     @test TOA.locate(pi, (2, 1)) == 7
+
+    # The quotient and the fringe image need not choose the same basis.
+    # At label 6 use the two incoming classes as an ordered basis. All
+    # other nonzero stalks have a unique nonzero vector over F2.
+    A(X, u, v) = Matrix(TOA.structure_map(X; source=u, target=v))
+    basis(X) = hcat(A(X, 5, 6), A(X, 2, 6))
+    det2(B) = B[1,1]*B[2,2] - B[1,2]*B[2,1]
+    U = basis(M)
+    @test isone(det2(U))
+    for fringe in (H, H2)
+        @test TOA.check_fringe_presentation(fringe).valid
+        W = IR.pmodule_from_fringe(fringe)
+        @test W.dims == M.dims
+        V = basis(W)
+        @test isone(det2(V))
+        change = [Matrix{eltype(U)}(I, d, d) for d in M.dims]
+        change[6] = V * [U[2,2] -U[1,2]; -U[2,1] U[1,1]]
+        for i in eachindex(M.dims), j in eachindex(M.dims)
+            TOA.leq(P, i, j) || continue
+            @test change[j] * A(M, i, j) == A(W, i, j) * change[i]
+        end
+    end
     @test all(iszero, dimensions(encode(S; degree=0)))
     @test_throws ArgumentError encode(S; degree=3)
     @test_throws ArgumentError encode(S; max_regions=7)
@@ -2204,6 +2225,32 @@ end
     @test TOA.scc_grades(TOA.SCC2020(V); degree=0) == [(QQ(0.1),)]
 end
 
+@testset "SCC2020 file discovery and validation" begin
+    mktempdir() do dir
+        for suffix in (".scc", ".scc2020", ".scc_3", ".scc.minpres_0")
+            path = joinpath(dir, "example" * suffix)
+            write(path, "scc2020\n1\n1 1 0\n--field GF(3)\n1 ; 0\n0 ;\n")
+            info = inspect_data_file(path)
+            @test DFI.format(info) == :scc2020
+            @test DFI.resolved_kind(info) == :graded_complex
+            @test DFI.detail(info) == (parameter_dim=1, ranks=[1, 1, 0], declared=CM.F3())
+            @test DFI.ok(DFI.check_load_data(path))
+            @test dimensions(encode(load_data(path))) == [1, 0]
+            @test_throws ArgumentError load_data(path; kind=:point_cloud)
+            @test_throws ArgumentError load_data(path; opts=DataFileOptions(header=true))
+            @test_throws ArgumentError load_data(path; degree=1)
+            @test_throws ArgumentError load_data(path; field=CM.F2())
+        end
+        path = joinpath(dir, "custom.txt")
+        opts = DataFileOptions(; kind=:graded_complex, format=:scc2020)
+        write(path, "scc2020\n1\n0 1\n0\n")
+        @test TOA.field(load_data(path; opts, field=CM.F3())) == CM.F3()
+        write(path, "scc2020\n1\n1 1\n1 ; 4\n0\n")
+        @test DFI.detail(inspect_data_file(path; opts)).ranks == [1, 1]
+        @test !DFI.ok(DFI.check_load_data(path; opts))
+    end
+end
+
 @testset "SCC2020 malformed input" begin
     for raw in ("", "firep\n1\n0 0\n", "scc2020\n0\n1 1\n", "scc2020\n1\n-1 0\n",
                 "scc2020\n1\n1\n", "scc2020\n1\n2 0\n0 ;\n", "scc2020\n1\n0 0\n0\n",
@@ -2217,6 +2264,7 @@ end
                 "scc2020\n1\n0 0\n--reverse 0\n", "scc2020\n1\n1 1\n1 ; 0:1/2\n0\n")
         @test_throws ArgumentError read_scc(IOBuffer(raw))
     end
+    @test_throws ArgumentError read_scc(IOBuffer("scc2020\n1000000000\n0 0\n"))
     @test_throws ArgumentError read_scc(IOBuffer("scc2020\n1\n0 0\n--field QQ\n"); field=CM.F3())
     @test_throws ArgumentError read_scc(IOBuffer("scc2020\n1\n0 0\n"); field=CM.RealField(Float64))
 end

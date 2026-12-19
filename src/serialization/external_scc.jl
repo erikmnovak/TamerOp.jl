@@ -68,6 +68,7 @@ _scc_line(line, msg) = _scc_error("line $line: $msg")
 # Multiply one sparse column at a time. In particular a large ungraded
 # terminal module does not require a work vector of length rank(C_0).
 function _scc_check_product(A, B, d)
+    (nnz(A) == 0 || nnz(B) == 0) && return nothing
     sums = Dict{Int,eltype(A)}()
     for j in axes(B, 2)
         empty!(sums)
@@ -81,7 +82,7 @@ function _scc_check_product(A, B, d)
 end
 
 function _scc_validate(S::SCC2020{N,K}) where {N,K}
-    N >= 1 || _scc_error("expected at least one parameter")
+    1 <= N <= 1024 || _scc_error("expected between 1 and 1024 parameters")
     K === coeff_type(S.field) || _scc_error("coefficient type disagrees with the field")
     n = length(S.ranks)
     n >= 2 && length(S.grades) == n && length(S.boundaries) == n-1 ||
@@ -250,6 +251,30 @@ function _scc_read_blocks(io, line, s, ranks, F, ::Val{N}) where {N}
     return _scc_validate(SCC2020(F, ranks, grades, matrices))
 end
 
+function _scc_read_header(io)
+    line = Ref(0)
+    _scc_header(io, line, "magic word") == "scc2020" ||
+        _scc_line(line[], "expected 'scc2020'")
+    n = _scc_integer(_scc_header(io, line, "parameter count"), line[], "parameter count")
+    # Bound tuple specialization before constructing a type from an untrusted header.
+    1 <= n <= 1024 || _scc_line(line[], "expected between 1 and 1024 parameters")
+    ranks = [_scc_integer(w, line[], "rank") for w in split(_scc_header(io, line, "ranks"))]
+    length(ranks) >= 2 && all(>=(0), ranks) || _scc_line(line[], "expected at least two nonnegative ranks")
+    s = _scc_next(io, line)
+    declared = nothing
+    if s !== nothing && startswith(s, "--")
+        directive = split(s)
+        first(directive) == "--field" && length(directive) == 2 ||
+            _scc_line(line[], "unsupported or malformed directive '$s'")
+        declared = _scc_field(directive[2], line[])
+        s = _scc_next(io, line)
+    end
+    return (; parameter_dim=n, ranks, declared), line, s
+end
+
+"""Read only the SCC2020 header for file inspection, with ranks in file order."""
+scc_header(path::AbstractString) = open(io -> first(_scc_read_header(io)), path, "r")
+
 """
     read_scc(path_or_io; field=nothing) -> SCC2020
 
@@ -258,7 +283,8 @@ number of parameters and the free ranks in decreasing degree. Sparse rows
 start at zero. Integers, decimals, scientific notation and fractions in the
 grades are read exactly. The optional `--field` declaration can specify `QQ`
 or `GF(p)` for prime `p`. If absent, `field` defaults to `F2()`. A supplied
-field must agree with a declaration. Only increasing coordinates are supported.
+field must agree with a declaration. The reader supports 1 to 1024
+increasing coordinates.
 
 Call `encode(S)` for a presentation with ranks `r g 0` or `r g`, or
 `encode(S; degree=k)` to compute a homology module. Use `write_scc` to
@@ -266,24 +292,13 @@ exchange the original complex, including any omitted final grades.
 """
 function read_scc(io::IO; field=nothing)
     field isa Union{Nothing,QQField,PrimeField} || _scc_error("expected a rational or prime field")
-    line = Ref(0)
-    _scc_header(io, line, "magic word") == "scc2020" ||
-        _scc_line(line[], "expected 'scc2020'")
-    n = _scc_integer(_scc_header(io, line, "parameter count"), line[], "parameter count")
-    n > 0 || _scc_line(line[], "expected a positive parameter count")
-    ranks = [_scc_integer(w, line[], "rank") for w in split(_scc_header(io, line, "ranks"))]
-    length(ranks) >= 2 && all(>=(0), ranks) || _scc_line(line[], "expected at least two nonnegative ranks")
-    s = _scc_next(io, line)
-    if s !== nothing && startswith(s, "--")
-        directive = split(s)
-        first(directive) == "--field" && length(directive) == 2 ||
-            _scc_line(line[], "unsupported or malformed directive '$s'")
-        declared = _scc_field(directive[2], line[])
-        field === nothing || field == declared || _scc_line(line[], "field conflicts with the requested field")
-        field = declared
-        s = _scc_next(io, line)
+    header, line, s = _scc_read_header(io)
+    declared = header.declared
+    if field !== nothing && declared !== nothing && field != declared
+        _scc_error("declared field conflicts with the requested field")
     end
-    return _scc_read_blocks(io, line, s, reverse(ranks), something(field, PrimeField(2)), Val(n))
+    F = something(declared, field, PrimeField(2))
+    return _scc_read_blocks(io, line, s, reverse(header.ranks), F, Val(header.parameter_dim))
 end
 
 read_scc(path::AbstractString; kwargs...) = open(io -> read_scc(io; kwargs...), path, "r")

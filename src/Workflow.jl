@@ -1196,6 +1196,16 @@ without computation, or `dimensions(enc)` for dimensions without full maps.
 pmodule(enc::EncodingResult) = materialize_module(enc.M)
 
 """
+    fringe_presentation(enc::EncodingResult)
+
+Compute a fringe presentation on the finite poset of `enc`, materializing
+the module if needed. The ambient classifier remains available through
+`encoding_map(enc)`. To inspect an already retained presentation without
+computing one, use `encoding_presentation(enc)`.
+"""
+fringe_presentation(enc::EncodingResult) = fringe_presentation(pmodule(enc))
+
+"""
     classifier(enc::EncodingResult)
 
 Return the classifier / encoding map `pi` stored inside `enc`.

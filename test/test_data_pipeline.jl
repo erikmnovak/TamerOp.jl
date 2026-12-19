@@ -2050,13 +2050,13 @@ end
     # Two incomparable births. The first relation identifies the two
     # vectors, and the second kills their common class.
     input = """
-        # mpfree convention
+        # Rows are local to the next block.
         scc2020
         2
         2 2 0
 
-        2 1 ; 1 0
-        3 1 ; 0 # sparse row numbers start at zero
+        2 1 ; 2 1
+        3 1 ; 1 # the first generator
         0 1 ;
         1 0 ;
         """
@@ -2130,6 +2130,7 @@ end
     mktempdir() do dir
         path = joinpath(dir, "input.scc.minpres_0")
         write_scc(path, S)
+        @test readlines(path)[4:5] == ["2 1 ; 1 2", "3 1 ; 1"]
         V = read_scc(path)
         @test scc_summary(V) == scc_summary(S)
         @test V.grades == S.grades
@@ -2150,7 +2151,7 @@ end
 
 @testset "SCC2020 exact grades and fields" begin
     # The two final grades differ by less than one Float64 spacing.
-    S = read_scc(IOBuffer("scc2020\n1\n1 2\n1.01 1\n1\n1.00000000000000001\n"))
+    S = read_scc(IOBuffer("scc2020\n1\n1 2\n1.01 2\n1\n1.00000000000000001\n"))
     b = 1 + big(1)//big(10)^17
     @test TOA.scc_grades(S; degree=0) == [(1,), (b,)]
     @test TOA.boundary_map(S; dim=1)[2, 1] == 1
@@ -2158,7 +2159,7 @@ end
     @test rank_map(encode(S), (1,), (b,)) == 1
     for (name, F) in (("GF(2)", CM.F2()), ("GF(3)", CM.F3()),
                       ("GF(5)", CM.Fp(5)), ("QQ", CM.QQField()))
-        src = "scc2020\n3\n1 1 0\n--field $name\n-1/3 .5 1.2e+1;0:-2\n-2/3 0 -1e-1 ;\n"
+        src = "scc2020\n3\n1 1 0\n--field $name\n-1/3 .5 1.2e+1;1:-2\n-2/3 0 -1e-1 ;\n"
         s = read_scc(IOBuffer(src); field=F)
         @test TOA.scc_grades(s; degree=2) == [(-1//3, 1//2, 12)]
         @test provenance(encode(s)).field == F
@@ -2179,7 +2180,7 @@ end
     # The columns have images 2v and 3v. The cycle (1/2,-1/3)
     # appears at 1 and is killed at 3. A redundant intermediate column
     # at 2 has zero boundary and creates a second cycle.
-    head = "scc2020\n1\n1 3 1\n--field QQ\n3 ; 0:1/2 1:-1/3\n0 ; 0:2\n1 ; 0:3\n2 ;\n"
+    head = "scc2020\n1\n1 3 1\n--field QQ\n3 ; 1:1/2 2:-1/3\n0 ; 1:2\n1 ; 1:3\n2 ;\n"
     for supplied in (false, true)
         S = read_scc(IOBuffer(head * (supplied ? "0\n" : "")))
         @test scc_summary(S).final_grades == supplied
@@ -2205,7 +2206,7 @@ end
         @test T.boundaries == S.boundaries && T.grades == S.grades
     end
     # Four blocks in descending degree. Degree two is the middle term.
-    C = read_scc(IOBuffer("scc2020\n1\n1 2 1 0\n2 ; 0 1\n0 ; 0\n1 ; 0\n0 ;\n"))
+    C = read_scc(IOBuffer("scc2020\n1\n1 2 1 0\n2 ; 1 2\n0 ; 1\n1 ; 1\n0 ;\n"))
     @test dimensions(encode(C; degree=2)) == [0, 1, 0]
     @test rank_map(encode(C; degree=2), (1,), (2,)) == 0
 end
@@ -2229,7 +2230,7 @@ end
     mktempdir() do dir
         for suffix in (".scc", ".scc2020", ".scc_3", ".scc.minpres_0")
             path = joinpath(dir, "example" * suffix)
-            write(path, "scc2020\n1\n1 1 0\n--field GF(3)\n1 ; 0\n0 ;\n")
+            write(path, "scc2020\n1\n1 1 0\n--field GF(3)\n1 ; 1\n0 ;\n")
             info = inspect_data_file(path)
             @test DFI.format(info) == :scc2020
             @test DFI.resolved_kind(info) == :graded_complex
@@ -2251,17 +2252,28 @@ end
     end
 end
 
+@testset "SCC2020 boundary rows start at one" begin
+    # Row 1 must select the first generator even if row 2 is never used.
+    src = "scc2020\n1\n1 2\n2 ; 1\n0\n1\n"
+    S = read_scc(IOBuffer(src))
+    @test Matrix(TOA.boundary_map(S; dim=1)) == reshape([1, 0], 2, 1)
+    @test rank_map(encode(S), (0,), (2,)) == 0
+    for bad in ("0", "0:0", "3", "1 1")
+        @test_throws ArgumentError read_scc(IOBuffer(replace(src, "; 1" => "; $bad")))
+    end
+end
+
 @testset "SCC2020 malformed input" begin
     for raw in ("", "firep\n1\n0 0\n", "scc2020\n0\n1 1\n", "scc2020\n1\n-1 0\n",
                 "scc2020\n1\n1\n", "scc2020\n1\n2 0\n0 ;\n", "scc2020\n1\n0 0\n0\n",
-                "scc2020\n1\n1 1\n0 ; 1\n0\n", "scc2020\n1\n1 1\n0 ; -1\n0\n",
-                "scc2020\n1\n1 1\n0 ; 0 0:0\n0\n", "scc2020\n1\n0 2\n0\n",
-                "scc2020\n1\n1 1\n0 ; 0\n1\n", "scc2020\n1\n1 1 1\n1 ; 0\n0 ; 0\n",
+                "scc2020\n1\n1 1\n0 ; 2\n0\n", "scc2020\n1\n1 1\n0 ; -1\n0\n",
+                "scc2020\n1\n1 1\n0 ; 1 1:0\n0\n", "scc2020\n1\n0 2\n0\n",
+                "scc2020\n1\n1 1\n0 ; 1\n1\n", "scc2020\n1\n1 1 1\n1 ; 1\n0 ; 1\n",
                 "scc2020\n1\n0 1\n0 ; 0\n", "scc2020\n2\n1 0\n0 ;\n",
                 "scc2020\n1\n0 1\n1/0\n", "scc2020\n1\n0 1\nNaN\n",
                 "scc2020\n1\n0 1\n1e100000000\n", "scc2020\n1\n0 1\n1 ; ;\n",
                 "scc2020\n1\n0 0\n--field GF(4)\n", "scc2020\n1\n0 0\n--field Float\n",
-                "scc2020\n1\n0 0\n--reverse 0\n", "scc2020\n1\n1 1\n1 ; 0:1/2\n0\n")
+                "scc2020\n1\n0 0\n--reverse 0\n", "scc2020\n1\n1 1\n1 ; 1:1/2\n0\n")
         @test_throws ArgumentError read_scc(IOBuffer(raw))
     end
     @test_throws ArgumentError read_scc(IOBuffer("scc2020\n1000000000\n0 0\n"))

@@ -28,7 +28,7 @@ comparisons, Hom, Ext and resolutions. The
 [Using TamerOp overview](https://tamerop.com/collections/using.html) explains how
 the different computations fit together.
 
-For an SCC2020 presentation from mpfree, start with `S = read_scc(path)`,
+For an SCC2020 presentation with rows numbered from 1, start with `S = read_scc(path)`,
 inspect `scc_summary(S)` and call `enc = encode(S)`. For a graded chain
 complex use `encode(S; degree=k)`, counting from zero at the final block.
 Check the field before interpreting coefficients. A file without a field

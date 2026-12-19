@@ -21,7 +21,7 @@ The project began with Ezra Miller's
 Its theory of *tameness* explains when a module admits these finite descriptions.
 TamerOp connects this algebra with computations starting from points, images,
 graphs and filtered complexes. You can also start with an
-[SCC2020 presentation](#start-with-an-scc2020-presentation) from mpfree.
+[SCC2020 presentation](#start-with-an-scc2020-presentation) with rows numbered from 1.
 The [Using TamerOp overview](https://tamerop.com/collections/using.html)
 shows how those inputs lead to finite encodings and the questions we can ask
 of them.
@@ -87,7 +87,7 @@ read the instructions for the version used by your analysis.
 
 ## Start with an SCC2020 presentation
 
-If you have a presentation from mpfree, use
+For a presentation with rows numbered from 1, use
 `S = read_scc("presentation.scc")` and `enc = encode(S)`. Here is a complete
 example with two generators over the field with two elements.
 
@@ -98,8 +98,8 @@ S = read_scc(IOBuffer("""
 scc2020
 2
 2 2 0
-2 1 ; 0 1
-3 1 ; 0
+2 1 ; 1 2
+3 1 ; 1
 0 1 ;
 1 0 ;
 """))

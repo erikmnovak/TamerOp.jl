@@ -8,6 +8,8 @@
   can query two grades before the full module is built.
 - `inspect_data_file` reads the SCC2020 header. `scc_summary` describes a
   loaded complex. `write_scc` writes an imported complex or a `GradedComplex`.
+  Both directions number rows from 1 within each block. Files from earlier
+  development builds need 1 added to each boundary row index.
 - `TamerOp.Advanced.fringe_presentation(enc)` constructs the finite fringe
   of an encoding, including a module computed from SCC2020.
 

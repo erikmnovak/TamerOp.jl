@@ -2046,6 +2046,182 @@ end
     @test_throws Exception TamerOp.encode(data, spec; degree=0, stage=:flange)
 end
 
+@testset "SCC2020 presentations and structure maps" begin
+    # Two incomparable births. The first relation identifies the two
+    # vectors, and the second kills their common class.
+    input = """
+        # mpfree convention
+        scc2020
+        2
+        2 2 0
+
+        2 1 ; 1 0
+        3 1 ; 0 # sparse row numbers start at zero
+        0 1 ;
+        1 0 ;
+        """
+    S = read_scc(IOBuffer(input))
+    @test S isa TOA.SCC2020
+    @test TOA.check_scc(S).valid
+    @test describe(S) == scc_summary(S) == SER.scc_summary(S)
+    @test scc_summary(S).ranks == [2, 2, 0]
+    @test scc_summary(S).nonzeros == 3
+    @test TOA.cell_counts(S) == [0, 2, 2]
+    @test TOA.parameter_dim(S) == 2 && TOA.max_dim(S) == 2
+    @test TOA.field(S) == CM.F2()
+    @test occursin("GF(2)", sprint(show, S))
+    @test TOA.scc_grades(S; degree=1) == [(0, 1), (1, 0)]
+    @test issparse(TOA.boundary_map(S; dim=2))
+    @test Matrix(TOA.boundary_map(S; dim=2)) == [1 1; 1 0]
+    @test_throws ArgumentError TOA.scc_grades(S; degree=3)
+
+    sc = SessionCache()
+    enc = encode(S; cache=sc)
+    @test enc isa EncodingResult
+    @test provenance(enc).degree == 1
+    @test provenance(enc).field == CM.F2()
+    @test provenance(enc).construction.effective == :scc2020
+    @test encoding_poset(encode(S; cache=sc, degree=1)) === encoding_poset(enc)
+    @test encoding_axes(enc) == ([0, 1, 2, 3], [0, 1])
+    @test rank_map(enc, (0, 1), (2, 1)) == 1
+    @test rank_map(enc, [1, 0], [2, 1]) == 1
+    @test rank_map(enc, (1, 1), (1, 1)) == 2
+    @test rank_map(enc, (1, 1), (2, 1)) == 1
+    @test rank_map(enc, (1, 1), (5, 5)) == 0
+    @test enc.M.cached_module === nothing
+    @test all(isnothing, enc.M.lazy.active_by_dim)
+    @test dimensions(enc) == [0, 1, 1, 1, 1, 2, 1, 0]
+    M = encoding_module(enc)
+    @test M.dims == dimensions(enc)
+    @test Matrix(TOA.structure_map(M; source=6, target=7)) == [1 1]
+    @test all(iszero, TOA.structure_map(M; source=6, target=8))
+    H = TOA.fringe_presentation(enc)
+    @test TOA.check_fringe_presentation(H; source=M).valid
+    P, H2, pi = encode(S; output=:raw)
+    @test TOA.check_fringe_presentation(H2; source=M).valid
+    @test TOA.locate(pi, (2, 1)) == 7
+    @test all(iszero, dimensions(encode(S; degree=0)))
+    @test_throws ArgumentError encode(S; degree=3)
+    @test_throws ArgumentError encode(S; max_regions=7)
+    @test_throws ArgumentError encode(S; cache=:wrong)
+    @test_throws ErrorException encode(S; output=:wrong)
+
+    mktempdir() do dir
+        path = joinpath(dir, "input.scc.minpres_0")
+        write_scc(path, S)
+        V = read_scc(path)
+        @test scc_summary(V) == scc_summary(S)
+        @test V.grades == S.grades
+        @test TOA.boundary_maps(V) == TOA.boundary_maps(S)
+        @test !occursin("--field", read(path, String))
+        # Mutating an imported matrix cannot change an earlier lazy result.
+        prev = encode(V)
+        V.boundaries[2][1, 1] = 0
+        @test rank_map(prev, (1, 0), (2, 1)) == 1
+        @test rank_map(encode(V), (1, 0), (2, 1)) == 0
+        V.grades[2][1] = (4, 0)
+        @test !TOA.check_scc(V).valid
+        @test_throws ArgumentError encode(V)
+        @test_throws ArgumentError write_scc(path, V)
+        @test read_scc(path).grades == S.grades
+    end
+end
+
+@testset "SCC2020 exact grades and fields" begin
+    # The two final grades differ by less than one Float64 spacing.
+    S = read_scc(IOBuffer("scc2020\n1\n1 2\n1.01 1\n1\n1.00000000000000001\n"))
+    b = 1 + big(1)//big(10)^17
+    @test TOA.scc_grades(S; degree=0) == [(1,), (b,)]
+    @test TOA.boundary_map(S; dim=1)[2, 1] == 1
+    @test dimensions(encode(S)) == [1, 2, 1]
+    @test rank_map(encode(S), (1,), (b,)) == 1
+    for (name, F) in (("GF(2)", CM.F2()), ("GF(3)", CM.F3()),
+                      ("GF(5)", CM.Fp(5)), ("QQ", CM.QQField()))
+        src = "scc2020\n3\n1 1 0\n--field $name\n-1/3 .5 1.2e+1;0:-2\n-2/3 0 -1e-1 ;\n"
+        s = read_scc(IOBuffer(src); field=F)
+        @test TOA.scc_grades(s; degree=2) == [(-1//3, 1//2, 12)]
+        @test provenance(encode(s)).field == F
+        @test last(dimensions(encode(s))) == (F == CM.F2() ? 1 : 0)
+        @test rank_map(encode(s), [-2//3, 0, -1//10], [-1//3, 1//2, 12]) == (F == CM.F2() ? 1 : 0)
+        io = IOBuffer()
+        write_scc(io, s)
+        @test isopen(io)
+        v = read_scc(seekstart(io))
+        @test TOA.field(v) == F
+        @test v.grades == s.grades && v.boundaries == s.boundaries
+    end
+    @test TOA.field(read_scc(IOBuffer("scc2020\n1\n0 0\n"); field=CM.F3())) == CM.F3()
+    @test dimensions(encode(read_scc(IOBuffer("scc2020\n2\n0 0 0\n")))) == [0]
+end
+
+@testset "SCC2020 chain homology with optional terminal grades" begin
+    # The columns have images 2v and 3v. The cycle (1/2,-1/3)
+    # appears at 1 and is killed at 3. A redundant intermediate column
+    # at 2 has zero boundary and creates a second cycle.
+    head = "scc2020\n1\n1 3 1\n--field QQ\n3 ; 0:1/2 1:-1/3\n0 ; 0:2\n1 ; 0:3\n2 ;\n"
+    for supplied in (false, true)
+        S = read_scc(IOBuffer(head * (supplied ? "0\n" : "")))
+        @test scc_summary(S).final_grades == supplied
+        @test (TOA.scc_grades(S; degree=0) === nothing) == !supplied
+        @test_throws ArgumentError encode(S)
+        enc = encode(S; degree=1)
+        @test dimensions(enc) == [0, 1, 2, 1]
+        @test rank_map(enc, (1,), (2,)) == 1
+        @test rank_map(enc, (1,), (3,)) == 0
+        @test rank_map(enc, (2,), (3,)) == 1
+        @test encoding_module(enc).dims == [0, 1, 2, 1]
+        @test rank_map(enc, (1,), (3,)) == 0
+        @test all(iszero, dimensions(encode(S; degree=2)))
+        if supplied
+            @test all(iszero, dimensions(encode(S; degree=0)))
+        else
+            @test_throws ArgumentError encode(S; degree=0)
+        end
+        io = IOBuffer()
+        write_scc(io, S)
+        T = read_scc(seekstart(io))
+        @test scc_summary(T) == scc_summary(S)
+        @test T.boundaries == S.boundaries && T.grades == S.grades
+    end
+    # Four blocks in descending degree. Degree two is the middle term.
+    C = read_scc(IOBuffer("scc2020\n1\n1 2 1 0\n2 ; 0 1\n0 ; 0\n1 ; 0\n0 ;\n"))
+    @test dimensions(encode(C; degree=2)) == [0, 1, 0]
+    @test rank_map(encode(C; degree=2), (1,), (2,)) == 0
+end
+
+@testset "SCC2020 native graded complex export" begin
+    G = GradedComplex([[1, 2], [1]], [sparse(reshape([1, -1], 2, 1))], [(0,), (0,), (1,)])
+    for F in (CM.F2(), CM.F3(), CM.QQField())
+        io = IOBuffer()
+        write_scc(io, G; field=F)
+        S = read_scc(seekstart(io))
+        @test TOA.field(S) == F
+        @test dimensions(encode(S)) == [2, 1]
+        @test rank_map(encode(S), (0,), (1,)) == 1
+        @test dimensions(encode(S; degree=1)) == [0, 0]
+    end
+    V = GradedComplex([[1]], SparseMatrixCSC{Int,Int}[], [(0.1,)])
+    @test TOA.scc_grades(TOA.SCC2020(V); degree=0) == [(QQ(0.1),)]
+end
+
+@testset "SCC2020 malformed input" begin
+    for raw in ("", "firep\n1\n0 0\n", "scc2020\n0\n1 1\n", "scc2020\n1\n-1 0\n",
+                "scc2020\n1\n1\n", "scc2020\n1\n2 0\n0 ;\n", "scc2020\n1\n0 0\n0\n",
+                "scc2020\n1\n1 1\n0 ; 1\n0\n", "scc2020\n1\n1 1\n0 ; -1\n0\n",
+                "scc2020\n1\n1 1\n0 ; 0 0:0\n0\n", "scc2020\n1\n0 2\n0\n",
+                "scc2020\n1\n1 1\n0 ; 0\n1\n", "scc2020\n1\n1 1 1\n1 ; 0\n0 ; 0\n",
+                "scc2020\n1\n0 1\n0 ; 0\n", "scc2020\n2\n1 0\n0 ;\n",
+                "scc2020\n1\n0 1\n1/0\n", "scc2020\n1\n0 1\nNaN\n",
+                "scc2020\n1\n0 1\n1e100000000\n", "scc2020\n1\n0 1\n1 ; ;\n",
+                "scc2020\n1\n0 0\n--field GF(4)\n", "scc2020\n1\n0 0\n--field Float\n",
+                "scc2020\n1\n0 0\n--reverse 0\n", "scc2020\n1\n1 1\n1 ; 0:1/2\n0\n")
+        @test_throws ArgumentError read_scc(IOBuffer(raw))
+    end
+    @test_throws ArgumentError read_scc(IOBuffer("scc2020\n1\n0 0\n--field QQ\n"); field=CM.F3())
+    @test_throws ArgumentError read_scc(IOBuffer("scc2020\n1\n0 0\n"); field=CM.RealField(Float64))
+end
+
+
 @testset "Data pipeline: graded complex escape hatch" begin
     # single vertex
     cells = [Int[1]]

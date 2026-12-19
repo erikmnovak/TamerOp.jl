@@ -83,7 +83,7 @@ import ..AbelianCategories
 using ..AbelianCategories: kernel_with_inclusion, _cokernel_module, is_zero_morphism
 
 using ..FlangeZn: Face, IndFlat, IndInj, Flange
-import ..Workflow: encode, fringe_presentation, flange_presentation, _specialized_betti_table
+import ..Workflow: encode, fringe_presentation, flange_presentation, _specialized_betti_table, _normalize_encoding_output
 import ..H0Presentations
 import ..H0Presentations: h0_presentation
 import ..ChainComplexes: describe, filtration_summary, component_labels
@@ -4439,7 +4439,7 @@ function _pmodule_from_active_lists(P::AbstractPoset,
 end
 
 function _normalize_cochain_boundaries(grades_by_dim::Vector,
-                                       boundaries_in::Vector{SparseMatrixCSC{Int,Int}})
+                                       boundaries_in::Vector{SparseMatrixCSC{K,Int}}) where {K}
     expected = length(grades_by_dim) - 1
     # Lazy evaluation must represent the same complex as eager evaluation even
     # if the caller later edits the source sparse matrices.
@@ -4448,7 +4448,7 @@ function _normalize_cochain_boundaries(grades_by_dim::Vector,
         for k in (length(boundaries) + 1):expected
             rows = length(grades_by_dim[k])
             cols = length(grades_by_dim[k + 1])
-            push!(boundaries, spzeros(Int, rows, cols))
+            push!(boundaries, spzeros(K, rows, cols))
         end
     elseif length(boundaries) > expected
         error("cochain boundaries length mismatch (expected $(expected)).")
@@ -4459,7 +4459,9 @@ end
 # Arrays are indexed by increasing cell dimension: slot k+1 stores C_k.
 # The materialized cochain complex has C^{-k}=C_k and d^{-k}=partial_k;
 # its maps are covariant inclusions of chains, never zero-extended cochains.
-mutable struct LazyModuleCochainComplex
+# Native cell incidences use Int. External graded matrices may already
+# carry coefficients in the chosen field.
+mutable struct LazyModuleCochainComplex{T}
     tmin::Int
     tmax::Int
     P::Any
@@ -4468,7 +4470,7 @@ mutable struct LazyModuleCochainComplex
     field::Any
     multicritical::Symbol
     grades_by_dim::Vector
-    boundaries::Vector{SparseMatrixCSC{Int,Int}}
+    boundaries::Vector{SparseMatrixCSC{T,Int}}
     boundaries_field::Vector
     vertex_idxs::Union{Nothing,Vector}
     births_by_dim::Vector
@@ -4479,12 +4481,12 @@ mutable struct LazyModuleCochainComplex
 end
 
 function _lazy_cochain_complex_from_grades_and_boundaries(grades_by_dim::Vector{GT},
-                                                          boundaries_in::Vector{SparseMatrixCSC{Int,Int}},
+                                                          boundaries_in::Vector{SparseMatrixCSC{K,Int}},
                                                           P::AbstractPoset,
                                                           axes::NTuple{N,Vector{T}};
                                                           orientation::NTuple{N,Int}=ntuple(_ -> 1, N),
                                                           field::AbstractCoeffField=QQField(),
-                                                          multicritical::Symbol=:union) where {GT,N,T}
+                                                          multicritical::Symbol=:union) where {GT,N,T,K}
     sizes = ntuple(i -> length(axes[i]), N)
     vertex_idxs = N == 1 ? _grid_tuples(sizes) : nothing
     boundaries = _normalize_cochain_boundaries(grades_by_dim, boundaries_in)
@@ -4553,7 +4555,7 @@ function _lazy_ensure_active!(L::LazyModuleCochainComplex, idx::Int)
     return active, L.pos_by_dim[idx]
 end
 
-function _boundary_to_field_sparse(B::SparseMatrixCSC{Int,Int},
+function _boundary_to_field_sparse(B::SparseMatrixCSC{<:Number,Int},
                                    field::AbstractCoeffField)
     K = coeff_type(field)
     vals = Vector{K}(undef, length(B.nzval))
@@ -4592,7 +4594,7 @@ end
     return 0
 end
 
-@inline function _restricted_boundary_component(B::SparseMatrixCSC{Int,Int},
+@inline function _restricted_boundary_component(B::SparseMatrixCSC{<:Number,Int},
                                                   active_rows::Vector{Int},
                                                   active_cols::Vector{Int},
                                                   field::AbstractCoeffField)
@@ -4625,7 +4627,7 @@ end
     return sparse(I, J, V, length(active_rows), length(active_cols))
 end
 
-@inline function _restricted_boundary_component(B::SparseMatrixCSC{Int,Int},
+@inline function _restricted_boundary_component(B::SparseMatrixCSC{<:Number,Int},
                                                   active_rows::Vector{Int},
                                                   active_cols::Vector{Int},
                                                   field::AbstractCoeffField,
@@ -5127,7 +5129,7 @@ function _births_from_prefix_active_sets(active::Vector{Vector{Int}}, nitems::In
     return births
 end
 
-function _edge_endpoints_from_boundary(B::SparseMatrixCSC{Int,Int})
+function _edge_endpoints_from_boundary(B::SparseMatrixCSC{<:Number,Int})
     ne = size(B, 2)
     colptr = B.colptr
     rows = rowvals(B)
@@ -5844,7 +5846,7 @@ function _cohomology_module_from_lazy_generic(L::LazyModuleCochainComplex, t::In
     return cohomology_module(C_local, -t)
 end
 
-function _boundary_rows_in_field(B::SparseMatrixCSC{Int,Int},
+function _boundary_rows_in_field(B::SparseMatrixCSC{<:Number,Int},
                                  field::AbstractCoeffField)
     K = coeff_type(field)
     m = size(B, 1)
@@ -13898,6 +13900,7 @@ include("data_ingestion/local_queries.jl")
 include("data_ingestion/filtered_geometry.jl")
 include("data_ingestion/geometric_inspection.jl")
 include("data_ingestion/source_chains.jl")
+include("data_ingestion/scc.jl")
 include("data_ingestion/component_geometry.jl")
 include("data_ingestion/component_filtrations.jl")
 include("data_ingestion/component_morphisms.jl")

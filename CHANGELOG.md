@@ -1,6 +1,17 @@
 # Changelog
 
-## 0.2.2 (unreleased)
+## Unreleased
+
+- [SCC2020](SCC2020.md) presentations and graded chain complexes can now
+  enter the library through `read_scc` or `load_data`. Use `encode(S)` for
+  the presented module and `encode(S; degree=k)` for homology. `rank_map`
+  can query two grades before the full module is built.
+- `inspect_data_file` reads the SCC2020 header. `scc_summary` describes a
+  loaded complex. `write_scc` writes an imported complex or a `GradedComplex`.
+- `TamerOp.Advanced.fringe_presentation(enc)` constructs the finite fringe
+  of an encoding, including a module computed from SCC2020.
+
+## 0.2.2 (2026-12-14)
 
 - In `component_filtration` and `project_components`, the spatial tree now
   separates points along the widest coordinate at each split. This lets

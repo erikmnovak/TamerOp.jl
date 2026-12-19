@@ -219,3 +219,18 @@ end
         @test Base.Docs.hasdoc(TOA,name)
     end
 end
+
+@testset "SCC2020 API and help" begin
+    for name in (:read_scc, :write_scc, :scc_summary)
+        @test name in TamerOp.SIMPLE_API
+        @test getfield(TamerOp, name) === getfield(TamerOp.Serialization, name) === getfield(TOA, name)
+        @test Base.Docs.hasdoc(TamerOp, name)
+    end
+    for name in (:SCC2020, :scc_grades, :check_scc)
+        @test name in TamerOp.ADVANCED_ONLY_API
+        @test getfield(TOA, name) === getfield(TamerOp.Serialization, name)
+        @test Base.Docs.hasdoc(TOA, name)
+    end
+    @test hasmethod(TamerOp.encode, Tuple{TOA.SCC2020})
+    @test hasmethod(TOA.fringe_presentation, Tuple{TamerOp.EncodingResult})
+end

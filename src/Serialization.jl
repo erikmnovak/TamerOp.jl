@@ -3,7 +3,8 @@
 """
 TamerOp.Serialization
 
-All JSON-facing I/O lives here.
+Read and write TamerOp artifacts and exchange data with other programs.
+For SCC2020 graded matrices, use `read_scc` and `write_scc`.
 
 Separation of concerns
 ----------------------
@@ -50,6 +51,8 @@ import Nemo
 using ..ExactReals: AlgebraicReal
 
 import ..CoreModules
+import ..DataTypes
+import ..FiniteFringe: field
 import ..SimplicialReduction
 using ..CoreModules: QQ, AbstractCoeffField, QQField, RealField, PrimeField,
     coeff_type, coerce, FpElem, rational_to_string, string_to_rational
@@ -82,6 +85,7 @@ include("serialization/shared.jl")
 include("serialization/owned_datasets.jl")
 include("serialization/owned_encodings.jl")
 include("serialization/external_interop.jl")
+include("serialization/external_scc.jl")
 include("serialization/external_cas.jl")
 include("serialization/owned_mppi.jl")
 include("serialization/owned_persistence.jl")

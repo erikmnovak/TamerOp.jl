@@ -724,6 +724,10 @@ The two input families below differ in how they reach this object. Data
 ingestion can also stop at an intermediate stage, before a module is built.
 
 Presentation encoding
+- `encode(read_scc(path))` takes the cokernel of an SCC2020 presentation.
+  Use `encode(read_scc(path); degree=k)` for homology of a graded chain
+  complex. The final block has degree zero. Query individual ranks with
+  `rank_map(enc, x, y)` before materializing the full grid.
 - `encode(x; backend=:auto, output=:result, cache=:auto)` takes a mathematical
   presentation object such as a `Flange`, `PLFringe`, box-generator
   presentation, or `SyntheticBoxFringe`.
@@ -1190,6 +1194,16 @@ including structure maps. Use `describe(enc)` to inspect stored information
 without computation, or `dimensions(enc)` for dimensions without full maps.
 """
 pmodule(enc::EncodingResult) = materialize_module(enc.M)
+
+"""
+    fringe_presentation(enc::EncodingResult)
+
+Compute a fringe presentation on the finite poset of `enc`, materializing
+the module if needed. The ambient classifier remains available through
+`encoding_map(enc)`. To inspect an already retained presentation without
+computing one, use `encoding_presentation(enc)`.
+"""
+fringe_presentation(enc::EncodingResult) = fringe_presentation(pmodule(enc))
 
 """
     classifier(enc::EncodingResult)

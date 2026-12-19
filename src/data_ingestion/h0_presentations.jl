@@ -56,7 +56,7 @@ function _h0_presentation_input(L::LazyModuleCochainComplex;max_expanded_cells::
             isempty(ids) && continue # Loops/zero columns have no H0 relation.
             length(ids)==2 || return nothing
             a,b=ids
-            abs(B.nzval[a])==1 && B.nzval[a]==-B.nzval[b] || return nothing
+            (isone(B.nzval[a]) || isone(-B.nzval[a])) && B.nzval[a]==-B.nzval[b] || return nothing
             u,v=B.rowval[a],B.rowval[b]
             for g in grade_set(birth1[e])
                 ui=findfirst(b->_grid_birth_leq(b,g),copygrades[u])

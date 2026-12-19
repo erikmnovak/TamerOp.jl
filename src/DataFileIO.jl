@@ -609,6 +609,8 @@ end
     ext = lowercase(splitext(path)[2])
     if ext == ".json"
         return :dataset_json
+    elseif ext in (".scc", ".scc2020") || occursin(r"\.scc(?:\.minpres)?_\d+$"i, path)
+        return :scc2020
     elseif ext == ".csv"
         return :csv
     elseif ext == ".tsv"
@@ -1031,7 +1033,10 @@ Typical workflow
 
 For delimited tables (`.csv`, `.tsv`, `.txt`), `kind=:auto` is intentionally
 rejected because the same table shape can encode several mathematical objects.
-Table parsing controls are rejected for owned JSON and Ripser formats.
+For `.scc`, `.scc2020`, `.scc_N` and `.scc.minpres_N` files the loader
+uses `read_scc`. For another suffix specify `format=:scc2020`. Pass the
+loaded complex directly to `encode`. Table parsing controls are rejected
+for JSON, SCC2020 and Ripser formats.
 `cols` selects point-cloud coordinates; `u_col`, `v_col`, and `weight_col`
 select graph columns. Nondefault selectors for other dataset kinds throw.
 """
@@ -1044,7 +1049,11 @@ function load_data(path::AbstractString;
     f = _resolve_file_format(format, path, opts)
     _validate_load_options(k, f, opts)
 
-    if f == :dataset_json
+    if f == :scc2020
+        k in (:auto, :graded_complex) || throw(ArgumentError("load_data: SCC2020 requires kind=:graded_complex or :auto"))
+        all(==(:field), keys(kwargs)) || throw(ArgumentError("load_data: SCC2020 accepts only the extra keyword field"))
+        return Serialization.read_scc(path; kwargs...)
+    elseif f == :dataset_json
         if !isempty(kwargs)
             bad = join(string.(keys(kwargs)), ", ")
             throw(ArgumentError("load_data: dataset_json does not accept extra kwargs ($(bad))."))
@@ -1126,7 +1135,9 @@ Lightweight inspector for file-ingestion planning.
 
 This is the canonical preflight entrypoint for `DataFileIO`. It returns a typed
 [`DataFileInspectionSummary`](@ref) with stable accessors rather than a
-shape-varying raw tuple.
+shape-varying raw tuple. For SCC2020, `detail(info)` reports the parameter
+count, ranks in file order and optional field declaration. It reads the
+header only. Use `check_load_data` to check the matrices as well.
 
 Examples
 --------
@@ -1145,7 +1156,12 @@ function inspect_data_file(path::AbstractString;
                            opts::DataFileOptions=DataFileOptions())
     sample_rows >= 0 || throw(ArgumentError("inspect_data_file: sample_rows must be >= 0."))
     f = _resolve_file_format(format, path, opts)
-    if f == :dataset_json
+    if f == :scc2020
+        header = Serialization.scc_header(path)
+        return DataFileInspectionSummary(abspath(path), f, :graded_complex,
+            (:graded_complex,), nothing, nothing, nothing, nothing, nothing,
+            Vector{Vector{String}}(), header)
+    elseif f == :dataset_json
         info = Serialization.inspect_json(path)
         raw_kind = Serialization.artifact_data_kind(info)
         raw_kind === nothing && (raw_kind = Serialization.artifact_kind(info))

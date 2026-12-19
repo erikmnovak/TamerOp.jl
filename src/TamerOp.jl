@@ -95,7 +95,7 @@ include("ChangeOfPosets.jl")
 include("Interleavings.jl")
 include("Pruning.jl")
 
-# 11) JSON IO layer (internal formats + external adapters)
+# 11) File formats and external adapters
 include("Serialization.jl")
 
 # 12) Shared invariant plumbing + invariants and summaries
@@ -329,6 +329,8 @@ _bind_api_list!(@__MODULE__, _ROOT, SIMPLE_API)
 # Advanced-only symbols come from explicit module bindings.
 _bind_api_bindings!(@__MODULE__, ADVANCED_ONLY_API_BINDINGS)
 @doc (@doc DataIngestion.ComponentFiltration) ComponentFiltration
+@doc (@doc Serialization.FringeDocument) FringeDocument
+@doc (@doc Serialization.UnsupportedFringe) UnsupportedFringe
 @doc (@doc Serialization.SCC2020) SCC2020
 _assert_api_list_defined!(@__MODULE__, ADVANCED_API; label="ADVANCED_API")
 

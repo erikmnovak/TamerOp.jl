@@ -28,6 +28,12 @@ comparisons, Hom, Ext and resolutions. The
 [Using TamerOp overview](https://tamerop.com/collections/using.html) explains how
 the different computations fit together.
 
+For a [Fringe presentation](../FRINGE.md), use `doc = read_fringe(path)`,
+`describe(doc)` and `enc = encode(doc)`. For comparable grades `p ≤ q`,
+`rank_map(enc, p, q)` counts independent images at `q` of vectors from `p`.
+Use `write_fringe(path, doc)` to save the presentation. RestrictedAnalytic
+files support reading and writing with `validation=:syntax` only.
+
 For an SCC2020 presentation with rows numbered from 1, start with `S = read_scc(path)`,
 inspect `scc_summary(S)` and call `enc = encode(S)`. For a graded chain
 complex use `encode(S; degree=k)`, counting from zero at the final block.

@@ -2,7 +2,7 @@
 
 julia_version = "1.12.1"
 manifest_format = "2.0"
-project_hash = "50673b082fe95294a202f82feae12fe676767888"
+project_hash = "08acc3f2a6db4364e9d2478b3138d67f50511d8f"
 
 [[deps.AbstractAlgebra]]
 deps = ["LinearAlgebra", "MacroTools", "Preferences", "Random", "RandomExtensions", "SparseArrays"]
@@ -410,7 +410,7 @@ uuid = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 version = "1.0.3"
 
 [[deps.TamerOp]]
-deps = ["Base64", "CDDLib", "Dates", "JSON3", "LinearAlgebra", "Logging", "Nemo", "Polyhedra", "PrecompileTools", "Random", "SHA", "SparseArrays", "Statistics", "TOML", "UUIDs"]
+deps = ["Base64", "CDDLib", "Dates", "JSON3", "LinearAlgebra", "Logging", "Nemo", "Polyhedra", "PrecompileTools", "Random", "SHA", "SparseArrays", "Statistics", "TOML", "UUIDs", "z3_jll"]
 path = "."
 uuid = "40830518-3340-46e0-bdcb-56edef4036ff"
 version = "0.2.2"
@@ -485,3 +485,15 @@ version = "0.94.14+0"
 deps = ["Artifacts", "Libdl"]
 uuid = "8e850b90-86db-534c-a0d3-1478176c7d93"
 version = "5.15.0+0"
+
+[[deps.libcxxwrap_julia_jll]]
+deps = ["Artifacts", "JLLWrappers", "Libdl"]
+git-tree-sha1 = "943aeadceb5c1938625e22875b38b593fa5e1fcd"
+uuid = "3eaa8342-bff7-56a5-9981-c04077f7cee7"
+version = "0.14.11+0"
+
+[[deps.z3_jll]]
+deps = ["Artifacts", "CompilerSupportLibraries_jll", "GMP_jll", "JLLWrappers", "Libdl", "libcxxwrap_julia_jll"]
+git-tree-sha1 = "4e2c8f811e46a40416778b2057a562582d9221f4"
+uuid = "1bc4e1ec-7839-5212-8f2f-0d16b7bd09bc"
+version = "4.16.0+0"

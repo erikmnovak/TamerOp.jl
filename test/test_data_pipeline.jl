@@ -2046,6 +2046,220 @@ end
     @test_throws Exception TamerOp.encode(data, spec; degree=0, stage=:flange)
 end
 
+@testset "Fringe records, sparse matrices and file discovery" begin
+    input = """
+        # A matrix over the rationals. π is allowed in a comment.
+        fringe
+        field Q
+        parameters x y
+
+        region U = x >= -1 and y >= 0 and (x >= 0 or  # )
+                    y >= x^2)
+        region V = true
+        region W = 4*y < 1
+        region unused = x == 0
+
+        columns U U
+        rows V W
+
+        matrix sparse 04
+        2 2 -2/2
+        1 1 1
+        2 1 01
+        1 2 +1/01
+        """
+    doc = read_fringe(IOBuffer(replace(chomp(input), "\n"=>"\r\n")))
+    @test doc isa TOA.FringeDocument
+    @test TOA.field(doc) == CM.QQField()
+    @test TOA.parameter_dim(doc) == 2
+    @test describe(doc) == TOA.fringe_summary(doc)
+    @test TOA.check_fringe(doc).valid
+    @test issparse(doc.matrix) && TOA.fringe_coefficients(doc) == [1 1; 1 -1]
+    @test doc.columns == ["U","U"] && doc.rows == ["V","W"]
+    @test occursin("PolynomialQQ", sprint(show, doc))
+    p, q = (-1//4,1//16), (0,1//4)
+    enc = encode(doc; cache=SessionCache())
+    @test provenance(enc).approximation.feasibility == :exact_real
+    @test rank_map(enc,p,p) == 2
+    @test rank_map(enc,p,q) == rank_map(enc,q,q) == 1
+    @test rank_map(enc,[-1//4,1//17],q) == 0
+    @test_throws DimensionMismatch EC.locate(enc.pi, [1])
+    @test_throws ArgumentError EC.locate(enc.pi, [1,Inf])
+    @test_throws TOA.UnsupportedFringe encode(doc; max_regions=1)
+    @test_throws ArgumentError encode(doc; max_regions=0)
+
+    for storage in (:dense, :sparse)
+        io = IOBuffer()
+        write_fringe(io, doc; storage)
+        d = read_fringe(seekstart(io))
+        @test d.matrix == doc.matrix
+        @test d.regions == doc.regions
+        @test d.parameters == ["x","y"]
+    end
+    f2 = read_fringe(IOBuffer(replace(input, "field Q"=>"field Fp 02", "-2/2"=>"-1",
+                                            "+1/01"=>"1")))
+    @test rank_map(encode(f2),p,p) == 1
+    @test TOA.field(f2) == CM.F2()
+    mktempdir() do dir
+        path = joinpath(dir, "sample.fringe")
+        write_fringe(path, f2)
+        info = inspect_data_file(path)
+        @test DFI.format(info) == DFI.resolved_kind(info) == :fringe
+        @test DFI.detail(info).parameters == ["x","y"]
+        @test DFI.detail(info).field == CM.F2()
+        @test DFI.ok(DFI.check_load_data(path))
+        @test load_data(path).matrix == f2.matrix
+        @test_throws ArgumentError load_data(path; field=CM.F3())
+        @test_throws ArgumentError load_data(path; kind=:point_cloud)
+        @test_throws ArgumentError load_data(path; opts=DataFileOptions(header=true))
+        other = joinpath(dir, "sample.txt")
+        write(other, input)
+        @test load_data(other; opts=DataFileOptions(kind=:fringe,format=:fringe)).matrix == doc.matrix
+        doc.columns[1] = "bogus"
+        @test !TOA.check_fringe(doc).valid
+        @test_throws ArgumentError write_fringe(path, doc)
+        @test read_fringe(path).matrix == f2.matrix
+    end
+end
+
+@testset "Fringe geometry and rank at exact grades" begin
+    read_doc(s) = read_fringe(IOBuffer("fringe\nfield Q\nparameters x\n" * s))
+    # The only point in the overlap is irrational.
+    root = read_doc("""
+        region right = x >= 0 and x^2 >= 2
+        region left = x <= 0 or x^2 <= 2
+        columns right
+        rows left
+        matrix dense
+        1
+        """)
+    enc = encode(root; max_regions=nothing)
+    a = sqrt(AlgebraicReal(2))
+    @test rank_map(enc, (a,), (a,)) == 1
+    @test rank_map(enc, (7//5,), (3//2,)) == 0
+    @test sort(dimensions(enc)) == [0,0,1]
+
+    # Both spaces have dimension one. The map kills the first basis vector.
+    replacement = read_doc("""
+        region first = x >= 0
+        region second = x >= 1
+        region before = x < 1
+        region all = true
+        columns first second
+        rows before all
+        matrix dense
+        1 0
+        0 1
+        """)
+    enc = encode(replacement)
+    @test rank_map(enc,[0],[0]) == rank_map(enc,[1],[1]) == 1
+    @test rank_map(enc,[0],[1]) == 0
+
+    for (c,r,matrix) in (("","","dense"),(" A","","dense"),(""," A","sparse 0"))
+        d = read_doc("region A=true\ncolumns$c\nrows$r\nmatrix $matrix")
+        @test dimensions(encode(d)) == [0]
+        @test count(!iszero, d.matrix) == 0
+        if isempty(c) && !isempty(r)
+            @test_throws ArgumentError write_fringe(IOBuffer(),d;storage=:dense)
+        end
+    end
+    # Unary sign follows exponentiation. A zero power includes zero.
+    signs = read_doc("region a = -x^2 <= 0 and x^0 == 1 and x >= --1/2\n" *
+                     "region b = not (x >= 3/2)\ncolumns a\nrows b\nmatrix dense\n1")
+    enc = encode(signs)
+    @test rank_map(enc,(1//2,),(1,)) == 1
+    @test rank_map(enc,(0,),(1,)) == 0
+    @test rank_map(enc,(1,),(3//2,)) == 0
+
+    # A parameter and a region can have the same name. Keywords such as
+    # "dense" only select the storage format after "matrix".
+    contextual = read_doc("region x = x>=1\nregion dense=true\ncolumns x\nrows dense\nmatrix dense\n1")
+    @test rank_map(encode(contextual), (1,), (2,)) == 1
+end
+
+@testset "Fringe format errors and region languages" begin
+    input = "fringe\nfield Q\nparameters t\nregion A=t>=0\nregion B=t<2\ncolumns A\nrows B\nmatrix sparse 1\n1 1 1"
+    parse_doc(s; kwargs...) = read_fringe(IOBuffer(s); kwargs...)
+    for bad in ("\ufeff"*input, input*"\r", input*"\n#\0", input*"\n1 1 1",
+                replace(input,"parameters t"=>"parameters t t"), replace(input,"Q"=>"Fp 4"),
+                replace(input,"rows B"=>"rows C"), replace(input,"region B"=>"region A"),
+                replace(input,"columns A"=>"columns true"), replace(input,"sparse 1"=>"sparse 2"),
+                replace(input,"sparse 1\n1 1 1"=>"dense\n1 2"),
+                replace(input,"sparse 1\n1 1 1"=>"dense"),
+                replace(input,"rows B"=>"rows B B","sparse 1"=>"sparse 2")*"\n1 1 2")
+        @test_throws ArgumentError parse_doc(bad)
+    end
+    for bad in ("0 1 1","1 0 1","2 1 1","1 1 0","1 1 1/0","1 1 1.0","1 1 1//3")
+        @test_throws ArgumentError parse_doc(replace(input,"1 1 1"=>bad))
+    end
+    for bad in ("t<3<5","t>=A","t/0>=0","t>=1.2","t^-1>=0","t^2^3==1","t/(-2)>1",
+                "t>0 and 1","true == false","sin(t)>0","(t>=0","t>=0)","0!=1","t==1/2^2")
+        @test_throws ArgumentError parse_doc(replace(input,"t>=0"=>bad);validation=:syntax)
+    end
+    fp = replace(input,"field Q"=>"field Fp 3")
+    @test_throws ArgumentError parse_doc(fp*"/1")
+    @test_throws ArgumentError parse_doc(replace(fp,"1 1 1"=>"1 1 -6"))
+    @test iszero(only(parse_doc(replace(fp,"sparse 1\n1 1 1"=>"dense\n6")).matrix))
+    for bad in (replace(input,"t>=0"=>"t<=0"), replace(input,"t<2"=>"t>2"),
+                replace(input,"t<2"=>"t<0"), replace(input,"rows B"=>"rows A"))
+        d = parse_doc(bad;validation=:syntax)
+        @test !TOA.check_fringe(d).valid
+        @test_throws ArgumentError TOA.check_fringe(d;throw=true)
+        @test_throws ArgumentError parse_doc(bad)
+        @test_throws ArgumentError encode(d)
+    end
+    # The file forbids explicit sparse zeros. Julia retains storage after edits.
+    edited = parse_doc(input)
+    edited.matrix[1,1] = 0
+    edited.regions[2] = "B" => "t < 0"
+    @test TOA.check_fringe(edited).valid
+    @test describe(edited).nonzeros == 0
+    buf = IOBuffer()
+    write_fringe(buf, edited)
+    @test nnz(read_fringe(seekstart(buf)).matrix) == 0
+    rowvals(edited.matrix)[1] = 0
+    @test !TOA.check_fringe(edited).valid
+
+    unknown = replace(input,"region A"=>"requires org.example.test\nregion A")
+    @test_throws TOA.UnsupportedFringe parse_doc(unknown)
+    @test_throws ArgumentError parse_doc(replace(unknown,"region A"=>"requires org.other\nregion A"))
+    analytic = replace(input,"region A=t>=0"=>"requires fringe.restricted-analytic\nregion A=exists(s,s<=t and rsin(s)>=0)")
+    @test_throws TOA.UnsupportedFringe parse_doc(analytic)
+    d = parse_doc(analytic;validation=:syntax)
+    @test d.language == :RestrictedAnalytic
+    @test_throws TOA.UnsupportedFringe encode(d)
+    io = IOBuffer()
+    write_fringe(io,d;validation=:syntax)
+    @test read_fringe(seekstart(io);validation=:syntax).regions == d.regions
+    for bad in ("exists(t,t<0)","exists(s,s<0) or s>1","rsin(t,t)==0","exp(t)>0")
+        @test_throws ArgumentError parse_doc(replace(analytic,"exists(s,s<=t and rsin(s)>=0)"=>bad);
+                                            validation=:syntax)
+    end
+end
+
+@testset "Fringe and SCC2020 describe the same merger" begin
+    d = read_fringe(IOBuffer("""
+        fringe
+        field Fp 2
+        parameters x y
+        region A = x >= 0 and y >= 1
+        region B = x >= 1 and y >= 0
+        region separate = not (x >= 2 and y >= 1)
+        region alive = not (x >= 3 and y >= 1)
+        columns A B
+        rows separate alive
+        matrix dense
+        1 0
+        1 1
+        """))
+    s = read_scc(IOBuffer("scc2020\n2\n2 2 0\n2 1 ; 1 2\n3 1 ; 1\n0 1 ;\n1 0 ;\n"))
+    a, b = encode(d), encode(s)
+    for p in ((0,1),(1,0),(1,1),(2,1),(3,1)), q in ((1,1),(2,1),(3,1))
+        all(p .<= q) || continue
+        @test rank_map(a,p,q) == rank_map(b,p,q)
+    end
+end
+
 @testset "SCC2020 presentations and structure maps" begin
     # Two incomparable births. The first relation identifies the two
     # vectors, and the second kills their common class.

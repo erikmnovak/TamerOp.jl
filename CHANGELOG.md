@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- [Fringe](FRINGE.md) presentations now enter through `read_fringe` or
+  `load_data`. `encode` computes the module of a PolynomialQQ document
+  over the rationals or a prime field. Geometric checks use Z3 over the
+  reals. RestrictedAnalytic supports reading and writing in syntax mode.
+- `write_fringe` accepts a document or a rational `PLFringe`. This replaces
+  `save_pl_fringe_json`, `load_pl_fringe_json`, `parse_pl_fringe_json`,
+  `pl_fringe_json_summary` and `check_pl_fringe_json`. For existing files,
+  load the presentation with the earlier package and export it as described
+  in the [migration instructions](FRINGE.md#existing-pl-fringe-files).
+
 - [SCC2020](SCC2020.md) presentations and graded chain complexes can now
   enter the library through `read_scc` or `load_data`. Use `encode(S)` for
   the presented module and `encode(S; degree=k)` for homology. `rank_map`

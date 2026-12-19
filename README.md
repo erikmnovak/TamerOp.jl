@@ -20,8 +20,9 @@ The project began with Ezra Miller's
 [Homological algebra of modules over posets](https://arxiv.org/abs/2008.00063).
 Its theory of *tameness* explains when a module admits these finite descriptions.
 TamerOp connects this algebra with computations starting from points, images,
-graphs and filtered complexes. You can also start with an
-[SCC2020 presentation](#start-with-an-scc2020-presentation) with rows numbered from 1.
+graphs and filtered complexes. You can also start with a
+[Fringe presentation](#start-with-a-fringe-presentation) or an
+[SCC2020 presentation](#start-with-an-scc2020-presentation).
 The [Using TamerOp overview](https://tamerop.com/collections/using.html)
 shows how those inputs lead to finite encodings and the questions we can ask
 of them.
@@ -84,6 +85,42 @@ If you work with a coding agent, the [agent guide](agent/README.md) gives it
 task examples, local API lookup and an optional skill for Codex or Claude Code.
 The guide and its runnable examples accompany the package, so an agent can
 read the instructions for the version used by your analysis.
+
+## Start with a Fringe presentation
+
+A `.fringe` file assigns a region to each column and row of a matrix.
+At a grade `p`, keep the rows and columns whose regions contain `p`.
+Their column span gives the space at `p`.
+
+```julia
+using TamerOp
+
+doc = read_fringe(IOBuffer("""
+fringe
+field Q
+parameters t
+
+region born = t >= 0
+region alive = t < 2
+
+columns born
+rows alive
+
+matrix dense
+1
+"""))
+enc = encode(doc)
+@assert rank_map(enc, (0,), (3//2,)) == 1
+@assert rank_map(enc, (0,), (2,)) == 0
+```
+
+Here `t` names the parameter. The file names the two regions `born` and
+`alive`. The column appears at 0 and the row disappears at 2, so the space
+has dimension one precisely on `[0, 2)`. To read the same presentation from
+disk, use `read_fringe("interval.fringe")` or `load_data("interval.fringe")`.
+
+The [Fringe guide](FRINGE.md) works through a merger and an example with
+an irrational boundary. It also covers validation, sparse matrices and export.
 
 ## Start with an SCC2020 presentation
 

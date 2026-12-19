@@ -950,7 +950,7 @@ locate(pi::_FringeEncodingMap, x::Tuple{Vararg{Real}}) = _locate_fringe(pi, x)
 Check the PolynomialQQ presentation and find every combination of active
 columns and rows that occurs at a real grade. Each combination gives one
 vertex of the finite encoding. `rank_map(enc, p, q)` gives the rank from
-grade `p` to grade `q` for `p ≤ q`. At `p == q` it gives the dimension.
+grade `p` to grade `q` for `p <= q`. At `p == q` it gives the dimension.
 
 `max_regions` limits the number of vertices. Exceeding the limit raises
 `UnsupportedFringe` before constructing the module. Use `nothing` for no limit.

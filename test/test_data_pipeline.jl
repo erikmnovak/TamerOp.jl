@@ -2048,7 +2048,7 @@ end
 
 @testset "Fringe records, sparse matrices and file discovery" begin
     input = """
-        # A matrix over the rationals. π is allowed in a comment.
+        # A matrix over the rationals. \u03c0 is allowed in a comment.
         fringe
         field Q
         parameters x y

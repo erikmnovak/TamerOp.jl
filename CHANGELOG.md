@@ -3,9 +3,13 @@
 ## Unreleased
 
 - [Fringe](FRINGE.md) presentations now enter through `read_fringe` or
-  `load_data`. `encode` computes the module of a PolynomialQQ document
-  over the rationals or a prime field. Geometric checks use Z3 over the
-  reals. RestrictedAnalytic supports reading and writing in syntax mode.
+  `load_data`. `encode` accepts PolynomialQQ, Flange and Finite presentations.
+  `rank_map(doc, p, q)` computes one map rank directly. RestrictedAnalytic
+  supports reading and writing in syntax mode.
+- Fringe files can use lists across several lines, indexed families,
+  repetitions, chains, grids and identity, diagonal or constant matrices.
+  Diagonal presentations on chains support dimensions and ranks from interval
+  endpoints. Queries at incomparable grades raise an error.
 - `write_fringe` accepts a document or a rational `PLFringe`. This replaces
   `save_pl_fringe_json`, `load_pl_fringe_json`, `parse_pl_fringe_json`,
   `pl_fringe_json_summary` and `check_pl_fringe_json`. For existing files,

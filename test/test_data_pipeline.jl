@@ -2046,6 +2046,278 @@ end
     @test_throws Exception TamerOp.encode(data, spec; degree=0, stage=:flange)
 end
 
+@testset "Fringe published conformance" begin
+    fixture = joinpath(@__DIR__, "fixtures", "interop", "fringe")
+    data(name) = JSON3.read(read(joinpath(fixture, name * ".json"), String))
+    examples = data("examples")
+    rejected = data("conformance")
+    answers = Dict(String(k) => v for group in ("queries", "finite", "lattice", "chains",
+                                                "restricted-analytic") for (k,v) in pairs(data(group)))
+    projections = data("projections")
+    @test length(examples) == length(answers) == 63
+    @test length(rejected) == 146
+    @test Set(String(k) for (_,cases) in pairs(data("rejections")) for k in keys(cases)) ==
+          Set(String.(keys(rejected)))
+
+    @testset "Rejections" begin
+        for (kind, cases) in pairs(data("rejections")), k in keys(cases)
+            input = rejected[k]
+            parse_file(v) = read_fringe(IOBuffer(input); validation=v)
+            if kind === :unsupported
+                @test_throws TOA.UnsupportedFringe parse_file(:syntax)
+                @test_throws TOA.UnsupportedFringe parse_file(:strict)
+            elseif kind === :analytic_geometry_invalid
+                @test parse_file(:syntax).language === :RestrictedAnalytic
+                @test_throws TOA.UnsupportedFringe parse_file(:strict)
+            elseif kind in (:finite_order_invalid, :lattice_order_invalid, :geometry_invalid)
+                doc = parse_file(:syntax)
+                @test !TOA.check_fringe(doc).valid
+                @test_throws ArgumentError parse_file(:strict)
+                @test_throws ArgumentError encode(doc)
+            else
+                @test_throws ArgumentError parse_file(:syntax)
+                @test_throws ArgumentError parse_file(:strict)
+            end
+        end
+    end
+
+    rational(s) = parse(Rational{BigInt}, replace(string(s), "/" => "//"))
+    function grade(d, x)
+        d.domain === :finite && return x
+        tokens = split(x, ',')
+        d.domain === :lattice && return Tuple(parse.(Int, tokens))
+        return Tuple(rational.(tokens))
+    end
+    function check_projection(d, m)
+        p, q = grade(d, m.from), grade(d, m.to)
+        B = TOA.fringe_coefficients(d; source=p, target=q)
+        source = TOA.fringe_coefficients(d; source=p, target=p)
+        rows, cols = parentindices(B)
+        old = first(parentindices(source))
+        @test cols == m.columns
+        @test old == m.source_rows
+        @test rows == m.target_rows
+        @test [findfirst(==(r), old) for r in rows] == m.projection
+        @test size(B) == (length(m.target_rows),length(m.projected_columns))
+        for (j, column) in enumerate(m.projected_columns)
+            @test B[:,j] == [CM.coerce(d.field, v isa Integer ? v : rational(v)) for v in column]
+        end
+    end
+    for (k, input) in pairs(examples)
+        file = splitext(String(k))[1]
+        key = answers[file]
+        @testset "$file" begin
+            analytic = startswith(file, "subanalytic/")
+            validation = analytic ? :syntax : :strict
+            d = read_fringe(IOBuffer(input); validation)
+            buf = IOBuffer()
+            write_fringe(buf, d; validation)
+            encoded = String(take!(buf))
+            other = read_fringe(IOBuffer(encoded); validation)
+            @test describe(d) == describe(other)
+            @test d.parameters == other.parameters && d.regions == other.regions
+            @test d.columns == other.columns && d.rows == other.rows
+            if d.order !== nothing
+                @test d.order.vertices == other.order.vertices
+                @test d.order.relations == other.order.relations
+                @test [(f.name,f.index,f.formula) for f in d.families] ==
+                      [(f.name,f.index,f.formula) for f in other.families]
+            end
+            if analytic
+                @test d.matrix == other.matrix
+                @test_throws TOA.UnsupportedFringe read_fringe(IOBuffer(input))
+                @test_throws TOA.UnsupportedFringe encode(d)
+                @test_throws TOA.UnsupportedFringe rank_map(d,(0,1),(0,1))
+                continue
+            end
+            if haskey(key, :identity_size)
+                @test ncodeunits(encoded) < 512
+                @test describe(d).regions == key.regions
+                @test describe(d).vertices == key.vertices
+                @test size(d.matrix) == (key.identity_size, key.identity_size)
+                @test d.matrix[1,2] == 0 && d.matrix[end,end] == 1
+                @test describe(d).nonzeros == key.identity_size
+                @test rank_map(d, 1, key.vertices) == key.strict_rank
+                enc = encode(d)
+                @test TOA.check_encoding_result(enc).valid
+                @test dimensions(enc) == fill(key.dimension,key.vertices)
+                @test rank_map(enc, 1, key.vertices) == key.strict_rank
+                @test rank_map(enc, 3, 4) == key.strict_rank
+                @test !describe(enc).materialized
+                spec = SER._fringe_checked(d)
+                for item in key.active
+                    bits = SER._fringe_bits(spec, item.at)
+                    @test findall(bits[spec.cols]) == collect(item.columns[1]:item.columns[2])
+                    @test findall(bits[spec.rows]) == collect(item.rows[1]:item.rows[2])
+                    @test rank_map(d, item.at, item.at) == key.dimension
+                end
+                continue
+            end
+            @test d.matrix == other.matrix
+            if d.domain === :finite
+                spec = SER._fringe_checked(d)
+                @test Set(keys(spec.definitions)) == Set(String.(keys(key.regions)))
+                order = spec.order
+                for (name, vertices) in pairs(key.regions)
+                    region = spec.definitions[String(name)]
+                    expected = Set(SER._fringe_grade(order, v) for v in vertices)
+                    @test Set(i for i in 1:order.n if SER._fringe_contains(order, region, i)) == expected
+                end
+            elseif d.domain === :lattice
+                spec = SER._fringe_checked(d)
+                for (x,names) in key.membership
+                    point = grade(d,x)
+                    @test Set(name for (name,e) in spec.definitions if
+                              SER._fringe_contains(nothing,e,point)) == Set(names)
+                end
+            end
+            enc = encode(d)
+            @test TOA.check_encoding_result(enc).valid
+            if d.domain === :finite
+                @test provenance(enc).orientation === :declared_order
+                @test FF.nvertices(enc.P) == spec.order.n
+                if spec.order.n <= 100
+                    @test count(FF.leq_matrix(enc.P)) - spec.order.n == length(key.maps)
+                end
+            end
+            for (x,r) in key.at
+                if x isa AbstractVector
+                    @test all(==(r), dimensions(enc)[first(x):last(x)])
+                    continue
+                end
+                p = grade(d,x)
+                @test rank_map(d,p,p) == r
+                @test rank_map(enc,p,p) == r
+            end
+            for (x,y,r) in key.maps
+                p, q = grade(d,x), grade(d,y)
+                @test rank_map(d,p,q) == r
+                @test rank_map(enc,p,q) == r
+            end
+            for (x,y) in get(key, :incomparable, ())
+                p, q = grade(d,x), grade(d,y)
+                @test_throws ArgumentError rank_map(d,p,q)
+                @test_throws ArgumentError rank_map(enc,p,q)
+            end
+            for m in get(key, :projections, ())
+                check_projection(d,m)
+            end
+            for m in projections
+                m.file == file && check_projection(d,m)
+            end
+        end
+    end
+end
+
+@testset "Fringe coordinates, edits and structured output" begin
+    inputs = JSON3.read(read(joinpath(@__DIR__, "fixtures", "interop", "fringe", "examples.json"), String))
+    sample(name) = read_fringe(IOBuffer(inputs[Symbol(name * ".fringe")]))
+    real = sample("pl/diagonal")
+    for f in (real, encode(real))
+        @test_throws ArgumentError rank_map(f,(0,0),(1,-1))
+        @test_throws ArgumentError rank_map(f,(1,0),(0,0))
+    end
+    t = sqrt(AlgebraicReal(2))
+    @test rank_map(sample("semialgebraic/irrational"), (t,), (t,)) == 1
+
+    strip = sample("lattice/strip")
+    for f in (strip, encode(strip; cache=SessionCache()))
+        @test_throws ArgumentError rank_map(f, (1//2,0), (2,1))
+        @test_throws DimensionMismatch rank_map(f, (0,), (1,))
+        @test rank_map(f, (0,-10^6), (2,10^6)) == 1
+    end
+    grid = sample("finite/grid")
+    enc = encode(grid; cache=SessionCache())
+    for f in (grid, enc)
+        @test rank_map(f,2,3) == 1
+        @test_throws ArgumentError rank_map(f,2,4)
+        @test_throws ArgumentError rank_map(f,0,2)
+        @test_throws ArgumentError rank_map(f,"2","3")
+    end
+    @test_throws TOA.UnsupportedFringe encode(grid; max_regions=5)
+    @test !EC.check_query_point(enc.pi,7).valid
+    @test EC.check_query_point(enc.pi,3).valid
+    @test_throws ArgumentError TOA.fringe_coefficients(grid;source=3)
+    @test collect(sample("finite/family-order").columns) == ["U_2","U_3","U_2","U_3","U_1"]
+    @test collect(grid.columns) == ["U_1","U_2","U_4"]
+    @test collect(grid.rows) == ["D_2","D_3","D_6"]
+
+    mktempdir() do dir
+        for d in (strip, grid, sample("finite/branches"), sample("algebra/constant-zero"),
+                  sample("basic/replacement-identity"), sample("lattice/constant-matrix"))
+            path = joinpath(dir, "module.fringe")
+            for storage in (:auto, :dense, :sparse)
+                write_fringe(path,d;storage)
+                info = DFI.detail(inspect_data_file(path))
+                @test info.domain == d.domain && info.language == d.language
+                @test load_data(path).matrix == d.matrix
+            end
+        end
+        path = joinpath(dir, "module.fringe")
+        write_fringe(path,grid;storage=:diagonal)
+        saved = read(path,String)
+        @test_throws ArgumentError write_fringe(path,grid;storage=:identity)
+        @test_throws ArgumentError write_fringe(path,grid;storage=:constant)
+        @test read(path,String) == saved
+        @test_throws ArgumentError write_fringe(path,grid;storage=:unknown)
+        write_fringe(path,sample("basic/replacement");storage=:identity)
+        @test occursin("matrix identity",read(path,String))
+        write_fringe(path,sample("algebra/constant-zero");storage=:constant)
+        @test occursin("matrix constant 0",read(path,String))
+    end
+end
+
+@testset "Fringe intervals and their maps" begin
+    # A constant block has 400,000,000 nonzeros, but only one image vector.
+    large = read_fringe(IOBuffer("""fringe finite
+    field Q
+    vertices 20000
+    relations chain
+    region U = up(2)
+    region D = down(19999)
+    columns U*20000
+    rows D*20000
+    matrix constant -2/3
+    """))
+    @test describe(large).nonzeros == 400_000_000
+    @test rank_map(large, 2, 19999) == 1
+    enc = encode(large)
+    @test !describe(enc).materialized
+    @test rank_map(enc, 1, 2) == rank_map(enc, 19999, 20000) == 0
+    @test rank_map(enc, 2, 19999) == 1
+    io = IOBuffer()
+    write_fringe(io, large)
+    @test position(io) < 512
+
+    # Columns 1 and 3 start together. Only 3 continues when 2 enters.
+    for field in ("Q", "Fp 2", "Fp 5")
+        input = """fringe finite
+        field $field
+        vertices 5
+        relations chain
+        region U[i in vertices] = up(i)
+        region D[i in vertices] = down(i)
+        columns U[1] U[2] U[1] U[3]
+        rows D[1] D[4] D[5] D[5]
+        matrix diagonal
+        1 1 -1 0
+        """
+        d = read_fringe(IOBuffer(input))
+        enc = encode(d)
+        @test dimensions(enc) == [2,2,2,2,1]
+        @test !describe(enc).materialized
+        M = encoding_module(enc)
+        @test describe(enc).materialized
+        @test M === encoding_module(enc)
+        @test Matrix(MD.map_leq(M,1,2)) == [0 0; 0 1]
+        @test Matrix(MD.map_leq(M,4,5)) == [0 1]
+        for p in 1:5, q in p:5
+            r = (q == 1) + (2 <= p && q <= 4) + 1
+            @test rank_map(d,p,q) == rank_map(enc,p,q) == rank_map(M,p,q) == r
+        end
+    end
+end
+
 @testset "Fringe records, sparse matrices and file discovery" begin
     input = """
         # A matrix over the rationals. \u03c0 is allowed in a comment.

@@ -1,0 +1,28 @@
+{
+  "finite/chain-20000": {
+    "vertices": 20000,
+    "strict_comparisons": 199990000,
+    "regions": 40000,
+    "identity_size": 20000,
+    "dimension": 1,
+    "strict_rank": 0,
+    "active": [
+      {"at":1, "columns":[1,1], "rows":[1,20000]},
+      {"at":3, "columns":[1,3], "rows":[3,20000]},
+      {"at":20000, "columns":[1,20000], "rows":[20000,20000]}
+    ]
+  },
+  "finite/constant-20000": {
+    "vertices": 20000,
+    "strict_comparisons": 199990000,
+    "regions": 1,
+    "identity_size": 20000,
+    "dimension": 20000,
+    "strict_rank": 20000,
+    "active": [
+      {"at":1, "columns":[1,20000], "rows":[1,20000]},
+      {"at":3, "columns":[1,20000], "rows":[1,20000]},
+      {"at":20000, "columns":[1,20000], "rows":[1,20000]}
+    ]
+  }
+}

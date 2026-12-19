@@ -34,14 +34,16 @@ function provenance(enc::CohomologyDimsResult)
 end
 
 function _presentation_encoding_meta(opts::EncodingOptions, backend::Symbol; joint::Bool=false)
-    return (provenance=(window=:unrestricted, orientation=:coordinatewise,
+    return (provenance=(window=:unrestricted,
+        orientation=backend === :finite ? :declared_order : :coordinatewise,
         construction=(requested=:presentation_encoding, effective=:presentation_encoding,
                       substitution=:none),
         refinement=joint ? :joint_presentation_encoding : :single_encoding,
         discretization=(kind=:finite_encoding, filtration_values=:not_resampled),
         approximation=(construction=:none_requested,
             geometry=backend === :zn ? :integer_coordinates :
-                     backend === :fringe ? :semialgebraic : :backend_numerical_contract,
+                     backend === :fringe ? :semialgebraic :
+                     backend === :finite ? :finite_poset : :backend_numerical_contract,
             strict_eps=opts.strict_eps,
             effective_strict_eps=backend === :pl ? opts.strict_eps : nothing,
             feasibility=backend === :fringe ? :exact_real : backend === :pl ?

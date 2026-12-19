@@ -119,8 +119,9 @@ Here `t` names the parameter. The file names the two regions `born` and
 has dimension one precisely on `[0, 2)`. To read the same presentation from
 disk, use `read_fringe("interval.fringe")` or `load_data("interval.fringe")`.
 
-The [Fringe guide](FRINGE.md) works through a merger and an example with
-an irrational boundary. It also covers validation, sparse matrices and export.
+Use `rank_map(doc, p, q)` for a single map rank without building the encoding.
+The [Fringe guide](FRINGE.md) also covers [integer lattices](FRINGE.md#integer-grades),
+[finite posets](FRINGE.md#finite-grades) and [a chain of 20,000 vertices](FRINGE.md#a-chain-of-20000-vertices).
 
 ## Start with an SCC2020 presentation
 

@@ -983,9 +983,11 @@ locate(pi::_FringeEncodingMap, x::Tuple{Vararg{Real}}) = _locate_fringe(pi, x)
 
 Compute the module of a PolynomialQQ, Flange or Finite presentation over
 its declared field. For real grades the default limit is 10,000 membership
-patterns. Integer and finite grades have no default limit. Pass a positive
-`max_regions` to bound the size of the encoding or `nothing` for no limit.
-Use `rank_map(document, p, q)` to query a map without constructing the module.
+patterns. The integer lattice backend defaults to 200,000. A positive
+`max_regions` sets the limit on patterns or, for a finite order, vertices.
+Passing `nothing` removes the limit for real and finite grades and selects
+the native default for integer grades. Reading and direct `rank_map` queries
+do not enumerate the encoding.
 """
 function encode(d::Serialization.FringeDocument;
                 max_regions::Union{Nothing,Int}=d.domain === :real ? 10_000 : nothing,

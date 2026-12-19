@@ -257,15 +257,19 @@ For PolynomialQQ, `encode` finds each combination of active rows and
 columns that occurs at a real grade. The number of combinations can grow
 exponentially. The default limit is 10,000. Change it with
 `encode(doc; max_regions=20_000)` or remove it with `max_regions=nothing`.
-For lattice and finite files there is no default limit. On a finite poset
-an explicit limit bounds the number of declared vertices.
+For integer grades, `max_regions=nothing` selects the lattice backend's
+default of 200,000 patterns. Supply a positive integer to change it.
+A finite order has no default vertex limit. Here `max_regions` bounds
+the number of declared vertices. These limits apply only to `encode`.
 
 Use `validation=:syntax` with the reader or writer to check the records,
 names, formulas and matrix without checking geometry. This also lets you
 inspect and write RestrictedAnalytic files. TamerOp cannot verify their
 geometry or encode them. Invalid files raise `ArgumentError`. An unknown
-language, an unavailable geometric check or an exceeded encoding limit
-raises `TamerOp.Advanced.UnsupportedFringe`.
+language or an unavailable geometric check raises
+`TamerOp.Advanced.UnsupportedFringe`. Lattice bounds are arbitrary integers
+for reading and direct queries. The native lattice encoding needs room
+for the bounds and their adjacent integer grades in Julia's `Int` type.
 
 ## Existing PL fringe files
 

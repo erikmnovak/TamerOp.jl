@@ -5747,6 +5747,13 @@ end
         @test all(all(==(1), fetch(task)) for task in jobs)
         @test IC.loc_cache_size(cache) == 16
         @test IC.rank_cache_size(cache) > 0
+        # Beyond the final cuts both points have the same label. A cached
+        # identity rank cannot witness a comparison in the lattice.
+        x, y = (4,5), (5,4)
+        @test TO.EncodingCore.locate(pi,x) == TO.EncodingCore.locate(pi,y)
+        @test Inv.rank_query(M,pi,x,x,opts;rq_cache=cache) == 1
+        @test_throws ArgumentError Inv.rank_query(M,pi,x,y,opts;rq_cache=cache)
+        @test_throws ArgumentError Inv.rank_query(M,pi,x,y,opts)
         @test IC.check_rank_query_cache(cache).valid
         IC._clear_rank_query_cache!(cache)
         @test !IC.describe(cache).warm
@@ -6971,6 +6978,8 @@ end
     P,H,pi=TamerOp.ZnEncoding.encode_from_flange(flange,OPT.EncodingOptions(backend=:zn))
     M=IR.pmodule_from_fringe(H);cache=IC.RankQueryCache(pi)
     for encoding in (pi,EC.compile_encoding(P,pi))
+        @test_throws ArgumentError IC.rank_map(H,encoding,[2],[1],OPT.InvariantOptions())
+        @test_throws ArgumentError Inv.rank_query(H,encoding,[2],[1],OPT.InvariantOptions();rq_cache=cache)
         for (x,y) in (([0],[2]),([-1],[2]),([1],[4]),([0],[0]))
             opts=OPT.InvariantOptions()
             expected=IC.rank_map(M,encoding,x,y,opts)

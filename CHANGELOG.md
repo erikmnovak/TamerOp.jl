@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Rank queries, validators and rank overlays check the order of the source
+  grades even when their labels coincide. A grid reopened from Fenc honors
+  `strict=false` for queries outside its source.
+- `TamerOp.Advanced.check_poset` validates implicit Fenc targets without
+  enumerating pairs of labels. Requests for a full order matrix or cover
+  graph respect `max_regions` on grids as well as quotients.
 - Use `write_fenc` and `encode(read_fenc(path))` to save and reopen finite
   encodings. [Saved classifiers](FENC.md#work-with-a-saved-classifier)
   retain their source domains and coordinate directions. Saved views can

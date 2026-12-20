@@ -104,13 +104,7 @@ end
 # Ambient order must be tested before passing to finite labels: even equal
 # labels can come from incomparable original parameters.
 _inspection_parameter_orientation(pi) = (1, 1)
-function _inspection_parameter_orientation(pi::GridEncodingMap)
-    # The classifier changes coordinate signs; the product separately records
-    # the order of its index axes. Two reversals cancel in ambient coordinates.
-    return pi.P isa ProductOfChainsPoset ?
-        ntuple(i -> pi.orientation[i] * pi.P.orientation[i], length(pi.orientation)) :
-        pi.orientation
-end
+_inspection_parameter_orientation(pi::GridEncodingMap) = _grid_directions(pi)
 function _inspection_parameter_relation(pi, x, y)
     orientation = _inspection_parameter_orientation(pi)
     xy = all(orientation[i] == 1 ? x[i] <= y[i] : x[i] >= y[i] for i in 1:2)

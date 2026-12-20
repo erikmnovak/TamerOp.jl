@@ -95,6 +95,28 @@
         @test_throws ArgumentError rank_map(composed,(0,6),(0,7))
         restored = encode(d)
         @test EC.locate(restored.pi,(0,13//2)) == 0
+        loose = TOA.InvariantOptions(strict=false)
+        for grid in (enc,restored)
+            classifier = encoding_map(grid)
+            @test rank_map(grid,(-1,7),(1,7);opts=loose) == 0
+            @test !TOA.check_rank_query_points(classifier,(-1,7),(1,7)).valid
+            @test TOA.check_rank_query_points(classifier,(-1,7),(1,7);opts=loose).valid
+            @test TOA.check_rank_query_points(classifier,(0,7),(0,6)).valid
+            @test !TOA.check_rank_query_points(classifier,(0,6),(0,7);opts=loose).valid
+            @test_throws ArgumentError rank_map(grid,(0,6),(0,7);opts=loose)
+            @test_throws ArgumentError rank_map(M,classifier,(0,6),(0,7))
+        end
+        @test_throws ArgumentError rank_map(d,(-1,7),(1,7))
+        @test_throws ArgumentError rank_map(restored,(-1,7),(1,7))
+        @test !describe(restored).materialized
+        @test_throws ArgumentError TOA.visual_spec(invariant(encode(d);which=:rank_invariant);
+            kind=:rank_query_overlay,pair=((0,6),(0,7)),box=([0,0],[2,7]))
+        capped = encode(d;max_regions=2)
+        @test TOA.check_poset(capped.P).valid
+        @test rank_map(capped,(0,7),(2,5)) == 1
+        @test_throws TOA.UnsupportedFenc TOA.leq_matrix(capped.P)
+        @test_throws TOA.UnsupportedFenc FF.cover_edges(capped.P;cached=false)
+        @test size(TOA.leq_matrix(encode(d;max_regions=nothing).P)) == (8,8)
         @test describe(saved_grid(restored)).parameters == describe(d).parameters
         @test EC.encoding_representatives(restored) == EC.encoding_representatives(enc)
         view = SER.visual_source_from_json(SER.visual_source_to_json(enc))

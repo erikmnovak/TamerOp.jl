@@ -680,10 +680,28 @@ function _grade_axes(pi::GridEncodingMap)
     end
 end
 
-_source_precedes(pi, x, y) = true
+# Coordinates use the product order unless the classifier specifies another
+# order. A comparison of labels alone cannot establish an order on grades.
+_source_precedes(pi, x, y) =
+    length(x) == length(y) && all(i -> x[i] <= y[i], eachindex(x))
 _source_precedes(pi::CompiledEncoding, x, y) = _source_precedes(pi.pi, x, y)
-_source_precedes(pi::GridEncodingMap, x, y) =
-    all(i -> _axis_precedes(pi.orientation[i], x[i], y[i]), eachindex(pi.coords))
+_grid_directions(P, orientation) = orientation
+_grid_directions(pi::GridEncodingMap) = _grid_directions(pi.P, pi.orientation)
+function _source_precedes(pi::GridEncodingMap, x, y)
+    directions = _grid_directions(pi)
+    return all(i -> _axis_precedes(directions[i], x[i], y[i]), eachindex(directions))
+end
+
+# Cached and ordinary lookups must check the original pair, even on a hit.
+function _rank_labels(pi, x, y, strict; labels=(locate(pi, x), locate(pi, y)))
+    a, b = labels
+    if a == 0 || b == 0
+        strict && error("rank_map: one or both grades lie outside the encoding")
+        return nothing
+    end
+    _source_precedes(pi, x, y) || throw(ArgumentError("rank_map: expected ordered source grades"))
+    return labels
+end
 
 dimension(pi::GridEncodingMap{N}) where {N} = N
 axes_from_encoding(pi::GridEncodingMap) = pi.coords

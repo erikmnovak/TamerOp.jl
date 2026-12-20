@@ -2,7 +2,7 @@
 # GridEncodingMap. Keep other domains and very long range records implicit.
 _fenc_cut(a, j) = iszero(a.step) ? a.values[j] : first(a.values) + (j-1)*a.step
 
-function _fenc_window_grid(d)
+function _fenc_window_grid(d,max_regions)
     d.domain === :product && d.target === :cells || return nothing
     for (axis,cuts) in zip(d.source,d.axes)
         lo, hi, closed, _ = _oriented_bounds(axis)
@@ -15,7 +15,7 @@ function _fenc_window_grid(d)
         T = lo isa QQ && eltype(a.values) === QQ && a.step isa QQ ? QQ : AlgebraicReal
         T[j == 1 ? lo : _fenc_cut(a,j-1) for j in 1:a.size]
     end
-    P = ProductOfChainsPoset(map(length,coords))
+    P = _fenc_product(ProductOfChainsPoset(map(length,coords)),max_regions)
     return GridEncodingMap(P,coords; orientation=Tuple(a.direction for a in d.source),
                            integer_axes=Tuple(a.integer for a in d.source))
 end
@@ -34,9 +34,7 @@ EncodingCore._supports_axes(pi::_FencMap) = !isempty(pi.doc.axes)
 EncodingCore._supports_representatives(pi::_FencMap) = pi.doc.classifier !== :regions
 function EncodingCore._source_precedes(pi::_FencMap,x,y)
     d = pi.doc
-    a,b = _fenc_point(d,x),_fenc_point(d,y)
-    d.domain === :finite && return _fringe_leq(d.source,a,b)
-    return all(i -> _axis_precedes(d.source[i].direction,a[i],b[i]),eachindex(d.source))
+    return _fenc_precedes(d,_fenc_point(d,x),_fenc_point(d,y))
 end
 
 function ZnEncoding.critical_coordinates(pi::_FencMap)

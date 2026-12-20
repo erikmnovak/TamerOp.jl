@@ -76,7 +76,7 @@ import ..EndCurves
 import ..Stability
 import ..Fibered2D
 using ..EncodingCore: AbstractPLikeEncodingMap, CompiledEncoding, GridEncodingMap,
-                      encoding_axes, encoding_map,
+                      encoding_axes, encoding_map, _grid_directions,
                       encoding_representatives, locate
 using ..Encoding: EncodingMap, source_poset, target_poset, region_map
 using ..Results: EncodingResult, CohomologyDimsResult, ModuleTranslationResult, InvariantResult,

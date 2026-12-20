@@ -185,12 +185,14 @@ end
 function Modules.structure_map(d::FencDocument;source,target)
     return _fenc_call(() -> _fenc_arrow(_fenc_ready(d),_fenc_label(d,source),_fenc_label(d,target)))
 end
+function _fenc_precedes(d,u,v)
+    d.domain === :finite && return _fringe_leq(d.source,u,v)
+    return all(i -> _axis_precedes(d.source[i].direction,u[i],v[i]),eachindex(d.source))
+end
 function _fenc_ordered_grades(d,x,y)
     _fenc_ready(d)
     u,v=_fenc_point(d,x),_fenc_point(d,y)
-    ok = d.domain === :finite ? _fringe_leq(d.source,u,v) :
-        all(i -> _axis_precedes(d.source[i].direction, u[i], v[i]), eachindex(d.source))
-    ok || _fenc_error("expected ordered source grades")
+    _fenc_precedes(d,u,v) || _fenc_error("expected ordered source grades")
     return u,v
 end
 function _fenc_pair(d,x,y)
@@ -273,9 +275,39 @@ end
 function _fenc_guard(n,limit)
     limit===nothing || n<=limit || _fenc_limit("expanding $n labels exceeds max_regions=$limit")
 end
+
+struct _FencOrderLimit <: FiniteFringe._OrderExpansionLimit
+    max_regions::Int
+end
+FiniteFringe._check_order_expansion(limit::_FencOrderLimit,n) = _fenc_guard(n,limit.max_regions)
+FiniteFringe._check_order_expansion(P::_FencPoset) = _fenc_guard(nvertices(P),P.limit)
+FiniteFringe._updown_cache_skip_auto(P::_FencPoset) = P.limit !== nothing && nvertices(P) > P.limit
+
+function _fenc_product(P::ProductOfChainsPoset,limit)
+    (limit === nothing || nvertices(P) <= limit) && return P
+    return FiniteFringe._with_order_limit(P,_FencOrderLimit(limit))
+end
+
+# Strict reading proves the order laws before building the read-only index.
+# Check the count used for numerical IDs without enumerating any column.
+_fenc_index_size(I::_ComponentGrid) = length(I.labels)
+_fenc_index_size(I::Union{_MatchedGrid,_JoinIndex}) = isempty(I.ends) ? 0 : last(I.ends)
+function FiniteFringe.check_poset(P::_FencPoset;throw::Bool=false)
+    d = P.doc
+    issues = String[]
+    d.validated || push!(issues,"the target order requires strict Fenc validation")
+    n = d.order === nothing && d.index === nothing ? nothing : nvertices(P)
+    if n === nothing || n < 0
+        push!(issues,"missing or invalid target size")
+    elseif d.index !== nothing && _fenc_index_size(d.index) != n
+        push!(issues,"the representative index disagrees with the target size")
+    end
+    throw && !isempty(issues) && Base.throw(ArgumentError(join(issues," ")))
+    return (;kind=:finite_poset,valid=isempty(issues),nvertices=n,issues)
+end
+
 function FiniteFringe.leq_matrix(P::_FencPoset)
-    n=nvertices(P)
-    _fenc_guard(n,P.limit)
+    n=FiniteFringe._dense_order_size(P)
     labels=[_fenc_vertex(P.doc,i) for i in 1:n]
     order = falses(n,n)
     for j in 1:n, i in 1:n
@@ -306,7 +338,8 @@ function EncodingCore.check_query_point(pi::_FencMap,x;throw::Bool=false)
         (throw || !(e isa Union{DimensionMismatch,ArgumentError})) && rethrow()
         push!(issues,sprint(showerror,e))
     end
-    return (;valid=isempty(issues),issues)
+    return (;kind=:encoding_query_point,valid=isempty(issues),issues,
+            parameter_dim=_fenc_dimension(pi.doc),map_type=typeof(pi))
 end
 
 mutable struct _FencModule{D,P,C}
@@ -349,11 +382,11 @@ function materialize_module(M::_FencModule)
 end
 
 function _fenc_target_and_map(d,max_regions)
-    grid = _fenc_window_grid(d)
+    grid = _fenc_window_grid(d,max_regions)
     P = if grid !== nothing
         grid.P
     elseif d.order!==nothing && !isempty(d.order.sizes) && d.order.n>0
-        _fringe_poset(d.order)
+        _fenc_product(_fringe_poset(d.order),max_regions)
     elseif d.order!==nothing && d.order.n<=1024 && (max_regions===nothing || d.order.n<=max_regions)
         _fringe_poset(d.order)
     else

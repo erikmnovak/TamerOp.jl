@@ -13,7 +13,7 @@
             e = expected[name]
             doc = read_fenc(IOBuffer(inputs[name*".fenc"]))
             @test describe(doc).vertices == e["size"]
-            @test check_fenc(doc).valid
+            @test TOA.check_fenc(doc).valid
             enc = encode(doc)
             @test !describe(enc).materialized
             @test TOA.check_encoding_result(enc).valid

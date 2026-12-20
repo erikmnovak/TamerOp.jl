@@ -214,14 +214,13 @@ function _fenc_components(q,h,v,m,n,F)
     labels=_Cell[]
     ids=zeros(Int,m,n)
     trans=Matrix{Matrix{K}}(undef,m,n)
-    dims=Int[]
     for x in 1:m, y in 1:n
         ids[x,y]==0 || continue
         root=(x,y)
         push!(labels,root)
-        push!(dims,length(_fenc_basis(q,root).free))
+        dim = _fenc_grid_rank(q,root,root)
         ids[x,y]=length(labels)
-        trans[x,y]=Matrix(_fenc_identity(F,last(dims)))
+        trans[x,y]=Matrix(_fenc_identity(F,dim))
         todo=_Cell[root]
         for p in todo
             i,j=p
@@ -259,7 +258,7 @@ function _fenc_components(q,h,v,m,n,F)
         end
     end
     adj=[get(P.succ,a,Int[]) for a in 1:P.n]
-    _fenc_paths(F,adj,_fenc_topo(P.n,adj),maps,dims)
+    _fenc_paths(F,adj,_fenc_topo(P.n,adj),maps)
     return _ComponentGrid(labels,Dict(v=>i for (i,v) in enumerate(labels)),ids,P,maps,P.n)
 end
 

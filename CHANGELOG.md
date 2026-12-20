@@ -3,7 +3,7 @@
 ## Unreleased
 
 - [Fenc](FENC.md) files record a finite encoding with its classifier.
-  Use `read_fenc`, `check_fenc` and `write_fenc` to read, check and save
+  Use `read_fenc`, `TamerOp.Advanced.check_fenc` and `write_fenc` to read, check and save
   encodings. `rank_map` accepts grades or target labels. Implicit planar
   quotients support queries without expanding the entire poset, including
   files that specify contracted grid steps.

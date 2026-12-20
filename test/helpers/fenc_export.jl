@@ -9,7 +9,7 @@
     @test_throws TOA.UnsupportedFenc read_fenc(IOBuffer(inputs["plane/detour.fenc"]); max_cells=1)
     syntax = read_fenc(IOBuffer(inputs["finite/bridge.fenc"]); validation=:syntax)
     @test !describe(syntax).validated
-    @test check_fenc(syntax).valid
+    @test TOA.check_fenc(syntax).valid
     @test_throws TOA.UnsupportedFenc encode(syntax)
     @test_throws TOA.UnsupportedFenc rank_map(syntax,"p","q")
     mktempdir() do dir
@@ -52,7 +52,12 @@ end
     for classifier in (:cuts,:joins)
         io = IOBuffer()
         write_fenc(io,S; classifier)
-        d = read_fenc(IOBuffer(take!(io)))
+        records = take!(io)
+        d = read_fenc(IOBuffer(records))
+        result = classifier === :joins ? joins : cuts
+        @test TOA.check_fenc(result.presentation).valid
+        write_fenc(io,result)
+        @test take!(io) == records
         @test describe(d).classifier == classifier
         @test rank_map(d,(1,1),(2,1)) == 1
         @test rank_map(d,(1,1),(3,1)) == 0
@@ -92,5 +97,46 @@ end
             @test TOA.structure_map(a; source=i,target=j) == TOA.structure_map(M; source=i,target=j)
             @test rank_map(a,i,j) == rank_map(b,i,j)
         end
+    end
+end
+
+@testset "Fenc cut boundaries and successive assignments" begin
+    B = TamerOp.PLBackend
+    E = TamerOp.Encoding
+    U = [B.BoxUpset([0.0,0.0])]
+    D = [B.BoxDownset([0.0,1.0])]
+    boxes = encode(U,D; backend=:pl_backend)
+    n = TamerOp.FiniteFringe.nvertices(boxes.P)
+    table = E.EncodingMap(boxes.P,boxes.P,collect(1:n))
+    composed = E.PostcomposedEncodingMap(encoding_map(boxes).pi,table)
+    io = IOBuffer()
+    write_fenc(io, TamerOp.EncodingResult(boxes.P,boxes.M,composed))
+    d = read_fenc(IOBuffer(take!(io)))
+    @test d.classifier === :cuts && length(d.assignments)==2
+    for x in -1:1, y in -1:2
+        point = (x,y)
+        @test TOA.locate(d,point) == TOA.locate(encoding_map(boxes),point)
+        @test rank_map(d,point,point) == Int(x==0 && 0<=y<=1)
+    end
+    write_fenc(io, TamerOp.EncodingResult(boxes.P,boxes.M,table))
+    finite = read_fenc(IOBuffer(take!(io)))
+    @test finite.classifier === :table
+    @test [TOA.locate(finite,i) for i in 1:n] == collect(1:n)
+end
+
+@testset "Fenc quotient with an empty or redundant relation" begin
+    # A zero column contributes a grade even when the module is unchanged.
+    input = "scc2020\n2\n1 1\n3 1 ;\n0 0 ;\n"
+    for field in (CM.QQField(), CM.F3())
+        S = read_scc(IOBuffer(input); field)
+        enc = encode(S; classifier=:joins)
+        @test describe(enc.presentation).vertices == 3
+        @test rank_map(enc,(0,0),(3,1)) == 1
+        io = IOBuffer()
+        write_fenc(io,enc)
+        doc = read_fenc(IOBuffer(take!(io)))
+        @test TOA.field(doc) == field
+        @test TOA.locate(doc,(3,1)) != TOA.locate(doc,(0,0))
+        @test rank_map(doc,(0,0),(3,1)) == 1
     end
 end

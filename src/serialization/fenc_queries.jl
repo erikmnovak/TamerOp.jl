@@ -49,12 +49,12 @@ function _fenc_label(d,a)
     return p
 end
 
-"""Return the file label of a source grade, including named vertices and planar pairs."""
 function _fenc_file_label(d,x)
     v=_fenc_call(() -> _fenc_locate(_fenc_ready(d),_fenc_point(d,x)))
     return isempty(d.names) ? v : d.names[v]
 end
 
+"""Return the file label of a source grade, including named vertices and planar pairs."""
 EncodingCore.locate(d::FencDocument,x) = _fenc_file_label(d,x)
 EncodingCore.locate(d::FencDocument,x::AbstractVector{<:Real}) = _fenc_file_label(d,x)
 EncodingCore.locate(d::FencDocument,x::NTuple{N,<:Real}) where N = _fenc_file_label(d,x)
@@ -74,6 +74,34 @@ function _fenc_cell(d,a::Int)
 end
 _fenc_cell(d,a::_Cell)=a
 
+function _fenc_fringe_rank(data,a,b)
+    spec = data.spec
+    source = _fringe_bits(spec,a)
+    target = a == b ? source : _fringe_bits(spec,b)
+    return _fringe_selected_rank(data.doc,source[spec.cols],target[spec.rows])
+end
+
+# For a diagonal presentation the independent columns are exactly the
+# surviving nonzero diagonal entries. Projection keeps their coefficients.
+function _fenc_diagonal_map(F,data,a,b)
+    A = data.doc.matrix
+    if A.form === :constant
+        n = _fenc_fringe_rank(data,a,a)
+        m = _fenc_fringe_rank(data,b,b)
+        return _FringeMatrix((m,n),:constant,[one(coeff_type(F))])
+    end
+    function basis(p)
+        spec = data.spec
+        flags = _fringe_bits(spec,p)
+        return [i for i in 1:min(size(A)...) if flags[spec.cols[i]] &&
+                flags[spec.rows[i]] && !iszero(A[i,i])]
+    end
+    u,v = basis(a),basis(b)
+    common = intersect(u,v)
+    return sparse(searchsortedfirst.(Ref(v),common), searchsortedfirst.(Ref(u),common),
+                  ones(coeff_type(F),length(common)), length(v),length(u))
+end
+
 function _fenc_fringe_basis(F,data,a)
     flags=_fringe_bits(data.spec,a)
     rows=findall(flags[data.spec.rows])
@@ -81,12 +109,12 @@ function _fenc_fringe_basis(F,data,a)
     A=Matrix(data.doc.matrix[rows,cols])
     isempty(A) && return rows,zeros(coeff_type(F),length(rows),0)
     _,piv=FieldLinAlg.rref(F,A)
-    return rows,A[:,piv]
+    return rows,A[:,collect(Int,piv)]
 end
 function _fenc_dim(d,a)
     d.diagram===:constant && return d.data
     d.diagram===:matrices && return d.data.dims[a]
-    d.diagram===:fringe && return size(last(_fenc_fringe_basis(d.field,d.data,a)),2)
+    d.diagram===:fringe && return _fenc_fringe_rank(d.data,a,a)
     cell = _fenc_cell(d,a)
     return _fenc_grid_rank(d.data,cell,cell)
 end
@@ -104,7 +132,7 @@ function _fenc_path_product(adj,maps,a,b)
             if j==b
                 C=maps[(i,j)]
                 while i!=a
-                    C=C*maps[(parent[i],i)]
+                    C=_fenc_product(C,maps[(parent[i],i)])
                     i=parent[i]
                 end
                 return C
@@ -142,6 +170,7 @@ function _fenc_arrow(d,a,b)
         min(m,n)==0 && return zeros(coeff_type(F),m,n)
         return _fenc_path_product(d.data.adj,d.data.maps,a,b)
     end
+    d.data.doc.matrix isa _FringeMatrix && return _fenc_diagonal_map(F,d.data,a,b)
     rows,A=_fenc_fringe_basis(F,d.data,a)
     keep,B=_fenc_fringe_basis(F,d.data,b)
     min(size(A,2),size(B,2))==0 && return zeros(coeff_type(F),size(B,2),size(A,2))
@@ -174,6 +203,10 @@ function _fenc_source_rank(d,x,y)
 end
 function _fenc_target_rank(d,a,b)
     a == b && return _fenc_dim(d,a)
+    if d.diagram === :fringe
+        _fenc_leq(d,a,b) || _fenc_error("expected ordered target labels")
+        return _fenc_fringe_rank(d.data,a,b)
+    end
     if d.diagram === :quotient
         u,v = _fenc_cell(d,a),_fenc_cell(d,b)
         _fenc_below(u,v) && return _fenc_grid_rank(d.data,u,v)
@@ -183,7 +216,7 @@ end
 Modules.structure_map(d::FencDocument,x,y) = _fenc_call(() -> _fenc_arrow(d,_fenc_pair(d,x,y)...))
 
 function _fenc_rank(F,M)
-    M isa _FringeMatrix && return M.form===:constant ? Int(!iszero(only(M.values)) && !isempty(M)) :
+    M isa _FringeMatrix && return M.form===:constant ? Int(!iszero(only(M.values)) && all(>(0),size(M))) :
         M.form===:identity ? size(M,1) : count(!iszero,M.values)
     return isempty(M) ? 0 : FieldLinAlg.rank(F,M)
 end
@@ -239,7 +272,11 @@ function FiniteFringe.leq_matrix(P::_FencPoset)
     n=nvertices(P)
     _fenc_guard(n,P.limit)
     labels=[_fenc_vertex(P.doc,i) for i in 1:n]
-    return BitMatrix([_fenc_leq(P.doc,a,b) for a in labels, b in labels])
+    order = falses(n,n)
+    for j in 1:n, i in 1:n
+        order[i,j] = _fenc_leq(P.doc,labels[i],labels[j])
+    end
+    return order
 end
 
 struct _FencMap{D}
@@ -292,7 +329,11 @@ function materialize_module(M::_FencModule)
         dims=Int[_fenc_dim(d,i) for i in labels]
         K=coeff_type(d.field)
         maps=Dict{_Cell,Matrix{K}}()
+        entries = Int128(0)
         for (i,j) in FiniteFringe.cover_edges(M.P)
+            entries += widen(dims[i])*dims[j]
+            M.limit === nothing || entries <= 20_000_000 ||
+                _fenc_limit("dense cover maps exceed 20 million entries. Use individual queries or explicitly allow expansion with max_regions=nothing")
             maps[(i,j)]=Matrix(_fenc_arrow(d,labels[i],labels[j]))
         end
         M.cached=PModule{K}(M.P,dims,maps;field=d.field)

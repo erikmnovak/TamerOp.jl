@@ -9,7 +9,11 @@ planar SCC2020 presentation choose `:joins` or `:cuts` for the full cell grid.
 """
 function write_fenc(io::IO,d::FencDocument)
     d.validated || check_fenc(d;throw=true)
-    write(io,d.bytes)
+    if d.bytes === nothing
+        _fenc_write_quotient(io,d.field,d.classifier,d.axes,d.data)
+    else
+        write(io,d.bytes)
+    end
     return nothing
 end
 function write_fenc(path::AbstractString,obj;kw...)
@@ -19,40 +23,60 @@ function write_fenc(path::AbstractString,obj;kw...)
     return nothing
 end
 
-function _fenc_scc(io,S,cl)
-    check_scc(S;throw=true)
-    DataTypes.parameter_dim(S)==2 || _fenc_error("a quotient presentation requires two parameters")
+# The two construction paths share the exact grades and sparse columns.
+# Constructing an encoding in memory never requires a detour through text.
+function _fenc_scc_data(S,cl)
+    DataTypes.parameter_dim(S) == 2 || _fenc_error("a quotient presentation requires two parameters")
     cl in (:joins,:cuts) || _fenc_error("expected classifier=:joins or :cuts")
     k = length(S.ranks)==2 ? 1 : length(S.ranks)==3 && first(S.ranks)==0 ? 2 :
         _fenc_error("expected an SCC2020 presentation with ranks r g or r g 0")
-    length(S.grades[k])==S.ranks[k] || _fenc_error("generator grades are required")
-    A=S.boundaries[k]
-    println(io,"fenc\n",_fenc_field(S.field),"\nparameters x y\n")
-    println(io,cl===:joins ? "target image\nclassifier joins" : "target cells\nclassifier cuts")
-    axes = ntuple(2) do i
+    length(S.grades[k]) == S.ranks[k] || _fenc_error("generator grades are required")
+    axes = _FencAxis[]
+    for i in 1:2
         values = sort!(unique!(QQ[p[i] for j in (k,k+1) for p in S.grades[j]]))
-        _fenc_write_axis(io,("x","y")[i],values)
-        values
+        push!(axes, _FencAxis(values,falses(length(values)),zero(QQ),length(values)+1))
     end
-    function grade(p)
-        print(io,1+searchsortedfirst(axes[1],p[1])," ",1+searchsortedfirst(axes[2],p[2]))
+    grade(p) = ntuple(i -> 1+searchsortedfirst(axes[i].values,p[i]),2)
+    q = _FencQuotient(_Cell[grade(p) for p in S.grades[k]],
+                      _Cell[grade(p) for p in S.grades[k+1]], dropzeros!(copy(S.boundaries[k])))
+    return axes,q
+end
+
+function _fenc_from_scc(S,cl)
+    axes,q = _fenc_scc_data(S,cl)
+    grid = _fenc_grid([axis.size for axis in axes])
+    joined = cl === :joins
+    return FencDocument(S.field, :real, ["x","y"], nothing, joined ? :image : :cells,
+                        joined ? nothing : grid, String[], cl, axes, _Assignment[],
+                        Tuple{Int,_FringeExpr}[], :quotient, q, joined ? _fenc_joins(q) : nothing,
+                        nothing, true)
+end
+
+function _fenc_write_quotient(io,F,cl,axes,q)
+    println(io,"fenc\n",_fenc_field(F),"\nparameters x y\n")
+    println(io,cl===:joins ? "target image\nclassifier joins" : "target cells\nclassifier cuts")
+    for i in 1:2
+        _fenc_write_axis(io,("x","y")[i],axes[i].values)
     end
+    A = q.columns
     println(io,"\ndiagram quotient\ngenerators ",size(A,1))
-    for p in S.grades[k]
-        grade(p)
-        println(io)
+    for (x,y) in q.births
+        println(io,x," ",y)
     end
     println(io,"relations ",size(A,2))
-    for (i,p) in enumerate(S.grades[k+1])
-        grade(p)
-        println(io," ",length(nzrange(A,i)))
+    for (i,(x,y)) in enumerate(q.relations)
+        println(io,x," ",y," ",length(nzrange(A,i)))
         for j in nzrange(A,i)
             println(io,rowvals(A)[j]," ",_fringe_text(nonzeros(A)[j]))
         end
     end
     return nothing
 end
-write_fenc(io::IO,S::SCC2020;classifier::Symbol=:joins) = _fenc_scc(io,S,classifier)
+function write_fenc(io::IO,S::SCC2020;classifier::Symbol=:joins)
+    check_scc(S;throw=true)
+    axes,q = _fenc_scc_data(S,classifier)
+    return _fenc_write_quotient(io,S.field,classifier,axes,q)
+end
 
 function _fenc_write_axis(io,name,values,flags=nothing)
     print(io,"axis ",name)

@@ -75,8 +75,9 @@ function _fenc_assignments!(io,Q,P,generated,lists,strict)
         push!(lists,labels)
         if strict
             project(a,b) = _fenc_project!(T, labels[a],labels[b],stage || generated)
-            # Inside a repetition all projected steps are loops.
-            if length(Q.sizes)==1 && !any(labels.ranges)
+            # Within a repetition all projected steps are loops. A range
+            # in one chain is already monotone in a second numbered chain.
+            if length(Q.sizes)==1 && (!any(labels.ranges) || length(T.sizes)==1)
                 for k in 1:length(labels.ends)-1
                     project(labels.ends[k],labels.ends[k]+1)
                 end
@@ -162,20 +163,43 @@ end
 function _fenc_identity(F,n)
     return _FringeMatrix((n,n),:identity,[one(coeff_type(F))])
 end
-function _fenc_paths(F,adj,topo,maps,dims)
+# Keep compact matrices compact on a path. In particular a chain of
+# identities can have a much larger dimension than its record count.
+function _fenc_product(A,B)
+    A isa _FringeMatrix && A.form === :identity && return B
+    B isa _FringeMatrix && B.form === :identity && return A
+    m,n = size(A,1),size(B,2)
+    if size(A,2)==0 || (A isa _FringeMatrix && A.form===:constant && iszero(only(A.values))) ||
+       (B isa _FringeMatrix && B.form===:constant && iszero(only(B.values)))
+        return _FringeMatrix((m,n),:constant,[zero(eltype(A))])
+    end
+    if A isa _FringeMatrix && B isa _FringeMatrix && A.form===B.form===:constant
+        return _FringeMatrix((m,n),:constant,[size(A,2)*only(A.values)*only(B.values)])
+    end
+    return A*B
+end
+
+function _fenc_same_map(A,B)
+    if A isa _FringeMatrix && B isa _FringeMatrix && A.form === B.form
+        return size(A)==size(B) && A.values==B.values
+    end
+    return A == B
+end
+
+function _fenc_paths(F,adj,topo,maps)
     # Two paths first differ at a vertex with at least two outgoing arrows.
     all(bs->length(bs)<2,adj) && return
     K = coeff_type(F)
     for s in topo
         length(adj[s])<2 && continue
-        products = Dict{Int,Matrix{K}}()
+        products = Dict{Int,AbstractMatrix{K}}()
         for a in topo
             a==s || haskey(products,a) || continue
             for b in adj[a]
                 M = maps[(a,b)]
-                C = a==s ? Matrix(M) : M*products[a]
+                C = a==s ? M : _fenc_product(M,products[a])
                 if haskey(products,b)
-                    products[b]==C || _fenc_error("unequal paths between $s and $b")
+                    _fenc_same_map(products[b],C) || _fenc_error("unequal paths between $s and $b")
                 else
                     products[b]=C
                 end
@@ -210,14 +234,15 @@ function _fenc_matrices(io,F,P,strict)
             end
         end
         length(maps)==n || _fenc_error("map is not on a cover")
-        _fenc_paths(F,adj,topo,maps,dims)
+        _fenc_paths(F,adj,topo,maps)
     end
     return (; dims,maps,adj)
 end
 
 _fenc_field(F) = F isa QQField ? "field Q" : "field Fp $(F.p)"
 function _fenc_write_order(io,o)
-    println(io,"vertices ",o.vertices isa Int ? o.vertices : join(o.vertices,' '))
+    vertices = o.vertices isa Int ? o.vertices : isempty(o.vertices) ? "()" : join(o.vertices,' ')
+    println(io,"vertices ",vertices)
     for rel in o.relations
         println(io,rel)
     end

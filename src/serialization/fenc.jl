@@ -51,18 +51,25 @@ struct FencDocument{F,D,I}
     diagram::Symbol
     data::D
     index::I
-    bytes::Vector{UInt8}
+    bytes::Union{Nothing,Vector{UInt8}}
     validated::Bool
 end
 field(d::FencDocument) = d.field
 DataTypes.parameter_dim(d::FencDocument) = d.domain === :finite ? nothing : length(d.parameters)
 _fenc_size(d) = d.order === nothing ? d.index.count : d.order.n
-function describe(d::FencDocument)
+"""
+    fenc_summary(doc)
+
+Inspect the source, target, classifier, diagram and validation status.
+The size of an unchecked image target is unknown. This is also `describe(doc)`.
+"""
+function fenc_summary(d::FencDocument)
     return (; kind=:fenc, field=d.field, domain=d.domain,
         parameter_dim=DataTypes.parameter_dim(d), target=d.target, classifier=d.classifier,
         diagram=d.diagram, vertices=(!d.validated && d.order === nothing ? nothing : _fenc_size(d)),
         validated=d.validated)
 end
+describe(d::FencDocument) = fenc_summary(d)
 function Base.show(io::IO, d::FencDocument)
     print(io, "FencDocument(", d.domain, ", ", d.classifier, ", ", d.diagram,
           ", vertices=", describe(d).vertices, ", validated=", d.validated, ")")
@@ -285,7 +292,13 @@ limit or an unavailable decision procedure raises `UnsupportedFenc`.
 """
 function check_fenc(d::FencDocument; throw::Bool=false, max_cells=_FENC_MAX_CELLS)
     try
-        read_fenc(IOBuffer(d.bytes); max_cells)
+        if d.bytes === nothing
+            io = IOBuffer()
+            _fenc_write_quotient(io,d.field,d.classifier,d.axes,d.data)
+            read_fenc(IOBuffer(take!(io));max_cells)
+        else
+            read_fenc(IOBuffer(d.bytes);max_cells)
+        end
         return _serialization_report(:check_fenc,true)
     catch e
         (throw || !(e isa ArgumentError)) && rethrow()

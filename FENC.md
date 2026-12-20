@@ -84,7 +84,7 @@ saved = read_fenc("interval.fenc")
 
 Both file functions also accept streams. `load_data("interval.fenc")`
 returns a document. `inspect_data_file` reads the source domain and field
-from the header. Use `describe(saved)` for the classifier, diagram and
+from the header. Use `describe(saved)` or `fenc_summary(saved)` for the classifier, diagram and
 target size.
 
 | Argument to `write_fenc` | What the file records |
@@ -96,14 +96,19 @@ target size.
 | A planar SCC2020 presentation | The quotient construction described below. |
 
 The writer handles finite tables, lattice and real cuts, and polynomial
-regions. A finite table can have successive assignments. A polynomial case
-describes each region by a formula. Exactly one case must hold at each
-grade. Different
-cases can select the same label. The supported fields are the rationals
-and prime fields. A missing classifier, a classifier defined only on a
-window or an unsupported representation requires a separate choice of
-source or construction. Writing `encoding_module(enc)` alone takes the
-finite target as the source.
+regions. Finite tables and cuts can have successive assignments. A polynomial
+case describes a region by a formula. Exactly one case must hold at each
+grade. Different cases can select the same label.
+
+The native polyhedral encoder requires closed generator pieces. If a rational
+`PLFringe` has a strict inequality, write it with `write_fringe` and use
+`encode(read_fringe(path))`. This uses the polynomial formulas, including
+the strict boundary. The resulting encoding can be saved with `write_fenc`.
+
+The supported fields are the rationals and prime fields. The writer needs
+a classifier defined on the whole source. If an encoding covers only a
+window, writing `encoding_module(enc)` alone takes its finite target as
+the source. This loses the assignment from the original grades.
 
 ## Start with a planar presentation
 
@@ -165,7 +170,7 @@ order it projects comparisons through the classifier. An explicitly
 declared order can have additional comparisons and unused vertices.
 
 `validation=:syntax` skips global checks. The resulting document supports
-inspection. `check_fenc(doc)` checks the saved records and reports `valid`
+inspection. `A.check_fenc(doc)` checks the saved records and reports `valid`
 and `issues`. It leaves the document unchanged. Read with the default
 validation to query it. `ArgumentError` reports invalid input.
 `A.UnsupportedFenc` reports an unsupported selector, operation or resource
@@ -185,7 +190,8 @@ requirement. Reaching a limit does not establish that the file is invalid.
   the labels. `encoding_module(enc)` also builds the cover maps and caches
   the module. `output=:raw` constructs a finite Fringe presentation.
   Set `max_regions=nothing` on the document to remove the label limit.
-  The memory needed for matrices depends on the dimensions as well.
+  By default expansion also stops at 20 million entries across the dense
+  cover matrices. Removing the label limit removes this guard as well.
 - Strict validation of explicit matrices with nonzero spaces handles up to
   five million vertices. Exporting an explicit table of cuts from native
   boxes or lattice data handles up to ten million cells. The compact

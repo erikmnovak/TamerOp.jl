@@ -75,7 +75,10 @@ function fringe_coefficients(d::FringeDocument; source=nothing, target=nothing)
 end
 
 function _fringe_rank(d, x, y)
-    cols, rows = _fringe_selected(d, x, y)
+    return _fringe_selected_rank(d, _fringe_selected(d,x,y)...)
+end
+
+function _fringe_selected_rank(d, cols, rows)
     A = d.matrix
     any(cols) && any(rows) || return 0
     if A isa _FringeMatrix

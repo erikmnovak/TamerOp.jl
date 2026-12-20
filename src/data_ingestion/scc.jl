@@ -70,9 +70,7 @@ function encode(S::Serialization.SCC2020; classifier::Symbol=:grid, degree::Unio
     if classifier !== :grid
         k == _scc_degree(S, nothing) ||
             throw(ArgumentError("encode: the quotient must use the presentation degree"))
-        io = IOBuffer()
-        Serialization.write_fenc(io, S; classifier)
-        doc = Serialization.read_fenc(IOBuffer(take!(io)))
+        doc = Serialization._fenc_call(() -> Serialization._fenc_from_scc(S, classifier))
         return encode(doc; max_regions=something(max_regions, 10_000), output, cache=sc)
     end
     coords = _scc_axes(S, max_regions)

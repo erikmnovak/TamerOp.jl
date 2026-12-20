@@ -184,20 +184,27 @@ restored = encode(saved)
 `encoding_axes` gives coordinates in increasing index order. For a
 descending axis these are the negatives of the original coordinates.
 `encoding_representatives(restored)` gives a source grade
-for every vertex in the original coordinates. It can enumerate all vertices.
+for every vertex in the original coordinates. On a grid you can index this
+collection at one vertex without computing the other representatives.
 
-For a general cut classifier, the axes give the thresholds. A strict test
+For real cuts the axes give the thresholds. For a lattice they give one
+integer in each slab, including the slab below the first threshold. A strict test
 and an inclusive test at the same threshold can isolate a single point.
 Use the classifier to determine membership. Several cells can have the
 same label. A representative is one grade with that label. Polynomial
 cases and classifiers with unused labels can return `nothing` for the
 representatives.
 
-A saved view can embed a Fenc document or refer to a `.fenc` file. When
-saving a selection of vectors, the view preserves the bases in which
-their coordinates were given. For numerical coefficients, the view holds
-the matrices separately. A standalone Fenc file requires rational
-coefficients or a prime field.
+A saved view can embed a Fenc document or refer to a `.fenc` file.
+For box and lattice classifiers in two dimensions, the inspector uses
+the cuts to recover the regions, including those that consist of a
+single edge or point. Drawing these regions visits the source cells.
+The default limit is 10,000 cells for a classifier read from these cuts.
+
+The view preserves the bases in which selected vectors were given.
+For numerical coefficients, it stores the classifier separately from
+the matrices. A standalone Fenc file requires rational coefficients or
+a prime field.
 
 The classifier tells you which grades give the same label. It cannot
 tell you whether the author used every critical grade when choosing

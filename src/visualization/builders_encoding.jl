@@ -404,7 +404,10 @@ available_visuals(pi::PLEncodingMapBoxes) = pi.n == 2 ? (:regions, :region_label
 available_visuals(pi::PLEncodingMap) = pi.n == 2 ? (:regions, :region_labels, :query_overlay) : ()
 available_visuals(pi::ZnEncodingMap) = pi.n == 2 ? (:regions, :region_labels, :query_overlay) : ()
 
-function _visual_spec(pi::Union{GridEncodingMap{2},PLEncodingMapBoxes,PLEncodingMap,ZnEncodingMap},
+available_visuals(pi::Serialization._FencMap) = Serialization._fenc_cut_plane(pi) === nothing ?
+    () : (:regions, :region_labels, :query_overlay)
+
+function _visual_spec(pi::_GeometricEncoding2D,
                       kind::Symbol; point=nothing, points=nothing, box=nothing,
                       prepared_geometry=nothing, query_roles=nothing, kwargs...)
     kind in (:regions, :region_labels, :query_overlay) || throw(ArgumentError("unsupported encoding visualization kind $kind"))
@@ -451,7 +454,8 @@ function _visual_spec(pi::Union{GridEncodingMap{2},PLEncodingMapBoxes,PLEncoding
     isempty(geometry.dimension_collapses) || push!(warnings, "A region loses dimension at drawing precision; inspect metadata.geometry.dimension_collapses for its exact geometry.")
     isempty(query_collisions) || push!(warnings, "Distinct exact queries coincide in this display; inspect metadata.query_readout.")
     any(q.display_rounded for q in readout) && push!(warnings, "Query markers are rounded for drawing; labels use the original coordinates in metadata.query_readout.")
-    object, title = pi isa GridEncodingMap ? (:grid_encoding_map, "Grid encoding") :
+    object, title = pi isa Serialization._FencMap ? (:cut_classifier, "Cut classifier") :
+                    pi isa GridEncodingMap ? (:grid_encoding_map, "Grid encoding") :
                     pi isa PLEncodingMapBoxes ? (:pl_boxes, "Box encoding") :
                     pi isa ZnEncodingMap ? (:zn_encoding_map, "Integer encoding") : (:pl_encoding_map, "Polyhedral encoding")
     subtitle = geometry.geometry_kind === :nearest_lattice_tiles ?

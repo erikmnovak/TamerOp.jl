@@ -90,7 +90,6 @@ end
 
 # Scalar region views share the exact classifier geometry used by query overlays.
 # The plotting layers contain Float64 coordinates; the metadata retain exact cells.
-const _GeometricEncoding2D = Union{GridEncodingMap{2},PLEncodingMapBoxes,PLEncodingMap,ZnEncodingMap{2}}
 _has_hilbert_heatmap_geometry(pi::_GeometricEncoding2D) = :regions in available_visuals(pi)
 _has_hilbert_heatmap_geometry(enc::CompiledEncoding) = _has_hilbert_heatmap_geometry(encoding_map(enc))
 _has_hilbert_heatmap_geometry(_) = false
@@ -225,7 +224,8 @@ _visual_rank_query_points(pi, x, y; throw::Bool=true) =
     check_rank_query_points(pi, collect(x), collect(y); throw=throw)
 _visual_rank_query_points(pi::CompiledEncoding, x, y; kwargs...) =
     _visual_rank_query_points(encoding_map(pi), x, y; kwargs...)
-function _visual_rank_query_points(pi::ZnEncodingMap, x, y; throw::Bool=true)
+function _visual_rank_query_points(pi::Union{ZnEncodingMap,Serialization._FencMap}, x, y; throw::Bool=true)
+    _lattice_tiles(pi) || return check_rank_query_points(pi,collect(x),collect(y);throw)
     all(x[i] <= y[i] for i in eachindex(x)) ||
         Base.throw(ArgumentError("rank_query_overlay requires coordinatewise x <= y before nearest-lattice rounding."))
     return check_rank_query_points(pi, round.(Int, collect(x)), round.(Int, collect(y)); throw=throw)
@@ -340,7 +340,7 @@ function _visual_spec(inv::InvariantResult, kind::Symbol; pair=nothing, pairs=no
     elseif inv.which === :rank_invariant && val isa RankInvariantResult
         if kind === :rank_query_overlay
             pi = encoding_map(inv)
-            _has_rank_query_geometry(pi) || throw(ArgumentError("rank_query_overlay requires an invariant result with 2D query geometry in its encoding provenance."))
+            _has_rank_query_geometry(pi) || throw(ArgumentError("rank_query_overlay requires an invariant result with 2D query geometry in its encoding."))
             base = _visual_spec(pi, :regions; kwargs...)
             query_pairs = _collect_rank_query_pairs(pair=pair, pairs=pairs)
             isempty(query_pairs) && throw(ArgumentError("rank_query_overlay requires keyword pair or pairs."))
@@ -396,7 +396,7 @@ function _visual_spec(inv::InvariantResult, kind::Symbol; pair=nothing, pairs=no
     elseif inv.which === :restricted_hilbert && val isa AbstractVector{<:Integer}
         if kind === :hilbert_heatmap
             pi = encoding_map(inv)
-            _has_hilbert_heatmap_geometry(pi) || throw(ArgumentError("hilbert_heatmap requires an invariant result whose encoding provenance has 2D region geometry."))
+            _has_hilbert_heatmap_geometry(pi) || throw(ArgumentError("hilbert_heatmap requires an invariant result whose encoding has 2D region geometry."))
             return _hilbert_heatmap_spec(pi, val; kwargs...)
         elseif kind === :hilbert_bars
             return _hilbert_bar_spec(val)

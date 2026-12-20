@@ -95,21 +95,33 @@ function _visual_owned_source_restore(loadfn,payload)
     end
 end
 
-# Numerical matrices live in the view's coordinate module. Use the same
-# classifier records as an exact encoding, with no diagram in the payload.
-# Supply a zero diagram only while validating the classifier in isolation.
+# The numerical view owns its matrices and field. Reuse the classifier
+# grammar alone, without inventing a field or diagram for those records.
 function _visual_classifier_text(enc)
     pi = enc.pi
     grid = EncodingCore._grid_classifier(pi)
     buf = IOBuffer()
     if grid !== nothing && _fenc_cell_target(grid)
         _fenc_check_grid(grid,enc.P)
-        _fenc_write_window(buf,QQField(),grid,() -> println(buf,"\ntarget cells"))
+        _fenc_write_window(buf,nothing,grid,() -> println(buf,"\ntarget cells"))
     elseif pi isa CompiledEncoding && pi.pi isa _FencMap
-        return first(split(String(copy(pi.pi.doc.bytes)),"\ndiagram "; limit=2))*"\n"
+        source = pi.pi.doc
+        source isa FencDocument || return source.text
+        source.target === :image && _fenc_limit("a classifier on the image requires its quotient diagram")
+        # A change of field may have retained a classifier from an exact file.
+        input = IOBuffer()
+        write_fenc(input,source)
+        seekstart(input)
+        println(buf,_fenc_record(input))
+        _fenc_record(input) # coefficient field
+        while true
+            record = _fenc_record(input)
+            first(split(record)) == "diagram" && break
+            println(buf,record)
+        end
     else
         order,_,_ = _fringe_export_order(enc.P)
-        _fenc_write_classifier(buf,QQField(),pi,enc.presentation,order)
+        _fenc_write_classifier(buf,nothing,pi,enc.presentation,order)
     end
     return String(take!(buf))
 end
@@ -138,13 +150,17 @@ function _visual_numeric_encoding(p,max_vertices)
     _visual_data_keys(p,("source_kind","classifier","module"),"numerical source")
     M = _visual_module_source_from_obj(p["module"];max_vertices)
     M.field isa RealField || throw(ArgumentError("expected numerical coefficient field"))
-    doc = read_fenc(IOBuffer(p["classifier"] * "diagram constant 0\n"))
-    _visual_source_vertex_budget(_fenc_size(doc),max_vertices)
-    e = _fenc_result(doc;max_regions=max_vertices)
-    FiniteFringe.poset_equal(e.P,M.Q) || throw(ArgumentError("classifier and module have different targets"))
-    grid = EncodingCore._grid_classifier(e.pi)
-    pi = grid === nothing ? e.pi.pi : GridEncodingMap(M.Q,grid.coords;
-            orientation=grid.orientation,integer_axes=grid.integer_axes)
+    text = p["classifier"]
+    io = IOBuffer(text)
+    source = _fenc_read_classifier(io,_fenc_domain(io),true)
+    source.target === :image && _fenc_error("a numerical view requires an independent classifier")
+    _fringe_record(io) === nothing || _fenc_error("unexpected record after classifier")
+    _visual_source_vertex_budget(_fenc_size(source),max_vertices)
+    P,pi = _fenc_target_and_map(merge(source,(;text)),max_vertices)
+    FiniteFringe.poset_equal(P,M.Q) || throw(ArgumentError("classifier and module have different targets"))
+    if pi isa GridEncodingMap
+        pi = GridEncodingMap(M.Q,pi.coords;orientation=pi.orientation,integer_axes=pi.integer_axes)
+    end
     return EncodingResult(M.Q,M,EncodingCore.compile_encoding(M.Q,pi);
                           opts=EncodingOptions(;field=M.field))
 end

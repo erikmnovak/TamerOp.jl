@@ -288,7 +288,7 @@ struct _FencMap{D} <: EncodingCore.AbstractPLikeEncodingMap
     doc::D
     limit::Union{Int,Nothing}
 end
-EncodingCore.dimension(pi::_FencMap) = DataTypes.parameter_dim(pi.doc)
+EncodingCore.dimension(pi::_FencMap) = _fenc_dimension(pi.doc)
 _fenc_vertex_id(d,x) = _fenc_id(d,_fenc_locate(d,_fenc_point(d,x)))
 EncodingCore.locate(pi::_FencMap,x) = _fenc_vertex_id(pi.doc,x)
 EncodingCore.locate(pi::_FencMap,x::AbstractVector{<:Real}) = _fenc_vertex_id(pi.doc,x)
@@ -296,7 +296,7 @@ EncodingCore.locate(pi::_FencMap,x::NTuple{N,<:Real}) where N = _fenc_vertex_id(
 EncodingCore.locate(pi::_FencMap,x::Tuple{Vararg{Real}}) = _fenc_vertex_id(pi.doc,x)
 function EncodingCore.check_encoding_map(pi::_FencMap;throw::Bool=false)
     return (;kind=:encoding_map,valid=pi.doc.validated,issues=String[],
-        parameter_dim=DataTypes.parameter_dim(pi.doc),map_type=typeof(pi),vertices=_fenc_size(pi.doc))
+        parameter_dim=_fenc_dimension(pi.doc),map_type=typeof(pi),vertices=_fenc_size(pi.doc))
 end
 function EncodingCore.check_query_point(pi::_FencMap,x;throw::Bool=false)
     issues=String[]
@@ -348,10 +348,7 @@ function materialize_module(M::_FencModule)
     end
 end
 
-function _fenc_result(d;max_regions=10_000, compile=EncodingCore.compile_encoding)
-    _fenc_ready(d)
-    max_regions===nothing || (max_regions isa Int && max_regions>0) ||
-        _fenc_error("max_regions must be a positive integer or nothing")
+function _fenc_target_and_map(d,max_regions)
     grid = _fenc_window_grid(d)
     P = if grid !== nothing
         grid.P
@@ -363,6 +360,14 @@ function _fenc_result(d;max_regions=10_000, compile=EncodingCore.compile_encodin
         _FencPoset(d,FiniteFringe.PosetCache(),max_regions)
     end
     classifier = grid === nothing ? _FencMap(d,max_regions) : grid
+    return P,classifier
+end
+
+function _fenc_result(d;max_regions=10_000, compile=EncodingCore.compile_encoding)
+    _fenc_ready(d)
+    max_regions===nothing || (max_regions isa Int && max_regions>0) ||
+        _fenc_error("max_regions must be a positive integer or nothing")
+    P,classifier = _fenc_target_and_map(d,max_regions)
     pi=compile(P,classifier)
     M=_FencModule(d,classifier,P,max_regions,nothing,ReentrantLock())
     opts=EncodingOptions(;backend=:data,field=d.field,max_regions)

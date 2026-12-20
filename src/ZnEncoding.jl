@@ -1934,21 +1934,15 @@ If an axis has no breakpoints, we return [0].
 function axes_from_encoding(pi::ZnEncodingMap)
     n = pi.n
     length(pi.coords) == n || error("axes_from_encoding: expected length(pi.coords) == pi.n")
-    return ntuple(i -> begin
-        ci = pi.coords[i]
-        if isempty(ci)
-            [0]
-        else
-            ax = Vector{Int}(undef, length(ci) + 1)
-            ax[1] = ci[1] - 1
-            @inbounds for j in 1:length(ci)
-                ax[j + 1] = ci[j]
-            end
-            sort!(ax)
-            unique!(ax)
-            ax
-        end
-    end, n)
+    return map(_slab_axis,pi.coords)
+end
+
+# The initial slab has no least grade. Choose the integer just before
+# the first threshold, widening first if that subtraction would overflow.
+function _slab_axis(cuts::AbstractVector{T}) where {T<:Integer}
+    isempty(cuts) && return T[0]
+    K = T === Int && first(cuts) == typemin(Int) ? BigInt : T
+    return vcat(K(first(cuts))-1, cuts)
 end
 
 function region_poset end

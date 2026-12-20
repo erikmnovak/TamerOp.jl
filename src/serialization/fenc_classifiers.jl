@@ -29,7 +29,6 @@ function _fenc_vertex(M::_FencModule,i)
     return _fenc_number(grid.sizes,Tuple(CartesianIndices(grid.sizes)[i]))
 end
 
-Results._check_representative_budget(M::_FencModule) = _fenc_guard(nvertices(M.P),M.limit)
 EncodingCore._grade_axes(pi::_FencMap) = pi.doc.domain === :finite ? nothing : Tuple(pi.doc.source)
 EncodingCore._supports_axes(pi::_FencMap) = !isempty(pi.doc.axes)
 EncodingCore._supports_representatives(pi::_FencMap) = pi.doc.classifier !== :regions
@@ -40,13 +39,22 @@ function EncodingCore._source_precedes(pi::_FencMap,x,y)
     return all(i -> _axis_precedes(d.source[i].direction,a[i],b[i]),eachindex(d.source))
 end
 
-function EncodingCore.axes_from_encoding(pi::_FencMap)
+function ZnEncoding.critical_coordinates(pi::_FencMap)
     isempty(pi.doc.axes) && return nothing
     return map(Tuple(pi.doc.axes)) do a
-        iszero(a.step) && return a.values
-        _fenc_guard(a.size-1,pi.limit)
-        [_fenc_cut(a,j) for j in 1:a.size-1]
+        values = if iszero(a.step)
+            a.values
+        else
+            _fenc_guard(a.size-1,pi.limit)
+            [_fenc_cut(a,j) for j in 1:a.size-1]
+        end
+        pi.doc.domain === :lattice ? BigInt.(values) : values
     end
+end
+
+function EncodingCore.axes_from_encoding(pi::_FencMap)
+    cuts = ZnEncoding.critical_coordinates(pi)
+    return pi.doc.domain === :lattice ? map(ZnEncoding._slab_axis,cuts) : cuts
 end
 
 # Work in increasing order. A closed left endpoint also handles singleton
@@ -65,7 +73,7 @@ function _fenc_sample(axis, cuts, j)
     else
         hi === nothing ? lo + 1 : (lo + hi)/2
     end
-    return _orient(axis.direction,t)
+    return _orient(axis.direction,axis.integer ? BigInt(t) : t)
 end
 
 # Take the first preimage of each label. A repeated label contributes just
@@ -105,4 +113,13 @@ function EncodingCore.representatives(pi::_FencMap)
         cell = d.target === :image ? _fenc_vertex(d,i) : reverse(Tuple(indices[i]))
         ntuple(k -> _fenc_sample(d.source[k],d.axes[k],cell[k]),length(cell))
     end
+end
+
+# Planar box and lattice views need the cuts, not a description of the
+# generators that produced them. A small image can still have a huge grid.
+function _fenc_cut_plane(pi::_FencMap)
+    d = pi.doc
+    d.domain in (:real,:lattice) && length(d.axes) == 2 || return nothing
+    pi.limit === nothing || prod(a.size for a in d.axes) <= pi.limit || return nothing
+    return d.domain
 end

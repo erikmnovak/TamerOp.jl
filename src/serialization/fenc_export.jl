@@ -240,8 +240,11 @@ function _fenc_cell_target(pi)
 end
 
 function _fenc_write_window(io, F, pi, target)
-    _fringe_export_field(F)
-    println(io,"fenc product\n",_fenc_field(F))
+    println(io,"fenc product")
+    if F !== nothing
+        _fringe_export_field(F)
+        println(io,_fenc_field(F))
+    end
     for (i, axis) in enumerate(EncodingCore._grade_axes(pi))
         print(io, "parameter x$i ", axis.integer ? "integer " : "real ")
         if axis.direction == 1
@@ -331,7 +334,7 @@ function _fenc_write_classifier(io,F,pi,pres,order)
     end
     function header(domain)
         println(io,domain===:finite ? "fenc finite" : domain===:lattice ? "fenc lattice" : "fenc")
-        println(io,_fenc_field(F))
+        F === nothing || println(io,_fenc_field(F))
     end
     function target()
         println(io,"\ntarget")

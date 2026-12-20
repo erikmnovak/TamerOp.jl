@@ -7934,10 +7934,10 @@ end
         @test _enc_dims(image_result) == [1,1]
     end
 
-    implicit_axes = TamerOp.encode(graded, OPT.FiltrationSpec(kind=:graded, axes=nothing); stage=:encoded_complex)
+    implicit_axes = TamerOp.encode(graded, OPT.FiltrationSpec(kind=:graded, axes=nothing); stage=:cohomology_dims)
     @test RES.provenance(implicit_axes).discretization.axes_source === :computed_grades
     @test RES.provenance(implicit_axes).discretization.grade_placement === :critical_grades
-    @test _enc_dims(implicit_axes) == [2,1]
+    @test implicit_axes.dims == [2,1]
 
     # Cellular chains of RP2: d_2=2, d_1=0. Reinterpreting the already computed
     # rational H_1 module gives zero over F2, whereas recomputing H_1 gives F2.

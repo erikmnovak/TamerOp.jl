@@ -231,6 +231,18 @@ end
         @test M.structure_map(N;source=1,target=3)==B*A
         @test S.visual_source_to_json(restored)==text
     end
+    # A finite numerical classifier has no coordinate grid. Its order and
+    # matrices still refer to the same vertices after a second save.
+    field=C.RealField(Float64)
+    object,A,B=_a100_source_module(field)
+    table=TamerOp.Encoding.EncodingMap(object.Q,object.Q,[1,2,3])
+    enc=R.EncodingResult(object.Q,object,table;opts=TamerOp.Options.EncodingOptions(;field))
+    text=S.visual_source_to_json(enc)
+    restored=S.visual_source_from_json(text)
+    @test TamerOp.EncodingCore.locate(restored.pi,2)==2
+    @test M.structure_map(R.encoding_module(restored);source=1,target=3)==B*A
+    @test S.visual_source_to_json(restored)==text
+
     O=TamerOp.OrdinaryPersistence
     diagram=O.cubical_persistence([0//1,2//3,0//1];input=:vertices,source=true,representatives=true)
     restored=S.visual_source_from_json(S.visual_source_to_json(diagram))

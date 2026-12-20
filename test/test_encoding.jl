@@ -1782,6 +1782,7 @@ end
             loaded = TamerOp.encode(SER.read_fenc(path))
             N = RES.encoding_module(loaded)
             @test N.field == CM.QQField()
+            @test EC.encoding_axes(loaded) == EC.encoding_axes(enc)
             @test all(EC.locate(loaded.pi,x)==i for (i,x) in enumerate(EC.representatives(loaded.pi)))
             points = [-1, 0, 1, 2, 3]
             ids = [EC.locate(loaded.pi, [x]) for x in points]

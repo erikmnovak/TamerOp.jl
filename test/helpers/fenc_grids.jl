@@ -130,7 +130,9 @@
         @test d.diagram == :quotient && isempty(d.assignments)
         lazy = encode(d)
         @test length.(EC.encoding_axes(lazy)) == (501,501)
-        @test_throws TOA.UnsupportedFenc EC.encoding_representatives(lazy)
+        points = EC.encoding_representatives(lazy)
+        @test length(points) == 501^2 && points[end] == (500,500)
+        @test EC.locate(lazy.pi,points[123457]) == 123457
         @test rank_map(lazy;source=1,target=501^2) == 1
         @test !describe(lazy).materialized
         @test rank_map(d,(0,0),(500,500)) == 1
@@ -191,9 +193,38 @@ end
     doc = read_fenc(seekstart(io))
     loaded = encode(doc)
     @test length(only(doc.assignments).ends) == 3
-    @test length(EC.encoding_representatives(loaded)) == 3
+    reps = EC.encoding_representatives(loaded)
+    @test length(reps) == 3
+    @test all(EC.locate(loaded.pi,x) == i for (i,x) in enumerate(reps))
     for x in (-5001,-1,0,1,5000), y in (0,10001)
         @test EC.locate(loaded.pi,(x,y)) == EC.locate(pi,(x,y))
         @test rank_map(loaded,(x,y),(x,y)) == Int(x==0)
     end
+end
+
+@testset "Fenc compact assignment validation" begin
+    function table(nx,ny,labels)
+        read_fenc(IOBuffer("""
+            fenc
+            field Q
+            parameters x y
+            target
+            vertices 2
+            relations chain
+            classifier cuts
+            axis x range 1 1 $(nx-1)
+            axis y range 1 1 $(ny-1)
+            labels $labels
+            diagram constant 1
+            """))
+    end
+    huge = encode(table(500000,400000,"1*100000000000 2*100000000000"))
+    @test EC.locate(huge.pi,(249999,400000)) == 1
+    @test EC.locate(huge.pi,(250000,0)) == 2
+    @test EC.encoding_representatives(huge) == [(0,0),(250000,0)]
+    @test !describe(huge).materialized
+    # A row break need not give an order relation. Both coordinate steps do.
+    @test TOA.locate(table(2,2,"1 2 1 2"), (1,0)) == 1
+    @test_throws ArgumentError table(2,2,"2*2 1 2")
+    @test_throws ArgumentError table(2,2,"2 1 2*2")
 end

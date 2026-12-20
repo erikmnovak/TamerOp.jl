@@ -464,11 +464,7 @@ encoding_axes(enc::EncodingResult) = encoding_axes(enc.pi)
 encoding_axes(enc::CohomologyDimsResult) = encoding_axes(enc.pi)
 encoding_axes(enc::EncodedComplexResult) = encoding_axes(enc.pi)
 
-_check_representative_budget(M) = nothing
-function encoding_representatives(enc::EncodingResult)
-    _check_representative_budget(enc.M)
-    return encoding_representatives(compile_encoding(enc))
-end
+encoding_representatives(enc::EncodingResult) = encoding_representatives(compile_encoding(enc))
 encoding_representatives(enc::CohomologyDimsResult) = encoding_representatives(compile_encoding(enc))
 encoding_representatives(enc::EncodedComplexResult) = encoding_representatives(compile_encoding(enc))
 

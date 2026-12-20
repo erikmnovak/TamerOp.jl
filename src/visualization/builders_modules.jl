@@ -220,7 +220,7 @@ function _inspection_region_panel(enc, selection; box=nothing, prepared=nothing)
     region = isempty(selection.query_points) ? _visual_spec(pi, :region_labels; box, prepared_geometry=prepared) :
         _visual_spec(pi, :query_overlay; points=selection.query_points, box, prepared_geometry=prepared, query_roles)
     subtitle = "Solid/dashed: included/excluded; dotted: window cut\nColors and IDs match the finite-poset panel"
-    pi isa ZnEncodingMap && (subtitle *= "\nInteger fibers: nearest-lattice tiles; ties round-to-even")
+    _lattice_tiles(pi) && (subtitle *= "\nInteger fibers: nearest-lattice tiles; ties round-to-even")
     isempty(region.metadata.warnings) || (subtitle *= "\nDrawing precision warning: inspect exact query/geometry metadata.")
     return VisualizationSpec(region.kind; title="Parameter regions", subtitle,
         layers=region.layers, axes=region.axes, interaction=region.interaction,

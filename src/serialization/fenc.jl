@@ -55,7 +55,8 @@ struct FencDocument{F,D,I}
     validated::Bool
 end
 field(d::FencDocument) = d.field
-DataTypes.parameter_dim(d::FencDocument) = d.domain === :finite ? nothing : length(d.parameters)
+_fenc_dimension(d) = d.domain === :finite ? nothing : length(d.parameters)
+DataTypes.parameter_dim(d::FencDocument) = _fenc_dimension(d)
 _fenc_size(d) = d.order === nothing ? d.index.count : d.order.n
 """
     fenc_summary(doc)
@@ -104,8 +105,9 @@ function _fenc_select(io, key, forms; default=nothing)
     length(args) == (forms[i] === :constant ? 2 : 1) || _fenc_error("wrong number of arguments for $key")
     return forms[i], args[2:end]
 end
+_fenc_domain(io) = first(_fenc_select(io, "fenc", (:lattice, :product, :finite); default=:real))
 function _fenc_preamble(io)
-    domain, _ = _fenc_select(io, "fenc", (:lattice, :product, :finite); default=:real)
+    domain = _fenc_domain(io)
     fs = _fringe_words(_fenc_record(io), "field")
     F = fs == ["Q"] ? QQField() :
         length(fs) == 2 && fs[1] == "Fp" ? PrimeField(_fringe_nat(fs[2])) :
@@ -139,9 +141,9 @@ function _fenc_assignment(line, key, n, target)
     return a
 end
 
-function _fenc_parse(bytes, strict, limit)
-    io = IOBuffer(bytes; read=true, write=false)
-    domain, F = _fenc_preamble(io)
+# The domain, target and classifier are independent of the coefficient
+# field. Image classifiers additionally require the quotient below.
+function _fenc_read_classifier(io,domain,strict)
     validation = strict ? :strict : :syntax
     finite = domain === :finite
     src = finite ? _fringe_read_order(io) : nothing
@@ -191,25 +193,35 @@ function _fenc_parse(bytes, strict, limit)
             end
         end
     end
+    names = decl !== nothing && decl.vertices isa Vector{String} ? decl.vertices : String[]
+    return (;domain,parameters=params,source=Q,target,order=P,names,classifier=cl,axes,
+            assignments=lists,cases,decl,horizontal,vertical,index=nothing,validated=strict)
+end
+
+function _fenc_parse(bytes, strict, limit)
+    io = IOBuffer(bytes; read=true, write=false)
+    domain, F = _fenc_preamble(io)
+    c = _fenc_read_classifier(io,domain,strict)
     dg, args = _fenc_select(io,"diagram",(:matrices,:constant,:fringe,:quotient))
     index = nothing
     if dg === :quotient
-        target in (:cells,:image) && length(axes)==2 || _fenc_error("quotient requires a planar grid or its image")
+        c.target in (:cells,:image) && length(c.axes)==2 || _fenc_error("quotient requires a planar grid or its image")
+        sizes = [a.size for a in c.axes]
         data = _fenc_quotient(io,F,sizes)
-        if cl === :joins && strict
+        if c.classifier === :joins && strict
             index = _fenc_joins(data)
-        elseif cl === :collapse && strict
-            index = _fenc_collapse(data, horizontal, vertical, sizes, F, limit)
+        elseif c.classifier === :collapse && strict
+            index = _fenc_collapse(data, c.horizontal, c.vertical, sizes, F, limit)
         end
     else
-        planar && _fenc_error("target image requires a quotient diagram")
+        c.target === :image && _fenc_error("target image requires a quotient diagram")
         data = dg === :constant ? _fringe_nat(only(args)) :
-               dg === :matrices ? _fenc_matrices(io,F,P,strict) :
-               _fenc_fringe(io,F,decl,validation)
+               dg === :matrices ? _fenc_matrices(io,F,c.order,strict) :
+               _fenc_fringe(io,F,c.decl,strict ? :strict : :syntax)
     end
     _fringe_record(io) === nothing || _fenc_error("unexpected record after diagram")
-    names = decl !== nothing && decl.vertices isa Vector{String} ? decl.vertices : String[]
-    return FencDocument(F,domain,params,Q,target,P,names,cl,axes,lists,cases,dg,data,index,bytes,strict)
+    return FencDocument(F,domain,c.parameters,c.source,c.target,c.order,c.names,c.classifier,
+                        c.axes,c.assignments,c.cases,dg,data,index,bytes,strict)
 end
 
 function _fenc_call(f)

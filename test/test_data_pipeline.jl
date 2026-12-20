@@ -10531,6 +10531,7 @@ end
         H,frames = MC._cohomology_module_frames(C,-degree)
         heavy = MC.cohomology_module_data(C,-degree)
         actual = DI._cohomology_module_from_lazy(lazy,degree)
+        selected = DI._lazy_encoded_module_from_lazy(lazy,degree)
         @test H.dims == heavy.H.dims == actual.dims
         n = FF.nvertices(P)
         # Vanishing incoming boundaries use kernel shortcuts. Their bases
@@ -10556,6 +10557,7 @@ end
             @test _a72_equal(actual_inverse*actual_changes[v],Matrix{K}(I,H.dims[v],H.dims[v]))
         end
         for (u,v) in FF.cover_edges(P)
+            @test _a72_equal(TOA.structure_map(selected;source=u,target=v),actual.edge_maps[u,v])
             @test _a72_equal(changes[v]*H.edge_maps[u,v],heavy.H.edge_maps[u,v]*changes[u])
             @test _a72_equal(actual_changes[v]*actual.edge_maps[u,v],heavy.H.edge_maps[u,v]*actual_changes[u])
         end

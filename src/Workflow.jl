@@ -2839,6 +2839,7 @@ rank_map(M::Union{PModule{K},FringeModule{K}}, pi, x, y, opts::InvariantOptions;
 rank_map(M::Union{PModule{K},FringeModule{K}}, a::Int, b::Int; kwargs...) where {K} = Invariants.rank_map(M, a, b; kwargs...)
 
 function _encoding_grade(enc, x)
+    enc.pi === nothing && throw(ArgumentError("no source classifier is available. Use target vertex numbers"))
     d = enc.presentation
     if d isa Serialization.FringeDocument && d.domain !== :finite
         return Serialization._fringe_coordinates(length(d.parameters), x, d.domain === :lattice)
@@ -2874,13 +2875,13 @@ Each vertex uses the same basis across queries. Treat the matrix as read-only.
 Use `rank_map` when only the rank is needed.
 """
 function Modules.structure_map(enc::EncodingResult, x, y)
-    labels = _ordered_labels(enc.pi, _encoding_grade(enc,x), _encoding_grade(enc,y))
+    labels = _ordered_labels(enc.pi, _encoding_grade(enc, x), _encoding_grade(enc, y))
     labels === nothing && throw(ArgumentError("structure_map: a grade lies outside the encoding"))
     return Modules.structure_map(enc.M; source=first(labels), target=last(labels))
 end
 function Modules.structure_map(enc::EncodingResult; source, target)
-    a = Modules._diagram_vertex(enc.P,source)
-    b = Modules._diagram_vertex(enc.P,target)
+    a = Modules._diagram_vertex(enc.P, source)
+    b = Modules._diagram_vertex(enc.P, target)
     return Modules.structure_map(enc.M; source=a, target=b)
 end
 
@@ -2905,7 +2906,7 @@ function rank_map(enc::EncodingResult, x, y; opts::InvariantOptions=InvariantOpt
     if enc.M isa Serialization._FencModule && (opts.strict !== false || _grid_classifier(enc.pi) === nothing)
         return rank_map(enc.M.doc, x, y)
     end
-    labels = _rank_labels(enc.pi, _encoding_grade(enc,x), _encoding_grade(enc,y), opts.strict !== false)
+    labels = _rank_labels(enc.pi, _encoding_grade(enc, x), _encoding_grade(enc, y), opts.strict !== false)
     labels === nothing && return 0
     return rank_map(enc; source=first(labels), target=last(labels))
 end

@@ -29,6 +29,11 @@
         @test TOA.structure_map(e,1,2) == [1;;]
         @test TOA.structure_map(e,2,3) == TOA.structure_map(e;source=1,target=2) == [2;3;;]
         @test_throws ArgumentError TOA.structure_map(e,2,1)
+        target = TamerOp.EncodingResult(e.P,encoding_module(e),nothing)
+        @test TOA.dim_at(target;vertex=2) == 2
+        @test TOA.structure_map(target;source=1,target=2) == [2;3;;]
+        @test_throws ArgumentError TOA.dim_at(target,2)
+        @test_throws ArgumentError TOA.structure_map(target,1,2)
         for v in (0,3,true)
             @test_throws ArgumentError TOA.dim_at(e;vertex=v)
             @test_throws ArgumentError TOA.structure_map(e;source=1,target=v)
@@ -77,7 +82,7 @@
             @test describe(e).module_dims === nothing
             @test_throws TOA.UnsupportedFenc encoding_module(e)
         end
-        grid = encode(document("large/grid");max_regions=4)
+        grid = encode(document("large/grid");max_regions=5)
         @test betti_table(grid;vertices=[1,200_000_000_000,1]) == [1 0 1]
         @test !describe(grid).materialized
     end
@@ -109,6 +114,8 @@
         @test size(betti_table(f;vertices=Int[])) == (1,0)
         @test_throws ArgumentError betti_table(f;vertices=[0])
         @test_throws TOA.UnsupportedFenc dimensions(f)
+        @test_throws TOA.UnsupportedFenc betti_table(f;vertices=1:FF.nvertices(f.P))
+        @test !describe(f).materialized
         g = encode(d)
         M = encoding_module(g)
         @test betti_table(g;vertices=[1,2]) == betti_table(M;vertices=[1,2]) == [3 0;0 1]

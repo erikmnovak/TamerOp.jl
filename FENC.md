@@ -76,9 +76,10 @@ B = A.structure_map(enc, (0,), (2,))
 @assert !describe(enc).materialized
 ```
 
-Even when grades are integers, `A.dim_at(enc, 2)` asks about grade 2.
-Use `A.dim_at(enc; vertex=2)` for the second vertex. The document itself
-uses file labels for dimensions, as in `A.dim_at(doc, "inside")`.
+For a finite source with numbered grades, `A.dim_at(enc, 2)` asks for the
+space at source vertex 2. The classifier could send it to target vertex 1.
+Use `A.dim_at(enc; vertex=2)` for target vertex 2. On the document itself,
+`A.dim_at(doc, "inside")` uses the label as written in the file.
 
 To request every dimension or construct the whole diagram, use
 
@@ -337,11 +338,10 @@ requirement. Reaching a limit does not establish that the file is invalid.
   rank is needed. On a quotient it eliminates relations at the destination,
   starting with generators absent at the source. Computing the matrix can
   also require finding a path and composing the maps along it.
-- On a product of chains, `betti_table(enc; vertices=...)` can work with
-  the requested vertices and their immediate predecessors in each combination
-  of coordinate directions. Other orders, selections beyond the local
-  calculation's size limits and calls with an explicit `SessionCache` can
-  require the full module.
+- On a product of chains, `betti_table(enc; vertices=...)` can compute each
+  column using its vertex and those reached by moving one step back in any
+  subset of coordinates. Other orders, selections beyond the local size
+  limits and calls with an explicit `SessionCache` can require the full module.
 - For contractions the reader first checks whether intervals of contracted
   steps permit a sweep by columns. The sweep allows up to 20 million axis
   positions in total and 20 million intervals in each direction before

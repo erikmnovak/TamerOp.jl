@@ -21,6 +21,7 @@
     @test size(C) == (200000,200000)
     @test C[1,1] == C[end,end] == 1 && C[1,end] == 0
     @test !describe(enc).materialized
+    @test_throws TOA.UnsupportedFenc betti_table(enc;vertices=[2])
     @test_throws TOA.UnsupportedFenc encoding_module(enc)
 
     repeated = read_fenc(IOBuffer("""

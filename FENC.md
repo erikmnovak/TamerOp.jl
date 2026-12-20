@@ -195,7 +195,8 @@ including vertices that no grade reaches. For polynomial regions the
 writer keeps each formula and changes the label it selects. For a planar
 image the original quotient determines the classifier. The writer records
 the assignment of cells to image vertices using cuts, so the new diagram
-can be read without the original quotient.
+can be read without the original quotient. For `joins`, only thresholds
+where a generator or relation enters can change the assigned vertex.
 
 Composition needs no representative grades. If you request them,
 `encoding_representatives(coarse)` returns one original grade per final

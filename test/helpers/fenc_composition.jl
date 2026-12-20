@@ -52,27 +52,54 @@
     end
 
     @testset "A compact source with a small target" begin
-        e = load("""
+        function compact(labels)
+            load("""
+                fenc
+                field Q
+                parameters t
+                target
+                vertices 2
+                relations chain
+                classifier cuts
+                axis t range 1 1 199999999999
+                $labels
+                diagram matrices
+                dimensions 0 1
+                maps 0
+                """)
+        end
+        grades = [(0,),(99999999999,),(100000000000,)]
+        first_stage = "through 3\nlabels 1*100000000000 2*100000000000"
+        coarse = coarsen(compact("$first_stage\nlabels 1..2 2"))
+        saved,text = reopen(coarse,grades)
+        @test occursin("axis t range 1 1 199999999999",text)
+        @test occursin("$first_stage\nthrough 2\nlabels 1..2 2",text)
+        @test encoding_representatives(saved) == encoding_representatives(coarse)
+
+        # Checking the projected order must skip repetitions even beside a range.
+        mixed = "labels 1*99999999999 1..2 2*99999999999"
+        saved,text = reopen(coarsen(compact(mixed)),grades)
+        @test occursin(mixed,text)
+        @test TOA.dim_at(saved,(100000000000,)) == 1
+
+        # Every row has the same two labels. None of the x cuts affects a join.
+        joined = load("""
             fenc
             field Q
-            parameters t
-            target
-            vertices 2
-            relations chain
-            classifier cuts
-            axis t range 1 1 199999999999
-            through 3
-            labels 1*100000000000 2*100000000000
-            labels 1..2 2
-            diagram matrices
-            dimensions 0 1
-            maps 0
+            parameters x y
+            target image
+            classifier joins
+            axis x range 1 1 99999999999
+            axis y > 0
+            diagram quotient
+            generators 1
+              1 2
+            relations 0
             """)
-        coarse = coarsen(e)
-        saved,text = reopen(coarse,[(0,),(99999999999,),(100000000000,)])
-        @test occursin("axis t range 1 1 199999999999",text)
-        @test occursin("through 3\nlabels 1*100000000000 2*100000000000\nthrough 2\nlabels 1..2 2",text)
-        @test encoding_representatives(saved) == encoding_representatives(coarse)
+        saved,text = reopen(coarsen(joined),[(0,0),(0,1),(99999999999,1)])
+        @test occursin("axis x\naxis y > 0",text)
+        @test TOA.dim_at(saved,(0,0)) == 0
+        @test TOA.dim_at(saved,(0,1)) == 1
     end
 
     @testset "Named grades and empty fibers" begin
@@ -109,6 +136,8 @@
         saved,_ = reopen(e,["u","v"])
         @test encoding_representatives(saved) == ["u","v"]
         @test_throws ArgumentError rank_map(saved,"u","v")
+        wrong = TamerOp.EncodingResult(extra.P,encoding_module(extra),pi)
+        @test_throws ArgumentError write_fenc(IOBuffer(),wrong)
         pi.pi_of_q[3] = 3
         io = IOBuffer()
         @test_throws ArgumentError write_fenc(io,e)

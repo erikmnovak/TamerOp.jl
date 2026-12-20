@@ -353,6 +353,8 @@ function check_query_point(pi::AbstractPLikeEncodingMap, x; throw::Bool=false)
         push!(issues, "query point must be an AbstractVector{<:Real} of length $dim.")
     elseif dim > 0 && length(x) != dim
         push!(issues, "query point length $(length(x)) does not match encoding dimension $dim.")
+    elseif pi isa GridEncodingMap && _grid_locate(pi, x) == 0
+        push!(issues, "query point is outside the grid source.")
     end
     valid = isempty(issues)
     throw && !valid && _throw_invalid_encoding(:encoding_query_point, issues)
@@ -773,7 +775,7 @@ function Base.show(io::IO, ::MIME"text/plain", pi::GridEncodingMap)
 end
 
 @inline function _grid_locate(pi::GridEncodingMap{N}, x) where {N}
-    length(x) == N || throw(ArgumentError("GridEncodingMap.locate: expected $N coordinates."))
+    length(x) == N || throw(ArgumentError("GridEncodingMap.locate: expected a query vector of length $N, got length $(length(x))."))
     lin = 1
     for i in 1:N
         t = x[i]
@@ -869,15 +871,22 @@ function check_encoding_map(pi::GridEncodingMap; throw::Bool=false)
     issues = String[]
     for i in 1:dimension(pi)
         axis = pi.coords[i]
-        issorted(axis) || push!(issues, "axis $i must be sorted.")
-        allunique(axis) || push!(issues, "axis $i must not contain duplicate coordinates.")
+        isempty(axis) && push!(issues, "axis $i must be nonempty.")
+        all(isfinite,axis) || push!(issues, "axis $i must be finite.")
+        all(j -> axis[j-1] < axis[j], 2:length(axis)) ||
+            push!(issues, "axis $i must be strictly increasing.")
+        pi.integer_axes[i] && !all(isinteger,axis) &&
+            push!(issues, "axis $i requires integer thresholds.")
         (pi.orientation[i] == 1 || pi.orientation[i] == -1) ||
             push!(issues, "orientation[$i] must be +1 or -1.")
         length(axis) == pi.sizes[i] || push!(issues, "sizes[$i] does not match axis $i length.")
     end
     pi.strides == _grid_strides(pi.sizes) || push!(issues, "stored strides do not match axis sizes.")
-    _check_axes_contract(pi.coords, dimension(pi), issues)
-    _check_representative_contract(representatives(pi), dimension(pi), issues)
+    # Representatives are tuples drawn directly from these axes. Checking
+    # the factors avoids a traversal of their Cartesian product.
+    vertices = _grid_vertex_count(pi.P)
+    vertices === nothing || prod(big.(pi.sizes)) == vertices ||
+        push!(issues, "grid size does not match the vertex count.")
     valid = isempty(issues)
     throw && !valid && _throw_invalid_encoding(:encoding_map, issues)
     return _encoding_issue_report(:encoding_map, valid;

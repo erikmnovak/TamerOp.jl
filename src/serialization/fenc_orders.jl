@@ -226,10 +226,26 @@ function _fenc_product(A,B)
 end
 
 function _fenc_same_map(A,B)
+    isempty(A) && return size(A) == size(B)
     if A isa _FringeMatrix && B isa _FringeMatrix && A.form === B.form
         return size(A)==size(B) && A.values==B.values
     end
     return A == B
+end
+
+# Paths in a product of chains differ only by exchanging adjacent steps on
+# distinct axes. Check each elementary square instead of traversing all
+# descendants of each cell. An index step is the stride along that axis.
+function _fenc_grid_paths(adj, maps)
+    for (a, neighbors) in enumerate(adj)
+        for j in eachindex(neighbors), i in 1:j-1
+            b, c = neighbors[i], neighbors[j]
+            d = b + (c - a)
+            left = _fenc_product(maps[(b,d)], maps[(a,b)])
+            right = _fenc_product(maps[(c,d)], maps[(a,c)])
+            _fenc_same_map(left, right) || _fenc_error("unequal paths between $a and $d")
+        end
+    end
 end
 
 function _fenc_paths(F,adj,topo,maps)
@@ -280,7 +296,7 @@ function _fenc_matrices(io,F,P,strict)
             end
         end
         length(maps)==n || _fenc_error("map is not on a cover")
-        _fenc_paths(F,adj,topo,maps)
+        isempty(P.sizes) ? _fenc_paths(F,adj,topo,maps) : _fenc_grid_paths(adj,maps)
     end
     return (; dims,maps,adj)
 end

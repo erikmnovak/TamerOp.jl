@@ -61,6 +61,8 @@ _fenc_size(d) = d.order === nothing ? d.index.count : d.order.n
     fenc_summary(doc)
 
 Inspect the source, target, classifier, diagram and validation status.
+The `parameters` entry lists the type, direction and endpoints of each
+coordinate in its original units. For a finite source it is `nothing`.
 The size of an unchecked image target is unknown. This is also `describe(doc)`.
 """
 function fenc_summary(d::FencDocument)
@@ -227,6 +229,8 @@ end
     read_fenc(path_or_io; validation=:strict, max_cells=250_000)
 
 Read a Fenc encoding. Strict validation checks the classifier, order and diagram.
+On a product of real or integer intervals, source queries use the declared
+bounds and directions. Algebraic endpoints and thresholds are exact.
 `max_cells` limits the fallback that visits every cell of a contraction. It does
 not limit the number of labels in an implicit encoding. Use `nothing` to remove
 that limit or `validation=:syntax` for inspection without global checks.

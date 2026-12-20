@@ -82,3 +82,54 @@
         end
     end
 end
+
+@testset "Fenc exact endpoints and large ranges" begin
+    AR = TamerOp.ExactReals.AlgebraicReal
+    r = sqrt(AR(2))
+    function product(axis, cuts)
+        read_fenc(IOBuffer("fenc product\nfield Q\nparameter t $axis\ntarget cells\n" *
+                           "classifier cuts\naxis t $cuts\ndiagram constant 1\n"))
+    end
+    d = product("real (-inf,3] descending", "range root[2](-2,0,1) root[2](-2,0,1) 1000000000")
+    @test describe(d).vertices == 1_000_000_001
+    @test length(only(d.axes).values) == 1
+    @test TOA.locate(d,(r,)) == 2
+    @test TOA.locate(d,(0,)) == 3
+    @test TOA.locate(d,(-999_999_998*r,)) == 1_000_000_001
+    @test TOA.locate(d,(-999_999_998*r + 1//100,)) == 1_000_000_000
+    @test rank_map(d,(3,),(-10^12,)) == 1
+    d = product("real [0,1]", "(\n > 0\n >= root[1](-1,2)\n > 1/2\n >= 1\n)")
+    @test [TOA.locate(d,(x,)) for x in (0,1//4,1//2,3//4,1)] == 1:5
+    @test_throws ArgumentError product("real (0,1]", "> 0")
+    @test_throws ArgumentError product("real [0,1)", ">= 1")
+    @test_throws ArgumentError product("real", ">= 1/2 >= root[1](-1,2)")
+    @test_throws ArgumentError product("integer", ">= root[1](-1,1)")
+    @test_throws ArgumentError product("integer", ">= 1/1")
+    @test_throws ArgumentError product("real", ">= root[1](1,0,1)")
+end
+
+@testset "Fenc grid squares" begin
+    text = """
+    fenc product
+    field Q
+    parameter x real [0,inf)
+    parameter y real (-inf,1] descending
+    target cells
+    classifier cuts
+    axis x >= 1
+    axis y <= 0
+    diagram matrices
+    dimensions 1*4
+    maps 4
+    map 1 2
+    matrix constant 2
+    map 1 3
+    matrix constant 3
+    map 2 4
+    matrix constant 9
+    map 3 4
+    matrix constant 6
+    """
+    @test TOA.structure_map(read_fenc(IOBuffer(text)),(0,1),(1,0)) == fill(18,1,1)
+    @test_throws ArgumentError read_fenc(IOBuffer(replace(text,"constant 9"=>"constant 8")))
+end

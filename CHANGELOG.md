@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `write_fenc` saves [native grids](FENC.md#save-a-native-grid) with their
+  source intervals and coordinate directions. `read_fenc` accepts products
+  of real and integer intervals and exact algebraic thresholds. Grid rank
+  queries check the order of the grades even when they share a label.
 - [Fenc](FENC.md) files record a finite encoding with its classifier.
   Use `read_fenc`, `TamerOp.Advanced.check_fenc` and `write_fenc` to read, check and save
   encodings. `rank_map` accepts grades or target labels. Implicit planar

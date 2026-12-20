@@ -465,17 +465,18 @@ end
             ambient_map_type=typeof(pi.pi0))
 end
 
-@inline function EncodingCore.locate(pi::PostcomposedEncodingMap, x::AbstractVector; kwargs...)
+@inline function _postcomposed_locate(pi, x; kwargs...)
     q = EncodingCore.locate(pi.pi0, x; kwargs...)
     q == 0 && return 0
     @inbounds return pi.pi_of_q[q]
 end
 
-@inline function EncodingCore.locate(pi::PostcomposedEncodingMap, x::Tuple{Vararg{Real}}; kwargs...)
-    q = EncodingCore.locate(pi.pi0, x; kwargs...)
-    q == 0 && return 0
-    @inbounds return pi.pi_of_q[q]
-end
+EncodingCore.locate(pi::PostcomposedEncodingMap, x::AbstractVector; kwargs...) =
+    _postcomposed_locate(pi, x; kwargs...)
+EncodingCore.locate(pi::PostcomposedEncodingMap, x::NTuple{N,<:Real}; kwargs...) where N =
+    _postcomposed_locate(pi, x; kwargs...)
+EncodingCore.locate(pi::PostcomposedEncodingMap, x::Tuple{Vararg{Real}}; kwargs...) =
+    _postcomposed_locate(pi, x; kwargs...)
 
 EncodingCore._source_precedes(pi::PostcomposedEncodingMap, x, y) = EncodingCore._source_precedes(pi.pi0, x, y)
 @inline EncodingCore.dimension(pi::PostcomposedEncodingMap) = EncodingCore.dimension(pi.pi0)

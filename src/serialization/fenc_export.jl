@@ -4,8 +4,11 @@
     write_fenc(path_or_io, enc)
     write_fenc(path_or_io, S; classifier=:joins)
 
-Write a validated encoding. A document retains its original choices. For a
-planar SCC2020 presentation choose `:joins` or `:cuts` for the full cell grid.
+Write a validated encoding. A document retains its original choices. A native
+grid keeps its source intervals, coordinate directions and exact thresholds.
+The last coordinate advances fastest in the file. Compare grades when vertex
+numbers differ. Writing a planar SCC2020 presentation directly uses the
+whole plane with `:joins` or `:cuts`. Writing `encode(S)` keeps its window.
 """
 function write_fenc(io::IO,d::FencDocument)
     d.validated || check_fenc(d;throw=true)
@@ -224,14 +227,7 @@ end
 
 function _fenc_check_grid(pi, P)
     pi.P === P || _fenc_error("grid and encoding have different targets")
-    map(length, pi.coords) == pi.sizes && pi.strides == EncodingCore._grid_strides(pi.sizes) &&
-        prod(big.(pi.sizes)) == nvertices(P) || _fenc_error("inconsistent grid sizes or strides")
-    for (i, axis) in enumerate(pi.coords)
-        pi.orientation[i] in (-1,1) || _fenc_error("invalid direction for axis $i")
-        !isempty(axis) && all(isfinite, axis) && all(j -> axis[j-1] < axis[j], 2:length(axis)) ||
-            _fenc_error("axis $i must be nonempty, finite and strictly increasing")
-        pi.integer_axes[i] && !all(isinteger, axis) && _fenc_error("noninteger cut on axis $i")
-    end
+    EncodingCore.check_encoding_map(pi; throw=true)
 end
 
 _fenc_cell_target(pi) = pi.P isa Union{GridPoset,ProductOfChainsPoset} &&

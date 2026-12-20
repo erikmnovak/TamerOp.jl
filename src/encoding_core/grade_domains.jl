@@ -33,6 +33,11 @@ end
 _grade_value(x::AlgebraicReal) = x
 _grade_value(x::Real) = QQ(x)
 _orient(direction, x) = direction == 1 ? x : -x
+function _orient(direction, x::Base.BitInteger)
+    direction == 1 && return x
+    # The opposite of typemin(Int) or an unsigned value may need more bits.
+    return x isa Unsigned || x == typemin(typeof(x)) ? -big(x) : -x
+end
 _axis_precedes(direction, x, y) = direction == 1 ? x <= y : x >= y
 
 function _in_axis(a::_GradeAxis, x)

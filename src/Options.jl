@@ -268,7 +268,10 @@ their reproducibility in serialized pipeline artifacts.
 - `poset_kind=:signature` keeps the product of chains structured;
   `:dense` materializes the same finite order as a `FinitePoset`,
 - `orientation`, `axis_kind`, and `eps` thread geometric/ordering choices
-  through ingestion and serialization. `eps` rounds grades to the nearest
+  through ingestion and serialization. `axis_kind=:zn` requires integer
+  axes and restricts grid queries to integers. By default a grid accepts
+  real grades even when all its thresholds are integers.
+  `eps` rounds grades to the nearest
   positive step (one step per axis, or a shared scalar step),
 - `field` is a coefficient-field object, or `nothing` for the default QQ.
   An explicit ingestion `field=...` keyword takes precedence,

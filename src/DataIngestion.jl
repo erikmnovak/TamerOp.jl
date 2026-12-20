@@ -39,7 +39,7 @@ using ..Results: EncodingResult, EncodedComplexResult, CohomologyDimsResult, Res
                  _encoding_with_session_cache
 import ..Results: provenance, materialize_module, module_dims, _materialize_complex, _provenance_field,
                   _module_materialized, _complex_materialized, _show_stored_dimensions, _result_payload_poset
-import ..EncodingCore: locate, dimension, representatives, axes_from_encoding, _grid_strides, _grid_vertex_count
+import ..EncodingCore: locate, dimension, representatives, axes_from_encoding, _grid_vertex_count
 
 using ..SimplicialReduction: _collapse_dominated_edges, _flag_simplices, _flag_grades
 import ..Options: _validate_construction_collapse, _validate_construction_sparsify,

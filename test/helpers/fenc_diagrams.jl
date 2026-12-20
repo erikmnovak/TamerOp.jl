@@ -29,11 +29,20 @@
         @test TOA.structure_map(e,1,2) == [1;;]
         @test TOA.structure_map(e,2,3) == TOA.structure_map(e;source=1,target=2) == [2;3;;]
         @test_throws ArgumentError TOA.structure_map(e,2,1)
-        target = TamerOp.EncodingResult(e.P,encoding_module(e),nothing)
+        # The same diagram can also be used over a different source.
+        # Both classifiers are compiled and have the same target.
+        pi = EC.compile_encoding(e.P,EC.GridEncodingMap(e.P,([0,1],)))
+        other = TamerOp.EncodingResult(e.P,e.M,pi)
+        @test TOA.dim_at(other,(1,)) == rank_map(other,(1,),(1,)) == 2
+        @test TOA.structure_map(other,(0,),(1,)) == [2;3;;]
+        @test_throws ArgumentError TOA.structure_map(other,(1,),(0,))
+        @test !describe(e).materialized
+        target = TamerOp.EncodingResult(e.P,e.M,nothing)
         @test TOA.dim_at(target;vertex=2) == 2
         @test TOA.structure_map(target;source=1,target=2) == [2;3;;]
         @test_throws ArgumentError TOA.dim_at(target,2)
         @test_throws ArgumentError TOA.structure_map(target,1,2)
+        @test_throws ArgumentError rank_map(target,1,2)
         for v in (0,3,true)
             @test_throws ArgumentError TOA.dim_at(e;vertex=v)
             @test_throws ArgumentError TOA.structure_map(e;source=1,target=v)

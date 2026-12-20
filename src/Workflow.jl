@@ -2856,6 +2856,8 @@ An integer supplied as a grade belongs to the source, even when the target
 also uses integers. A grade outside the source has no assigned space.
 """
 function Modules.dim_at(enc::EncodingResult, x)
+    original = Serialization._original_fenc(enc)
+    original === nothing || return Serialization._fenc_grade_dimension(original, x)
     v = locate(enc.pi, _encoding_grade(enc, x))
     v == 0 && throw(ArgumentError("dim_at: grade lies outside the encoding"))
     return dim_at(enc.M, v)
@@ -2875,6 +2877,8 @@ Each vertex uses the same basis across queries. Treat the matrix as read-only.
 Use `rank_map` when only the rank is needed.
 """
 function Modules.structure_map(enc::EncodingResult, x, y)
+    original = Serialization._original_fenc(enc)
+    original === nothing || return Modules.structure_map(original, x, y)
     labels = _ordered_labels(enc.pi, _encoding_grade(enc, x), _encoding_grade(enc, y))
     labels === nothing && throw(ArgumentError("structure_map: a grade lies outside the encoding"))
     return Modules.structure_map(enc.M; source=first(labels), target=last(labels))
@@ -2903,8 +2907,9 @@ end
 function rank_map(enc::EncodingResult, x, y; opts::InvariantOptions=InvariantOptions())
     # Query implicit diagrams directly to avoid numbering both labels. A native
     # grid can also return zero for a grade outside its window.
-    if enc.M isa Serialization._FencModule && (opts.strict !== false || _grid_classifier(enc.pi) === nothing)
-        return rank_map(enc.M.doc, x, y)
+    original = Serialization._original_fenc(enc)
+    if original !== nothing && (opts.strict !== false || _grid_classifier(enc.pi) === nothing)
+        return rank_map(original, x, y)
     end
     labels = _rank_labels(enc.pi, _encoding_grade(enc, x), _encoding_grade(enc, y), opts.strict !== false)
     labels === nothing && return 0

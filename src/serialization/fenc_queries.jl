@@ -353,14 +353,18 @@ _module_materialized(M::_FencModule)=M.cached!==nothing
 Results._try_module_dims(M::_FencModule) = M.cached === nothing ? nothing : M.cached.dims
 Results._coefficient_field(M::_FencModule)=M.doc.field
 
+# A diagram can be reused with a different classifier. Only the original
+# pairing can answer grade queries or be written directly from the file.
+function _original_fenc(enc::EncodingResult)
+    M, pi = enc.M, enc.pi
+    M isa _FencModule && enc.P === M.P || return nothing
+    pi isa CompiledEncoding && pi.pi === M.classifier || return nothing
+    return M.doc
+end
+
 # A grade already determines a file label. For an implicit image, converting
 # it to an integer and back could scan an entire column of representatives.
-function Modules.dim_at(enc::EncodingResult{P,<:_FencModule}, x) where P
-    d = enc.M.doc
-    return _fenc_call(() -> _fenc_dim(d,_fenc_locate(d,_fenc_point(d,x))))
-end
-Modules.structure_map(enc::EncodingResult{P,<:_FencModule}, x, y) where P =
-    Modules.structure_map(enc.M.doc,x,y)
+_fenc_grade_dimension(d,x) = _fenc_call(() -> _fenc_dim(d,_fenc_locate(d,_fenc_point(d,x))))
 
 function Modules.dim_at(M::_FencModule, v::Integer)
     i = Modules._diagram_vertex(M.P,v)

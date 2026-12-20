@@ -58,7 +58,7 @@ import Base.Threads
 import ..FiniteFringe
 using ..FiniteFringe: AbstractPoset, FinitePoset, ProductPoset, cover_edges, leq, leq_matrix, nvertices, poset_equal,
                       downset_indices, upset_indices, _preds, _succs, _pred_slots_of_succ
-using ..Encoding: EncodingMap
+using ..Encoding: EncodingMap, _check_assignment!
 import ..EncodingCore: encoding_map
 import ..Results: provenance
 using ..CoreModules: AbstractCoeffField, QQ, QQField, RealField, SessionCache, ProductPosetCacheEntry, _SessionProductKey,
@@ -261,21 +261,7 @@ function check_monotone_map(pi::EncodingMap; throw::Bool=false)
     issues = String[]
     Q = pi.Q
     P = pi.P
-    f = pi.pi_of_q
-
-    length(f) == nvertices(Q) ||
-        push!(issues, "pi_of_q has length $(length(f)); expected $(nvertices(Q)) = nvertices(Q).")
-    for q in 1:min(length(f), nvertices(Q))
-        1 <= f[q] <= nvertices(P) || push!(issues, "pi($q) = $(f[q]) lies outside 1:$(nvertices(P)).")
-    end
-    if length(f) == nvertices(Q)
-        for (u, v) in cover_edges(Q)
-            if !(1 <= f[u] <= nvertices(P) && 1 <= f[v] <= nvertices(P))
-                continue
-            end
-            leq(P, f[u], f[v]) || push!(issues, "cover edge $u <= $v in Q is not order-preserving under pi.")
-        end
-    end
+    _check_assignment!(issues, Q, P, pi.pi_of_q)
 
     report = (;
         kind=:monotone_map,

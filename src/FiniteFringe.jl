@@ -78,6 +78,19 @@ import ..Results: _result_poset_length, _result_posets_equal
 # fragments separate posets, fringe-module/fiber code, and Hom kernels for readability.
 include("finite_fringe/posets.jl")
 _result_poset_length(P::AbstractPoset) = nvertices(P)
+# Product vertices have mixed radix labels. The nonconstant axes, with
+# their strides and directions, determine all comparisons of those labels.
+function _product_label_order(P)
+    return sort!([(P.strides[i], P.sizes[i], P isa GridPoset ? 1 : P.orientation[i])
+                  for i in eachindex(P.sizes) if P.sizes[i] > 1])
+end
+function _result_posets_equal(P::Union{ProductOfChainsPoset,GridPoset},
+                              Q::Union{ProductOfChainsPoset,GridPoset})
+    P === Q && return true
+    nvertices(P) == nvertices(Q) || return false
+    return nvertices(P) == 0 || _product_label_order(P) == _product_label_order(Q)
+end
+
 function _result_posets_equal(P::AbstractPoset, Q::AbstractPoset)
     P === Q && return true
     n = nvertices(P)

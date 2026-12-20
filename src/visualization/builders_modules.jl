@@ -31,6 +31,7 @@ _visual_request_keywords(::Union{AbstractPoset,Modules.PModule}, kind::Symbol) =
     kind === :rank_section ? (:source, :target, :vertex, :matrix_limit) :
     kind === :module_inspector ? (:vertex, :pair, :matrix_limit) : (:vertex, :pair)
 function _visual_request_keywords(enc::EncodingResult, kind::Symbol)
+    kind === :rank_query_overlay && return (:box,:pair,:pairs)
     kind === :generalized_rank && return _REGION_RANK_KEYWORDS
     kind === :rank_section && return (:source, :target, :vertex, :point, :box, :matrix_limit)
     kind === :presentation_inspector && return _presentation_request_keywords(enc)
@@ -81,6 +82,7 @@ function _append_visual_request_issues!(issues::Vector{String}, obj::Union{Abstr
 end
 
 function _append_visual_request_issues!(issues::Vector{String}, enc::EncodingResult, kind::Symbol; kwargs...)
+    kind === :rank_query_overlay && return _check_rank_overlay!(issues,enc,(; kwargs...))
     kind === :generalized_rank && return _check_region_request!(issues, enc; kwargs...)
     kind === :rank_section && return _check_rank_section!(issues, enc; kwargs...)
     kind === :presentation_inspector && return _check_presentation_selection!(issues, enc; kwargs...)
@@ -103,10 +105,8 @@ end
 
 # Ambient order must be tested before passing to finite labels: even equal
 # labels can come from incomparable original parameters.
-_inspection_parameter_orientation(pi) = (1, 1)
-_inspection_parameter_orientation(pi::GridEncodingMap) = _grid_directions(pi)
 function _inspection_parameter_relation(pi, x, y)
-    orientation = _inspection_parameter_orientation(pi)
+    orientation = _source_directions(pi)
     xy = all(orientation[i] == 1 ? x[i] <= y[i] : x[i] >= y[i] for i in 1:2)
     yx = all(orientation[i] == 1 ? y[i] <= x[i] : y[i] >= x[i] for i in 1:2)
     return xy ? (yx ? :equal : :comparable) : (yx ? :reverse_comparable : :incomparable)
@@ -185,9 +185,8 @@ function _inspection_readout(obj, dims, selection, label_relation, matrix_limit)
         info = merge(info, (; matrix=nothing, rank=nothing, kernel_dimension=nothing, image_dimension=nothing))
         return _inspection_text_panel("No map: $u -> $v", lines; subtitle=field_label), info
     end
-    M = obj isa EncodingResult ? Results.encoding_module(obj) : obj
-    # Map queries may return shared cached matrices. Own the inspection snapshot.
-    A = copy(Modules.structure_map(M; source=u, target=v))
+    # Own the inspection snapshot without building unrelated cover maps.
+    A = Matrix(Modules.structure_map(obj; source=u, target=v))
     r = isempty(A) ? 0 : FieldLinAlg.rank(field, A)
     rows = 1:min(size(A, 1), matrix_limit[1])
     cols = 1:min(size(A, 2), matrix_limit[2])
@@ -221,12 +220,44 @@ function _inspection_region_panel(enc, selection; box=nothing, prepared=nothing)
         metadata=merge(region.metadata, (; legend_position=:none)))
 end
 
+_can_draw_order(M,P) = nvertices(P) <= 10_000
+_can_draw_order(M::Serialization._FencModule,P) =
+    nvertices(P) <= 10_000 && (M.limit === nothing || nvertices(P) <= M.limit)
+
+# When the ambient order is too large to draw, answer a selection directly.
+# A comparable pair need not be a cover, so do not infer a Hasse edge here.
+function _selected_module_spec(enc, selection, matrix_limit)
+    field = _inspection_field(enc)
+    was_materialized = Results._module_materialized(enc.M)
+    vertices = selection.pair === nothing ? (selection.vertex,) : selection.pair
+    dims = Dict(q => Modules.dim_at(enc;vertex=q) for q in vertices if q != 0)
+    relation = if selection.pair === nothing || any(iszero,vertices)
+        :none
+    else
+        a,b = vertices
+        P = _inspection_poset(enc)
+        a == b ? :equal : leq(P,a,b) ? :comparable : leq(P,b,a) ? :reverse_comparable : :incomparable
+    end
+    readout, inspection = _inspection_readout(enc, dims, selection, relation, matrix_limit)
+    return VisualizationSpec(:module_inspector; title="Spaces and structure maps",
+        subtitle="Selected vertices over $(_inspection_field_label(field))", panels=VisualizationSpec[readout],
+        metadata=(; object=:encoding_result, selection, inspection, field,
+            category=:finite_poset_representations, module_materialized_before=was_materialized,
+            module_materialized_after=Results._module_materialized(enc.M), panel_columns=1,
+            figure_size=(680,520), selected_only=true))
+end
+
 function _module_visual_spec(obj, kind::Symbol; vertex=nothing, pair=nothing,
                              point=nothing, parameter_pair=nothing, box=nothing,
                              matrix_limit=(12, 12), prepared=nothing, selection=nothing,
                              inspection_data=nothing, graph=nothing, materialized_before=nothing)
     P = _inspection_poset(obj)
     selection = selection === nothing ? _inspection_selection(obj; vertex, pair, point, parameter_pair) : selection
+    if prepared === nothing && kind === :module_inspector && obj isa EncodingResult &&
+            obj.M isa Modules._ImplicitDiagram && (selection.vertex !== nothing || selection.pair !== nothing) &&
+            !_can_draw_order(obj.M,P)
+        return _selected_module_spec(obj,selection,matrix_limit)
+    end
     dims = prepared === nothing ? _inspection_dimensions(obj) : prepared.dims
     length(dims) == nvertices(P) || throw(ArgumentError("Module dimensions do not match its poset."))
     field = _inspection_field(obj)

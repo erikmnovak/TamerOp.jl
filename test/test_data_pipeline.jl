@@ -15,6 +15,10 @@ const MD = TamerOp.Modules
 const Inv = TamerOp.Invariants
 const AC = TamerOp.AbelianCategories
 
+@testset "Selected encoding queries" begin
+    include("helpers/encoding_queries.jl")
+end
+
 @testset "Fenc files and encodings" begin
     include("helpers/fenc.jl")
     include("helpers/fenc_export.jl")
@@ -4190,7 +4194,8 @@ with_fields(FIELDS_FULL) do field
 
         deduplicated = TamerOp.slice_barcodes(enc; opts=opts,
             directions=[[1.0]], offsets=[[0.0]], ts=samples, dedup=true)
-        @test deduplicated.barcodes[1, 1] == Dict((0.0, 1.5) => 1, (0.0, 3.0) => 1)
+        # Removing the sample at 0.5 cannot change the last step from 1 to 1.5.
+        @test deduplicated.barcodes[1, 1] == expected
         continuous = TamerOp.slice_barcodes(enc; opts=opts,
             directions=[[1.0]], offsets=[[0.0]])
         @test continuous.barcodes[1, 1] == Dict((0.0, 1.0) => 1, (0.0, Inf) => 1)
@@ -4203,6 +4208,8 @@ with_fields(FIELDS_FULL) do field
         coarse_spec = OPT.FiltrationSpec(kind=:graded, axes=([0.0, 2.0],))
         coarse = TamerOp.encode(G, coarse_spec; degree=0, field=field, stage=:encoding_result)
         @test TamerOp.slice_barcodes(coarse; opts=opts, query...).barcodes[1, 1] == Dict((0.0, 2.5) => 1)
+        @test TamerOp.slice_barcodes(coarse; opts=opts, directions=[[1.0]], offsets=[[0.0]],
+                                    ts=samples).barcodes[1, 1] == Dict((0.0, 2.5) => 1)
         @test coarse.M.cached_module === nothing
         empty_sample = TamerOp.slice_barcodes(enc; opts=opts,
             directions=[[1.0]], offsets=[[0.0]], ts=[-2.0, -1.0])

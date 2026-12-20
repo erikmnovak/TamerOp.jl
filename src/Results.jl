@@ -42,7 +42,7 @@ module Results
 
 using ..CoreModules: AbstractCoeffField, QQField, SessionCache
 using ..Options: EncodingOptions, ResolutionOptions, InvariantOptions
-using ..EncodingCore: CompiledEncoding, _compile_encoding_cached
+using ..EncodingCore: CompiledEncoding, _compile_encoding_cached, _classifier_size
 import ..CoreModules: change_field
 import ..EncodingCore: compile_encoding, encoding_poset, encoding_map, encoding_axes,
                        encoding_representatives, check_encoding_map, check_compiled_encoding
@@ -169,6 +169,10 @@ function _check_result_encoding!(issues, P, pi)
         _check_result_base!(issues, P, classifier.P, "compiled encoding")
         classifier = classifier.pi
     end
+    expected = _classifier_size(classifier)
+    count = _result_poset_length(P)
+    expected === nothing || count === nothing || count == expected ||
+        push!(issues, "classifier has $expected labels but the diagram has $count vertices.")
     if applicable(encoding_poset, classifier)
         try
             _check_result_base!(issues, P, encoding_poset(classifier), "encoding map")

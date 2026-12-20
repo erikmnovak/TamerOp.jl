@@ -19,6 +19,7 @@ using JSON3
 using ..CoreModules: _foreach_workchunk, EncodingCache, AbstractCoeffField, RegionPosetCachePayload,
                      AbstractSlicePlanCache, _StructuralCacheKey, _structural_cache_key
 using ..Options: InvariantOptions
+using ..EncodingCore: _source_directions, _sample_type, _sampling_bounds, _grade_axes
 using ..EncodingCore: PLikeEncodingMap, CompiledEncoding, GridEncodingMap, locate, locate_many!, axes_from_encoding, dimension, representatives
 using Statistics: mean
 using ..Stats: _wilson_interval
@@ -40,7 +41,7 @@ using ..InvariantCore: SliceSpec, RankQueryCache,
                        chain, values, weight,
                        check_slice_spec,
                        _unwrap_compiled,
-                       _default_strict, _default_threads, _drop_keys,
+                       _default_threads,
                        orthant_directions, _normalize_dir,
                        _selection_kwargs_from_opts, _axes_kwargs_from_opts,
                        _eye, rank_map,
@@ -74,7 +75,7 @@ import Base.Threads
 import ..Serialization: save_mpp_decomposition_json, load_mpp_decomposition_json,
                         save_mpp_image_json, load_mpp_image_json
 import ..Serialization
-import ..Modules: PModule, map_leq, CoverCache, _get_cover_cache
+import ..Modules: PModule, map_leq, CoverCache, _get_cover_cache, _ImplicitDiagram
 import ..IndicatorResolutions: pmodule_from_fringe
 import ..ZnEncoding: ZnEncodingMap
 
@@ -234,47 +235,34 @@ Sample the encoding map `pi` along the affine line x(t) = x0 + t*dir and return
 the sequence of region indices visited by the samples, together with the
 parameter values at which those regions were recorded.
 
-The line is:
-    x(t) = x0 + t * dir
+The direction must be nonzero and point forward in every coordinate that
+changes. On a descending axis its component is nonpositive. This condition
+applies even when two different grades have the same label.
 
-Parameter grids:
-- If `ts` is provided, it is used verbatim (after optional filtering to a window).
-- Otherwise the routine samples `nsteps` equally spaced points in an interval
-  determined by `tmin` and `tmax`.
+Supply nondecreasing sample times in `ts` or specify `tmin`, `tmax` and
+`nsteps`. The latter choice gives equally spaced samples on real axes.
+On a Fenc lattice, automatic sampling chooses up to `nsteps` distinct integer
+times. Each sampled grade must have integral coordinates on the integer axes.
+Rational and algebraic Fenc samples retain their exact values.
 
-Windowing / strictness:
-- Clipping is controlled by `opts.box` (primary) and optional `box2` (secondary).
-  If either is provided, we clip the sampling interval to the intersection of the
-  line with the intersected axis-aligned boxes.
-  * `opts.box === :auto` is supported and resolves via `window_box(pi)`.
-- Strictness is controlled by `opts.strict` (defaults to `true`).
+`opts.box` and `box2` clip the line to their intersection. A box can supply
+missing bounds. Use `opts.box=:auto` to infer a window from the classifier.
+If the intersection is empty, both returned vectors are empty.
 
-Sampling policy:
-- If `ts` is provided, we sample exactly those parameter values.
-- Otherwise, we sample `range(tmin, tmax, length=nsteps)`; if `tmin`/`tmax` are
-  omitted and clipping is active, they are inferred from the box intersection.
+`drop_unknown=true` omits samples with classifier label zero. To keep
+them, set `drop_unknown=false` and `opts.strict=false`. Retaining zero
+labels in strict mode raises an error.
+`check_chain=true` also checks the resulting labels against the target order
+when it is available.
 
-Clipping rule:
-- Whenever a window is present, any user-specified interval `[tmin, tmax]` is
-  clipped to the line-window intersection interval.
-- If the line does not intersect the window, the returned chain is empty.
-
-Unknown regions:
-- If `strict=true`, encountering `locate(pi, x) == 0` throws an error.
-- If `strict=false`, unknown samples are either dropped (`drop_unknown=true`)
-  or kept as region index 0.
-
-If `dedup=true`, consecutive repeats of the same region index are removed.
-
-If `check_chain=true`, the routine verifies that the resulting chain is monotone
-in the region poset of `pi`.
-
-Return value:
-- `(chain, tvals)` where `chain::Vector{Int}` are region ids, and `tvals::Vector{Float64}`
-  are the corresponding parameters. 
-  Unknown points are either dropped or marked `0` depending on `drop_unknown`.
+The returned pair `(chain, tvals)` has one time per recorded label. With
+`dedup=true`, consecutive equal labels keep their first time. Barcode
+calculations preserve the terminal endpoint from the uncompressed samples.
 """
-function slice_chain(pi, x0::AbstractVector, dir::AbstractVector, opts::InvariantOptions;
+slice_chain(pi, x0::AbstractVector, dir::AbstractVector, opts::InvariantOptions; kwargs...) =
+    _sampled_chain(pi, x0, dir, opts, false; kwargs...)
+
+function _sampled_chain(pi, x0, dir, opts, endpoints;
     ts = nothing,
     tmin = nothing,
     tmax = nothing,
@@ -283,11 +271,11 @@ function slice_chain(pi, x0::AbstractVector, dir::AbstractVector, opts::Invarian
     drop_unknown::Bool = true,
     dedup::Bool = true,
     check_chain::Bool = false)
-    pi0 = _unwrap_compiled(pi)
-    if hasproperty(pi0, :coords) && any(a -> eltype(a) <: AlgebraicReal, pi0.coords)
-        return _algebraic_sampled_chain(pi0, x0, dir, opts;
+    T = _slice_scalar(pi, ts, x0, dir, tmin, tmax)
+    if T !== nothing
+        return _exact_sampled_chain(T, pi, x0, dir, opts;
             ts=ts, tmin=tmin, tmax=tmax, nsteps=nsteps, box2=box2,
-            drop_unknown=drop_unknown, dedup=dedup, check_chain=check_chain)
+            drop_unknown=drop_unknown, dedup=dedup, check_chain=check_chain, endpoints=endpoints)
     end
     return _slice_chain_collect(
         pi,
@@ -302,8 +290,31 @@ function slice_chain(pi, x0::AbstractVector, dir::AbstractVector, opts::Invarian
         drop_unknown=drop_unknown,
         dedup=dedup,
         check_chain=check_chain,
+        endpoints=endpoints,
     )
 end
+
+# When adjacent labels coincide the corresponding map is an identity. We
+# can skip the second label, but the final interval uses the original times.
+mutable struct _SampleTail{T}
+    previous::T
+    last::T
+    started::Bool
+    removed::Bool
+end
+_SampleTail(::Type{T}) where T = _SampleTail(zero(T),zero(T),false,false)
+@inline function _record_time!(tail, t, removed)
+    tail.started && t < tail.last && throw(ArgumentError("sample times must be nondecreasing"))
+    tail.previous = tail.last
+    tail.last = t
+    tail.started = true
+    tail.removed |= removed
+end
+function _sample_endpoint(tail)
+    step = tail.last - tail.previous
+    return tail.last + (iszero(step) ? one(step) : step)
+end
+_slice_endpoints(chain, values) = length(values) == length(chain) ? _extended_values_view(values) : values
 
 function _slice_chain_collect(
     pi,
@@ -319,12 +330,13 @@ function _slice_chain_collect(
     dedup::Bool = true,
     check_chain::Bool = false,
     locate_ws = nothing,
+    endpoints::Bool = false,
 )
     chain = Int[]
     tvals = Float64[]
     sizehint!(chain, min(nsteps, 256))
     sizehint!(tvals, min(nsteps, 256))
-    _slice_chain_visit(
+    tail = _slice_chain_visit(
         pi,
         x0f,
         dirf,
@@ -347,55 +359,18 @@ function _slice_chain_collect(
     if check_chain
         _check_chain_monotone(pi, x0f, dirf, chain, tvals; strict=(opts.strict === nothing ? true : opts.strict))
     end
+    endpoints && tail.removed && push!(tvals,_sample_endpoint(tail))
     return chain, tvals
 end
 
 @inline function _slice_chain_collect(
     pi,
-    x0::AbstractVector,
-    dir::NTuple{N,<:Real},
+    x0::Union{AbstractVector,Tuple},
+    dir::Union{AbstractVector,Tuple},
     opts::InvariantOptions;
     kwargs...,
-) where {N}
-    return _slice_chain_collect(
-        pi,
-        Float64[float(x) for x in x0],
-        Float64[dir[i] for i in 1:N],
-        opts;
-        kwargs...,
-    )
-end
-
-@inline function _slice_chain_collect(
-    pi,
-    x0::NTuple{N,<:Real},
-    dir::AbstractVector,
-    opts::InvariantOptions;
-    kwargs...,
-) where {N}
-    return _slice_chain_collect(
-        pi,
-        Float64[x0[i] for i in 1:N],
-        Float64[float(v) for v in dir],
-        opts;
-        kwargs...,
-    )
-end
-
-@inline function _slice_chain_collect(
-    pi,
-    x0::NTuple{N,<:Real},
-    dir::NTuple{N,<:Real},
-    opts::InvariantOptions;
-    kwargs...,
-) where {N}
-    return _slice_chain_collect(
-        pi,
-        Float64[x0[i] for i in 1:N],
-        Float64[dir[i] for i in 1:N],
-        opts;
-        kwargs...,
-    )
+)
+    return _slice_chain_collect(pi, Float64[x for x in x0], Float64[d for d in dir], opts; kwargs...)
 end
 
 @inline function _slice_chain_emit!(
@@ -429,10 +404,9 @@ end
             error("slice_chain: locate(pi, x) returned 0 (unknown region). Set opts.strict=false to allow unknown samples.")
         end
     end
-    if dedup && rid == last_rid
-        return last_rid
-    end
-    visitor(rid, t)
+    repeated = dedup && rid == last_rid
+    _record_time!(visitor.tail, t, repeated)
+    repeated || visitor.emit(rid, t)
     return rid
 end
 
@@ -502,7 +476,14 @@ function _slice_chain_visit_range_batched(
     return nothing
 end
 
-function _slice_chain_visit(
+function _slice_chain_visit(pi, x, dir, opts, emit; kwargs...)
+    _oriented_slice_direction(pi,dir)
+    tail = _SampleTail(Float64)
+    _visit_slice_samples(pi,x,dir,opts,(; emit, tail); kwargs...)
+    return tail
+end
+
+function _visit_slice_samples(
     pi,
     x0f::Vector{Float64},
     dirf::Vector{Float64},
@@ -631,24 +612,16 @@ end
 Convenience wrapper for Zn encodings: samples integer parameters `kmin:kmax`.
 """
 function slice_chain(pi::ZnEncodingMap, x0::AbstractVector{<:Integer}, dir::AbstractVector{<:Integer},
-    opts::InvariantOptions;
-    kmin::Int = 0,
-    kmax::Int = 100,
-    kwargs...)
-
-    ts = kmin:kmax
-    return invoke(slice_chain, Tuple{Any, AbstractVector, AbstractVector, InvariantOptions},
-        pi, x0, dir, opts;
-        ts=ts,
-        kwargs...)
-end
-
-function slice_chain(pi::CompiledEncoding{<:ZnEncodingMap}, x0::AbstractVector{<:Integer}, dir::AbstractVector{<:Integer},
                      opts::InvariantOptions; kwargs...)
-    return slice_chain(pi.pi, x0, dir, opts; kwargs...)
+    return _sampled_chain(pi, x0, dir, opts, false; kwargs...)
 end
 
-
+function _sampled_chain(pi::Union{ZnEncodingMap,CompiledEncoding{<:ZnEncodingMap}},
+        x0::AbstractVector{<:Integer}, dir::AbstractVector{<:Integer}, opts, endpoints;
+        kmin::Int=0, kmax::Int=100, ts=kmin:kmax, kwargs...)
+    return invoke(_sampled_chain, Tuple{Any,Any,Any,Any,Any},
+                  _unwrap_compiled(pi), x0, dir, opts, endpoints; ts, kwargs...)
+end
 
 # Helper: assert that `chain` is a chain in the poset Q (consecutive comparability suffices).
 function _assert_chain(Q, chain::AbstractVector{Int})
@@ -854,8 +827,8 @@ end
 # Convenience wrapper: build the chain from a slice in the original domain first.
 function slice_barcode(M::PModule{K}, pi, x0::AbstractVector, dir::AbstractVector,
                        opts::InvariantOptions=InvariantOptions(); kwargs...) where {K}
-    chain, tvals = slice_chain(pi, x0, dir, opts; kwargs...)
-    return slice_barcode(M, chain; values = tvals)
+    chain, tvals = _sampled_chain(pi, x0, dir, opts, true; kwargs...)
+    return slice_barcode(M, chain; values=tvals)
 end
 
 
@@ -2295,9 +2268,7 @@ Evaluate a direction weight.
 end
 
 @inline function _encoding_direction_weight(pi, direction, spec)
-    pi0 = _unwrap_compiled(pi)
-    oriented = hasproperty(pi0, :orientation) && any(!=(1), pi0.orientation) ?
-        [pi0.orientation[i]*direction[i] for i in eachindex(direction)] : direction
+    oriented = _oriented_slice_direction(pi, direction)
     return direction_weight(oriented, spec)
 end
 
@@ -2458,6 +2429,12 @@ function encoding_box(pi::PLikeEncodingMap, opts::InvariantOptions; margin::Real
         return (lo, hi)
     end
 
+    bounds = _sampling_bounds(pi)
+    if bounds !== nothing
+        T = something(_sample_type(pi), Float64)
+        lo, hi = T[first(pair) for pair in bounds], T[last(pair) for pair in bounds]
+        return _apply_margin!(lo, hi, margin)
+    end
     pi0 = _unwrap_compiled(pi)
     if hasproperty(pi0, :coords) && (hasproperty(pi0, :orientation) ||
        any(a -> eltype(a) <: AlgebraicReal, pi0.coords))
@@ -2471,6 +2448,8 @@ function encoding_box(pi::PLikeEncodingMap, opts::InvariantOptions; margin::Real
 
     # Inference from representatives (default behavior).
     reps = representatives(pi)
+    (reps === nothing || isempty(reps)) && throw(ArgumentError(
+        "cannot infer a slice window without representative grades. Supply an explicit box or sample times."))
     n = length(first(reps))
 
     lo = fill(Inf, n)
@@ -2513,7 +2492,13 @@ end
 
 function _normalize_box(box)
     lo, hi = box
-    T = any(x -> x isa AlgebraicReal, lo) || any(x -> x isa AlgebraicReal, hi) ? AlgebraicReal : Float64
+    T = if any(x -> x isa AlgebraicReal, lo) || any(x -> x isa AlgebraicReal, hi)
+        AlgebraicReal
+    elseif eltype(lo) <: Rational && eltype(hi) <: Rational
+        Rational{BigInt}
+    else
+        Float64
+    end
     lo_v = T[x for x in lo]
     hi_v = T[x for x in hi]
     length(lo_v) == length(hi_v) || error("encoding_box: box endpoints must have same dimension")
@@ -2525,7 +2510,7 @@ end
 
 function _apply_margin!(lo::AbstractVector{<:Real}, hi::AbstractVector{<:Real}, margin::Real)
     @inbounds for i in 1:length(lo)
-        m = (hi[i] - lo[i]) * float(margin)
+        m = (hi[i] - lo[i]) * convert(eltype(lo),margin)
         lo[i] -= m
         hi[i] += m
     end
@@ -2538,10 +2523,9 @@ end
 
 Return a finite axis-aligned window `(ell, u)` in the parameter space of `pi`.
 
-Backend-agnostic: relies only on:
-- `representatives(pi)` (required)
-- `dimension(pi)` (required)
-- `axes_from_encoding(pi)` (optional; used to avoid degenerate axes)
+For grids and Fenc cuts, use the first and last cells along each source
+axis. Otherwise infer the box from representative grades and use the
+available coordinates to avoid degenerate axes.
 
 Parameters:
 - `padding`: absolute padding added to each side.
@@ -2562,14 +2546,14 @@ function window_box(pi::PLikeEncodingMap; padding=0.0, margin=0.05, integerize=:
     # bounding box from representatives, no padding
     reps_box = encoding_box(pi, empty_opts; margin=0.0)
 
-    coords_box = nothing
+    coords_box = _sampling_bounds(pi) === nothing ? nothing : map(copy, reps_box)
     try
-        ax = axes_from_encoding(pi)
-        coords_box = encoding_box(ax, empty_opts; margin=0.0)
-        pi0 = _unwrap_compiled(pi)
-        if hasproperty(pi0, :orientation)
+        ax = coords_box === nothing ? axes_from_encoding(pi) : nothing
+        if ax !== nothing && all(!isempty, ax)
+            coords_box = encoding_box(ax, empty_opts; margin=0.0)
+            signs = _source_directions(pi)
             for i in eachindex(coords_box[1])
-                if pi0.orientation[i] == -1
+                if signs[i] == -1
                     coords_box[1][i], coords_box[2][i] = -coords_box[2][i], -coords_box[1][i]
                 end
             end
@@ -2599,7 +2583,7 @@ function window_box(pi::PLikeEncodingMap; padding=0.0, margin=0.05, integerize=:
         ell2, u2 = coords_box
         @inbounds for i in 1:length(ell)
             width = u[i] - ell[i]
-            if width isa AlgebraicReal ? iszero(width) : abs(width) < 1e-12
+            if width isa Union{AlgebraicReal,Rational} ? iszero(width) : abs(width) < 1e-12
                 ell[i] = ell2[i]
                 u[i] = u2[i]
             end
@@ -2609,7 +2593,7 @@ function window_box(pi::PLikeEncodingMap; padding=0.0, margin=0.05, integerize=:
     is_lattice = _is_lattice_encoding(pi)
     @inbounds for i in 1:length(ell)
         width = u[i] - ell[i]
-        if width isa AlgebraicReal ? iszero(width) : abs(width) < 1e-12
+        if width isa Union{AlgebraicReal,Rational} ? iszero(width) : abs(width) < 1e-12
             # Avoid degenerate axes in inferred windows (e.g., free lattice directions).
             if is_lattice
                 ell[i] -= 1
@@ -2643,8 +2627,10 @@ end
 
 # Decide whether to default to integer directions/offsets (lattice-style slicing).
 _is_lattice_encoding(pi::PLikeEncodingMap) = begin
+    axes = _grade_axes(pi)
+    axes === nothing || return any(a -> a.integer, axes)
     pts = representatives(pi)
-    isempty(pts) && return false
+    (pts === nothing || isempty(pts)) && return false
     p1 = first(pts)
     return eltype(p1) <: Integer
 end
@@ -2684,6 +2670,7 @@ function _subsample_evenly(v::AbstractVector, n::Integer)
     if m <= n
         return collect(v)
     end
+    n == 1 && return [v[cld(m,2)]]
     idxs = round.(Int, range(1, m, length=n))
     idxs = unique(idxs)
     return [v[i] for i in idxs]
@@ -2717,11 +2704,8 @@ function default_directions(pi; n_dirs::Integer=16, max_den::Integer=8,
     integer_dirs = _is_lattice_encoding(pi)
     dirs = default_directions(d; n_dirs=n_dirs, max_den=max_den,
                               include_axes=include_axes, normalize=normalize, integer=integer_dirs)
-    pi0 = _unwrap_compiled(pi)
-    if hasproperty(pi0, :orientation)
-        return [ntuple(i -> pi0.orientation[i]*dir[i], d) for dir in dirs]
-    end
-    return dirs
+    orientation = _source_directions(pi)
+    return [ntuple(i -> orientation[i]*dir[i], d) for dir in dirs]
 end
 
 """
@@ -2796,8 +2780,8 @@ This is an opts-primary API:
   * concrete `(lo, hi)`     -> use it verbatim
 - `margin` expands the inferred box (ignored for a concrete box override).
 
-Returns offset tuples, preserving algebraic coordinates. A single requested
-offset is the box center.
+Returns offset tuples, preserving algebraic coordinates. A single offset is
+the box center. Integer axes use the nearest integer at each offset.
 """
 function default_offsets(pi::PLikeEncodingMap, opts::InvariantOptions;
     n_offsets::Int = 9,
@@ -2807,11 +2791,15 @@ function default_offsets(pi::PLikeEncodingMap, opts::InvariantOptions;
     lo, hi = encoding_box(pi, opts; margin=margin)
     n = length(lo)
     offs = Vector{Tuple}(undef, n_offsets)
+    axes = _grade_axes(pi)
     ts = n_offsets == 1 ? (1//2,) :
-         eltype(lo) <: AlgebraicReal ? ((i-1)//(n_offsets-1) for i in 1:n_offsets) :
+         eltype(lo) <: Union{AlgebraicReal,Rational} ? ((i-1)//(n_offsets-1) for i in 1:n_offsets) :
          range(0.0, 1.0, length=n_offsets)
     for (i, t) in enumerate(ts)
-        offs[i] = ntuple(k -> float(lo[k] + t * (hi[k] - lo[k])), n)
+        offs[i] = ntuple(n) do k
+            x = lo[k] + t * (hi[k] - lo[k])
+            axes !== nothing && axes[k].integer ? round(BigInt,x) : x
+        end
     end
     return offs
 end
@@ -4214,8 +4202,8 @@ end
     kwargs...
 )
     state = _SliceChainCountState(0)
-    _slice_chain_visit(pi, x0, dir, opts, state; locate_ws=locate_ws, kwargs...)
-    return state.n
+    tail = _slice_chain_visit(pi, x0, dir, opts, state; locate_ws=locate_ws, kwargs...)
+    return state.n, state.n + tail.removed
 end
 
 @inline function _slice_chain_fill!(
@@ -4231,7 +4219,8 @@ end
     kwargs...
 )
     state = _SliceChainFillState(chain_pool, vals_pool, chain_start, vals_start)
-    _slice_chain_visit(pi, x0, dir, opts, state; locate_ws=locate_ws, kwargs...)
+    tail = _slice_chain_visit(pi, x0, dir, opts, state; locate_ws=locate_ws, kwargs...)
+    tail.removed && (vals_pool[state.vals_pos] = _sample_endpoint(tail))
     return nothing
 end
 
@@ -4276,10 +4265,14 @@ struct SliceLandscapeCacheKey
     tgrid_last::Float64
 end
 
+const _SampledBarcodes = Union{PackedBarcodeGrid{PackedFloatBarcode},
+                              PackedBarcodeGrid{PackedBarcode{Rational{BigInt}}},
+                              PackedBarcodeGrid{PackedBarcode{AlgebraicReal}}}
+
 mutable struct SliceModuleCache{K,F<:AbstractCoeffField,MatT<:AbstractMatrix{K}}
     M::PModule{K,F,MatT}
     lock::ReentrantLock
-    packed_plan_barcodes::Dict{SliceBarcodeCacheKey,Union{PackedBarcodeGrid{PackedFloatBarcode},PackedBarcodeGrid{PackedBarcode{AlgebraicReal}}}}
+    packed_plan_barcodes::Dict{SliceBarcodeCacheKey,_SampledBarcodes}
     landscape_plan_features::Dict{SliceLandscapeCacheKey,Vector{Vector{Float64}}}
 end
 
@@ -4314,7 +4307,7 @@ function module_cache(M::PModule{K,F,MatT}) where {K,F<:AbstractCoeffField,MatT<
             cache = SliceModuleCache{K,F,MatT}(
                 M,
                 ReentrantLock(),
-                Dict{SliceBarcodeCacheKey,Union{PackedBarcodeGrid{PackedFloatBarcode},PackedBarcodeGrid{PackedBarcode{AlgebraicReal}}}}(),
+                Dict{SliceBarcodeCacheKey,_SampledBarcodes}(),
                 Dict{SliceLandscapeCacheKey,Vector{Vector{Float64}}}(),
             )
             _GLOBAL_SLICE_MODULE_CACHE[M] = cache
@@ -4383,7 +4376,7 @@ function _slice_barcodes_plan_packed_uncached(
             bars[idx] = _slice_barcode_packed_with_workspace(
                 M,
                 chain,
-                _extended_values_view(vals),
+                _slice_endpoints(chain, vals),
                 cc,
                 memo,
                 rank_work,
@@ -4686,7 +4679,9 @@ Return the `idx`-th explicit slice encoded by a compiled plan.
 
 This is the canonical semantic accessor for recovering one weighted slice from a
 [`CompiledSlicePlan`](@ref) without materializing the entire collection via
-[`collect_slices`](@ref).
+[`collect_slices`](@ref). After repeated labels have been removed, `values`
+includes one extra endpoint computed from the last two original sample
+times. `slice_chain` itself returns one time per recorded label.
 """
 function slice_spec(plan::CompiledSlicePlan, idx::Int)
     1 <= idx <= nslices(plan) || throw(BoundsError(plan, idx))
@@ -5295,7 +5290,7 @@ function check_compiled_slice_plan(plan::CompiledSlicePlan; throw::Bool=false)
         else
             1 <= sv <= vals_pool_len || push!(issues, "vals_start[$idx] is out of bounds.")
             sv + lv - 1 <= vals_pool_len || push!(issues, "value row $idx exceeds vals_pool bounds.")
-            lv == lc || push!(issues, "value row $idx has length $lv, expected chain length $lc.")
+            lv in (lc,lc+1) || push!(issues, "value row $idx must give one time per label and an optional terminal endpoint.")
         end
     end
 
@@ -5457,7 +5452,7 @@ end
 """
     check_slice_direction(pi, dir; throw=false) -> NamedTuple
 
-Validate one slice direction against the ambient dimension of an encoding map.
+Validate the dimension and orientation of a nonzero slice direction.
 """
 function check_slice_direction(pi_or_enc, dir; throw::Bool=false)
     pi = _unwrap_compiled(pi_or_enc)
@@ -5472,7 +5467,7 @@ function check_slice_direction(pi_or_enc, dir; throw::Bool=false)
     if dir_kind !== :invalid && (dir isa AbstractVector{<:Real} || dir isa Tuple)
         all(isfinite, dir) || push!(issues, "direction entries must be finite.")
         try
-            _normalize_dir(dir, :none)
+            _oriented_slice_direction(pi, dir)
         catch err
             push!(issues, sprint(showerror, err))
         end
@@ -5584,7 +5579,9 @@ function check_slice_specs(slices; throw::Bool=false)
         for (idx, report) in pairs(reports)
             report.valid || append!(issues, ["slice $idx: " * issue for issue in report.issues])
             ch = chain(specs[idx])
-            issorted(ch) || push!(issues, "slice $idx chain is not nondecreasing.")
+            # Vertex numbers need not follow the order of the poset.
+            times = values(specs[idx])
+            times === nothing || issorted(times) || push!(issues, "slice $idx times are not nondecreasing.")
             allunique(ch) || push!(issues, "slice $idx chain contains repeated region ids.")
         end
     end
@@ -5718,7 +5715,7 @@ function compile_slice_plan(
 
     opts_offsets = InvariantOptions(box = box_kw, pl_mode = opts.pl_mode)
     opts_chain   = InvariantOptions(box = box_kw, strict = strict_kw, pl_mode = opts.pl_mode)
-    if opts_chain.box === nothing && !haskey(slice_kwargs, :tmin) && !haskey(slice_kwargs, :tmax)
+    if opts_chain.box === nothing && get(slice_kwargs,:ts,nothing) === nothing && !haskey(slice_kwargs, :tmin) && !haskey(slice_kwargs, :tmax)
         opts_offsets = InvariantOptions(box = :auto, pl_mode = opts.pl_mode)
         opts_chain   = InvariantOptions(box = :auto, strict = strict_kw, pl_mode = opts.pl_mode)
     end
@@ -5772,8 +5769,9 @@ function compile_slice_plan(
         return empty_plan
     end
 
-    if hasproperty(pi, :coords) && any(a -> eltype(a) <: AlgebraicReal, pi.coords)
-        plan = _compile_algebraic_slices(pi, dirs0, offs0, opts_chain, normalize_dirs,
+    T = _slice_scalar(pi, get(filtered,:ts,nothing), dirs0, offs0, get(filtered,:tmin,nothing), get(filtered,:tmax,nothing))
+    if T !== nothing
+        plan = _compile_exact_slices(T, pi, dirs0, offs0, opts_chain, normalize_dirs,
             direction_weight, offset_weights, normalize_weights, drop_unknown, filtered)
         cache === nothing || lock(cache.lock) do
             cache.plans[key] = plan
@@ -5833,7 +5831,7 @@ function compile_slice_plan(
         @inbounds for idx in work
             i = div(idx - 1, no) + 1
             j = (idx - 1) % no + 1
-            n = _slice_chain_count(
+            chain_len[idx], vals_len[idx] = _slice_chain_count(
                 pi,
                 offs_vec[j],
                 dirs_vec[i],
@@ -5842,8 +5840,6 @@ function compile_slice_plan(
                 locate_ws = locate_ws,
                 filtered...,
             )
-            chain_len[idx] = n
-            vals_len[idx] = n
         end
     end
 
@@ -5954,6 +5950,37 @@ function slice_barcodes(
 ) where {K}
     bars = _slice_barcodes_plan_packed_cached(module_cache(M), plan; threads=threads)
     return _slice_barcodes_plan_result_from_packed(bars, plan; packed=packed)
+end
+
+# A sampled chain needs only ranks of its subintervals. Keep the ambient
+# diagram implicit, including when the same label occurs at several times.
+function _diagram_slice_barcodes(M::_ImplicitDiagram, pi, opts;
+        cache=nothing, packed::Bool=false, values=nothing,
+        threads::Bool=_default_threads(opts.threads), kwargs...)
+    plan = compile_slices(pi, opts; cache, threads, kwargs...)
+    values === nothing || values isa AbstractVector{<:Real} ||
+        throw(ArgumentError("values must be a real endpoint vector"))
+    T = values === nothing ? eltype(plan.vals_pool) : eltype(values)
+    bars = _packed_grid_undef(PackedBarcode{T}, plan.nd, plan.no)
+    _foreach_workchunk(plan.nd * plan.no; threads) do work, _
+        for idx in work
+            row = _plan_idx(plan.no, mod1(idx,plan.nd), div(idx-1,plan.nd)+1)
+            chain = _plan_chain(plan,row)
+            m = length(chain)
+            if m == 0
+                bars[idx] = PackedBarcode{T}(EndpointPair{T}[],Int[])
+                continue
+            end
+            times = values === nothing ? _plan_vals(plan,row) : values
+            length(times) in (m,m+1) || throw(ArgumentError("expected one time per label and an optional endpoint"))
+            R = zeros(Int,m,m)
+            for j in 1:m, i in 1:j
+                R[i,j] = rank_map(M,chain[i],chain[j])
+            end
+            bars[idx] = _packed_barcode_from_rank(R,_slice_endpoints(chain,times))
+        end
+    end
+    return _slice_barcodes_plan_result_from_packed(bars,plan;packed)
 end
 
 @inline function run_invariants(plan::CompiledSlicePlan, cache::SliceModuleCache, task::SliceBarcodesTask)
@@ -6758,7 +6785,7 @@ function slice_barcodes(
     )
     tmin0 = get(slice_kwargs0, :tmin, nothing)
     tmax0 = get(slice_kwargs0, :tmax, nothing)
-    if opts_chain.box === nothing && tmin0 === nothing && tmax0 === nothing
+    if opts_chain.box === nothing && get(slice_kwargs0,:ts,nothing) === nothing && tmin0 === nothing && tmax0 === nothing
         opts_chain = InvariantOptions(box = :auto, strict = opts_chain.strict,
                                       threads = opts.threads, axes = opts.axes,
                                       axes_policy = opts.axes_policy, max_axis_len = opts.max_axis_len,
@@ -7003,7 +7030,7 @@ function _prepare_geometric_slice_query(
     opts_chain = opts_compile
     tmin0 = get(slice_kwargs0, :tmin, nothing)
     tmax0 = get(slice_kwargs0, :tmax, nothing)
-    if opts_chain.box === nothing && tmin0 === nothing && tmax0 === nothing
+    if opts_chain.box === nothing && get(slice_kwargs0,:ts,nothing) === nothing && tmin0 === nothing && tmax0 === nothing
         opts_offsets = InvariantOptions(box = :auto, pl_mode = opts_compile.pl_mode)
         opts_chain = InvariantOptions(
             box = :auto,
@@ -7092,6 +7119,7 @@ function _slice_barcodes_geometric_packed(
                 offs0[j],
                 dirs_in[i],
                 opts_chain;
+                endpoints = true,
                 drop_unknown = drop_unknown,
                 locate_ws = locate_ws,
                 filtered...,
@@ -7107,7 +7135,7 @@ function _slice_barcodes_geometric_packed(
             bars[idx] = _slice_barcode_packed_with_workspace(
                 M,
                 chain,
-                _extended_values_view(tvals),
+                _slice_endpoints(chain, tvals),
                 cc,
                 memo,
                 rank_work,
@@ -7153,7 +7181,7 @@ function _slice_pair_distance_geometric_shard(
         w == 0.0 && continue
         chain, tvals = _slice_chain_collect(
             pi, offs0[j], dirs_in[i], opts_chain;
-            drop_unknown=drop_unknown, locate_ws=locate_ws, filtered...,
+            endpoints=true, drop_unknown=drop_unknown, locate_ws=locate_ws, filtered...,
         )
         isempty(chain) && continue
         m = length(chain)
@@ -7163,7 +7191,7 @@ function _slice_pair_distance_geometric_shard(
         if size(rankN, 1) < m
             rankN = Matrix{Int}(undef, m, m)
         end
-        endpoints = _extended_values_view(tvals)
+        endpoints = _slice_endpoints(chain, tvals)
         pbM = _slice_barcode_packed_with_workspace(M, chain, endpoints, ccM, memoM, rankM)
         pbN = _slice_barcode_packed_with_workspace(N, chain, endpoints, ccN, memoN, rankN)
         d = _packed_distance_value!(scratch, pbM, pbN, dist_kind, task)
@@ -7291,6 +7319,7 @@ function _slice_pair_distance_geometric(
                 offs0[j],
                 dirs_in[i],
                 opts_chain;
+                endpoints = true,
                 drop_unknown = drop_unknown,
                 locate_ws = locate_ws,
                 filtered...,
@@ -7307,7 +7336,7 @@ function _slice_pair_distance_geometric(
             if size(rankN, 1) < m
                 rankN = Matrix{Int}(undef, m, m)
             end
-            endpoints = _extended_values_view(tvals)
+            endpoints = _slice_endpoints(chain, tvals)
             barsM[idx] = _slice_barcode_packed_with_workspace(M, chain, endpoints, ccM, memoM, rankM)
             barsN[idx] = _slice_barcode_packed_with_workspace(N, chain, endpoints, ccN, memoN, rankN)
         end
@@ -7339,7 +7368,7 @@ function slice_barcodes(
     slice_kwargs...
 ) where {K}
     pi0 = _unwrap_compiled(pi)
-    if hasproperty(pi0, :coords) && any(a -> eltype(a) <: AlgebraicReal, pi0.coords)
+    if _slice_scalar(pi0, get(slice_kwargs,:ts,nothing), directions, offsets, get(slice_kwargs,:tmin,nothing), get(slice_kwargs,:tmax,nothing)) !== nothing
         plan = compile_slices(pi0, opts; directions=directions, offsets=offsets,
             n_dirs=n_dirs, n_offsets=n_offsets, max_den=max_den, include_axes=include_axes,
             normalize_dirs=normalize_dirs, direction_weight=direction_weight,
@@ -7433,7 +7462,7 @@ function slice_barcodes(
     opts_chain   = opts_compile
     tmin0 = get(slice_kwargs0, :tmin, nothing)
     tmax0 = get(slice_kwargs0, :tmax, nothing)
-    if opts_chain.box === nothing && tmin0 === nothing && tmax0 === nothing
+    if opts_chain.box === nothing && get(slice_kwargs0,:ts,nothing) === nothing && tmin0 === nothing && tmax0 === nothing
         opts_offsets = InvariantOptions(box = :auto, pl_mode = opts_compile.pl_mode)
         opts_chain   = InvariantOptions(box = :auto, strict = opts_compile.strict,
                                         threads = opts.threads, axes = opts.axes,
@@ -7658,30 +7687,10 @@ end
 # Opts-aware slice_barcodes adapter
 # -----------------------------------------------------------------------------
 
-function slice_barcodes(M, pi::ZnEncodingMap, opts::InvariantOptions; kwargs...)
-    # Explicit kwargs override opts.
-    box     = get(kwargs, :box, opts.box)
-    strict  = get(kwargs, :strict, opts.strict)
-    threads = get(kwargs, :threads, opts.threads)
-
-    strict0  = _default_strict(strict)
-    threads0 = _default_threads(threads)
-
-    # Avoid passing duplicates downstream.
-    kwargs2 = _drop_keys(kwargs, (:box, :strict, :threads))
-
-    return slice_barcodes(M, pi;
-        box = box,
-        strict = strict0,
-        threads = threads0,
-        kwargs2...
-    )
+function slice_barcodes(M::PModule, pi::Union{ZnEncodingMap,CompiledEncoding{<:ZnEncodingMap}},
+                        opts::InvariantOptions; threads::Bool=_default_threads(opts.threads), kwargs...)
+    return slice_barcodes(M, pi; opts, threads, kwargs...)
 end
-
-slice_barcodes(M, pi::CompiledEncoding{<:ZnEncodingMap}, opts::InvariantOptions; kwargs...) =
-    slice_barcodes(M, pi.pi, opts; kwargs...)
-
-
 
 # Bounds from a collection of barcodes.
 function _barcode_bounds_collection(bcs)

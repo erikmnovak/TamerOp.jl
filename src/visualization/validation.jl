@@ -581,21 +581,25 @@ function _append_visual_request_issues!(issues::Vector{String}, obj::MPPDecompos
     return issues
 end
 
+function _check_rank_overlay!(issues, obj, params)
+    get(params, :box, nothing) === nothing || _visual_box_2d(params.box)
+    _require_one_of!(issues, (:pair, :pairs), params, "rank_query_overlay")
+    query_pairs = _collect_rank_query_pairs(; pair=get(params, :pair, nothing), pairs=get(params, :pairs, nothing))
+    isempty(query_pairs) && push!(issues, "rank_query_overlay requires at least one query pair.")
+    for (x, y) in query_pairs
+        _drawing_point(x)
+        _drawing_point(y)
+        report = _visual_rank_query_points(encoding_map(obj), collect(x), collect(y); throw=false)
+        report.valid || append!(issues, String.(report.issues))
+    end
+    return issues
+end
+
 function _append_visual_request_issues!(issues::Vector{String}, obj::InvariantResult, kind::Symbol; kwargs...)
     obj.which in (:slice_barcode,:slice_barcodes) &&
         return _append_visual_request_issues!(issues,invariant_value(obj),kind;kwargs...)
     params = (; kwargs...)
     get(params, :box, nothing) === nothing || _visual_box_2d(params.box)
-    if kind === :rank_query_overlay
-        _require_one_of!(issues, (:pair, :pairs), params, "rank_query_overlay")
-        query_pairs = _collect_rank_query_pairs(; pair=get(params, :pair, nothing), pairs=get(params, :pairs, nothing))
-        isempty(query_pairs) && push!(issues, "rank_query_overlay requires at least one query pair.")
-        for (x, y) in query_pairs
-            _drawing_point(x)
-            _drawing_point(y)
-            report = _visual_rank_query_points(encoding_map(obj), collect(x), collect(y); throw=false)
-            report.valid || append!(issues, String.(report.issues))
-        end
-    end
+    kind === :rank_query_overlay && return _check_rank_overlay!(issues,obj,params)
     return issues
 end

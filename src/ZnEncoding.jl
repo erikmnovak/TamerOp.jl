@@ -14,7 +14,7 @@ using ..Options: EncodingOptions
 using ..EncodingCore: AbstractPLikeEncodingMap, CompiledEncoding
 using ..Stats: _wilson_interval
 
-import ..EncodingCore: locate, locate_many!, locate_many, dimension, representatives, axes_from_encoding, _classifier_size
+import ..EncodingCore: _rank_grade, locate, locate_many!, locate_many, dimension, representatives, axes_from_encoding, _classifier_size
 import ..RegionGeometry: region_weights, region_adjacency
 import ..FieldLinAlg
 import ..FiniteFringe
@@ -1919,6 +1919,12 @@ end
 
 dimension(pi::ZnEncodingMap) = pi.n
 _classifier_size(pi::ZnEncodingMap) = length(pi.sig_y)
+# Geometric sampling may use nearest lattice points. Rank endpoints are grades.
+function _rank_grade(::ZnEncodingMap, x)
+    all(t -> t isa Integer && !(t isa Bool), x) ||
+        throw(ArgumentError("lattice rank queries require integer coordinates"))
+    return x
+end
 representatives(pi::ZnEncodingMap) = pi.reps
 
 """

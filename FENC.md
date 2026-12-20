@@ -93,7 +93,16 @@ The same order on grades applies to `rank_map(enc, x, y)` and
 for its rank, use `A.check_rank_query_points(encoding_map(enc), x, y)`.
 The report gives the two vertex numbers when both lookups succeed.
 If the grades are incomparable, `valid` is false even when the vertex
-numbers agree. For a finite source, `parameter_dim` is `nothing`.
+numbers agree. For a finite source, `parameter_dim` is `nothing`. Query
+one vertex at a time with `A.locate(pi, vertex)`. A matrix of coordinates
+requires a source with coordinate axes.
+
+An `A.EncodingMap(Q, P, labels)` can serve directly as the classifier.
+Its grades are the numbered vertices of `Q`. The entry `labels[i]` gives
+the vertex of `P` assigned to vertex `i`. `A.check_encoding_result(enc)`
+checks that the classifier and diagram have the same target. For a
+composition it also checks the intermediate order and verifies that each
+cover maps to an ordered pair. The two labels in the pair can coincide.
 
 On the document, labels are names, integers starting at 1 or pairs of
 cell indices. On an `EncodingResult`, the usual vertex interface uses
@@ -216,11 +225,17 @@ saved = read_fenc("grid.fenc")
 @assert rank_map(saved, (0,), (1,)) == rank_map(grid, (0,), (1,))
 ```
 
-The first coordinate on each axis gives the included endpoint of the
-source. Each subsequent coordinate starts another cell. The final cell
-extends indefinitely in the direction of the order. For example, the
-stored coordinates `[-7, -5]` with orientation `-1` give the endpoint
-`7` and the test `<= 5`. Pass the original level to a query.
+The first stored coordinate gives an included endpoint of the source.
+The sign of the coordinate determines which side of that endpoint belongs
+to the source. For instance, with sign `-1`, coordinates `[-7, -5]` give
+the source `x <= 7`. The second cell contains exactly the grades `x <= 5`.
+Pass the original value of `x` to a query.
+
+The order of the chain also matters. Reversing that chain makes the
+source order ascending. The file then visits the cell `x <= 5` first and
+uses the strict cut `x > 5` to enter the other cell. The grade 5 stays
+in its original cell. The writer preserves the source order even when
+coarsening sends both cells to one label.
 
 Grid coordinates are real by default, even when the thresholds are
 integers. Use `PipelineOptions(axis_kind=:zn)` for integer axes in
@@ -258,9 +273,11 @@ appear at radius 0 and the first merger gives one relation at radius 1.
 
 By default a rank query rejects grades outside the grid. With
 `opts = A.InvariantOptions(strict=false)`, `rank_map(restored, x, y; opts)`
-returns zero when either grade lies outside the grid, just as it did
-before saving. Two grades inside the grid must still be ordered.
-Queries on the document itself always require grades in its source.
+returns zero when either grade lies outside the window. This convention
+also applies to products of intervals after composition and reopening.
+Two grades inside the window must still be ordered. A rank query on
+a lattice requires integer coordinates. Queries on the document itself
+always require grades in its source.
 
 `encoding_axes` gives coordinates in increasing index order. For a
 descending axis these are the negatives of the original coordinates.
@@ -275,6 +292,37 @@ Use the classifier to determine membership. Several cells can have the
 same label. A representative is one grade with that label. Polynomial
 cases and classifiers with unused labels can return `nothing` for the
 representatives.
+
+### Sample a line
+
+On the line `x(t) = x0 + t*d`, each component of `d` must follow the
+order of its axis or be zero. At least one component must be nonzero.
+For example, `d = [1, -1]` is valid when the first axis is ascending and
+the second is descending. The source order still applies when the whole
+line has one label.
+
+Sampling records the space at each requested grade. For the strict cut
+`x > 1/10` on the line `x(t) = t`, the samples `0, 1//10, 1//5, 3//10`
+first enter the new cell at `1//5`. Use rational or algebraic values to
+test exact boundaries. A floating point input already represents a
+rounded number. On an integer axis every sampled coordinate must be
+integral.
+
+A bar that survives the last sample ends one sampling step later. The
+step is the difference between the last two sample times, or one for a
+single sample or a final step of zero. The example above therefore ends
+at `2//5`. Removing consecutive repetitions of a label preserves this
+endpoint. With explicit times, offsets and directions, a slice needs no
+representative grades. To clip the line, supply a box in source coordinates.
+
+### Inspect a selection
+
+For one space or map use `A.visual_spec(enc; kind=:module_inspector,
+pair=(u, v))` or pass `vertex=u`. If the order exceeds the drawing or
+expansion limit, the inspector shows only the selection. For a planar
+classifier with region geometry, `A.visual_spec(enc; kind=:rank_query_overlay,
+pair=(x, y))` computes the requested rank directly. Drawing the regions
+can still require a visit to every source cell.
 
 A saved view can embed a Fenc document or refer to a `.fenc` file.
 For box and lattice classifiers in two dimensions, the inspector uses
@@ -372,6 +420,18 @@ requirement. Reaching a limit does not establish that the file is invalid.
   rank is needed. On a quotient it eliminates relations at the destination,
   starting with generators absent at the source. Computing the matrix can
   also require finding a path and composing the maps along it.
+- `restriction` along a finite map builds the diagram on the supplied
+  source. `generalized_rank` uses the selected spaces and maps. It also
+  checks that the selection is connected and contains each interval
+  between its vertices. A product of chains gives the size of an interval
+  from its side lengths. Other orders can require checks against all
+  ambient vertices, subject to the order budget.
+- `multirank` computes the rank of the block matrix of the requested maps.
+  Sampled barcodes use ranks between the sampled labels. A callback
+  `f(enc::EncodingResult)` passed to `invariant` can ask for just one map
+  or rank. A callback taking a module can require full expansion.
+- The Euler signed measure can use dimensions alone. Computing the whole
+  dimension vector still visits the target vertices.
 - On a product of chains, `betti_table(enc; vertices=...)` can compute each
   column using its vertex and those reached by moving one step back in any
   subset of coordinates. Other orders, selections beyond the local size

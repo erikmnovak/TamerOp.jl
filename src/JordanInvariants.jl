@@ -14,7 +14,8 @@ using ..FiniteFringe: nvertices, leq, cover_edges, GridPoset
 using ..Modules: PModule, map_leq, check_module, check_module_functoriality
 using ..Interleavings: RectilinearModule, InterleavingBudget, InterleavingCertificate,
     interleaving_problem, interleaving_certificate, check_interleaving, interleaving_maps
-using ..Results: EncodingResult
+using ..Results: EncodingResult, _coefficient_field
+using ..Modules: _ImplicitDiagram, _query_poset, dim_at
 using ..EncodingCore: locate
 import ..Interleavings: ambient_module
 import ..EncodingCore: encoding_axes
@@ -77,7 +78,7 @@ function _report(errors,throw)
 end
 function _query(M,slices,budget)
     errors=String[]
-    M.field isa Union{QQField,PrimeField} || push!(errors,"Jordan type requires QQ or a prime field")
+    _coefficient_field(M) isa Union{QQField,PrimeField} || push!(errors,"Jordan type requires QQ or a prime field")
     slices isa Union{Tuple,AbstractVector} || return vcat(errors,["slices must be a finite ordered tuple or vector"]),Vector{Int}[],Vector{Int}[]
     2<=length(slices)<=budget.max_slices || push!(errors,"slice count must be between 2 and max_slices")
     length(slices)<=budget.max_slices || return errors,Vector{Int}[],Vector{Int}[]
@@ -85,10 +86,10 @@ function _query(M,slices,budget)
     for slice in slices
         slice isa Union{AbstractVector,AbstractSet,Tuple} || return vcat(errors,["each slice must be a finite collection of labels"]),labels,ds
         length(seen)+length(slice)<=budget.max_vertices || return vcat(errors,["selected vertex budget exceeded"]),labels,ds
-        all(v->v isa Integer && !(v isa Bool) && 1<=v<=nvertices(M.Q),slice) || return vcat(errors,["invalid selected vertex"]),labels,ds
+        all(v->v isa Integer && !(v isa Bool) && 1<=v<=nvertices(_query_poset(M)),slice) || return vcat(errors,["invalid selected vertex"]),labels,ds
         ids=sort!(Int[v for v in slice])
         length(unique(ids))==length(ids) && all(v->!(v in seen),ids) || push!(errors,"slices must be pairwise disjoint with no repeated labels")
-        union!(seen,ids);push!(labels,ids);push!(ds,M.dims[ids])
+        union!(seen,ids);push!(labels,ids);push!(ds,[dim_at(M,i) for i in ids])
     end
     dims=[sum(big,d;init=big(0)) for d in ds]
     any(d->any(<(0),d),ds) && push!(errors,"negative stalk dimension")
@@ -115,15 +116,16 @@ function check_jordan_query(M::PModule;slices,budget::JordanBudget=JordanBudget(
     errors,_,_=_query(M,slices,budget)
     return _report(errors,throw)
 end
-function _blocks(M::PModule{K},slices,ds) where K
+function _blocks(M,slices,ds)
+    K = coeff_type(_coefficient_field(M))
     n=length(slices);blocks=Matrix{K}[]
     for i in 1:n-1
         a=ds[i];b=ds[i+1];A=zeros(K,sum(b),sum(a));col=0
         for (j,u) in enumerate(slices[i])
             row=0
             for (k,v) in enumerate(slices[i+1])
-                if leq(M.Q,u,v) && a[j]>0 && b[k]>0
-                    A[row+1:row+b[k],col+1:col+a[j]]=map_leq(M,u,v)
+                if leq(_query_poset(M),u,v) && a[j]>0 && b[k]>0
+                    A[row+1:row+b[k],col+1:col+a[j]]=structure_map(M;source=u,target=v)
                 end
                 row+=b[k]
             end
@@ -184,6 +186,14 @@ size-two multiplicity of their Jordan type, rather than a sum of pairwise ranks.
 """
 function multirank(M::PModule;sources,targets,check::Bool=true,budget::JordanBudget=JordanBudget())
     return jordan_type(M;slices=(sources,targets),check,budget).power_ranks[2]
+end
+# An implicit diagram comes from a validated construction. Check the selection
+# and assemble only its block, without enumerating unrelated cover maps.
+function multirank(M::_ImplicitDiagram;sources,targets,check::Bool=true,budget::JordanBudget=JordanBudget())
+    errors,labels,ds = _query(M,(sources,targets),budget)
+    _report(errors,true)
+    block = only(_blocks(M,labels,ds))
+    return isempty(block) ? 0 : FieldLinAlg.rank_dim(_coefficient_field(M),block)
 end
 """Return owned block counts, indexed by block size 1 through the number of slices."""
 jordan_multiplicities(r::JordanTypeResult)=copy(r.multiplicities)

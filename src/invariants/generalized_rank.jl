@@ -39,10 +39,42 @@ describe(r::GeneralizedRankValidationSummary) = r.report
     return nothing
 end
 
-function _gr_field(M::PModule)
-    M.field isa Union{QQField,PrimeField} ||
+const _RankDiagram = Union{PModule,_ImplicitDiagram}
+
+function _gr_field(M::_RankDiagram)
+    field = _coefficient_field(M)
+    field isa Union{QQField,PrimeField} ||
         throw(ArgumentError("generalized rank requires an exact QQField or PrimeField; RealField is not supported"))
-    return M.field
+    return field
+end
+
+# In a product, count each closed interval from its side lengths. Every
+# intermediate vertex must occur in the selection, even if another path
+# from the lower to the upper endpoint stays entirely within it.
+const _ProductOrder = Union{ProductOfChainsPoset,GridPoset}
+function _gr_product_convexity!(issues, P::_ProductOrder, labels)
+    for a in labels, b in labels
+        a != b && leq(P,a,b) || continue
+        volume = prod(eachindex(P.sizes)) do i
+            x = _coord_at(a, P.sizes[i], P.strides[i])
+            y = _coord_at(b, P.sizes[i], P.strides[i])
+            abs(x-y) + 1
+        end
+        count(z -> leq(P,a,z) && leq(P,z,b), labels) == volume && continue
+        push!(issues, "region is not order-convex: some vertex between $a and $b is missing")
+        break
+    end
+end
+
+function _gr_convexity!(issues, P, labels)
+    selected = Set(labels)
+    for z in 1:nvertices(P)
+        z in selected && continue
+        if any(a -> leq(P,a,z), labels) && any(b -> leq(P,z,b), labels)
+            push!(issues, "region is not order-convex: omitted label $z lies between selected labels")
+            break
+        end
+    end
 end
 
 """
@@ -50,13 +82,14 @@ end
 
 Validate a nonempty, connected, order-convex selection of finite-poset labels.
 This checks the query domain, not functoriality of a hand-built module. Labels
-refer to `M.Q`; they are not samples of an unspecified ambient region.
+refer to the ambient order; they are not samples of an unspecified ambient region.
 """
-function check_generalized_rank_region(M::PModule; vertices,
+function check_generalized_rank_region(M::_RankDiagram; vertices,
         budget::GeneralizedRankBudget=GeneralizedRankBudget(), throw::Bool=false)
     issues = String[]
     labels = Int[]
-    n = nvertices(M.Q)
+    P = _query_poset(M)
+    n = nvertices(P)
     if !(vertices isa Union{AbstractVector,AbstractSet,Tuple})
         push!(issues, "vertices must be a finite collection of integer labels")
     elseif isempty(vertices)
@@ -69,27 +102,26 @@ function check_generalized_rank_region(M::PModule; vertices,
         labels = sort!(Int[v for v in vertices])
         length(unique(labels)) == length(labels) || push!(issues, "vertices must be distinct")
     end
-    if isempty(issues)
+    # A singleton is connected and convex in every ambient order.
+    if isempty(issues) && length(labels) > 1
         k = length(labels)
         # Induced order, convexity against the ambient finite base, and covers.
-        cost = big(k)^3 + 2 * big(n) * k
+        count_intervals = P isa _ProductOrder && big(k)^2 < n
+        cost = big(k)^3 + (count_intervals ? 2 * big(k)^3 : 2 * big(n) * k)
         if cost > budget.max_order_checks
             push!(issues, "selected-region order-check budget exceeded")
         else
-            selected = Set(labels)
-            for z in 1:n
-                z in selected && continue
-                if any(a -> leq(M.Q, a, z), labels) && any(b -> leq(M.Q, z, b), labels)
-                    push!(issues, "region is not order-convex: omitted label $z lies between selected labels")
-                    break
-                end
+            if count_intervals
+                _gr_product_convexity!(issues, P, labels)
+            else
+                _gr_convexity!(issues, P, labels)
             end
             seen = falses(k)
             seen[1] = true
             queue = [1]
             for a in queue
                 for b in 1:k
-                    if !seen[b] && (leq(M.Q, labels[a], labels[b]) || leq(M.Q, labels[b], labels[a]))
+                    if !seen[b] && (leq(P, labels[a], labels[b]) || leq(P, labels[b], labels[a]))
                         seen[b] = true
                         push!(queue, b)
                     end
@@ -143,8 +175,9 @@ Base.show(io::IO, r::GeneralizedRankResult) =
 
 # The same presentation applies to a finite poset and to the finite diagram
 # obtained by contracting connected constant fibers of a continuous worm.
-function _gr_presentations(M::PModule{K}, labels, edges, budget) where {K}
-    dims = M.dims[labels]
+function _gr_presentations(M::_RankDiagram, labels, edges, budget)
+    K = coeff_type(_coefficient_field(M))
+    dims = [dim_at(M,v) for v in labels]
     d = sum(big, dims)
     _gr_bound(d, budget.max_dimension, "stalk dimension")
     nr = sum((big(dims[b]) for (a,b) in edges); init=big(0))
@@ -156,7 +189,7 @@ function _gr_presentations(M::PModule{K}, labels, edges, budget) where {K}
     ri = Int[]; rj = Int[]; rv = K[]
     row = 0; col = 0
     for (a,b) in edges
-        A = map_leq(M, labels[a], labels[b])
+        A = structure_map(M; source=labels[a], target=labels[b])
         for j in 1:dims[a], i in 1:dims[b]
             v = A[i,j]
             iszero(v) && continue
@@ -174,18 +207,18 @@ function _gr_presentations(M::PModule{K}, labels, edges, budget) where {K}
     return sparse(ci,cj,cv,Int(nr),Int(d)), sparse(ri,rj,rv,Int(d),Int(nc)), offsets
 end
 
-function _gr_diagram(M::PModule, labels, edges, budget; witnesses=false)
+function _gr_diagram(M::_RankDiagram, labels, edges, budget; witnesses=false)
     # A zero stalk forces the canonical comparison to be zero on a connected diagram.
-    !witnesses && any(v -> iszero(M.dims[v]), labels) && return 0
+    !witnesses && any(v -> iszero(dim_at(M,v)), labels) && return 0
     C, R, offsets = _gr_presentations(M, labels, edges, budget)
-    L = Matrix(FieldLinAlg.nullspace(M.field, C))
-    Q = Matrix(transpose(FieldLinAlg.nullspace(M.field, transpose(R))))
+    L = Matrix(FieldLinAlg.nullspace(_coefficient_field(M), C))
+    Q = Matrix(transpose(FieldLinAlg.nullspace(_coefficient_field(M), transpose(R))))
     # ONE anchor, never the sum over vertices (that sum fails in finite characteristic).
     anchor = offsets[1]+1:offsets[2]
     comparison = Q[:,anchor] * L[anchor,:]
-    rank = FieldLinAlg.rank_dim(M.field, comparison)
+    rank = FieldLinAlg.rank_dim(_coefficient_field(M), comparison)
     witnesses || return rank
-    return GeneralizedRankResult(M.Q, M.field, copy(labels), M.dims[labels], rank, L, Q, comparison)
+    return GeneralizedRankResult(_query_poset(M), _coefficient_field(M), copy(labels), diff(offsets), rank, L, Q, comparison)
 end
 
 """
@@ -199,12 +232,13 @@ can distinguish modules with the same stalk dimensions and pairwise ranks.
 No enumeration of all intervals is performed. An encoding wrapper uses its
 finite labels; ambient geometric queries require a separate justified restriction.
 """
-function generalized_rank(M::PModule; vertices, witnesses::Bool=false,
+function generalized_rank(M::_RankDiagram; vertices, witnesses::Bool=false,
         budget::GeneralizedRankBudget=GeneralizedRankBudget())
     _gr_field(M)
     labels = check_generalized_rank_region(M; vertices=vertices, budget=budget, throw=true).vertices
     k = length(labels)
-    order = [leq(M.Q,a,b) for a in labels, b in labels]
+    P = _query_poset(M)
+    order = [leq(P,a,b) for a in labels, b in labels]
     edges = Tuple{Int,Int}[]
     for a in 1:k, b in 1:k
         a == b && continue

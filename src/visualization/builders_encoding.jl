@@ -482,6 +482,7 @@ function available_visuals(enc::CompiledEncoding)
 end
 
 function _visual_spec(res::EncodingResult, kind::Symbol; kwargs...)
+    kind === :rank_query_overlay && return _rank_overlay(res,encoding_map(res);kwargs...)
     kind === :generalized_rank && return _generalized_rank_spec(res; kwargs...)
     kind === :rank_section && return _rank_section_spec(res; kwargs...)
     kind in (:hasse, :module_inspector) && return _module_visual_spec(res, kind; kwargs...)
@@ -489,9 +490,12 @@ function _visual_spec(res::EncodingResult, kind::Symbol; kwargs...)
     return _visual_spec(encoding_map(res), kind; kwargs...)
 end
 
-available_visuals(res::EncodingResult) = Results.encoding_presentation(res) === nothing ?
-    (available_visuals(encoding_map(res))..., :hasse, :module_inspector, :rank_section, :generalized_rank) :
-    (available_visuals(encoding_map(res))..., :hasse, :module_inspector, :presentation_inspector, :rank_section, :generalized_rank)
+function available_visuals(res::EncodingResult)
+    kinds = available_visuals(encoding_map(res))
+    presentation = Results.encoding_presentation(res) === nothing ? () : (:presentation_inspector,)
+    overlay = :query_overlay in kinds ? (:rank_query_overlay,) : ()
+    return (kinds..., overlay..., :hasse, :module_inspector, presentation..., :rank_section, :generalized_rank)
+end
 
 function _poset_coordinates_2d(P::ProductOfChainsPoset{2})
     pts = Vector{NTuple{2,Float64}}(undef, nvertices(P))

@@ -1071,7 +1071,7 @@ end
     @test TamerOp.available_visuals(nothing) == ()
     @test TamerOp.available_visuals(grid_pi) == (:regions, :region_labels, :query_overlay)
     @test TamerOp.available_visuals(compiled_grid) == (:regions, :region_labels, :query_overlay)
-    @test TamerOp.available_visuals(enc_result) == (:regions, :region_labels, :query_overlay, :hasse, :module_inspector, :rank_section, :generalized_rank)
+    @test TamerOp.available_visuals(enc_result) == (:regions, :region_labels, :query_overlay, :rank_query_overlay, :hasse, :module_inspector, :rank_section, :generalized_rank)
     @test TamerOp.available_visuals(emap) == (:order_map, :regions, :region_labels, :pushforward_overlay)
     @test TamerOp.available_visuals(cref) == (:common_refinement,)
     @test TamerOp.available_visuals(trans) == (:change_of_poset, :pushforward_overlay)
@@ -2754,7 +2754,7 @@ end
     @test enc.M.cached_module === nothing
     selected = V.visual_spec(enc; kind=:module_inspector, pair=(2, 5)).metadata.inspection
     @test selected.defined && selected.rank == 1
-    @test enc.M.cached_module !== nothing
+    @test enc.M.cached_module === nothing
 end
 
 @testset "A42a matrix layers and native inspection figures" begin
@@ -2891,7 +2891,7 @@ end
     enc = TamerOp.encode([TOA.BoxUpset([0.0, 0.0]), TOA.BoxUpset([1.0, 1.0])],
         [TOA.BoxDownset([2.0, 2.0]), TOA.BoxDownset([3.0, 3.0])], QQ[1 0; 0 1], opts)
     pi = TamerOp.encoding_map(enc)
-    @test V.available_visuals(enc) == (:regions, :region_labels, :query_overlay,
+    @test V.available_visuals(enc) == (:regions, :region_labels, :query_overlay, :rank_query_overlay,
         :hasse, :module_inspector, :presentation_inspector, :rank_section, :generalized_rank)
     t = (1//2, 5//2)
     qt = EC.locate(pi, t)

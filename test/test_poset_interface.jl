@@ -730,9 +730,9 @@ end
     @test TOA.target_poset(enc) === P
 
     @test EN.source_poset(post) === Q
-    @test EN.target_poset(post) === nothing
+    @test EN.target_poset(post) === P
     @test TOA.source_poset(post) === Q
-    @test TOA.target_poset(post) === nothing
+    @test TOA.target_poset(post) === P
 
     @test EN.check_encoding_map(pi).valid
     @test TO.check_encoding_map(pi).valid

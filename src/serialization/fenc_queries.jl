@@ -266,6 +266,10 @@ struct _FencPoset{D} <: AbstractPoset
     limit::Union{Int,Nothing}
 end
 nvertices(P::_FencPoset)=_fenc_size(P.doc)
+function FiniteFringe._result_posets_equal(P::_FencPoset, Q::_FencPoset)
+    P.doc === Q.doc && return true
+    return invoke(FiniteFringe._result_posets_equal, Tuple{AbstractPoset,AbstractPoset}, P, Q)
+end
 function FiniteFringe.leq(P::_FencPoset,i::Int,j::Int)
     _fenc_leq(P.doc,_fenc_vertex(P.doc,i),_fenc_vertex(P.doc,j))
 end
@@ -313,10 +317,12 @@ function FiniteFringe.leq_matrix(P::_FencPoset)
     return order
 end
 
-struct _FencMap{D} <: EncodingCore.AbstractPLikeEncodingMap
+struct _FencMap{D,P} <: EncodingCore.AbstractPLikeEncodingMap
     doc::D
     limit::Union{Int,Nothing}
+    target::P
 end
+EncodingCore.encoding_poset(pi::_FencMap) = pi.target
 EncodingCore.dimension(pi::_FencMap) = _fenc_dimension(pi.doc)
 _fenc_vertex_id(d,x) = _fenc_id(d,_fenc_locate(d,_fenc_point(d,x)))
 EncodingCore.locate(pi::_FencMap,x) = _fenc_vertex_id(pi.doc,x)
@@ -423,7 +429,7 @@ function _fenc_target_and_map(d,max_regions)
     else
         _FencPoset(d,FiniteFringe.PosetCache(),max_regions)
     end
-    classifier = grid === nothing ? _FencMap(d,max_regions) : grid
+    classifier = grid === nothing ? _FencMap(d,max_regions,P) : grid
     return P,classifier
 end
 

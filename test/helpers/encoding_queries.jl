@@ -1,0 +1,232 @@
+# Source membership and order, including comparisons hidden by constant fibers.
+@testset "Encoding queries across changes of representation" begin
+    root = joinpath(@__DIR__, "..", "fixtures", "interop", "fenc")
+    files = JSON3.read(read(joinpath(root,"examples.json"),String),Dict{String,String})
+    from_text(t; options...) = encode(read_fenc(IOBuffer(t));options...)
+    fixture(name; options...) = from_text(files[name*".fenc"];options...)
+    function reopen(e)
+        io = IOBuffer()
+        write_fenc(io,e)
+        return from_text(String(take!(io)))
+    end
+    slice(e,x,d,t; kwargs...) =
+        only(slice_barcodes(e; offsets=[x],directions=[d],ts=t,kwargs...).barcodes)
+    S = TamerOp.SliceInvariants
+    square = """
+        fenc product
+        field Q
+        parameter x real [0,inf)
+        parameter y integer (-inf,7] descending
+        target cells
+        classifier cuts
+        axis x >= 1
+        axis y <= 5
+        diagram matrices
+        dimensions 1*4
+        maps 4
+        map 1 2
+        matrix constant 2
+        map 1 3
+        matrix constant 3
+        map 2 4
+        matrix constant 3
+        map 3 4
+        matrix constant 2
+        """
+    @testset "A reversed chain retains its boundary points" begin
+        for n in (1,2), sign in (1,-1), integer in (true,false)
+            P = FF.ProductOfChainsPoset((n,);orientation=(-1,))
+            pi = EC.GridEncodingMap(P,(collect(0:n-1),);orientation=(sign,),integer_axes=(integer,))
+            edges = Dict{Tuple{Int,Int},Matrix{QQ}}()
+            n == 2 && (edges[2,1]=QQ[2;;])
+            M = MD.PModule{QQ}(P,ones(Int,n),edges)
+            e = RES.EncodingResult(P,M,pi)
+            for z in (e,coarsen(e))
+                restored = reopen(z)
+                @test TOA.check_encoding_result(restored).valid
+                for w in (z,restored)
+                    @test rank_map(w,(sign,),(0,)) == 1
+                    @test_throws ArgumentError rank_map(w,(0,),(sign,))
+                    @test_throws ArgumentError TOA.dim_at(w,(-sign,))
+                end
+                for a in (0,1,2)
+                    @test EC.locate(encoding_map(z),(sign*a,)) == EC.locate(encoding_map(restored),(sign*a,))
+                end
+            end
+            expected = n == 1 ? 1 : 2
+            @test TOA.structure_map(reopen(e),(sign,),(0,)) == [expected;;]
+            if !integer
+                @test TOA.structure_map(reopen(e),(sign,),(sign//2,)) == [expected;;]
+            end
+        end
+    end
+    @testset "Mixed chain orders preserve both matrix indices" begin
+        P = FF.ProductOfChainsPoset((2,2); orientation=(-1,1))
+        pi = EC.GridEncodingMap(P, ([0,1],[0,1]); orientation=(1,-1))
+        edges = Dict((2,1)=>QQ[2;;], (4,3)=>QQ[2;;], (1,3)=>QQ[3;;], (2,4)=>QQ[3;;])
+        e = RES.EncodingResult(P, MD.PModule{QQ}(P,ones(Int,4),edges), pi)
+        for z in (e,coarsen(e))
+            saved = reopen(z)
+            for x in (0,1//2,1,2), y in (0,-1//2,-1,-2)
+                @test EC.locate(encoding_map(saved),(x,y)) == EC.locate(encoding_map(z),(x,y))
+            end
+            @test TOA.structure_map(saved,(1,0),(0,-1)) == TOA.structure_map(z,(1,0),(0,-1))
+            @test_throws ArgumentError rank_map(saved,(0,0),(1,-1))
+        end
+    end
+    @testset "Pure finite assignments and validation" begin
+        e = fixture("finite/bridge")
+        P = encoding_poset(e)
+        M = encoding_module(e)
+        tab = EN.EncodingMap(P,P,[1,2,3])
+        direct = RES.EncodingResult(P,M,tab)
+        @test TOA.check_encoding_result(direct).valid
+        @test TOA.dim_at(direct,2)==1
+        @test TOA.structure_map(direct,1,3)==[6;;]
+        @test rank_map(direct,1,3)==1
+        @test_throws ArgumentError rank_map(direct,2,1)
+        @test rank_map(reopen(coarsen(direct)),1,3)==1
+        raw = EC.encoding_map(encoding_map(e))
+        wrong = FF.FinitePoset(Bool[1 0 0;0 1 0;0 0 1])
+        @test !EN.check_postcomposed_encoding(EN.PostcomposedEncodingMap(raw,EN.EncodingMap(wrong,P,[1,2,3]))).valid
+        @test !EC.check_query_matrix(encoding_map(e),[1 2;3 4]).valid
+        @test !EC.check_query_matrix(tab,[1 2]).valid
+        @test EC.check_query_matrix(tab,[1 2]).parameter_dim === nothing
+        @test_throws ArgumentError EC.locate(tab,[1])
+        for g in (EN.EncodingMap(P,P,[3,2,1]),
+                  EN.EncodingMap(FF.FinitePoset(Bool[1 0 0;0 1 0;0 0 1]),P,[1,2,3]))
+            pi = EN.PostcomposedEncodingMap(encoding_map(e),g)
+            @test !EN.check_postcomposed_encoding(pi).valid
+            @test !TOA.check_encoding_result(RES.EncodingResult(P,M,EC.compile_encoding(P,pi))).valid
+        end
+        pair = from_text("""
+            fenc finite
+            field Q
+            vertices 2
+            relations chain
+            target source
+            classifier identity
+            diagram constant 1
+            """)
+        post = EN.PostcomposedEncodingMap(encoding_map(e),tab)
+        @test EN.source_poset(post) === EN.target_poset(post) === P
+        @test !TOA.check_encoding_result(RES.EncodingResult(encoding_poset(pair),encoding_module(pair),post)).valid
+    end
+    @testset "Slice order, direction and terminal interval" begin
+        e = from_text(square)
+        P = encoding_poset(e)
+        post = EN.PostcomposedEncodingMap(encoding_map(e), EN.EncodingMap(P,P,collect(1:4)))
+        same = RES.EncodingResult(P,encoding_module(e),EC.compile_encoding(P,post))
+        coarse = coarsen(e)
+        loose = OPT.InvariantOptions(strict=false)
+        for z in (e,same,reopen(same),coarse,reopen(coarse))
+            pi = encoding_map(z)
+            @test rank_map(z,(-1,7),(0,7);opts=loose)==0
+            @test TOA.check_rank_query_points(pi,(-1,7),(0,7);opts=loose).valid
+            @test all(d -> d[1]>0 && d[2]<0,S.default_directions(pi;n_dirs=2))
+            @test length(S.default_directions(pi;n_dirs=1)) == 1
+            @test S.window_box(pi;method=:coords,margin=0)==([0,5],[1,7])
+            @test S.check_slice_direction(pi,[1,-1]).valid
+            @test !S.check_slice_direction(pi,[1,1]).valid
+            @test_throws ArgumentError S.slice_chain(pi,[0,6],[0,1],OPT.InvariantOptions();ts=[0,1],check_chain=true)
+            @test_throws ArgumentError slice(z,[0,6],[1,1],[0,1])
+            @test_throws ArgumentError slice(z,[0,7],[1,-1],[1,0])
+            @test_throws ArgumentError slice(z,[0,7],[1,-1],[0,1//2])
+            @test slice(z,[0,7],[1,-1],0:3) == Dict((0,4)=>1)
+            @test slice(z,[0,7],[1,-1],0:3;dedup=false) == Dict((0,4)=>1)
+            @test slice(z,[0,7],[1,-1],[0,1,2,5]) == Dict((0,8)=>1)
+        end
+        @test S.window_box(post;method=:coords,margin=0)==([0,5],[1,7])
+        # An ordinary floating grid uses the streaming sampler.
+        pi = EC.GridEncodingMap(P,([0.,1.],[0.,1.]))
+        for threads in (true,false)
+            plan = S.compile_slices(pi;directions=[[1.,1.]],offsets=[[0.,0.]],ts=0:3,threads)
+            @test S.check_compiled_slice_plan(plan).valid
+            @test S.slice_barcode(encoding_module(e),pi,[0.,0.],[1.,1.];ts=0:3) == Dict((0,4)=>1)
+            @test only(S.slice_barcodes(encoding_module(e),plan;threads).barcodes) == Dict((0,4)=>1)
+            @test only(S.slice_barcodes(encoding_module(e),pi;directions=[[1.,1.]],
+                offsets=[[0.,0.]],ts=0:3,threads).barcodes) == Dict((0,4)=>1)
+        end
+    end
+    @testset "Exact samples" begin
+        step = """
+            fenc
+            field Q
+            parameters x y
+            target cells
+            classifier cuts
+            axis x > 1/10
+            axis y
+            diagram matrices
+            dimensions 0 1
+            maps 0
+            """
+        e = from_text(step)
+        times = [0,1//10,1//5,3//10]
+        @test first(S.slice_chain(encoding_map(e),[0,0],[1,1],OPT.InvariantOptions();
+                                 ts=times,dedup=false)) == [1,1,2,2]
+        @test slice(e,[0,0],[1,1],times) == Dict((1//5,2//5)=>1)
+        @test !describe(e).materialized
+        k = 2^53
+        @test slice(from_text(replace(step,"> 1/10"=>">= $(k+1)")),[k,0],[1,1],0:3) == Dict((1,4)=>1)
+        r = sqrt(TamerOp.ExactReals.AlgebraicReal(2))
+        @test slice(fixture("product/roots"),[0],[1],[zero(r),r,r+1]) == Dict((r,r+1)=>1)
+        @test slice(fixture("basic/lattice"),[0],[1],[0,1]) == Dict((0,2)=>2)
+        strip = fixture("plane/strip")
+        @test encoding_representatives(strip) === nothing
+        @test length(S.default_directions(encoding_map(strip);n_dirs=2))==2
+        @test slice(strip,[0,0],[1,1],0:2) == Dict((0,1)=>1)
+    end
+    @testset "Selected queries below the expansion limit" begin
+        one_rank(e::RES.EncodingResult) = rank_map(e;source=1,target=2)
+        e = fixture("plane/diamond";max_regions=2)
+        pair = EN.EncodingMap(FF.FinitePoset(Bool[1 1;0 1]),encoding_poset(e),[1,4])
+        M = translated_module(restriction(pair,e))
+        @test MD.structure_map(M;source=1,target=2)==[1;1;;]
+        @test generalized_rank(e;vertices=[2])==2
+        @test generalized_rank(e;vertices=[1,2])==1
+        @test_throws ArgumentError generalized_rank(e;vertices=[1,4])
+        @test generalized_rank(e;vertices=[1,2],witnesses=true).vertices==[1,2]
+        @test multirank(e;sources=[1],targets=[4])==1
+        @test multirank(e;sources=[2,3],targets=[4])==2
+        @test_throws ArgumentError multirank(e;sources=[4],targets=[4])
+        @test invariant(e;which=one_rank).value==1
+        @test invariant(e;which=:generalized_rank,vertices=[1,2]).value==1
+        @test invariant(e;which=:multirank,sources=[2,3],targets=[4]).value==2
+        @test slice(e,[-1,-1],[1,1],[0,2]) == Dict((0,4)=>1,(2,4)=>1)
+        @test TOA.visual_spec(e;kind=:module_inspector,vertex=2).metadata.inspection.dimension==2
+        info = TOA.visual_spec(e;kind=:module_inspector,pair=(1,4)).metadata.inspection
+        @test info.rank==1 && info.matrix==[1;1;;]
+        @test !TOA.visual_spec(e;kind=:module_inspector,pair=(2,3)).metadata.inspection.defined
+        @test !describe(e).materialized
+        @test_throws TOA.UnsupportedFenc encoding_module(e)
+        full = fixture("plane/diamond")
+        @test TOA.visual_spec(full;kind=:module_inspector,pair=(1,4)).metadata.inspection.rank==1
+        overlay = TOA.visual_spec(full;kind=:rank_query_overlay,pair=((-1,-1),(1,1)),box=([-2,-2],[2,2]))
+        @test only(overlay.metadata.query_results).rank == 1
+        @test_throws ArgumentError TOA.visual_spec(full;kind=:rank_query_overlay,pair=((0,1),(1,0)))
+        @test !describe(full).materialized
+        g = from_text(square)
+        a = euler_signed_measure(g)
+        @test !describe(g).materialized
+        b = SM.euler_signed_measure(encoding_module(g),encoding_map(g))
+        @test (a.axes,a.inds,a.wts)==(b.axes,b.inds,b.wts)
+        for name in ("large/grid","large/merge")
+            doc = read_fenc(IOBuffer(files[name*".fenc"]))
+            big = encode(doc; max_regions=2)
+            other = encode(doc; max_regions=3)
+            @test TOA.check_encoding_result(RES.EncodingResult(big.P,big.M,encoding_map(other))).valid
+            @test generalized_rank(big;vertices=[1])==1
+            @test multirank(big;sources=[1],targets=[2])==rank_map(big;source=1,target=2)
+            @test TOA.visual_spec(big;kind=:module_inspector,vertex=1).metadata.inspection.dimension==1
+            @test !describe(big).materialized
+        end
+        big = fixture("large/grid";max_regions=2)
+        reversed = FF.ProductOfChainsPoset(big.P.sizes; orientation=(-1,1))
+        @test !TOA.check_encoding_result(RES.EncodingResult(reversed,big.M,big.pi)).valid
+        @test generalized_rank(big; vertices=[1,2]) == 1
+        @test_throws ArgumentError generalized_rank(big; vertices=[1,3])
+        @test slice(big,[0,0],[1,1],[0,1,2]) == Dict((0,3)=>1)
+        @test !describe(big).materialized
+    end
+end

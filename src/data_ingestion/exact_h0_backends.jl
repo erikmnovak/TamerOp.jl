@@ -87,7 +87,7 @@ function _sampled_h0_slice_barcodes(enc::EncodingResult,
             vals = SliceInvariants._plan_vals(plan, plan_idx)
             R = @view ranks[1:m, 1:m]
             bars[idx] = SliceInvariants._packed_barcode_from_rank(
-                R, SliceInvariants._extended_values_view(vals))
+                R, SliceInvariants._slice_endpoints(chain, vals))
         end
     end
     return SliceInvariants._slice_barcodes_plan_result_from_packed(bars, plan; packed=packed)

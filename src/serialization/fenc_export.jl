@@ -223,6 +223,12 @@ function write_fenc(io::IO,enc::EncodingResult)
     pi=enc.pi
     pi===nothing && _fenc_limit("missing classifier. Write the finite module separately for the identity encoding")
     pi isa CompiledEncoding && pi.P!==enc.P && _fenc_error("classifier and diagram have different targets")
+    raw = pi isa CompiledEncoding ? pi.pi : pi
+    if raw isa Union{Encoding.EncodingMap, Encoding.PostcomposedEncodingMap, _FencMap}
+        EncodingCore.check_encoding_map(raw; throw=true)
+        FiniteFringe._result_posets_equal(EncodingCore.encoding_poset(raw), enc.P) ||
+            _fenc_error("classifier and diagram have different targets")
+    end
     grid = EncodingCore._grid_classifier(pi)
     if grid isa GridEncodingMap
         _fenc_check_grid(grid, enc.P)
@@ -245,7 +251,15 @@ end
 
 # Native grids advance the first index first. This view visits native IDs
 # in the order of the file without allocating a permutation of the cells.
-_fenc_native_ids(pi) = _fenc_file_order(pi.sizes)
+function _fenc_native_ids(pi)
+    directions = EncodingCore._grid_directions(pi)
+    directions == pi.orientation && return _fenc_file_order(pi.sizes)
+    indices = map(pi.sizes, directions, pi.orientation) do n, direction, sign
+        direction == sign ? (1:n) : (n:-1:1)
+    end
+    ids = view(LinearIndices(pi.sizes), indices...)
+    return vec(PermutedDimsArray(ids, reverse(ntuple(identity,length(pi.sizes)))))
+end
 function _fenc_file_order(sizes)
     permutation = reverse(ntuple(identity, length(sizes)))
     return vec(PermutedDimsArray(LinearIndices(sizes), permutation))
@@ -281,13 +295,24 @@ function _fenc_write_window(io, F, pi, target)
         _fringe_export_field(F)
         println(io,_fenc_field(F))
     end
-    for (i, axis) in enumerate(EncodingCore._grade_axes(pi))
+    axes = EncodingCore._grade_axes(pi)
+    for (i, axis) in enumerate(axes)
         _fenc_write_parameter(io,"x$i",axis)
     end
     target()
     println(io, "classifier cuts")
-    for (i, axis) in enumerate(pi.coords)
-        _fenc_write_axis(io, "x$i", view(axis,2:length(axis)); direction=pi.orientation[i])
+    for (i, axis) in enumerate(axes)
+        coords = pi.coords[i]
+        cuts = view(coords, 2:length(coords))
+        direction = axis.direction
+        if direction == pi.orientation[i]
+            _fenc_write_axis(io, "x$i", cuts; direction)
+        else
+            # Traversing a slab backwards exchanges the sides of the cut.
+            # Its boundary point still belongs to the same native vertex.
+            reversed = [-_grade_value(c) for c in Iterators.reverse(cuts)]
+            _fenc_write_axis(io, "x$i", reversed, trues(length(cuts)); direction)
+        end
     end
 end
 
@@ -399,10 +424,10 @@ function _fenc_write_classifier(io,F,pi,pres,order)
         if pi isa CompiledEncoding
             pi=pi.pi
         else
-            length(pi.pi_of_q) == pi.Qn || _fenc_error("wrong number of intermediate labels")
+            length(pi.pi_of_q) == nvertices(pi.Q) || _fenc_error("wrong number of intermediate labels")
             all(v -> 1 <= v <= n,pi.pi_of_q) || _fenc_error("assignment outside the target")
             pushfirst!(stages,pi.pi_of_q)
-            n=pi.Qn
+            n=nvertices(pi.Q)
             pi=pi.pi0
         end
     end

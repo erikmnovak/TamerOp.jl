@@ -236,7 +236,7 @@ import ..JordanInvariants
 import ..Interleavings
 import ..Stability
 import ..PersistenceContours
-using ..SliceInvariants: CompiledSlicePlan, SlicePlanCache
+using ..SliceInvariants: CompiledSlicePlan, SlicePlanCache, _diagram_slice_barcodes
 import ..MultiparameterImages: _mp_landscape_slice_request, _mp_landscape_from_slice_barcodes
 import ..Fibered2D
 import ..ChangeOfPosets
@@ -1293,9 +1293,8 @@ end
 @inline function _workflow_postcomposed_classifier(enc::EncodingResult, pi, session_cache)
     raw_pi = enc.pi
     raw_pi === nothing && return nothing
-    raw_pi isa AbstractPLikeEncodingMap || return nothing
-    pi0 = raw_pi
-    pi2 = PostcomposedEncodingMap(pi0, pi)
+    raw_pi isa AbstractPLikeEncodingMap || throw(ArgumentError("cannot compose classifier $(typeof(raw_pi))"))
+    pi2 = PostcomposedEncodingMap(raw_pi, pi)
     return _compile_encoding_cached(pi.P, pi2, session_cache)
 end
 
@@ -1478,9 +1477,22 @@ Cache contract
 """
 function restriction(pi, enc::EncodingResult; cache=:auto, kwargs...)
     session_cache = _resolve_workflow_session_cache(cache)
-    M = ChangeOfPosets.restriction(pi, pmodule(enc); session_cache=session_cache, kwargs...)
+    M = if enc.M isa Modules._ImplicitDiagram && pi isa EncodingMap
+        _restrict_diagram(pi, enc; kwargs...)
+    else
+        ChangeOfPosets.restriction(pi, pmodule(enc); session_cache=session_cache, kwargs...)
+    end
     meta = _workflow_translation_meta(enc, :restriction)
     return _workflow_translation_result(:restriction, M, pi, enc; classifier=nothing, meta=meta)
+end
+
+function _restrict_diagram(pi, enc; check::Bool=true)
+    if check
+        FiniteFringe._result_posets_equal(pi.P,enc.P) ||
+            throw(ArgumentError("the map must take values in the diagram's poset"))
+        ChangeOfPosets.check_monotone_map(pi; throw=true)
+    end
+    return Modules._restricted_diagram(enc.M, pi.Q, pi.pi_of_q)
 end
 
 """
@@ -2541,7 +2553,18 @@ Base.@constprop :none Base.@noinline Base.@nospecializeinfer function _try_invar
     return true, f(args...; kwargs...)
 end
 
+_query_diagram(enc) = enc.M isa Modules._ImplicitDiagram ? enc.M : pmodule(enc)
+
 function _call_invariant(f, enc::EncodingResult, opts::InvariantOptions; kwargs...)
+    # Keep the dimensions-first convention for generic callbacks. An overload
+    # specific to EncodingResult can issue its own selected queries.
+    if !hasmethod(f, Tuple{Vector{Int},typeof(opts)}) &&
+       !hasmethod(f, Tuple{Vector{Int},typeof(enc.pi)}) && !hasmethod(f, Tuple{Vector{Int}})
+        ok, v = _try_invariant_call(f, enc, opts; kwargs...)
+        ok && return v
+        ok, v = _try_invariant_call(f, enc; kwargs...)
+        ok && return v
+    end
     dims = module_dims(enc.M)
     ok, v = _try_invariant_call(f, dims, enc.pi; opts=opts, kwargs...)
     ok && return v
@@ -2645,6 +2668,10 @@ end
         return true, slice_barcodes(enc; opts=opts, cache=session_cache, kwargs...)
     elseif which === :mp_landscape
         return true, mp_landscape(enc; opts=opts, cache=session_cache, kwargs...)
+    elseif which === :generalized_rank
+        return true, generalized_rank(enc; cache=session_cache, kwargs...)
+    elseif which === :multirank
+        return true, multirank(enc; cache=session_cache, kwargs...)
     elseif which === :jordan_filtered_rank
         return true, jordan_filtered_rank(enc; cache=session_cache, kwargs...)
     end
@@ -2663,9 +2690,10 @@ Compute one invariant from the invariant-family owners and wrap it in an
 - a Symbol naming a function in `Invariants` (e.g. `:rank_invariant`)
 - a callable itself
 
-Callable signatures are tried from dimension data through full objects. Once
-a signature accepts the supplied arguments and keyword names, exceptions from
-that computation propagate unchanged; they do not trigger another signature.
+A callable that accepts a vector of dimensions receives those first.
+Use `f(enc::EncodingResult)` to query selected spaces or maps without
+requesting all dimensions. An applicable method that throws propagates
+its exception directly.
 
 Cache contract
 - `cache=:auto` is the canonical one-shot path,
@@ -2898,9 +2926,10 @@ end
 Query a comparable pair of finite vertex IDs, or locate two parameter points.
 Lazy homology encodings compute only these stalks and their inclusion map.
 The grades must be ordered in the source, even if their labels coincide.
-With `opts.strict=false`, a query outside a native grid returns zero.
-This includes grids recovered from Fenc. A direct query on a Fenc document
-always requires grades in its source.
+With `opts.strict=false`, a query outside a native grid or a Fenc product
+window returns zero, including after composition. A direct query on a
+Fenc document always requires grades in its source. Lattice rank queries
+require integer coordinates.
 """
 function rank_map(enc::EncodingResult; source::Int, target::Int)
     return Invariants.rank_map(enc.M, source, target)
@@ -2910,8 +2939,13 @@ function rank_map(enc::EncodingResult, x, y; opts::InvariantOptions=InvariantOpt
     # Query implicit diagrams directly to avoid numbering both labels. A native
     # grid can also return zero for a grade outside its window.
     original = Serialization._original_fenc(enc)
-    if original !== nothing && (opts.strict !== false || _grid_classifier(enc.pi) === nothing)
-        return rank_map(original, x, y)
+    if original !== nothing
+        if opts.strict === false && (EncodingCore._outside_window(enc.pi,x) || EncodingCore._outside_window(enc.pi,y))
+            return 0
+        end
+        if opts.strict !== false || _grid_classifier(enc.pi) === nothing
+            return rank_map(original, x, y)
+        end
     end
     labels = _rank_labels(enc.pi, _encoding_grade(enc, x), _encoding_grade(enc, y), opts.strict !== false)
     labels === nothing && return 0
@@ -3042,7 +3076,8 @@ function euler_signed_measure(enc::EncodingResult;
     enc2 = _encoding_with_session_cache(enc, session_cache)
     exact = _exact_euler_signed_measure(enc2; opts=opts, kwargs...)
     exact === nothing || return exact
-    return SignedMeasures.euler_signed_measure(pmodule(enc2), enc2.pi, opts;
+    data = enc2.M isa Modules._ImplicitDiagram ? module_dims(enc2.M) : pmodule(enc2)
+    return SignedMeasures.euler_signed_measure(data, enc2.pi, opts;
                                                cache=session_cache,
                                                kwargs...)
 end
@@ -3324,7 +3359,7 @@ Rank of the actual block map between two disjoint collections of stalks.
 multirank(M::PModule;kwargs...) = JordanInvariants.multirank(M;kwargs...)
 function multirank(enc::EncodingResult;cache=:auto,kwargs...)
     enc2=_encoding_with_session_cache(enc,_resolve_workflow_session_cache(cache))
-    return JordanInvariants.multirank(pmodule(enc2);kwargs...)
+    return JordanInvariants.multirank(_query_diagram(enc2);kwargs...)
 end
 
 """Compute exact HN data on the finite base for explicit stability weights.
@@ -3388,7 +3423,7 @@ generalized_rank(M::PModule; kwargs...) = Invariants.generalized_rank(M; kwargs.
 generalized_rank(r::Union{Invariants.GeneralizedRankResult,Invariants.BoundaryZigzagResult}) = Invariants.generalized_rank(r)
 function generalized_rank(enc::EncodingResult; cache=:auto, kwargs...)
     enc2 = _encoding_with_session_cache(enc, _resolve_workflow_session_cache(cache))
-    return Invariants.generalized_rank(pmodule(enc2); kwargs...)
+    return Invariants.generalized_rank(_query_diagram(enc2); kwargs...)
 end
 
 """
@@ -3483,6 +3518,10 @@ Encoding-first exact path
 - Explicit `ts` (or `tmin`/`tmax`/`nsteps`) instead requests sampled persistence
   on the encoded grid. Lazy H0 queries retain the ordinary sampled endpoint
   and deduplication conventions without materializing the full module.
+- For implicit diagrams, sampled barcodes use ranks between the selected
+  labels. Repeated labels can be dropped without changing the final endpoint.
+  Sample times must be nondecreasing and directions must follow the source
+  order. Exact Fenc grades are classified before any conversion for display.
 """
 function slice_barcodes(enc::EncodingResult;
                         opts::InvariantOptions=InvariantOptions(),
@@ -3493,6 +3532,9 @@ function slice_barcodes(enc::EncodingResult;
     plan_cache = _slice_plan_cache_from_session(nothing, session_cache)
     exact = _exact_slice_barcodes(enc2; opts=opts, plan_cache=plan_cache, kwargs...)
     exact === nothing || return exact
+    if enc2.M isa Modules._ImplicitDiagram && enc2.pi isa AbstractPLikeEncodingMap
+        return _diagram_slice_barcodes(enc2.M, enc2.pi, opts; cache=plan_cache, kwargs...)
+    end
     return slice_barcodes(pmodule(enc2), enc2.pi, opts;
                           cache=session_cache,
                           kwargs...)

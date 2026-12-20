@@ -335,6 +335,62 @@ function _visual_spec(result::RankInvariantResult, kind::Symbol; kwargs...)
     throw(ArgumentError("RankInvariantResult supports kind=:rank_heatmap or :rank_rectangles only."))
 end
 
+# Both a complete rank invariant and selected diagram queries can supply the
+# ranks. Preserve the original grades when checking a parameter pair.
+function _rank_overlay(val, pi; pair=nothing, pairs=nothing, kwargs...)
+    _has_rank_query_geometry(pi) || throw(ArgumentError("rank_query_overlay requires a planar classifier with region geometry."))
+    base = _visual_spec(pi, :regions; kwargs...)
+    query_pairs = _collect_rank_query_pairs(pair=pair, pairs=pairs)
+    isempty(query_pairs) && throw(ArgumentError("rank_query_overlay requires keyword pair or pairs."))
+    segments = NTuple{4,Float64}[]
+    xpts = NTuple{2,Float64}[]
+    ypts = NTuple{2,Float64}[]
+    label_pts = NTuple{2,Float64}[]
+    labels = String[]
+    query_results = NamedTuple[]
+    Q = val isa EncodingResult ? Results.encoding_poset(val) : source_poset(val)
+    for (i, (x, y)) in enumerate(query_pairs)
+        report = _visual_rank_query_points(pi, x, y; throw=true)
+        a = Int(report.x_region)
+        b = Int(report.y_region)
+        leq(Q, a, b) || throw(ArgumentError("rank_query_overlay requires located regions to satisfy a <= b; got a=$(a), b=$(b)."))
+        rank_ab = val isa EncodingResult ? Invariants.rank_map(val.M,a,b) : value_at(val,a,b)
+        push!(query_results, (; source=x, target=y, source_region=a, target_region=b, rank=rank_ab))
+        xd, yd = _drawing_point(x), _drawing_point(y)
+        push!(segments, (xd[1], xd[2], yd[1], yd[2]))
+        push!(xpts, xd)
+        push!(ypts, yd)
+        mid = (0.5 * xd[1] + 0.5 * yd[1], 0.5 * xd[2] + 0.5 * yd[2])
+        push!(label_pts, mid)
+        push!(labels, "r$(i) = $(rank_ab)")
+    end
+    exact_points = [p for pair in query_pairs for p in pair]
+    query_collisions = _display_collisions(exact_points)
+    rounded = any(_drawing_point(p) != p for p in exact_points)
+    warnings = copy(get(base.metadata, :warnings, String[]))
+    rounded && push!(warnings, "Rank markers are rounded for drawing; metadata.query_results retain the exact coordinates and ranks.")
+    isempty(query_collisions) || push!(warnings, "Distinct exact query coordinates coincide in this display; inspect metadata.query_results.")
+    label_positions = _offset_label_positions(label_pts, base.axes; dx_frac=0.008, dy_frac=0.008)
+    layers = copy(base.layers)
+    push!(layers, SegmentLayer(segments, :orange3, 0.9, 2.0))
+    push!(layers, PointLayer(xpts, :royalblue3, 0.95, 12.0))
+    push!(layers, PointLayer(ypts, :crimson, 0.95, 12.0))
+    push!(layers, _text_layer_from_labels(label_positions, labels; color=:black, textsize=10.0))
+    base_entries = get(base.legend, :entries, NamedTuple())
+    query_entries = (; query_start=(; label="x", color=:royalblue3, style=:marker),
+                      query_end=(; label="y", color=:crimson, style=:marker),
+                      rank_pair=(; label="query pair", color=:orange3, style=:line))
+    legend = merge(base.legend, (; visible=true, entries=merge(base_entries, query_entries)))
+    return VisualizationSpec(:rank_query_overlay;
+                             title="Rank query overlay",
+                             subtitle=isempty(warnings) ? "query pairs on the encoding with rank labels" : "query pairs on the encoding; display rounding detected (see exact query_results)",
+                             layers=layers,
+                             axes=base.axes,
+                             metadata=merge(base.metadata, (; object=val isa EncodingResult ? :encoding_result : :rank_invariant, npairs=length(query_pairs), exact_query_pairs=query_pairs, query_results, query_collisions, warnings)),
+                             legend=legend,
+                             interaction=_default_interaction(labels=true))
+end
+
 function _visual_spec(inv::InvariantResult, kind::Symbol; pair=nothing, pairs=nothing, kwargs...)
     _ = kwargs
     val = invariant_value(inv)
@@ -342,58 +398,7 @@ function _visual_spec(inv::InvariantResult, kind::Symbol; pair=nothing, pairs=no
         return _visual_spec(val, kind; kwargs...)
     elseif inv.which === :rank_invariant && val isa RankInvariantResult
         if kind === :rank_query_overlay
-            pi = encoding_map(inv)
-            _has_rank_query_geometry(pi) || throw(ArgumentError("rank_query_overlay requires an invariant result with 2D query geometry in its encoding."))
-            base = _visual_spec(pi, :regions; kwargs...)
-            query_pairs = _collect_rank_query_pairs(pair=pair, pairs=pairs)
-            isempty(query_pairs) && throw(ArgumentError("rank_query_overlay requires keyword pair or pairs."))
-            segments = NTuple{4,Float64}[]
-            xpts = NTuple{2,Float64}[]
-            ypts = NTuple{2,Float64}[]
-            label_pts = NTuple{2,Float64}[]
-            labels = String[]
-            query_results = NamedTuple[]
-            Q = source_poset(val)
-            for (i, (x, y)) in enumerate(query_pairs)
-                report = _visual_rank_query_points(pi, x, y; throw=true)
-                a = Int(report.x_region)
-                b = Int(report.y_region)
-                leq(Q, a, b) || throw(ArgumentError("rank_query_overlay requires located regions to satisfy a <= b; got a=$(a), b=$(b)."))
-                rank_ab = value_at(val, a, b)
-                push!(query_results, (; source=x, target=y, source_region=a, target_region=b, rank=rank_ab))
-                xd, yd = _drawing_point(x), _drawing_point(y)
-                push!(segments, (xd[1], xd[2], yd[1], yd[2]))
-                push!(xpts, xd)
-                push!(ypts, yd)
-                mid = (0.5 * xd[1] + 0.5 * yd[1], 0.5 * xd[2] + 0.5 * yd[2])
-                push!(label_pts, mid)
-                push!(labels, "r$(i) = $(rank_ab)")
-            end
-            exact_points = [p for pair in query_pairs for p in pair]
-            query_collisions = _display_collisions(exact_points)
-            rounded = any(_drawing_point(p) != p for p in exact_points)
-            warnings = copy(get(base.metadata, :warnings, String[]))
-            rounded && push!(warnings, "Rank markers are rounded for drawing; metadata.query_results retain the exact coordinates and ranks.")
-            isempty(query_collisions) || push!(warnings, "Distinct exact query coordinates coincide in this display; inspect metadata.query_results.")
-            label_positions = _offset_label_positions(label_pts, base.axes; dx_frac=0.008, dy_frac=0.008)
-            layers = copy(base.layers)
-            push!(layers, SegmentLayer(segments, :orange3, 0.9, 2.0))
-            push!(layers, PointLayer(xpts, :royalblue3, 0.95, 12.0))
-            push!(layers, PointLayer(ypts, :crimson, 0.95, 12.0))
-            push!(layers, _text_layer_from_labels(label_positions, labels; color=:black, textsize=10.0))
-            base_entries = get(base.legend, :entries, NamedTuple())
-            query_entries = (; query_start=(; label="x", color=:royalblue3, style=:marker),
-                              query_end=(; label="y", color=:crimson, style=:marker),
-                              rank_pair=(; label="query pair", color=:orange3, style=:line))
-            legend = merge(base.legend, (; visible=true, entries=merge(base_entries, query_entries)))
-            return VisualizationSpec(:rank_query_overlay;
-                                     title="Rank query overlay",
-                                     subtitle=isempty(warnings) ? "query pairs on the encoding with rank labels" : "query pairs on the encoding; display rounding detected (see exact query_results)",
-                                     layers=layers,
-                                     axes=base.axes,
-                                     metadata=merge(base.metadata, (; object=:rank_invariant, npairs=length(query_pairs), exact_query_pairs=query_pairs, query_results, query_collisions, warnings)),
-                                     legend=legend,
-                                     interaction=_default_interaction(labels=true))
+            return _rank_overlay(val, encoding_map(inv); pair, pairs, kwargs...)
         end
         return _visual_spec(val, kind; kwargs...)
     elseif inv.which === :restricted_hilbert && val isa AbstractVector{<:Integer}

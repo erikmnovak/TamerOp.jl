@@ -39,7 +39,7 @@ Conventions:
 
 Expected invariants:
 - `chain` stores positive integer labels,
-- if `values !== nothing`, it should have the same length as `chain`,
+- `values` can give one time per label and an optional final endpoint,
 - `weight` should be finite and nonnegative.
 
 Use [`check_slice_spec`](@ref) when hand-building slice specs in notebooks or
@@ -133,8 +133,8 @@ function check_slice_spec(spec::SliceSpec; throw::Bool=false)
     w = float(weight(spec))
 
     any(x -> x < 1, ch) && push!(issues, "chain contains labels < 1.")
-    if vals !== nothing && length(vals) != length(ch)
-        push!(issues, "values length $(length(vals)) does not match chain length $(length(ch)).")
+    if vals !== nothing && !(length(vals) in (length(ch), length(ch)+1))
+        push!(issues, "expected one time per label and an optional terminal endpoint.")
     end
     if vals !== nothing
         mode = _slice_values_mode(vals)

@@ -131,8 +131,8 @@ function rank_query(M::Union{PModule{K},FringeModule{K}},
     end
 
     rc = _resolve_rank_query_cache(pi, rq_cache)
-    xt = _rank_query_point_tuple(x, rc.n)
-    yt = _rank_query_point_tuple(y, rc.n)
+    xt = _rank_query_point_tuple(_rank_grade(pi,x), rc.n)
+    yt = _rank_query_point_tuple(_rank_grade(pi,y), rc.n)
 
     a = _rank_query_locate!(rc, xt)
     b = _rank_query_locate!(rc, yt)

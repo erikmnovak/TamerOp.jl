@@ -21,8 +21,9 @@ The project began with Ezra Miller's
 Its theory of *tameness* explains when a module admits these finite descriptions.
 TamerOp connects this algebra with computations starting from points, images,
 graphs and filtered complexes. You can also start with a
-[Fringe presentation](#start-with-a-fringe-presentation) or an
-[SCC2020 presentation](#start-with-an-scc2020-presentation).
+[Fringe presentation](#start-with-a-fringe-presentation), an
+[SCC2020 presentation](#start-with-an-scc2020-presentation) or a
+[finite encoding](#save-and-reopen-a-finite-encoding).
 The [Using TamerOp overview](https://tamerop.com/collections/using.html)
 shows how those inputs lead to finite encodings and the questions we can ask
 of them.
@@ -156,6 +157,26 @@ from `(1, 1)` that survive at the target grade.
 
 The [SCC2020 guide](SCC2020.md) covers graded chain complexes, coefficient
 fields, exact grades, querying large inputs and writing files.
+
+## Save and reopen a finite encoding
+
+A [Fenc file](FENC.md) keeps the assignment from parameter values to labels
+together with the spaces and maps on those labels. For the planar presentation
+`S` above, the following calculation keeps the generator and relation grades
+and computes maps as needed.
+
+```julia
+write_fenc("plane.fenc", S)
+doc = read_fenc("plane.fenc")
+@assert describe(doc).vertices == 6
+@assert rank_map(doc, (1, 1), (2, 1)) == 1
+enc = encode(doc)
+```
+
+For an encoding you have already computed, use `write_fenc(path, enc)`.
+The [Fenc guide](FENC.md) explains which classifiers the writer supports,
+how to [query a label](FENC.md#query-an-encoding) and when a calculation
+requires [expanding the target](FENC.md#validation-and-size-limits).
 
 ## When do two peaks join?
 

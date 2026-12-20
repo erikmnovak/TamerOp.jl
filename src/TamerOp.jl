@@ -329,6 +329,8 @@ _bind_api_list!(@__MODULE__, _ROOT, SIMPLE_API)
 # Advanced-only symbols come from explicit module bindings.
 _bind_api_bindings!(@__MODULE__, ADVANCED_ONLY_API_BINDINGS)
 @doc (@doc DataIngestion.ComponentFiltration) ComponentFiltration
+@doc (@doc Serialization.FencDocument) FencDocument
+@doc (@doc Serialization.UnsupportedFenc) UnsupportedFenc
 @doc (@doc Serialization.FringeDocument) FringeDocument
 @doc (@doc Serialization.UnsupportedFringe) UnsupportedFringe
 @doc (@doc Serialization.SCC2020) SCC2020

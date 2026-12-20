@@ -1,0 +1,46 @@
+{
+  "parse_invalid": {
+    "invalid/reserved.fenc": "A reserved word cannot be a parameter.",
+    "invalid/missing-axis.fenc": "The cuts classifier needs an axis record for t.",
+    "invalid/unclosed.fenc": "The label list never closes.",
+    "invalid/extra.fenc": "There is a block after the declared zero maps.",
+    "invalid/shape.fenc": "The first map requires two rows with one entry each.",
+    "invalid/zero-repeat.fenc": "A repetition count must be positive."
+  },
+  "semantic_invalid": {
+    "invalid/composite.fenc": "9 is not prime.",
+    "invalid/order-cycle.fenc": "The three target edges form a cycle.",
+    "invalid/order-loop.fenc": "Order generators must be strict.",
+    "invalid/unknown-label.fenc": "The target has no label middle.",
+    "invalid/wrong-length.fenc": "Three cells require three labels.",
+    "invalid/not-monotone.fenc": "The first two cells reverse the declared target order.",
+    "invalid/reversed.fenc": "The second test does not imply the first.",
+    "invalid/empty-cell.fenc": "The two tests are equivalent on the integer lattice.",
+    "invalid/field-fraction.fenc": "A prime field coefficient must be an integer.",
+    "invalid/zero-triple.fenc": "A sparse entry is zero modulo 3.",
+    "invalid/fringe-overlap.fenc": "The nonzero column and row regions do not meet.",
+    "invalid/overlap.fenc": "At (0,0) two cases hold.",
+    "invalid/gap.fenc": "At (2,0) no case holds.",
+    "invalid/generated-cycle.fenc": "The two source chains force both a < b and b < a.",
+    "invalid/missing-cover.fenc": "The map on b < c is missing.",
+    "invalid/noncover.fenc": "The pair a < c is not a cover.",
+    "invalid/square.fenc": "The paths give columns (1,1) and (2,1) with equal ranks.",
+    "invalid/stage-cycle.fenc": "At the first stage the first column of labels along increasing x gives 1,2,1.",
+    "invalid/too-many.fenc": "The expanded list has 20,001 labels for 20,000 vertices.",
+    "invalid/unequal.fenc": "The paired spans have unequal lengths.",
+    "invalid/grid-size.fenc": "The grid has eight cells for six vertices.",
+    "invalid/step.fenc": "A progression needs a positive step.",
+    "invalid/future-generator.fenc": "The first generator is absent at the relation grade.",
+    "invalid/repeated-term.fenc": "A generator occurs twice in a relation.",
+    "invalid/noninvertible.fenc": "The contracted step is not an isomorphism.",
+    "invalid/outside.fenc": "Cell index 4 is outside the first axis.",
+    "invalid/long-paths.fenc": "Two paths of three covers have composites 1 and 2. No pair of two-step paths has the same endpoints.",
+    "invalid/collapse-cycle.fenc": "Three corners of the square form one component. The remaining corner lies above and below it in the projected order."
+  },
+  "unsupported": {
+    "unsupported/classifier.fenc": "Unknown classifier selector.",
+    "unsupported/diagram.fenc": "Unknown diagram selector.",
+    "unsupported/source.fenc": "Unknown source selector.",
+    "unsupported/target.fenc": "Unknown target selector."
+  }
+}

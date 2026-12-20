@@ -15,6 +15,11 @@ const MD = TamerOp.Modules
 const Inv = TamerOp.Invariants
 const AC = TamerOp.AbelianCategories
 
+@testset "Fenc files and encodings" begin
+    include("helpers/fenc.jl")
+    include("helpers/fenc_export.jl")
+end
+
 @testset "A79 public polyline views respect their own bounds" begin
     expected = Vector{Vector{Float64}}[
         [[0.0, 0.0], [0.25, 0.0]],

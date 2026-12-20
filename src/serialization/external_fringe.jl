@@ -57,7 +57,7 @@ const _FRINGE_ANALYTIC = "fringe.restricted-analytic"
 
 # A physical line ends in LF, CRLF or EOF. Strip comments before counting
 # parentheses. Only expressions and lists can continue.
-function _fringe_record(io)
+function _fringe_record(io, fenc::Bool=false)
     buf = IOBuffer()
     depth = 0
     while !eof(io)
@@ -69,7 +69,7 @@ function _fringe_record(io)
         occursin(r"[^\t -~]", body) && _fringe_error("invalid character outside a comment")
         line = strip(body)
         isempty(line) && continue
-        if depth == 0 && !occursin(r"^(?:region[ \t]|(?:vertices|parameters|columns|rows)[ \t]+\()", line)
+        if depth == 0 && !(fenc && occursin(r"^(?:case[ \t]|(?:labels|dimensions)[ \t]+\(|axis[ \t]+\w+[ \t]+\()", line)) && !occursin(r"^(?:region[ \t]|(?:vertices|parameters|columns|rows)[ \t]+\()", line)
             return String(line)
         end
         depth > 0 && write(buf, " ")

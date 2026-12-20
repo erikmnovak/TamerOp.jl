@@ -4,6 +4,7 @@
 TamerOp.Serialization
 
 Read and write TamerOp artifacts and exchange data with other programs.
+Use `read_fenc` and `write_fenc` for finite encodings with their classifiers.
 Use `read_fringe` and `write_fringe` for real, lattice and finite grades.
 Use `read_scc` and `write_scc` for SCC2020 graded matrices.
 
@@ -31,6 +32,7 @@ C) Invariant caches (MPPI):
    - Convenience cache formats for expensive derived objects defined in `TamerOp.Invariants`.
 
 D) External text formats
+   - `read_fenc` and `write_fenc` exchange finite encodings.
    - `read_fringe` and `write_fringe` exchange fringe presentations.
    - `read_scc` and `write_scc` exchange graded presentations and chain complexes.
 """
@@ -47,6 +49,7 @@ using ..ExactReals: AlgebraicReal
 import ..CoreModules
 import ..DataTypes
 import ..FiniteFringe
+import ..Modules, ..EncodingCore, ..Results, ..Encoding
 import ..FiniteFringe: field, fringe_summary, fringe_coefficients
 import ..SimplicialReduction
 using ..CoreModules: QQ, AbstractCoeffField, QQField, RealField, PrimeField,
@@ -90,6 +93,12 @@ include("serialization/fringe_export.jl")
 include("serialization/fringe_chains.jl")
 include("serialization/fringe_geometry.jl")
 include("serialization/fringe_queries.jl")
+include("serialization/fenc.jl")
+include("serialization/fenc_orders.jl")
+include("serialization/fenc_quotients.jl")
+include("serialization/fenc_collapse.jl")
+include("serialization/fenc_queries.jl")
+include("serialization/fenc_export.jl")
 include("serialization/external_cas.jl")
 include("serialization/owned_mppi.jl")
 include("serialization/owned_persistence.jl")

@@ -725,6 +725,8 @@ The two input families below differ in how they reach this object. Data
 ingestion can also stop at an intermediate stage, before a module is built.
 
 Presentation encoding
+- `encode(read_fenc(path))` loads the stored classifier and diagram. Use
+  `write_fenc(path, enc)` to save a supported finite encoding.
 - `encode(read_fringe(path))` takes the image of a PolynomialQQ, Finite or
   Flange presentation. Use `write_fringe(path, H)` to save a presentation
   obtained with `stage=:fringe` or `stage=:flange`.
@@ -925,6 +927,34 @@ end
 
 # -----------------------
 # Map the declared grades to the vertices of the computed module.
+"""
+    encode(doc::FencDocument; max_regions=10_000, output=:result, cache=:auto)
+
+Use the classifier and diagram recorded in a Fenc file. Individual rank queries
+leave the diagram implicit. `max_regions` guards full dimension and module
+requests. Set it to `nothing` to explicitly remove the limit.
+"""
+function encode(d::Serialization.FencDocument; max_regions=10_000, output::Symbol=:result, cache=:auto)
+    sc = _resolve_workflow_session_cache(cache)
+    normalized = _normalize_encoding_output(output)
+    enc = Serialization._fenc_result(d; max_regions, compile=(P,pi) -> _compile_encoding_cached(P,pi,sc))
+    return normalized === :raw ? (enc.P, fringe_presentation(enc), enc.pi) : enc
+end
+
+"""Rank at two source grades or between two Fenc target labels."""
+function rank_map(d::Serialization.FencDocument,x,y)
+    return Serialization._fenc_call(() -> Serialization._fenc_source_rank(d,x,y))
+end
+function rank_map(d::Serialization.FencDocument;source,target)
+    return Serialization._fenc_call(() -> Serialization._fenc_target_rank(
+        Serialization._fenc_ready(d), Serialization._fenc_label(d,source), Serialization._fenc_label(d,target)))
+end
+function Invariants.rank_map(M::Serialization._FencModule,a::Int,b::Int;kwargs...)
+    d=M.doc
+    return Serialization._fenc_target_rank(d, Serialization._fenc_vertex(d,a),
+                                           Serialization._fenc_vertex(d,b))
+end
+
 struct _FiniteFringeMap
     order::Serialization._FiniteGrades
 end
@@ -969,6 +999,35 @@ struct _FringeEncodingMap <: AbstractPLikeEncodingMap
 end
 
 dimension(pi::_FringeEncodingMap) = pi.n
+
+function Serialization._fenc_other_classifier(io, F, pi::_FiniteFringeMap, pres, order,
+                                               stages, header, target, finish)
+    pres isa Serialization.FringeDocument ||
+        Serialization._fenc_limit("the source order is missing")
+    header(:finite)
+    Serialization._fenc_write_order(io, pres.order)
+    target()
+    println(io, "classifier table")
+    finish(1:pi.order.n)
+end
+
+function Serialization._fenc_other_classifier(io, F, pi::_FringeEncodingMap, pres, order,
+                                               stages, header, target, finish)
+    pres isa Serialization.FringeDocument ||
+        Serialization._fenc_limit("the polynomial definitions are missing")
+    header(:real)
+    println(io, "parameters ", join(pres.parameters, ' '))
+    target()
+    spec = Serialization._fringe_prepare(pres, :syntax)
+    defs = Dict(pres.regions)
+    formulas = Vector{String}(undef, length(pi.labels))
+    for (bits, id) in pi.labels
+        terms = [(bits[i] ? "(" : "not (") * defs[name] * ")"
+                 for (i, name) in enumerate(spec.names)]
+        formulas[id] = isempty(terms) ? "true" : join(terms, " and ")
+    end
+    Serialization._fenc_write_cases(io, formulas, stages)
+end
 
 function _locate_fringe(pi, x)
     grade = Serialization._fringe_coordinates(pi.n, x, false)
@@ -2820,6 +2879,7 @@ function rank_map(enc::EncodingResult; source::Int, target::Int)
 end
 
 function rank_map(enc::EncodingResult, x, y; opts::InvariantOptions=InvariantOptions())
+    enc.M isa Serialization._FencModule && return rank_map(enc.M.doc,x,y)
     if enc.presentation isa Serialization.FringeDocument
         d = enc.presentation
         if d.domain !== :finite

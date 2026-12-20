@@ -609,6 +609,8 @@ end
     ext = lowercase(splitext(path)[2])
     if ext == ".json"
         return :dataset_json
+    elseif ext == ".fenc"
+        return :fenc
     elseif ext == ".fringe"
         return :fringe
     elseif ext in (".scc", ".scc2020") || occursin(r"\.scc(?:\.minpres)?_\d+$"i, path)
@@ -1035,6 +1037,9 @@ Typical workflow
 
 For delimited tables (`.csv`, `.tsv`, `.txt`), `kind=:auto` is intentionally
 rejected because the same table shape can encode several mathematical objects.
+For `.fenc` files use `format=:fenc` and `kind=:fenc` or let the suffix select
+the reader. See `read_fenc` for validation and cell limits.
+
 For `.fringe` files, `read_fringe` reads the field from the preamble. Use
 `format=:fringe` for another suffix and `validation=:syntax` to skip geometry.
 For `.scc`, `.scc2020`, `.scc_N` and `.scc.minpres_N` files the loader
@@ -1053,7 +1058,12 @@ function load_data(path::AbstractString;
     f = _resolve_file_format(format, path, opts)
     _validate_load_options(k, f, opts)
 
-    if f == :fringe
+    if f == :fenc
+        k in (:auto,:fenc) || throw(ArgumentError("load_data: Fenc requires kind=:fenc or :auto"))
+        all(key->key in (:validation,:max_cells),keys(kwargs)) ||
+            throw(ArgumentError("load_data: Fenc accepts validation and max_cells"))
+        return Serialization.read_fenc(path;kwargs...)
+    elseif f == :fringe
         k in (:auto, :fringe) || throw(ArgumentError("load_data: Fringe requires kind=:fringe or :auto"))
         all(==(:validation), keys(kwargs)) ||
             throw(ArgumentError("load_data: Fringe accepts only the extra keyword validation"))
@@ -1166,7 +1176,11 @@ function inspect_data_file(path::AbstractString;
                            opts::DataFileOptions=DataFileOptions())
     sample_rows >= 0 || throw(ArgumentError("inspect_data_file: sample_rows must be >= 0."))
     f = _resolve_file_format(format, path, opts)
-    if f == :fringe
+    if f == :fenc
+        domain, field = open(io -> Serialization._fenc_call(() -> Serialization._fenc_preamble(io)),path)
+        return DataFileInspectionSummary(abspath(path),f,:fenc,(:fenc,),nothing,nothing,
+            nothing,nothing,nothing,Vector{Vector{String}}(),(;domain,field))
+    elseif f == :fringe
         header = Serialization.fringe_header(path)
         return DataFileInspectionSummary(abspath(path), f, :fringe,
             (:fringe,), nothing, nothing, nothing, nothing, nothing,

@@ -226,6 +226,10 @@ end
         @test Base.Docs.hasdoc(TOA, name)
     end
     @test hasmethod(TamerOp.encode, Tuple{TOA.FringeDocument})
+    for T in (TOA.FringeDocument, TOA.PLFringe, TOA.FringeModule, TOA.Flange)
+        @test hasmethod(TamerOp.write_fringe, Tuple{IO,T})
+        @test hasmethod(TamerOp.write_fringe, Tuple{AbstractString,T})
+    end
 end
 
 @testset "SCC2020 API and help" begin

@@ -522,6 +522,11 @@ end
         @test obj["phi"]["kind"] == "qq_chunks_v1"
         M_loaded = SER.load_encoding_json(path; output=:fringe)
 
+        output_path = joinpath(dir, "presentation.fringe")
+        write_fringe(output_path, M_loaded)
+        doc = load_data(output_path)
+        @test doc.domain === :finite
+        @test [rank_map(doc,q,q) for q in 1:3] == [0,1,0]
         @test M_loaded.P.n == M.P.n
         @test FF.poset_equal(M_loaded.P, M.P)
         @test M_loaded.U[1].mask == M.U[1].mask

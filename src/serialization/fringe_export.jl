@@ -24,6 +24,10 @@ function _fringe_export_matrix(A::AbstractMatrix{K}, storage) where K
            all(==(A[1,1]), values)
         B = _FringeMatrix((m,n), :constant, K[A[1,1]])
     elseif count_nz <= d && (A isa Diagonal || count(i -> !iszero(A[i,i]), 1:d) == count_nz)
+        # A very sparse diagonal costs more to spell out than its triples.
+        if storage === :auto && (2*ndigits(d)+3)*widen(count_nz) < d
+            storage = :sparse
+        end
         B = if m == n == count_nz && all(i -> isone(A[i,i]), 1:d)
             _FringeMatrix((m,n), :identity, K[one(K)])
         else
@@ -52,14 +56,17 @@ function _fringe_export_list(refs)
             end
         end
         span = index == 0 ? nothing : (index:index+j-i)
-        if !isempty(items) && items[end].name == name && items[end].selection == span
-            items[end] = _FringeItem(name, span, items[end].copies+1)
-            ends[end] = j
-        else
-            push!(items, _FringeItem(name, span, 1))
-            push!(ends, j)
+        # Consume complete copies before extending the next range. For
+        # instance 1,2,1,2,3 starts with two copies of 1..2.
+        width = j-i+1
+        next = j+1
+        while next+width-1 <= length(refs) &&
+              view(refs,i:j) == view(refs,next:next+width-1)
+            next += width
         end
-        i = j+1
+        push!(items, _FringeItem(name, span, div(next-i, width)))
+        push!(ends, next-1)
+        i = next
     end
     return _FringeList(items, ends)
 end

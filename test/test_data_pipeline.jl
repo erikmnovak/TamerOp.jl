@@ -2211,6 +2211,143 @@ end
     end
 end
 
+@testset "Fringe native presentations" begin
+    function written(obj; kwargs...)
+        io = IOBuffer()
+        write_fringe(io, obj; kwargs...)
+        bytes = String(take!(io))
+        return read_fringe(IOBuffer(bytes)), bytes
+    end
+
+    # Compare membership at each vertex, independently of which generating
+    # set was chosen. A native finite order only carries vertex indices.
+    function finite_copy(H; kwargs...)
+        d, text = written(H; kwargs...)
+        @test d.field == H.field
+        @test d.matrix == H.phi
+        restoredP, copyH, _ = encode(d; output=:raw)
+        @test FF.leq_matrix(restoredP) == FF.leq_matrix(H.P)
+        @test [u.mask for u in copyH.U] == [u.mask for u in H.U]
+        @test [v.mask for v in copyH.D] == [v.mask for v in H.D]
+        return text
+    end
+
+    inputs = JSON3.read(read(joinpath(@__DIR__, "fixtures", "interop", "fringe", "examples.json"), String))
+    for (path, text) in pairs(inputs)
+        key = String(path)
+        startswith(key, "finite/") && !occursin("20000", key) || continue
+        original = read_fringe(IOBuffer(text))
+        _, H, _ = encode(original; output=:raw)
+        finite_copy(H)
+    end
+
+    for P in (FF.ProductOfChainsPoset((3,2)), FF.GridPoset(([2,6,8],[0,4])),
+              FF.ProductPoset(FF.ProductOfChainsPoset((3,)), FF.ProductOfChainsPoset((2,))),
+              FF.ProductOfChainsPoset((3,2); orientation=(1,-1)))
+        U = [FF.principal_upset(P,i) for i in 1:6]
+        D = [FF.principal_downset(P,i) for i in 1:6]
+        H = FF.FringeModule{QQ}(P, U, D, Diagonal(ones(QQ,6)); field=CM.QQField())
+        text = finite_copy(H)
+        @test occursin("matrix identity",text)
+        @test occursin("columns U[*]",text) && occursin("rows D[*]",text)
+        if FF.leq(P,1,4)
+            @test occursin("relations grid 2 3",text)
+        else
+            @test occursin("pairs 4..6 1..3",text)
+            @test occursin("chain 1..3",text)
+        end
+    end
+
+    P = FF.ProductOfChainsPoset((4,))
+    ids = [1,2,3,1,2,3,4,4]
+    U = [FF.principal_upset(P,i) for i in ids]
+    D = [FF.principal_downset(P,i) for i in ids]
+    A = spdiagm(0 => QQ[1,2,3,4,0,1,2,3])
+    A[2,1] = 1
+    A[2,1] = 0
+    H = FF.FringeModule{QQ}(P,U,D,A; field=CM.QQField())
+    text = finite_copy(H)
+    @test occursin("columns U[1..3]*2 U[4]*2",text)
+    @test occursin("matrix diagonal",text)
+    @test occursin("matrix sparse 7",finite_copy(H; storage=:sparse))
+    @test occursin("matrix dense",finite_copy(H; storage=:dense))
+
+    # A repeated assignment and sparse identity stay small even for 400
+    # million possible coefficients. The writer needs no order matrix.
+    n = 20_000
+    chain = FF.ProductOfChainsPoset((n,))
+    repeated = FF.FringeModule{QQ}(chain, fill(FF.Upset(chain,trues(n)),n),
+        fill(FF.Downset(chain,trues(n)),n), spdiagm(0 => fill(one(QQ),n)); field=CM.QQField())
+    doc, text = written(repeated)
+    @test sizeof(text) < 300
+    @test occursin("relations chain",text) && occursin("*20000",text)
+    @test occursin("matrix identity",text)
+    @test rank_map(doc,1,n) == n
+    @test chain.cache.cover === nothing
+    single = FF.FringeModule{QQ}(chain, repeated.U, repeated.D,
+        sparse([n], [n], QQ[1], n, n); field=CM.QQField())
+    one_entry, text = written(single)
+    @test sizeof(text) < 300 && occursin("matrix sparse 1",text)
+    @test rank_map(one_entry,1,n) == 1
+
+    # Offsets in a free coordinate do not distinguish two regions.
+    face = FZ.Face(2,[false,true])
+    flats = [FZ.IndFlat(face,[0,k]) for k in 1:3]
+    inj = [FZ.IndInj(face,[2,k]) for k in 1:2]
+    for field in (CM.QQField(), CM.Fp(5))
+        K = CM.coeff_type(field)
+        for (phi, header) in ((K[1 0 0; 0 2 0], "diagonal"),
+                              (fill(K(2),2,3), "constant 2"),
+                              (K[1 0 1; 2 0 1], "dense"),
+                              (K[0 0 1; 0 0 0], "sparse 1"))
+            fg = FZ.Flange(2,flats,inj,phi; field)
+            d, text = written(fg)
+            @test d.field == field && d.matrix == phi
+            @test length(d.regions) == 2
+            @test occursin("flat(0, *)",text) && occursin("injective(2, *)",text)
+            @test occursin("columns F1*3",text) && occursin("rows E1*2",text)
+            @test occursin("matrix $header",text)
+            @test rank_map(d,(0,-7),(2,8)) == FZ.dim_at(fg,[0,0])
+            @test rank_map(d,(-1,-7),(2,8)) == rank_map(d,(0,-7),(3,8)) == 0
+        end
+    end
+
+    mktempdir() do dir
+        path = joinpath(dir,"native.fringe")
+        write_fringe(path, H)
+        saved = read(path,String)
+        @test load_data(path).matrix == A
+        @test_throws ArgumentError write_fringe(path, H; storage=:identity)
+        @test_throws ArgumentError write_fringe(path, H; storage=:constant)
+        @test_throws ArgumentError write_fringe(path, H; storage=:unknown)
+        H.U[1].mask[2] = false
+        @test_throws ArgumentError write_fringe(path, H)
+        numeric = CM.RealField(Float64)
+        @test_throws TOA.UnsupportedFringe write_fringe(path,
+            FF.one_by_one_fringe(P,U[2],D[2],1.0; field=numeric))
+        @test_throws TOA.UnsupportedFringe write_fringe(path,
+            FZ.Flange(2,flats,inj,ones(2,3); field=numeric))
+        @test read(path,String) == saved
+    end
+end
+
+@testset "Fringe files from the data pipeline" begin
+    data = PointCloud([[0.0], [1.0]])
+    spec = FiltrationSpec(kind=:rips, max_dim=1, axes=([0,1],), axis_kind=:zn)
+    mktempdir() do dir
+        for stage in (:fringe, :flange)
+            presentation = encode(data, spec; degree=0, stage)
+            path = joinpath(dir, "$stage.fringe")
+            write_fringe(path, presentation)
+            d = load_data(path)
+            @test d.domain === (stage === :fringe ? :finite : :lattice)
+            p, q = stage === :fringe ? (1,2) : ((0,),(1,))
+            @test rank_map(d,p,p) == 2
+            @test rank_map(d,p,q) == rank_map(d,q,q) == 1
+        end
+    end
+end
+
 @testset "Fringe coordinates, edits and structured output" begin
     inputs = JSON3.read(read(joinpath(@__DIR__, "fixtures", "interop", "fringe", "examples.json"), String))
     sample(name) = read_fringe(IOBuffer(inputs[Symbol(name * ".fringe")]))

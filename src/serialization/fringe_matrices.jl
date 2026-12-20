@@ -61,12 +61,14 @@ function _fringe_overlaps(f, A, spec)
             f(i, j, spec.rows[i], spec.cols[j])
         end
     else
+        # When each region occurs once per side, no pair can recur.
+        repeated = !allunique(spec.cols) || !allunique(spec.rows)
         checked = Set{Tuple{Int,Int}}()
         _fringe_entries(A) do i, j, _
             pair = (spec.rows[i], spec.cols[j])
-            pair in checked && return
+            repeated && pair in checked && return
             f(i, j, pair...)
-            push!(checked, pair)
+            repeated && push!(checked, pair)
         end
     end
 end

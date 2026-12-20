@@ -692,15 +692,17 @@ function _source_precedes(pi::GridEncodingMap, x, y)
     return all(i -> _axis_precedes(directions[i], x[i], y[i]), eachindex(directions))
 end
 
-# Cached and ordinary lookups must check the original pair, even on a hit.
-function _rank_labels(pi, x, y, strict; labels=(locate(pi, x), locate(pi, y)))
-    a, b = labels
-    if a == 0 || b == 0
-        strict && error("rank_map: one or both grades lie outside the encoding")
-        return nothing
-    end
-    _source_precedes(pi, x, y) || throw(ArgumentError("rank_map: expected ordered source grades"))
+# A pair outside the source has no map. Only a permissive rank query can
+# assign a value to it. Check the original grades even on a cache hit.
+function _ordered_labels(pi, x, y, labels=(locate(pi, x), locate(pi, y)))
+    (first(labels) == 0 || last(labels) == 0) && return nothing
+    _source_precedes(pi, x, y) || throw(ArgumentError("expected ordered source grades"))
     return labels
+end
+function _rank_labels(pi, x, y, strict; labels=(locate(pi, x), locate(pi, y)))
+    ordered = _ordered_labels(pi, x, y, labels)
+    strict && ordered === nothing && error("rank_map: one or both grades lie outside the encoding")
+    return ordered
 end
 
 dimension(pi::GridEncodingMap{N}) where {N} = N

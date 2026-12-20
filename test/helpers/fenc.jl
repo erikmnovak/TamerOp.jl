@@ -29,6 +29,7 @@
                 p = grade(x)
                 @test TOA.locate(doc,p) == grade(v)
                 @test TOA.dim_at(doc,grade(v)) == n
+                @test TOA.dim_at(enc,p) == TOA.dim_at(enc;vertex=TOA.locate(pi,p)) == n
                 @test rank_map(enc,p,p) == n
             end
             for (u,v,r,rows) in e["maps"]
@@ -46,6 +47,8 @@
                 p = grade(x)
                 @test_throws ArgumentError TOA.locate(doc,p)
                 @test_throws ArgumentError rank_map(enc,p,p)
+                @test_throws ArgumentError TOA.dim_at(enc,p)
+                @test_throws ArgumentError TOA.structure_map(enc,p,p)
                 @test !TamerOp.EncodingCore.check_query_point(encoding_map(enc),p).valid
                 @test !TOA.check_rank_query_points(pi,p,p).valid
             end
@@ -55,15 +58,23 @@
                 if ordered
                     r = rank_map(doc; source=TOA.locate(doc,p),target=TOA.locate(doc,q))
                     @test rank_map(doc,p,q) == rank_map(enc,p,q) == r
+                    @test TOA.structure_map(enc,p,q) == TOA.structure_map(doc,p,q)
                 else
                     @test_throws ArgumentError rank_map(doc,p,q)
                     @test_throws ArgumentError rank_map(enc,p,q)
+                    @test_throws ArgumentError TOA.structure_map(enc,p,q)
                 end
             end
             @test !describe(enc).materialized
             if e["size"] < 100
+                selected = Dict((i,j) => TOA.structure_map(enc;source=i,target=j)
+                    for i in 1:e["size"] for j in 1:e["size"] if FF.leq(P,i,j))
+                @test !describe(enc).materialized
                 M=encoding_module(enc)
                 @test describe(enc).materialized
+                for ((i,j),A) in selected
+                    @test A == TOA.structure_map(M;source=i,target=j)
+                end
                 @test dimensions(enc) == [TOA.dim_at(M,i) for i in 1:e["size"]]
                 for (x,v,n) in e["at"]
                     i = TOA.locate(encoding_map(enc),grade(x))

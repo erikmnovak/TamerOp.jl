@@ -60,11 +60,29 @@ are $a<b$ and $b<c$. The diagram has a map from $a$ to $c$ by composition.
 Asking for a map from $p$ to $s$ raises an error because those grades are
 incomparable. The same check applies if two incomparable grades share a label.
 
+After `enc = encode(doc)`, use positional arguments for source grades and
+keywords for target vertex numbers. Here grade `(0,)` has label `inside`,
+which is vertex 2. The map from grade 0 to grade 2 has one column and no
+rows because the interval has ended.
+
 ```julia
 enc = encode(doc)
-@assert !describe(enc).materialized
-@assert rank_map(enc, (0,), (2,)) == 0
 @assert A.locate(encoding_map(enc), (0,)) == 2
+@assert A.dim_at(enc, (0,)) == A.dim_at(enc; vertex=2) == 1
+B = A.structure_map(enc, (0,), (2,))
+@assert B == A.structure_map(enc; source=2, target=3)
+@assert size(B) == (0, 1)
+@assert rank_map(enc, (0,), (2,)) == 0
+@assert !describe(enc).materialized
+```
+
+Even when grades are integers, `A.dim_at(enc, 2)` asks about grade 2.
+Use `A.dim_at(enc; vertex=2)` for the second vertex. The document itself
+uses file labels for dimensions, as in `A.dim_at(doc, "inside")`.
+
+To request every dimension or construct the whole diagram, use
+
+```julia
 @assert dimensions(enc) == [0, 1, 0]
 M = encoding_module(enc)
 ```
@@ -185,8 +203,23 @@ coordinate still rejects fractional queries after loading.
 ```julia
 restored = encode(saved)
 @assert encoding_axes(restored) == encoding_axes(grid)
+U = A.structure_map(restored, (0,), (1,))
+V = A.structure_map(restored, (1,), (2,))
+@assert U == [1 1 0; 0 0 1]
+@assert V * U == A.structure_map(restored, (0,), (2,)) == [1 1 1]
+@assert betti_table(restored; vertices=[1, 2]) == [3 0; 0 1]
+@assert !describe(restored).materialized
 @assert restricted_hilbert(restored) == restricted_hilbert(grid)
 ```
+
+At radius 1 the first two points belong to one component. The first two
+columns of `U` therefore agree. At radius 2 the third point joins them.
+The rows of `U` and the columns of `V` use the same basis at radius 1,
+so the product gives the map from radius 0 to radius 2.
+
+The two Betti columns refer to the vertices at radii 0 and 1. The first
+row counts generators and the second counts relations. Three components
+appear at radius 0 and the first merger gives one relation at radius 1.
 
 By default a rank query rejects grades outside the grid. With
 `opts = A.InvariantOptions(strict=false)`, `rank_map(restored, x, y; opts)`
@@ -299,10 +332,16 @@ validation to query it. `ArgumentError` reports invalid input.
 `A.UnsupportedFenc` reports an unsupported selector, operation or resource
 requirement. Reaching a limit does not establish that the file is invalid.
 
-- `rank_map` and `A.locate` work without listing the labels of an implicit
-  target. A quotient rank query eliminates relations at the destination,
-  starting with generators absent at the source. It does not construct the
-  whole family of vector spaces.
+- `A.locate`, `A.dim_at`, `A.structure_map` and `rank_map` can query an
+  implicit target without listing its labels. Use `rank_map` if only the
+  rank is needed. On a quotient it eliminates relations at the destination,
+  starting with generators absent at the source. Computing the matrix can
+  also require finding a path and composing the maps along it.
+- On a product of chains, `betti_table(enc; vertices=...)` can work with
+  the requested vertices and their immediate predecessors in each combination
+  of coordinate directions. Other orders, selections beyond the local
+  calculation's size limits and calls with an explicit `SessionCache` can
+  require the full module.
 - For contractions the reader first checks whether intervals of contracted
   steps permit a sweep by columns. The sweep allows up to 20 million axis
   positions in total and 20 million intervals in each direction before

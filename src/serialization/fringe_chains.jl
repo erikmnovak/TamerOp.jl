@@ -1,6 +1,6 @@
 # A nonzero diagonal entry on a chain contributes one independent interval.
 # Store its endpoints. Dimensions and ranks then need no matrices of maps.
-mutable struct _FringeIntervals{K,F,P}
+mutable struct _FringeIntervals{K,F,P} <: Modules._ImplicitDiagram
     field::F
     Q::P
     intervals::Vector{UnitRange{Int}}
@@ -44,7 +44,43 @@ function _fringe_intervals(d, spec, P)
         d.field, P, intervals, changes, nothing)
 end
 
-# In the interval bases a cover map keeps exactly the continuing summands.
+# Each ordered basis lists the original summand IDs, including repetitions
+# of an interval. A map keeps precisely the IDs present at both endpoints.
+function _interval_arrow(::Type{K}, source, target) where K
+    rows, cols = Int[], Int[]
+    i = 1
+    for (j,id) in enumerate(source)
+        while i <= length(target) && target[i] < id
+            i += 1
+        end
+        i > length(target) && break
+        if target[i] == id
+            push!(rows, i)
+            push!(cols, j)
+        end
+    end
+    return sparse(rows, cols, ones(K,length(rows)), length(target), length(source))
+end
+
+_interval_basis(M::_FringeIntervals, v) = findall(r -> v in r, M.intervals)
+
+function Modules.structure_map(M::_FringeIntervals{K}; source::Integer, target::Integer) where K
+    a = Modules._diagram_vertex(M.Q,source)
+    b = Modules._diagram_vertex(M.Q,target)
+    a <= b || throw(ArgumentError("expected ordered target vertices"))
+    a == b && return spdiagm(0 => ones(K,M.dims[a]))
+    return _interval_arrow(K, _interval_basis(M,a), _interval_basis(M,b))
+end
+
+function Modules._restricted_diagram(M::_FringeIntervals{K}, P, labels) where K
+    bases = [_interval_basis(M,v) for v in labels]
+    maps = Dict{Tuple{Int,Int},SparseMatrixCSC{K,Int}}()
+    for (a,b) in FiniteFringe.cover_edges(P)
+        maps[a,b] = _interval_arrow(K, bases[a], bases[b])
+    end
+    return PModule{K}(P, M.dims[labels], maps; field=M.field)
+end
+
 # Reuse the sparse identity while the basis remains unchanged.
 function materialize_module(M::_FringeIntervals{K}) where K
     M.cached_module !== nothing && return M.cached_module
@@ -68,15 +104,7 @@ function materialize_module(M::_FringeIntervals{K}) where K
         prev = collect(active)
         setdiff!(active, stops[p])
         union!(active, starts[p+1])
-        next = collect(active)
-        rows = Int[]
-        cols = Int[]
-        for (j,id) in enumerate(prev)
-            id in active || continue
-            push!(rows, searchsortedfirst(next, id))
-            push!(cols, j)
-        end
-        maps[p,p+1] = sparse(rows, cols, fill(one(K),length(rows)), length(next), length(prev))
+        maps[p,p+1] = _interval_arrow(K, prev, collect(active))
     end
     M.cached_module = PModule{K}(M.Q, copy(M.dims), maps; field=M.field)
     return M.cached_module

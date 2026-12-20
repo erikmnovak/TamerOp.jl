@@ -166,12 +166,20 @@ together with the spaces and maps on those labels. For the planar presentation
 and computes maps as needed.
 
 ```julia
+import TamerOp.Advanced as A
+
 write_fenc("plane.fenc", S)
 doc = read_fenc("plane.fenc")
 @assert describe(doc).vertices == 6
 @assert rank_map(doc, (1, 1), (2, 1)) == 1
 enc = encode(doc)
+@assert A.dim_at(enc, (1, 1)) == 2
+@assert size(A.structure_map(enc, (1, 1), (2, 1))) == (1, 2)
 ```
+
+The matrix has two columns for the two classes at `(1, 1)` and one row
+for their common class at `(2, 1)`. These queries leave the rest of the
+diagram implicit.
 
 For an encoding you have already computed, use `write_fenc(path, enc)`.
 For a [native grid](FENC.md#save-a-native-grid) this preserves the source

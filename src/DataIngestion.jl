@@ -4992,7 +4992,7 @@ function _lazy_diff(L::LazyModuleCochainComplex, t::Int)
     return _lazy_diff_idx!(L, -t)
 end
 
-mutable struct _LazyEncodedModule
+mutable struct _LazyEncodedModule <: Modules._ImplicitDiagram
     lazy::LazyModuleCochainComplex
     degree::Int
     cached_module::Any

@@ -201,7 +201,8 @@ using ..EncodingCore: AbstractPLikeEncodingMap, CompiledEncoding, GridEncodingMa
 using ..Results: EncodingResult, EncodedComplexResult, CohomologyDimsResult, ModuleTranslationResult, ResolutionResult, InvariantResult,
                  _encoding_with_session_cache, materialize_module, module_dims, encoding_complex, _materialize_complex,
                  _coefficient_field, provenance
-import ..EncodingCore: _grid_classifier, _source_precedes, _rank_labels, check_encoding_map, check_query_point, locate, dimension, representatives, axes_from_encoding, _grid_strides,
+import ..EncodingCore: _grid_classifier, _source_precedes, _ordered_labels, _rank_labels,
+                      check_encoding_map, check_query_point, locate, dimension, representatives, axes_from_encoding, _grid_strides,
                       GridEncodingMap
 import ..Serialization
 import ..Serialization: TAMER_FEATURE_SCHEMA_VERSION, feature_schema_header, validate_feature_metadata_schema
@@ -928,8 +929,9 @@ end
 """
     encode(doc::FencDocument; max_regions=10_000, output=:result, cache=:auto)
 
-Use the classifier and diagram recorded in a Fenc file. Individual rank queries
-leave the diagram implicit. `max_regions` limits requests for all dimensions,
+Use the classifier and diagram recorded in a Fenc file. Individual queries
+with `Advanced.dim_at`, `Advanced.structure_map` and `rank_map` leave the
+diagram implicit. `max_regions` limits requests for all dimensions,
 the full module, the order matrix or the cover graph. Set it to `nothing`
 to remove the limit.
 """
@@ -949,9 +951,7 @@ function rank_map(d::Serialization.FencDocument;source,target)
         Serialization._fenc_ready(d), Serialization._fenc_label(d,source), Serialization._fenc_label(d,target)))
 end
 function Invariants.rank_map(M::Serialization._FencModule,a::Int,b::Int;kwargs...)
-    d=M.doc
-    return Serialization._fenc_target_rank(d, Serialization._fenc_vertex(M,a),
-                                           Serialization._fenc_vertex(M,b))
+    return Serialization._fenc_target_rank(M.doc, Serialization._fenc_endpoints(M,a,b)...)
 end
 
 struct _FiniteFringeMap
@@ -2838,6 +2838,52 @@ rank_map(M::Union{PModule{K},FringeModule{K}}, pi, x, y, opts::InvariantOptions;
     Invariants.rank_map(M, pi, x, y, opts; kwargs...)
 rank_map(M::Union{PModule{K},FringeModule{K}}, a::Int, b::Int; kwargs...) where {K} = Invariants.rank_map(M, a, b; kwargs...)
 
+function _encoding_grade(enc, x)
+    d = enc.presentation
+    if d isa Serialization.FringeDocument && d.domain !== :finite
+        return Serialization._fringe_coordinates(length(d.parameters), x, d.domain === :lattice)
+    end
+    return x
+end
+
+"""
+    dim_at(enc::EncodingResult, x)
+    dim_at(enc::EncodingResult; vertex)
+
+Return the dimension at source grade `x` or at the numbered target `vertex`.
+An integer supplied as a grade belongs to the source, even when the target
+also uses integers. A grade outside the source has no assigned space.
+"""
+function Modules.dim_at(enc::EncodingResult, x)
+    v = locate(enc.pi, _encoding_grade(enc, x))
+    v == 0 && throw(ArgumentError("dim_at: grade lies outside the encoding"))
+    return dim_at(enc.M, v)
+end
+Modules.dim_at(enc::EncodingResult; vertex) = dim_at(enc.M, Modules._diagram_vertex(enc.P, vertex))
+
+"""
+    structure_map(enc::EncodingResult, x, y)
+    structure_map(enc::EncodingResult; source, target)
+
+Return the matrix from grade `x` to grade `y`, or between numbered target
+vertices. The positional form requires ordered grades in the source. The
+keyword form checks the target order. Columns refer to the space at the
+first endpoint and rows to the space at the second.
+
+Each vertex uses the same basis across queries. Treat the matrix as read-only.
+Use `rank_map` when only the rank is needed.
+"""
+function Modules.structure_map(enc::EncodingResult, x, y)
+    labels = _ordered_labels(enc.pi, _encoding_grade(enc,x), _encoding_grade(enc,y))
+    labels === nothing && throw(ArgumentError("structure_map: a grade lies outside the encoding"))
+    return Modules.structure_map(enc.M; source=first(labels), target=last(labels))
+end
+function Modules.structure_map(enc::EncodingResult; source, target)
+    a = Modules._diagram_vertex(enc.P,source)
+    b = Modules._diagram_vertex(enc.P,target)
+    return Modules.structure_map(enc.M; source=a, target=b)
+end
+
 """
     rank_map(enc::EncodingResult; source, target)
     rank_map(enc::EncodingResult, x, y; opts=InvariantOptions())
@@ -2859,11 +2905,7 @@ function rank_map(enc::EncodingResult, x, y; opts::InvariantOptions=InvariantOpt
     if enc.M isa Serialization._FencModule && (opts.strict !== false || _grid_classifier(enc.pi) === nothing)
         return rank_map(enc.M.doc, x, y)
     end
-    if enc.presentation isa Serialization.FringeDocument && enc.presentation.domain !== :finite
-        d = enc.presentation
-        x, y = Serialization._fringe_coordinate_pair(length(d.parameters), d.domain === :lattice, x, y)
-    end
-    labels = _rank_labels(enc.pi, x, y, opts.strict !== false)
+    labels = _rank_labels(enc.pi, _encoding_grade(enc,x), _encoding_grade(enc,y), opts.strict !== false)
     labels === nothing && return 0
     return rank_map(enc; source=first(labels), target=last(labels))
 end

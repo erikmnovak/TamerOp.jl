@@ -15,7 +15,13 @@
         matrix identity
         """))
     @test rank_map(big,1,3) == 200000
-    @test_throws TOA.UnsupportedFenc encoding_module(encode(big))
+    enc = encode(big)
+    @test TOA.dim_at(enc,1) == 200000
+    C = TOA.structure_map(enc,1,3)
+    @test size(C) == (200000,200000)
+    @test C[1,1] == C[end,end] == 1 && C[1,end] == 0
+    @test !describe(enc).materialized
+    @test_throws TOA.UnsupportedFenc encoding_module(enc)
 
     repeated = read_fenc(IOBuffer("""
         fenc finite

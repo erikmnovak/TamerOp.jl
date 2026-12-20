@@ -98,9 +98,6 @@ end
     # JSON IO helpers
     @test isdefined(TOA, :parse_finite_fringe_json)
     @test isdefined(TOA, :finite_fringe_from_m2)
-    @test isdefined(TOA, :save_flange_json)
-    @test isdefined(TOA, :load_flange_json)
-    @test isdefined(TOA, :parse_flange_json)
     @test isdefined(TOA.Serialization, :parse_finite_fringe_json)
     @test isdefined(TOA.Serialization, :finite_fringe_from_m2)
     @test isdefined(TOA.Serialization, :save_encoding_json)

@@ -100,13 +100,13 @@ end
         H = FF.one_by_one_fringe(P, FF.principal_upset(P, 1),
             FF.principal_downset(P, 2), K(p - 1); field=field)
         mktempdir() do directory
-            path = joinpath(directory, "finite_field.json")
-            SER.save_encoding_json(path, H)
-            restored = SER.load_encoding_json(path; output=:fringe)
-            @test restored.field == field
-            @test FF.fringe_coefficients(restored) == reshape(K[p - 1], 1, 1)
-            @test FF.fiber_dimension(restored, 1) == 1
-            @test FF.fiber_dimension(restored, 2) == 1
+            path = joinpath(directory, "finite_field.fringe")
+            TO.write_fringe(path, H)
+            doc = TO.read_fringe(path)
+            @test doc.field == field
+            @test FF.fringe_coefficients(doc) == reshape(K[p - 1], 1, 1)
+            @test TO.rank_map(doc, 1, 1) == 1
+            @test TO.rank_map(doc, 2, 2) == 1
         end
     end
 end

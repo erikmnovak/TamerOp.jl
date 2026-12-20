@@ -1,56 +1,4 @@
-# Owned encoding-family JSON formats: flanges and finite encodings.
-
-# -----------------------------------------------------------------------------
-# A1) Flange (Z^n)  (FlangeZn.Flange)
-# -----------------------------------------------------------------------------
-
-"""
-    save_flange_json(path, FG::FlangeZn.Flange; profile=:compact, pretty=nothing)
-
-Stable TamerOp-owned schema:
-
-{
-  "kind": "FlangeZn",
-  "n": n,
-  "flats":      [ {"b":[...], "tau":[i1,i2,...]}, ... ],
-  "injectives": [ {"b":[...], "tau":[...]} , ... ],
-  "coeff_field": { ... },
-  "phi": [[ "num/den", ...], ...]   # rows = #injectives, cols = #flats
-}
-
-Notes
-* `tau` is stored as a list of 1-based coordinate indices where the face is true.
-* Scalars are encoded according to the coefficient field descriptor.
-
-This is the canonical owned write path for flange artifacts. Use
-[`flange_json_summary`](@ref) or [`inspect_json`](@ref) to inspect an existing
-artifact cheaply, and use [`check_flange_json`](@ref) when you need strict
-schema validation before calling [`load_flange_json`](@ref).
-
-The shared owned-artifact save profiles are:
-- `:compact` (default): compact JSON output
-- `:debug`: pretty-printed JSON for inspection/debugging
-"""
-function save_flange_json(path::AbstractString, FG::Flange;
-                          profile::Symbol=:compact,
-                          pretty::Union{Nothing,Bool}=nothing)
-    n = FG.n
-    flats = [Dict("b" => collect(F.b), "tau" => findall(identity, F.tau.coords)) for F in FG.flats]
-    injectives = [Dict("b" => collect(E.b), "tau" => findall(identity, E.tau.coords)) for E in FG.injectives]
-    phi = [[_scalar_to_json(FG.field, FG.phi[i, j]) for j in 1:length(FG.flats)]
-           for i in 1:length(FG.injectives)]
-    obj = Dict("kind" => "FlangeZn",
-               "n" => n,
-               "flats" => flats,
-               "injectives" => injectives,
-               "coeff_field" => _field_to_obj(FG.field),
-               "phi" => phi)
-    return _json_write(path, obj; pretty=_resolve_owned_json_pretty(profile, pretty))
-end
-
-# -----------------------------------------------------------------------------
-# A2) Finite encodings (FiniteFringe + typed v1 schema)
-# -----------------------------------------------------------------------------
+# Store finite encodings, including their classifiers and mathematical provenance.
 
 @inline function _pi_to_obj(pi)
     if pi isa CompiledEncoding
@@ -343,29 +291,16 @@ function _validate_stored_classifier(P, pi)
 end
 
 """
-    save_encoding_json(path, H::FringeModule; profile=:compact, include_leq=nothing, pretty=nothing)
     save_encoding_json(path, P, H::FringeModule, pi; profile=:compact, include_leq=nothing, pretty=nothing)
 
-Serialize a finite encoding artifact in the stable TamerOp-owned encoding
-schema.
+Save the encoding given by a finite poset `P`, a fringe presentation `H`
+on `P` and the map `pi` from the original grades to `P`. To exchange the
+presentation alone, use [`write_fringe`](@ref).
 
-This is the canonical owned write path for fringe/encoding artifacts. The
-default `profile=:compact` keeps the file cheap by omitting dense `leq`
-materialization and writing compact JSON. Use [`encoding_json_summary`](@ref)
-or [`inspect_json`](@ref) to inspect an existing artifact cheaply, and use
-[`check_encoding_json`](@ref) when you need strict schema validation before
-calling [`load_encoding_json`](@ref).
+The default `profile=:compact` omits a dense order matrix when the poset
+has a compact description. Use [`encoding_json_summary`](@ref) to inspect
+the file and [`load_encoding_json`](@ref) to recover the encoding.
 """
-function save_encoding_json(path::AbstractString, H::FringeModule{K};
-                            profile::Symbol=:compact,
-                            include_leq::Union{Nothing,Bool,Symbol}=nothing,
-                            pretty::Union{Nothing,Bool}=nothing) where {K}
-    defaults = _resolve_encoding_save_profile(profile)
-    include_leq_resolved = include_leq === nothing ? defaults.include_leq : include_leq
-    pretty_resolved = pretty === nothing ? defaults.pretty : pretty
-    return _json_write(path, _encoding_obj(H; include_leq=include_leq_resolved); pretty=pretty_resolved)
-end
-
 function save_encoding_json(path::AbstractString, P::AbstractPoset, H::FringeModule{K}, pi;
                             profile::Symbol=:compact,
                             include_leq::Union{Nothing,Bool,Symbol}=nothing,
@@ -373,6 +308,7 @@ function save_encoding_json(path::AbstractString, P::AbstractPoset, H::FringeMod
     defaults = _resolve_encoding_save_profile(profile)
     include_leq_resolved = include_leq === nothing ? defaults.include_leq : include_leq
     pretty_resolved = pretty === nothing ? defaults.pretty : pretty
+    pi === nothing && throw(ArgumentError("an encoding needs a classifier, use write_fringe(path, H) for a presentation"))
     P === H.P || error("save_encoding_json: P does not match H.P.")
     return _json_write(path, _encoding_obj(H; pi=pi, include_leq=include_leq_resolved); pretty=pretty_resolved)
 end
@@ -380,11 +316,9 @@ end
 """
     save_encoding_json(path, enc::EncodingResult; profile=:compact, include_pi=nothing, include_leq=nothing, pretty=nothing)
 
-Convenience serialization entrypoint for workflow users.
-
-This uses the same owned encoding-schema contract as the lower-level
-`save_encoding_json` methods above while accepting a workflow-level
-`EncodingResult`.
+Save a computed encoding. By default the file includes the classifier
+for queries in the original grades. With `include_pi=false`, load the
+finite presentation with `load_encoding_json(path; output=:fringe)`.
 
 When the producer records a coordinate scale (for example physical radius),
 the artifact retains that scale, orientation and grade arithmetic in
@@ -537,7 +471,10 @@ end
 """
     load_encoding_json(path; output=:encoding_result, field=nothing, validation=:strict)
 
-Load an encoding artifact written by [`save_encoding_json`](@ref).
+Load an encoding written by [`save_encoding_json`](@ref). To export its
+finite presentation, pass the result of `load_encoding_json(path; output=:fringe)`
+to [`write_fringe`](@ref). That presentation has the finite poset as its
+grading domain. The classifier belongs to the encoding.
 
 Keywords
 --------

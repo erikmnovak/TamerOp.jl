@@ -707,7 +707,8 @@ end
         U = FF.upset_closure(P, trues(FF.nvertices(P)))
         D = FF.downset_closure(P, trues(FF.nvertices(P)))
         H = FF.FringeModule{K}(P, [U], [D], reshape([c(1)], 1, 1); field=field)
-        SER.save_encoding_json(path, H)
+        pi = EC.GridEncodingMap(P, (collect(1:FF.nvertices(P)),))
+        SER.save_encoding_json(path, P, H, pi)
         obj = JSON3.read(read(path, String))
         @test Int(obj["schema_version"]) == TamerOp.Serialization.ENCODING_SCHEMA_VERSION
         @test obj["U"]["kind"] == "packed_words_v1"
@@ -723,7 +724,7 @@ end
         @test FF.nvertices(H2.P) == FF.nvertices(P)
         @test FF.leq_matrix(H2.P) == FF.leq_matrix(P)
 
-        SER.save_encoding_json(path, H; include_leq=false)
+        SER.save_encoding_json(path, P, H, pi; include_leq=false)
         H2 = SER.load_encoding_json(path; output=:fringe)
         @test H2.P isa TamerOp.ZnEncoding.SignaturePoset
         @test FF.nvertices(H2.P) == FF.nvertices(P)
@@ -736,7 +737,8 @@ end
         U = FF.principal_upset(P, 2)
         D = FF.principal_downset(P, 2)
         H = FF.FringeModule{K}(P, [U], [D], reshape([c(1)], 1, 1); field=field)
-        SER.save_encoding_json(path, H)
+        pi = EC.GridEncodingMap(P, (collect(1:FF.nvertices(P)),))
+        SER.save_encoding_json(path, P, H, pi)
         obj = JSON3.read(read(path, String))
         @test obj["U"]["kind"] == "packed_words_v1"
         @test obj["D"]["kind"] == "packed_words_v1"

@@ -421,18 +421,6 @@ function inspect_json(path::AbstractString)
             profile_hint = _encoding_profile_hint(has_pi, dense_leq, pretty_hint),
             size_bytes = size_bytes,
         )
-    elseif kind == "FlangeZn"
-        (
-            kind = kind,
-            schema_version = schema,
-            field = haskey(obj, "coeff_field") ? _field_kind_from_obj(obj["coeff_field"]) : nothing,
-            n = haskey(obj, "n") ? Int(obj["n"]) : missing,
-            n_flats = haskey(obj, "flats") ? length(obj["flats"]) : missing,
-            n_injectives = haskey(obj, "injectives") ? length(obj["injectives"]) : missing,
-            has_phi = haskey(obj, "phi"),
-            profile_hint = _owned_profile_hint(pretty_hint),
-            size_bytes = size_bytes,
-        )
     elseif kind == "ExtendedPersistenceDiagram"
         (kind=kind,schema_version=schema,field="Fp",
             field_characteristic=get(obj,"field_characteristic",missing),order=get(obj,"order",missing),
@@ -518,7 +506,6 @@ helper: it does not perform full schema validation.
     encoding_json_summary(path) -> JSONArtifactSummary
     dataset_json_summary(path) -> JSONArtifactSummary
     pipeline_json_summary(path) -> JSONArtifactSummary
-    flange_json_summary(path) -> JSONArtifactSummary
     mpp_decomposition_json_summary(path) -> JSONArtifactSummary
     mpp_image_json_summary(path) -> JSONArtifactSummary
 
@@ -539,8 +526,6 @@ expect and want a notebook-friendly summary before deciding whether a strict
                           :dataset_json_summary)
 @inline pipeline_json_summary(path::AbstractString) =
     _expect_artifact_kind(inspect_json(path), "PipelineJSON", :pipeline_json_summary)
-@inline flange_json_summary(path::AbstractString) =
-    _expect_artifact_kind(inspect_json(path), "FlangeZn", :flange_json_summary)
 @inline mpp_decomposition_json_summary(path::AbstractString) =
     _expect_artifact_kind(inspect_json(path), "MPPDecomposition", :mpp_decomposition_json_summary)
 @inline mpp_image_json_summary(path::AbstractString) =
@@ -678,7 +663,6 @@ end
     check_dataset_json(path; throw=false) -> NamedTuple
     check_pipeline_json(path; throw=false) -> NamedTuple
     check_encoding_json(path; throw=false) -> NamedTuple
-    check_flange_json(path; throw=false) -> NamedTuple
     check_mpp_decomposition_json(path; throw=false) -> NamedTuple
     check_mpp_image_json(path; throw=false) -> NamedTuple
 
@@ -826,14 +810,6 @@ end
                              "FiniteEncodingFringe",
                              () -> _load_encoding_json_v1(read(path); output=:fringe, validation=:strict),
                              :check_encoding_json;
-                             throw=throw)
-end
-
-@inline function check_flange_json(path::AbstractString; throw::Bool=false)
-    return _check_owned_json(path,
-                             "FlangeZn",
-                             () -> load_flange_json(path),
-                             :check_flange_json;
                              throw=throw)
 end
 

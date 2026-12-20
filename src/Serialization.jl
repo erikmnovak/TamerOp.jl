@@ -10,7 +10,7 @@ Use `read_scc` and `write_scc` for SCC2020 graded matrices.
 Separation of concerns
 ----------------------
 A) Internal formats (owned/stable):
-   - `save_*_json` / `load_*_json`
+   - `save_*_json` / `load_*_json` for datasets, pipelines, encodings and diagrams.
    - Schemas are controlled by TamerOp. Loaders are intentionally strict.
    - Cheap-first UX: `inspect_json`, `*_json_summary`, and `check_*_json`
      should be the normal first stop before a full load.
@@ -39,6 +39,7 @@ module Serialization
 using JSON3
 using SHA
 using SparseArrays
+using LinearAlgebra: Diagonal
 import ..FieldLinAlg
 import Nemo
 using ..ExactReals: AlgebraicReal
@@ -50,7 +51,7 @@ import ..FiniteFringe: field, fringe_summary, fringe_coefficients
 import ..SimplicialReduction
 using ..CoreModules: QQ, AbstractCoeffField, QQField, RealField, PrimeField,
     coeff_type, coerce, FpElem, rational_to_string, string_to_rational
-import ..FlangeZn: Face, IndFlat, IndInj, Flange, canonical_matrix
+import ..FlangeZn: Face, IndFlat, IndInj, Flange
 import ..FiniteFringe: AbstractPoset, FinitePoset, ProductOfChainsPoset, GridPoset, ProductPoset,
                        FringeModule, nvertices, leq_matrix
 import ..ZnEncoding: SignaturePoset, PackedSignatureRows
@@ -85,6 +86,7 @@ include("serialization/fringe_lists.jl")
 include("serialization/fringe_matrices.jl")
 include("serialization/fringe_finite.jl")
 include("serialization/fringe_discrete.jl")
+include("serialization/fringe_export.jl")
 include("serialization/fringe_chains.jl")
 include("serialization/fringe_geometry.jl")
 include("serialization/fringe_queries.jl")

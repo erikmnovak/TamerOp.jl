@@ -574,6 +574,29 @@ end
     @test grid_enc.reps === nothing
 end
 
+@testset "Classifier composition uses the intermediate poset" begin
+    Q = chain_poset(2)
+    P = chain_poset(1)
+    pi = A12DeferredMetadataMap(Ref(0), Ref(0))
+    first = EC.compile_encoding(Q,pi)
+    g = TOA.EncodingMap(Q,P,[1,1])
+    composite = TOA.PostcomposedEncodingMap(first,g)
+    compiled = EC.compile_encoding(P,composite)
+    @test EC.check_encoding_map(compiled).valid
+    @test TOA.check_postcomposed_encoding(composite).valid
+    @test !EC.check_compiled_encoding(EC.compile_encoding(Q,composite)).valid
+    @test EC.locate(compiled,[1.0]) == 1
+    @test EC.locate(compiled,[-1.0]) == 0
+    @test (pi.axes_calls[], pi.reps_calls[]) == (0,0)
+    @test EC.representatives(compiled) == [(0.0,)]
+    @test EC.representatives(compiled) === EC.representatives(composite)
+    @test (pi.axes_calls[], pi.reps_calls[]) == (0,1)
+    @test_throws ArgumentError TOA.PostcomposedEncodingMap(first, TOA.EncodingMap(P,P,[1]))
+    hidden = TOA.PostcomposedEncodingMap(first,TOA.EncodingMap(Q,Q,[1,1]))
+    @test EC.representatives(hidden) === nothing
+    @test TOA.check_postcomposed_encoding(hidden).valid
+end
+
 @testset "EncodingCore UX surface" begin
     P = chain_poset(4)
     pi = EC.GridEncodingMap(P, ([0.0, 1.0], [0.0, 2.0]))

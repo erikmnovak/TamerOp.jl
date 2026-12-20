@@ -380,67 +380,44 @@ end
 """
     PostcomposedEncodingMap(pi0, pi)
 
-Postcompose an *ambient* encoding map `pi0` (e.g. Z^n- or R^n-encoding) with a *finite*
-encoding map `pi : Q -> P` (an `EncodingMap`). Conceptually:
+Given a classifier `pi0` from source grades to the vertices of `Q` and
+a finite assignment `pi` from `Q` to `P`, classify `x` by applying `pi`
+to `locate(pi0, x)`. Source membership and order still come from `pi0`.
+The assignment must have one entry per vertex of `Q`, including vertices
+that no grade reaches.
 
-    x mapsto q = locate(pi0, x) mapsto pi(q)
-
-This is used by `Workflow.coarsen` to keep user-facing `encode(...)` semantics stable
-while compressing the *finite* encoding poset.
-
-# Mathematical meaning
-
-If `pi0 : X -> Q` is an ambient encoding and `pi : Q -> P` is a finite encoding,
-then `PostcomposedEncodingMap(pi0, pi)` represents the composite
-
-`X -> Q -> P`.
-
-# Stored representation
-
-- `pi0`: the ambient encoding map.
-- `pi_of_q`: the finite encoding labels of `pi`.
-- `Pn`: target finite-poset size `nvertices(P)`.
-- `reps_cache`: lazily built representative cache for the postcomposed target
-  regions.
-
-The representative cache is an implementation detail rather than a public
-contract surface.
-
-# Failure / contract behavior
-
-- Construction assumes `pi` is compatible with the codomain regions of `pi0`.
-- Representative construction throws if some target region of the finite map is
-  not hit by the postcomposition.
-
-# Best practices
-
-- Use this helper when you want to keep an ambient `EncodingCore`-style user
-  surface while replacing the finite target poset by a coarser one.
-- For purely finite-poset work, use [`EncodingMap`](@ref) directly.
-- `PostcomposedEncodingMap` is the canonical bridge from a generic ambient
-  `EncodingCore` map to a finite encoding map.
+`representatives` requests one original grade for each final vertex. It
+returns `nothing` when a complete set is unavailable. Constructing and
+checking the classifier require no choice of representatives.
 """
-struct PostcomposedEncodingMap{PI<:EncodingCore.AbstractPLikeEncodingMap,R<:Tuple} <: EncodingCore.AbstractPLikeEncodingMap
+struct PostcomposedEncodingMap{PI<:EncodingCore.AbstractPLikeEncodingMap} <: EncodingCore.AbstractPLikeEncodingMap
     pi0::PI
     pi_of_q::Vector{Int}
+    Qn::Int
     Pn::Int
-    reps_cache::Base.RefValue{Union{Nothing,Vector{R}}}
+    # The type of a grade can depend on the source document. Keep the
+    # vector in its original element type when it is first requested.
+    reps_cache::Base.RefValue{Union{Nothing,Vector}}
 end
 
-@inline function _postcomposed_rep_type(pi0::EncodingCore.AbstractPLikeEncodingMap)
-    reps0 = EncodingCore.representatives(pi0)
-    isempty(reps0) && return Tuple{}
-    # A PL classifier can mix ordinary Float64 witnesses with exact rational
-    # witnesses for cells containing no Float64 point. The collection's element
-    # type preserves both; selecting the first witness's type can round later ones.
-    R = eltype(reps0)
-    return R <: Tuple ? R : Tuple
+function PostcomposedEncodingMap(pi0::EncodingCore.AbstractPLikeEncodingMap, pi::EncodingMap)
+    n = nvertices(source_poset(pi))
+    expected = EncodingCore._classifier_size(pi0)
+    expected === nothing || n == expected ||
+        throw(ArgumentError("the classifier has $expected vertices but the assignment starts at $n"))
+    return PostcomposedEncodingMap(pi0, region_map(pi), n, nvertices(target_poset(pi)),
+                                  Ref{Union{Nothing,Vector}}(nothing))
 end
 
-@inline function PostcomposedEncodingMap(pi0::EncodingCore.AbstractPLikeEncodingMap, pi::EncodingMap)
-    R = _postcomposed_rep_type(pi0)
-    return PostcomposedEncodingMap{typeof(pi0),R}(pi0, pi.pi_of_q, nvertices(pi.P), Ref{Union{Nothing,Vector{R}}}(nothing))
-end
+EncodingCore._classifier_size(pi::PostcomposedEncodingMap) = pi.Pn
+EncodingCore._supports_axes(pi::PostcomposedEncodingMap) = EncodingCore._supports_axes(pi.pi0)
+EncodingCore._supports_representatives(pi::PostcomposedEncodingMap) =
+    EncodingCore._supports_representatives(pi.pi0)
+EncodingCore._source_grid(pi::PostcomposedEncodingMap) = EncodingCore._source_grid(pi.pi0)
+EncodingCore.check_query_point(pi::PostcomposedEncodingMap, x; throw::Bool=false) =
+    EncodingCore.check_query_point(pi.pi0, x; throw)
+EncodingCore.check_query_matrix(pi::PostcomposedEncodingMap, X; throw::Bool=false) =
+    EncodingCore.check_query_matrix(pi.pi0, X; throw)
 
 @inline function _postcomposed_source_poset(pi::PostcomposedEncodingMap)
     if applicable(EncodingCore.encoding_poset, pi.pi0)
@@ -458,7 +435,7 @@ end
     return (kind=:postcomposed_encoding_map,
             source_poset_kind=srcP === nothing ? nothing : Symbol(nameof(typeof(srcP))),
             target_poset_kind=nothing,
-            nsource=length(pi.pi_of_q),
+            nsource=pi.Qn,
             ntarget=pi.Pn,
             image_size=isempty(pi.pi_of_q) ? 0 : length(unique(pi.pi_of_q)),
             representatives_cached=pi.reps_cache[] !== nothing,
@@ -467,41 +444,32 @@ end
 
 @inline function _postcomposed_locate(pi, x; kwargs...)
     q = EncodingCore.locate(pi.pi0, x; kwargs...)
-    q == 0 && return 0
-    @inbounds return pi.pi_of_q[q]
+    return q == 0 ? 0 : pi.pi_of_q[q]
 end
 
+EncodingCore.locate(pi::PostcomposedEncodingMap, x; kwargs...) =
+    _postcomposed_locate(pi, x; kwargs...)
 EncodingCore.locate(pi::PostcomposedEncodingMap, x::AbstractVector; kwargs...) =
     _postcomposed_locate(pi, x; kwargs...)
 EncodingCore.locate(pi::PostcomposedEncodingMap, x::NTuple{N,<:Real}; kwargs...) where N =
-    _postcomposed_locate(pi, x; kwargs...)
-EncodingCore.locate(pi::PostcomposedEncodingMap, x::Tuple{Vararg{Real}}; kwargs...) =
     _postcomposed_locate(pi, x; kwargs...)
 
 EncodingCore._source_precedes(pi::PostcomposedEncodingMap, x, y) = EncodingCore._source_precedes(pi.pi0, x, y)
 @inline EncodingCore.dimension(pi::PostcomposedEncodingMap) = EncodingCore.dimension(pi.pi0)
 @inline EncodingCore.axes_from_encoding(pi::PostcomposedEncodingMap) = EncodingCore.axes_from_encoding(pi.pi0)
 
-function EncodingCore.representatives(pi::PostcomposedEncodingMap{PI,R}) where {PI,R}
+# Apply every remaining assignment before asking for witnesses. An unused
+# intermediate label can share its final vertex with a label that is used.
+function EncodingCore._assigned_representatives(pi::PostcomposedEncodingMap, labels, n)
+    return EncodingCore._assigned_representatives(pi.pi0, view(labels,pi.pi_of_q), n)
+end
+
+function EncodingCore.representatives(pi::PostcomposedEncodingMap)
     cached = pi.reps_cache[]
-    cached !== nothing && return cached
-
-    reps0 = EncodingCore.representatives(pi.pi0)
-    repsP = Vector{R}(undef, pi.Pn)
-    filled = falses(pi.Pn)
-
-    @inbounds for q in eachindex(pi.pi_of_q)
-        p = pi.pi_of_q[q]
-        if !filled[p]
-            repsP[p] = reps0[q] isa Tuple ? reps0[q] : Tuple(reps0[q])
-            filled[p] = true
-        end
-    end
-
-    all(filled) || error("PostcomposedEncodingMap: could not build representatives for all regions.")
-
-    pi.reps_cache[] = repsP
-    return repsP
+    cached === nothing || return cached
+    reps = EncodingCore._assigned_representatives(pi.pi0, pi.pi_of_q, pi.Pn)
+    pi.reps_cache[] = reps
+    return reps
 end
 
 @inline function _encoding_show(io::IO, pi::EncodingMap)
@@ -695,29 +663,15 @@ end
 """
     check_postcomposed_encoding(pi::PostcomposedEncodingMap; throw=false) -> NamedTuple
 
-Validate a postcomposed ambient-plus-finite encoding map.
-
-The returned report checks:
-
-- the ambient map `pi.pi0` satisfies the generic `EncodingCore` map contract,
-- the finite label map length matches the number of ambient source regions,
-- every target label lies in `1:pi.Pn`,
-- the cached representatives, when populated, have the correct length.
-
-Set `throw=true` to raise an `ArgumentError` instead of returning an invalid
-report.
+Check the source classifier, the number of entries in the finite assignment
+and its label bounds. Check the size of the representative cache if present.
+Set `throw=true` to raise an `ArgumentError` for an invalid map.
 """
 function check_postcomposed_encoding(pi::PostcomposedEncodingMap; throw::Bool=false)
     issues = String[]
-    upstream = EncodingCore.check_encoding_map(pi.pi0)
+    upstream = EncodingCore._check_classifier(pi.pi0)
     upstream.valid || append!(issues, String.(upstream.issues))
-    reps0 = try
-        EncodingCore.representatives(pi.pi0)
-    catch err
-        push!(issues, "representatives(pi0) failed: $(sprint(showerror, err))")
-        Tuple[]
-    end
-    length(pi.pi_of_q) == length(reps0) || push!(issues, "pi_of_q length $(length(pi.pi_of_q)) must equal number of source regions $(length(reps0))")
+    length(pi.pi_of_q) == pi.Qn || push!(issues, "expected one label for each of the $(pi.Qn) intermediate vertices")
     @inbounds for q in eachindex(pi.pi_of_q)
         p = pi.pi_of_q[q]
         1 <= p <= pi.Pn || push!(issues, "pi_of_q[$q]=$p must lie in 1:$(pi.Pn)")
@@ -726,7 +680,7 @@ function check_postcomposed_encoding(pi::PostcomposedEncodingMap; throw::Bool=fa
     cached === nothing || length(cached) == pi.Pn || push!(issues, "cached representatives length $(length(cached)) must equal target size $(pi.Pn)")
     report = (kind=:postcomposed_encoding_map,
               valid=isempty(issues),
-              nsource=length(pi.pi_of_q),
+              nsource=pi.Qn,
               ntarget=pi.Pn,
               image_size=isempty(pi.pi_of_q) ? 0 : length(unique(pi.pi_of_q)),
               representatives_cached=cached !== nothing,

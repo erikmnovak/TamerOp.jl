@@ -528,9 +528,10 @@ locate_many(enc::CompiledEncoding, X::AbstractMatrix{<:AbstractFloat}; kwargs...
     locate_many(enc.pi, X; kwargs...)
 
 """
-    dimension(pi) -> Int
+    dimension(pi) -> Int or nothing
 
-Return the ambient parameter-space dimension of an encoding map.
+Return the number of coordinates. A finite source with vertex names or
+numbers has no coordinate dimension and returns `nothing`.
 """
 function dimension end
 
@@ -565,6 +566,23 @@ end
 
 @inline _supports_representatives(enc::CompiledEncoding) =
     enc.reps !== nothing || _supports_representatives(enc.pi)
+
+function _select_representatives(reps, labels, n)
+    reps === nothing && return nothing
+    length(reps) == length(labels) || throw(ArgumentError("expected one representative per intermediate vertex"))
+    n <= length(labels) || return nothing
+    firsts = zeros(Int,n)
+    for (i,v) in enumerate(labels)
+        iszero(firsts[v]) && (firsts[v] = i)
+    end
+    any(iszero,firsts) && return nothing
+    return [reps[i] for i in firsts]
+end
+_assigned_representatives(pi, labels, n) = _select_representatives(representatives(pi),labels,n)
+function _assigned_representatives(pi::CompiledEncoding, labels, n)
+    pi.reps === nothing && return _assigned_representatives(pi.pi,labels,n)
+    return _select_representatives(pi.reps,labels,n)
+end
 
 """
     axes_from_encoding(pi)
@@ -714,6 +732,15 @@ _grid_classifier(::Any) = nothing
 _grid_classifier(pi::GridEncodingMap) = pi
 _grid_classifier(enc::CompiledEncoding) = _grid_classifier(enc.pi)
 
+# A finite assignment changes the target. Membership in the original grid
+# still governs grade queries, even when the new target is not a grid.
+_source_grid(pi) = _grid_classifier(pi)
+_source_grid(pi::CompiledEncoding) = _source_grid(pi.pi)
+
+_classifier_size(::Any) = nothing
+_classifier_size(pi::CompiledEncoding) = _grid_vertex_count(pi.P)
+_classifier_size(pi::GridEncodingMap) = prod(pi.sizes)
+
 """
     encoding_poset(enc) -> P
 
@@ -859,6 +886,9 @@ Use `throw=true` when invalid data should raise immediately instead of
  REPL summary.
 """
 function check_encoding_map(pi::AbstractPLikeEncodingMap; throw::Bool=false)
+    return _check_ambient_map(pi, true, throw)
+end
+function _check_ambient_map(pi, metadata, throw)
     issues = String[]
     dim = try
         dimension(pi)
@@ -869,7 +899,7 @@ function check_encoding_map(pi::AbstractPLikeEncodingMap; throw::Bool=false)
     dim isa Integer || push!(issues, "dimension(pi) must return an integer.")
     dim isa Integer && dim >= 1 || push!(issues, "dimension(pi) must be at least 1.")
     dim = dim isa Integer ? Int(dim) : 0
-    if dim > 0
+    if metadata && dim > 0
         try
             _check_axes_contract(encoding_axes(pi), dim, issues)
         catch err
@@ -930,8 +960,24 @@ This checks the wrapped encoding map, optional axes/representatives, and basic
  REPL summary.
 """
 function check_compiled_encoding(enc::CompiledEncoding; throw::Bool=false)
+    return _check_compiled_encoding(enc, check_encoding_map, throw)
+end
+
+check_encoding_map(enc::CompiledEncoding; throw::Bool=false) = check_compiled_encoding(enc; throw)
+
+# A generic map may compute all its optional metadata on demand. A composite
+# needs the structural checks supplied by the owner, without sampling grades.
+const _DEFAULT_MAP_CHECK = which(check_encoding_map, Tuple{AbstractPLikeEncodingMap})
+function _check_classifier(pi)
+    which(check_encoding_map, Tuple{typeof(pi)}) === _DEFAULT_MAP_CHECK &&
+        return _check_ambient_map(pi, false, false)
+    return check_encoding_map(pi)
+end
+_check_classifier(enc::CompiledEncoding) = _check_compiled_encoding(enc, _check_classifier, false)
+
+function _check_compiled_encoding(enc, validate, throw)
     issues = String[]
-    report = check_encoding_map(enc.pi)
+    report = validate(enc.pi)
     report.valid || append!(issues, String.(report.issues))
     dim = try
         dimension(enc)
@@ -939,10 +985,15 @@ function check_compiled_encoding(enc::CompiledEncoding; throw::Bool=false)
         push!(issues, "dimension(enc) failed: $(sprint(showerror, err))")
         0
     end
-    dim = dim isa Integer ? Int(dim) : 0
     enc.P === nothing && push!(issues, "encoding poset must not be nothing.")
-    dim > 0 && _check_axes_contract(enc.axes, dim, issues)
-    dim > 0 && _check_representative_contract(enc.reps, dim, issues)
+    expected = _classifier_size(enc.pi)
+    count = _grid_vertex_count(enc.P)
+    expected === nothing || count === nothing || count == expected ||
+        push!(issues, "classifier target size $expected does not match the compiled poset size $count.")
+    if dim isa Integer && dim > 0
+        _check_axes_contract(enc.axes, Int(dim), issues)
+        _check_representative_contract(enc.reps, Int(dim), issues)
+    end
     valid = isempty(issues)
     throw && !valid && _throw_invalid_encoding(:compiled_encoding, issues)
     return _encoding_issue_report(:compiled_encoding, valid;

@@ -153,7 +153,7 @@ target size.
 
 | Argument to `write_fenc` | What the file records |
 | --- | --- |
-| A Fenc document or its encoding | The original records, including names, intermediate assignments, choices of bases and contracted steps. |
+| A Fenc document or its unchanged encoding | The original records, including names, intermediate assignments, choices of bases and contracted steps. |
 | A finite `PModule` | The identity classifier on its poset, dimensions and cover maps. A constant diagram can use a single dimension. |
 | A finite `FringeModule` | The identity classifier and the finite Fringe presentation. |
 | An encoding with a supported classifier | The original source, the finite target and the classifier, with the module on that target. |
@@ -171,6 +171,39 @@ the strict boundary. The resulting encoding can be saved with `write_fenc`.
 
 The supported coefficient fields are the rationals and prime fields.
 The field has no effect on the interpretation of a grade.
+
+### Save a coarsened encoding
+
+Suppose the classifier assigns grade $x$ to vertex $\pi(x)$ of $P$.
+If `coarsen` assigns vertex $i$ of $P$ to vertex $g(i)$ of a new poset,
+the new classifier sends $x$ to $g(\pi(x))$. We can still query the same
+grades. Their order is the order in the original source.
+
+```julia
+coarse = coarsen(enc)
+buf = IOBuffer()
+write_fenc(buf, coarse)
+reopened = encode(read_fenc(seekstart(buf)))
+@assert A.structure_map(reopened, (0,), (1,)) == A.structure_map(coarse, (0,), (1,))
+@assert rank_map(reopened, (0,), (2,)) == 0
+```
+
+The file records the new target and the matrices in the bases of the
+coarsened diagram. For tables and cuts, `through` retains the intermediate
+assignments. Each assignment has one entry per intermediate vertex,
+including vertices that no grade reaches. For polynomial regions the
+writer keeps each formula and changes the label it selects. For a planar
+image the original quotient determines the classifier. The writer records
+the assignment of cells to image vertices using cuts, so the new diagram
+can be read without the original quotient.
+
+Composition needs no representative grades. If you request them,
+`encoding_representatives(coarse)` returns one original grade per final
+vertex when available. A named grade stays a string. An unused intermediate
+vertex can share a final vertex with one that has a representative.
+
+`coarsen` constructs the full diagram on $P$ and respects `max_regions`.
+A compact description of many source cells can still have a small $P$.
 
 ### Save a native grid
 

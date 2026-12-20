@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `coarsen` accepts classifiers with unused labels or without representative
+  grades. [Save the result](FENC.md#save-a-coarsened-encoding) with
+  `write_fenc` to keep the original source and the new diagram.
 - `TamerOp.Advanced.dim_at` and `TamerOp.Advanced.structure_map` accept
   finite encodings. Pass grades as arguments or use keywords for target
   vertices. [Individual queries](FENC.md#query-an-encoding) leave implicit

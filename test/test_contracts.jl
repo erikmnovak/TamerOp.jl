@@ -98,9 +98,6 @@ end
     # JSON IO helpers
     @test isdefined(TOA, :parse_finite_fringe_json)
     @test isdefined(TOA, :finite_fringe_from_m2)
-    @test isdefined(TOA, :save_flange_json)
-    @test isdefined(TOA, :load_flange_json)
-    @test isdefined(TOA, :parse_flange_json)
     @test isdefined(TOA.Serialization, :parse_finite_fringe_json)
     @test isdefined(TOA.Serialization, :finite_fringe_from_m2)
     @test isdefined(TOA.Serialization, :save_encoding_json)
@@ -229,6 +226,10 @@ end
         @test Base.Docs.hasdoc(TOA, name)
     end
     @test hasmethod(TamerOp.encode, Tuple{TOA.FringeDocument})
+    for T in (TOA.FringeDocument, TOA.PLFringe, TOA.FringeModule, TOA.Flange)
+        @test hasmethod(TamerOp.write_fringe, Tuple{IO,T})
+        @test hasmethod(TamerOp.write_fringe, Tuple{AbstractString,T})
+    end
 end
 
 @testset "SCC2020 API and help" begin

@@ -10,12 +10,15 @@
   repetitions, chains, grids and identity, diagonal or constant matrices.
   Diagonal presentations on chains support dimensions and ranks from interval
   endpoints. Queries at incomparable grades raise an error.
-- `write_fringe` accepts a document or a rational `PLFringe`. This replaces
-  `save_pl_fringe_json`, `load_pl_fringe_json`, `parse_pl_fringe_json`,
-  `pl_fringe_json_summary` and `check_pl_fringe_json`. For existing files,
-  load the presentation with the earlier package and export it as described
-  in the [migration instructions](FRINGE.md#existing-pl-fringe-files).
-
+- [`write_fringe`](FRINGE.md#writing-a-computed-presentation) accepts a
+  `FringeDocument`, a rational `PLFringe`, a finite `FringeModule` or a
+  `Flange`. For finite and lattice presentations, it recognizes repeated
+  regions and structured matrices. Finite presentations can also use
+  compact order records and indexed region families.
+- Use `write_fringe(path, H)` to save a finite presentation and
+  `save_encoding_json(path, enc)` to save a supported encoding with its
+  classifier. The [PL fringe instructions](FRINGE.md#existing-pl-fringe-files)
+  explain how to convert files from version 0.2.2.
 - [SCC2020](SCC2020.md) presentations and graded chain complexes can now
   enter the library through `read_scc` or `load_data`. Use `encode(S)` for
   the presented module and `encode(S; degree=k)` for homology. `rank_map`

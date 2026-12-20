@@ -31,7 +31,10 @@ the different computations fit together.
 For a [Fringe presentation](../FRINGE.md), use `doc = read_fringe(path)`,
 `describe(doc)` and `enc = encode(doc)`. For comparable grades `p ≤ q`,
 `rank_map(enc, p, q)` counts independent images at `q` of vectors from `p`.
-Use `write_fringe(path, doc)` to save the presentation. RestrictedAnalytic
+Use `write_fringe(path, doc)` to save the presentation. This also accepts
+a rational `PLFringe` or the result of `stage=:fringe` or `stage=:flange`
+over the rationals or a prime field. To keep a supported encoding with
+its classifier, use `save_encoding_json(path, enc)`. RestrictedAnalytic
 files support reading and writing with `validation=:syntax` only.
 
 For an SCC2020 presentation with rows numbered from 1, start with `S = read_scc(path)`,

@@ -304,15 +304,28 @@ function _write_fringe(io, d, storage)
 end
 
 """
-    write_fringe(path_or_io, document; storage=:auto, validation=:strict)
+    write_fringe(path_or_io, document::FringeDocument; storage=:auto, validation=:strict)
+    write_fringe(path_or_io, presentation::FringeModule; storage=:auto)
+    write_fringe(path_or_io, presentation::Flange; storage=:auto)
     write_fringe(path_or_io, presentation::PLFringe; storage=:sparse)
 
-Write structured matrices in their original form and other matrices as
-sparse triples. Select `:identity`, `:diagonal`, `:constant`, `:sparse` or
-`:dense` explicitly to change the form. Sparse triples count rows and
-columns from one. Use `storage=:dense` to list every entry by row. The
-writer checks the document before opening a path. With `validation=:syntax`
-it checks only the file rules, including RestrictedAnalytic syntax.
+Write a presentation over the rationals or a prime field to a file or stream.
+For a `FringeModule` the grades are the vertices numbered in their original
+order. For a `Flange` they are integer tuples, with `*` in each free position
+of a flat or injective. A rational `PLFringe` uses real grades. To keep names
+and unused definitions from an input file, pass its `FringeDocument`.
+
+With `storage=:auto` the finite and lattice writers recognize identity,
+diagonal and constant matrices. A diagonal with few nonzeros can take less
+space as sparse triples. For other matrices the writer chooses between
+triples and full rows. A document keeps its structured matrix form and uses
+sparse triples otherwise. Set `storage` to `:identity`, `:diagonal`,
+`:constant`, `:dense` or `:sparse` to choose a form explicitly.
+
+The writer checks the presentation and the chosen form before opening the
+path. For a document, `validation=:syntax` skips the geometric checks and
+allows RestrictedAnalytic formulas. To save an encoding with its classifier,
+use [`save_encoding_json`](@ref).
 """
 function write_fringe(dest::Union{IO,AbstractString}, d::FringeDocument;
                       storage::Symbol=:auto, validation::Symbol=:strict)

@@ -13,6 +13,7 @@ function Base.getindex(A::_FringeMatrix{K}, i::Int, j::Int) where K
     return A.values[A.form === :identity ? 1 : i]
 end
 
+_fringe_nnz(A::AbstractMatrix) = count(!iszero, A)
 _fringe_nnz(A::SparseMatrixCSC) = count(!iszero, nonzeros(A))
 function _fringe_nnz(A::_FringeMatrix)
     A.form === :diagonal && return count(!iszero, A.values)
@@ -22,6 +23,13 @@ end
 
 # Julia may retain explicit zeros after an edit. Omit them from both
 # the overlap test and sparse output.
+function _fringe_entries(f, A::AbstractMatrix)
+    for j in axes(A, 2), i in axes(A, 1)
+        v = A[i,j]
+        iszero(v) || f(i, j, v)
+    end
+end
+
 function _fringe_entries(f, A::SparseMatrixCSC)
     for j in axes(A, 2), k in nzrange(A, j)
         v = nonzeros(A)[k]
@@ -53,14 +61,21 @@ function _fringe_overlaps(f, A, spec)
             f(i, j, spec.rows[i], spec.cols[j])
         end
     else
+        # When each region occurs once per side, no pair can recur.
+        repeated = !allunique(spec.cols) || !allunique(spec.rows)
         checked = Set{Tuple{Int,Int}}()
         _fringe_entries(A) do i, j, _
             pair = (spec.rows[i], spec.cols[j])
-            pair in checked && return
+            repeated && pair in checked && return
             f(i, j, pair...)
-            push!(checked, pair)
+            repeated && push!(checked, pair)
         end
     end
+end
+
+function _fringe_check_matrix(A::AbstractMatrix)
+    Base.require_one_based_indexing(A)
+    eltype(A) === QQ && !all(isfinite, A) && _fringe_error("nonfinite coefficient")
 end
 
 function _fringe_check_matrix(A::_FringeMatrix)

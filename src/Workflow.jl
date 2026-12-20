@@ -725,7 +725,9 @@ The two input families below differ in how they reach this object. Data
 ingestion can also stop at an intermediate stage, before a module is built.
 
 Presentation encoding
-- `encode(read_fringe(path))` takes the image of a PolynomialQQ fringe presentation.
+- `encode(read_fringe(path))` takes the image of a PolynomialQQ, Finite or
+  Flange presentation. Use `write_fringe(path, H)` to save a presentation
+  obtained with `stage=:fringe` or `stage=:flange`.
 - `encode(read_scc(path))` takes the cokernel of an SCC2020 presentation.
   Use `encode(read_scc(path); degree=k)` for homology of a graded chain
   complex. The final block has degree zero. Query individual ranks with

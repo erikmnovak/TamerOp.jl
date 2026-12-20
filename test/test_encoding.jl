@@ -408,82 +408,7 @@ end
 
 
 @testset "JSON serialization round-trips" begin
-    expected_field_kind = field isa CM.QQField ? "qq" :
-                          field isa CM.RealField ? "real" : "fp"
-
-    # Flange round-trip
-    n = 1
-    tau0 = FZ.Face(n, [false])
-    F1 = FZ.IndFlat(tau0, [1]; id=:F1)
-    E1 = FZ.IndInj(tau0, [3]; id=:E1)
-    Phi = reshape(K[c(1)], 1, 1)
-    FG = FZ.Flange{K}(n, [F1], [E1], Phi)
-
-    mktempdir() do dir
-        path = joinpath(dir, "flange.json")
-        SER.save_flange_json(path, FG)
-        info = SER.inspect_json(path)
-        @test info isa SER.JSONArtifactSummary
-        @test SER.artifact_kind(info) == "FlangeZn"
-        @test SER.artifact_path(info) == path
-        @test SER.artifact_field(info) == expected_field_kind
-        @test SER.artifact_profile_hint(info) == :compact
-        @test SER.artifact_size_bytes(info) isa Integer
-        @test SER.flange_json_summary(path).kind == "FlangeZn"
-        @test SER.check_flange_json(path).valid
-        FG2 = SER.load_flange_json(path)
-        FG3 = SER.load_flange_json(path; validation=:trusted)
-
-        @test FG2.n == FG.n
-        @test length(FG2.flats) == length(FG.flats)
-        @test length(FG2.injectives) == length(FG.injectives)
-        @test FG2.phi == FG.phi
-        @test FG2.flats[1].b == FG.flats[1].b
-        @test FG2.injectives[1].b == FG.injectives[1].b
-        @test FG2.flats[1].tau.coords == FG.flats[1].tau.coords
-        @test FG2.injectives[1].tau.coords == FG.injectives[1].tau.coords
-        @test FG3.phi == FG2.phi
-        @test FG3.field == FG2.field
-
-        debug_path = joinpath(dir, "flange_debug.json")
-        SER.save_flange_json(debug_path, FG; profile=:debug)
-        @test filesize(path) < filesize(debug_path)
-        @test SER.inspect_json(debug_path).profile_hint == :debug
-    end
-
-    # Flange round-trip with non-QQ field + override coercion
-    field2 = CM.F2()
-    K2 = CM.coeff_type(field2)
-    Phi2 = reshape(K2[CM.coerce(field2, 1)], 1, 1)
-    FGf2 = FZ.Flange{K2}(n, [F1], [E1], Phi2; field=field2)
-    mktempdir() do dir
-        path = joinpath(dir, "flange_f2.json")
-        SER.save_flange_json(path, FGf2)
-        FGf2_loaded = SER.load_flange_json(path)
-        @test FGf2_loaded.field == field2
-        @test eltype(FGf2_loaded.phi) == K2
-        @test FGf2_loaded.phi[1, 1] == CM.coerce(field2, 1)
-
-        FGf2_asQQ = SER.load_flange_json(path; field=CM.QQField())
-        if field isa CM.QQField
-            @test eltype(FGf2_asQQ.phi) == QQ
-            @test FGf2_asQQ.phi[1, 1] == CM.coerce(CM.QQField(), 1)
-        end
-    end
-
-    mktempdir() do dir
-        path = joinpath(dir, "bad_flange.json")
-        write(path, JSON3.write(Dict("kind" => "FlangeZn")))
-        report = SER.check_flange_json(path)
-        @test !report.valid
-        @test !isempty(report.issues)
-        @test_throws ArgumentError SER.check_flange_json(path; throw=true)
-    end
-
-    @test TOA.check_flange_json === SER.check_flange_json
-    @test TOA.flange_json_summary === SER.flange_json_summary
-
-    # Canonical finite fringe parser.
+    # Finite presentation supplied by an external computer algebra system.
     function _parse_finite_fringe_json_baseline(json_src;
                                                 field::Union{Nothing,CM.AbstractCoeffField}=nothing,
                                                 validation::Symbol=:strict)
@@ -581,13 +506,14 @@ end
     Htrusted = SER.parse_finite_fringe_json(invalid_masks_json; validation=:trusted)
     @test Htrusted.U[1].mask == BitVector([true, false])
 
-    # Finite encoding fringe round-trip
+    # Recover the finite presentation from a saved encoding.
     P = chain_poset(3)
+    pi = EC.GridEncodingMap(P, (collect(1:3),))
     M = one_by_one_fringe(P, FF.principal_upset(P, 2), FF.principal_downset(P, 2))
 
     mktempdir() do dir
         path = joinpath(dir, "encoding.json")
-        SER.save_encoding_json(path, M)
+        SER.save_encoding_json(path, P, M, pi)
         obj = JSON3.read(read(path, String))
         @test Int(obj["schema_version"]) == SER.ENCODING_SCHEMA_VERSION
         @test obj["poset"]["leq"]["kind"] == "packed_words_v1"
@@ -596,6 +522,11 @@ end
         @test obj["phi"]["kind"] == "qq_chunks_v1"
         M_loaded = SER.load_encoding_json(path; output=:fringe)
 
+        output_path = joinpath(dir, "presentation.fringe")
+        write_fringe(output_path, M_loaded)
+        doc = load_data(output_path)
+        @test doc.domain === :finite
+        @test [rank_map(doc,q,q) for q in 1:3] == [0,1,0]
         @test M_loaded.P.n == M.P.n
         @test FF.poset_equal(M_loaded.P, M.P)
         @test M_loaded.U[1].mask == M.U[1].mask
@@ -607,11 +538,13 @@ end
     end
 
     # Finite encoding fringe round-trip with non-QQ field + override coercion
+    field2 = CM.F2()
+    K2 = CM.coeff_type(field2)
     M2 = one_by_one_fringe(P, FF.principal_upset(P, 2), FF.principal_downset(P, 2);
                            scalar=1, field=field2)
     mktempdir() do dir
         path = joinpath(dir, "encoding_f2.json")
-        SER.save_encoding_json(path, M2)
+        SER.save_encoding_json(path, P, M2, pi)
         obj = JSON3.read(read(path, String))
         @test obj["phi"]["kind"] == "fp_flat_v1"
         M2_loaded = SER.load_encoding_json(path; output=:fringe)
@@ -625,78 +558,6 @@ end
             @test M2_asQQ.phi[1, 1] == CM.coerce(CM.QQField(), 1)
         end
     end
-
-
-    # M2/Singular bridge parser (pure JSON input; QQ-encoded scalar)
-    json = """
-    {
-      "n": 1,
-      "field": "QQ",
-      "flats":      [ {"b":[1], "tau":[false], "id":"F1"} ],
-      "injectives": [ {"b":[3], "tau":[false], "id":"E1"} ],
-      "phi": [ ["1/1"] ]
-    }
-    """
-    FG3 = SER.parse_flange_json(json)
-    @test FG3.n == 1
-    @test length(FG3.flats) == 1
-    @test length(FG3.injectives) == 1
-    @test FG3.phi[1,1] == CM.coerce(CM.QQField(), 1)
-end
-
-if field isa CM.QQField
-@testset "M2SingularBridge.parse_flange_json edge cases" begin
-    # tau given as index list (1-based) rather than Bool vector; phi omitted -> canonical_matrix
-    json1 = """
-    {
-      "n": 1,
-      "flats": [ { "id": "F", "b": [0], "tau": [1] } ],
-      "injectives": [ { "id": "E", "b": [0], "tau": [1] } ]
-    }
-    """
-    H1 = SER.parse_flange_json(json1)
-    @test H1.n == 1
-    @test length(H1.flats) == 1
-    @test length(H1.injectives) == 1
-    @test Matrix(H1.phi) == reshape(K[1], 1, 1)
-
-    # Explicit phi entries can be rationals in string form.
-    json2 = """
-    {
-      "n": 1,
-      "flats": [ { "id": "F", "b": [0], "tau": [false] } ],
-      "injectives": [ { "id": "E", "b": [0], "tau": [false] } ],
-      "phi": [ [ "-2/3" ] ]
-    }
-    """
-    H2 = SER.parse_flange_json(json2)
-    @test Matrix(H2.phi)[1, 1] == (-c(2) / c(3))
-
-    # Non-intersecting flat/injective pairs must force Phi entries to 0 (monomial condition).
-    json3 = """
-    {
-      "n": 1,
-      "flats": [ { "id": "F", "b": [5], "tau": [false] } ],
-      "injectives": [ { "id": "E", "b": [3], "tau": [false] } ],
-      "phi": [ [ 1 ] ]
-    }
-    """
-    H3 = SER.parse_flange_json(json3)
-    @test Matrix(H3.phi) == reshape(K[0], 1, 1)
-    @test FZ.dim_at(H3, [0]) == 0
-
-    json4 = """
-    {
-      "n": 1,
-      "coeff_field": { "kind": "real", "T": "Float64" },
-      "flats": [ { "id": "F1", "b": [0], "tau": [false] },
-                 { "id": "F2", "b": [0], "tau": [false] } ],
-      "injectives": [ { "id": "E1", "b": [0], "tau": [false] } ],
-      "phi": [ [ 0.5, 1.5 ] ]
-    }
-    """
-    @test_logs (:warn, r"phi has 2 non-integer numeric entries") SER.parse_flange_json(json4)
-end
 end
 
 if field isa CM.QQField
@@ -2307,6 +2168,7 @@ end
 
 @testset "A05 prime-field serialization boundaries" begin
     P = chain_poset(1)
+    pi = EC.GridEncodingMap(P, ([1],))
     primes = Sys.WORD_SIZE == 64 ? (5, 4_294_967_311, 9_223_372_036_854_775_783) : (5, 2_147_483_647)
     mktempdir() do dir
         path = joinpath(dir, "prime_field.json")
@@ -2314,7 +2176,7 @@ end
             field = CM.Fp(p)
             M = one_by_one_fringe(P, FF.principal_upset(P, 1), FF.principal_downset(P, 1);
                                  scalar=p - 1, field=field)
-            SER.save_encoding_json(path, M)
+            SER.save_encoding_json(path, P, M, pi)
             for validation in (:strict, :trusted)
                 loaded = SER.load_encoding_json(path; output=:fringe, validation=validation)
                 @test loaded.field == field

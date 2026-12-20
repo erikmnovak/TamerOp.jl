@@ -35,7 +35,7 @@ using ..CoreModules.CoeffFields: QQField
 using Random
 using LinearAlgebra
 
-import ..EncodingCore: locate, locate_many!, locate_many, dimension, representatives, axes_from_encoding
+import ..EncodingCore: locate, locate_many!, locate_many, dimension, representatives, axes_from_encoding, _classifier_size
 import ..RegionGeometry: region_weights_exact, region_weights, region_volume, region_bbox, region_diameter, region_adjacency,
                          region_boundary_measure, region_boundary_measure_breakdown,
                          region_centroid, region_principal_directions,
@@ -411,6 +411,7 @@ N(pi::PLEncodingMapBoxes) = length(pi.reps)
 # --- Core encoding-map interface ------------------------------------------------
 
 dimension(pi::PLEncodingMapBoxes) = pi.n
+_classifier_size(pi::PLEncodingMapBoxes) = length(pi.sig_y)
 representatives(pi::PLEncodingMapBoxes) = pi.reps
 
 function _signature(x::AbstractVector{<:Real}, Ups::Vector{BoxUpset}, Downs::Vector{BoxDownset})

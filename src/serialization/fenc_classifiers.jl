@@ -30,6 +30,7 @@ function _fenc_vertex(M::_FencModule,i)
 end
 
 EncodingCore._grade_axes(pi::_FencMap) = pi.doc.domain === :finite ? nothing : Tuple(pi.doc.source)
+EncodingCore._classifier_size(pi::_FencMap) = _fenc_size(pi.doc)
 EncodingCore._supports_axes(pi::_FencMap) = !isempty(pi.doc.axes)
 EncodingCore._supports_representatives(pi::_FencMap) = pi.doc.classifier !== :regions
 function EncodingCore._source_precedes(pi::_FencMap,x,y)
@@ -76,8 +77,8 @@ end
 
 # Take the first preimage of each label. A repeated label contributes just
 # one candidate, even if its run represents billions of source cells.
-function _fenc_preimages(d,limit)
-    positions = zeros(Int,_fenc_size(d))
+function _fenc_preimages(d,limit,labels,n)
+    positions = zeros(Int,n)
     a = first(d.assignments)
     start = 1
     for k in eachindex(a.ends)
@@ -88,6 +89,7 @@ function _fenc_preimages(d,limit)
             for stage in Iterators.drop(d.assignments,1)
                 v = stage[v]
             end
+            v = labels[v]
             iszero(positions[v]) && (positions[v] = i)
         end
         start = a.ends[k]+1
@@ -95,17 +97,29 @@ function _fenc_preimages(d,limit)
     return any(iszero,positions) ? nothing : positions
 end
 
-function EncodingCore.representatives(pi::_FencMap)
+function _fenc_finite_grades(source, cells)
+    source.labels === nothing && return collect(cells)
+    names = Dict(v=>k for (k,v) in source.labels)
+    return [names[i] for i in cells]
+end
+
+EncodingCore.representatives(pi::_FencMap) =
+    EncodingCore._assigned_representatives(pi,1:_fenc_size(pi.doc),_fenc_size(pi.doc))
+
+function EncodingCore._assigned_representatives(pi::_FencMap, labels, n)
     d = pi.doc
     d.classifier === :regions && return nothing
-    _fenc_guard(_fenc_size(d),pi.limit)
-    cells = isempty(d.assignments) ? (1:_fenc_size(d)) : _fenc_preimages(d,pi.limit)
-    cells === nothing && return nothing
-    if d.domain === :finite
-        d.source.labels === nothing && return collect(cells)
-        names = Dict(v=>k for (k,v) in d.source.labels)
-        return [names[i] for i in cells]
+    _fenc_guard(n,pi.limit)
+    n <= _fenc_size(d) || return nothing
+    cells = if !isempty(d.assignments)
+        _fenc_preimages(d,pi.limit,labels,n)
+    elseif labels isa UnitRange
+        labels
+    else
+        EncodingCore._select_representatives(1:_fenc_size(d),labels,n)
     end
+    cells === nothing && return nothing
+    d.domain === :finite && return _fenc_finite_grades(d.source,cells)
     indices = CartesianIndices(reverse(Tuple(a.size for a in d.axes)))
     return map(cells) do i
         cell = d.target === :image ? _fenc_vertex(d,i) : reverse(Tuple(indices[i]))

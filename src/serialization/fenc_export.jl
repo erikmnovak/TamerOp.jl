@@ -4,7 +4,10 @@
     write_fenc(path_or_io, enc)
     write_fenc(path_or_io, S; classifier=:joins)
 
-Write a validated encoding. A document retains its original choices. A native
+Write a validated encoding. A document retains its original choices.
+After `coarsen` the writer saves the new diagram and composes the original
+classifier with the finite assignment. It keeps successive assignments for
+tables and cuts and changes the labels of polynomial cases. A native
 grid keeps its source intervals, coordinate directions and exact thresholds.
 The last coordinate advances fastest in the file. Compare grades when vertex
 numbers differ. Writing a planar SCC2020 presentation directly uses the
@@ -51,7 +54,7 @@ function _fenc_from_scc(S,cl)
     joined = cl === :joins
     return FencDocument(S.field, :real, ["x","y"], fill(_GradeAxis(),2), joined ? :image : :cells,
                         joined ? nothing : grid, String[], cl, axes, _Assignment[],
-                        Tuple{Int,_FringeExpr}[], :quotient, q, joined ? _fenc_joins(q) : nothing,
+                        _FencCase[], :quotient, q, joined ? _fenc_joins(q) : nothing,
                         nothing, true)
 end
 
@@ -106,10 +109,17 @@ function _fenc_write_axis(io,name,values,flags=nothing; direction=1)
         end
     end
     for i in eachindex(values)
-        strict = flags !== nothing && flags[i] == 0x02
+        strict = flags !== nothing && (flags[i] === true || flags[i] == 0x02)
         print(io, direction == 1 ? " >" : " <", strict ? " " : "= ", text(i))
     end
     println(io)
+end
+
+function _fenc_write_axis(io,name,a::_FencAxis; direction=1)
+    iszero(a.step) && return _fenc_write_axis(io,name,a.values,a.strict; direction)
+    start = _orient(direction,only(a.values))
+    println(io,"axis ",name," range ",_fenc_coordinate_text(start)," ",
+            _fenc_coordinate_text(a.step)," ",a.size-1)
 end
 
 # Compress runs, including ranges of increasing vertex numbers.
@@ -133,6 +143,21 @@ function _fenc_list(io,key,items)
             j>i && print(io,"..",items[j])
         end
         i=j+1
+    end
+    println(io)
+end
+
+function _fenc_list(io,key,a::_Assignment)
+    print(io,key)
+    isempty(a.ends) && print(io," ()")
+    offset = 0
+    for k in eachindex(a.ends)
+        count = a.ends[k] - offset
+        print(io," ",a.first[k])
+        if count > 1
+            a.ranges[k] ? print(io,"..",a.first[k]+(count-1)) : print(io,"*",count)
+        end
+        offset = a.ends[k]
     end
     println(io)
 end
@@ -240,6 +265,16 @@ function _fenc_cell_target(pi)
         (pi.P isa GridPoset || all(==(1), pi.P.orientation))
 end
 
+function _fenc_write_parameter(io,name,axis)
+    print(io,"parameter ",name,axis.integer ? " integer" : " real")
+    if axis.lower !== nothing || axis.upper !== nothing
+        lo = axis.lower === nothing ? "-inf" : _fenc_coordinate_text(axis.lower)
+        hi = axis.upper === nothing ? "inf" : _fenc_coordinate_text(axis.upper)
+        print(io,axis.left_closed ? " [" : " (",lo,",",hi,axis.right_closed ? "]" : ")")
+    end
+    println(io,axis.direction == -1 ? " descending" : "")
+end
+
 function _fenc_write_window(io, F, pi, target)
     println(io,"fenc product")
     if F !== nothing
@@ -247,12 +282,7 @@ function _fenc_write_window(io, F, pi, target)
         println(io,_fenc_field(F))
     end
     for (i, axis) in enumerate(EncodingCore._grade_axes(pi))
-        print(io, "parameter x$i ", axis.integer ? "integer " : "real ")
-        if axis.direction == 1
-            println(io, "[",_fenc_coordinate_text(axis.lower),",inf)")
-        else
-            println(io, "(-inf,",_fenc_coordinate_text(axis.upper),"] descending")
-        end
+        _fenc_write_parameter(io,"x$i",axis)
     end
     target()
     println(io, "classifier cuts")
@@ -302,6 +332,45 @@ function _fenc_visit_runs(emit, label, lo, hi)
 end
 
 function _fenc_list(io,key,pi::ZnEncoding.ZnEncodingMap{N}) where N
+    label(cell) = EncodingCore.locate(pi,ntuple(i -> ZnEncoding._slab_rep(pi.coords[i],cell[i]-1),N))
+    _fenc_write_runs(io,key,label,ntuple(i -> length(pi.coords[i])+1,N))
+end
+
+# A join changes only where a generator or relation can enter. Keep those
+# thresholds on each axis. Otherwise a single change along y could force the
+# writer to repeat the same row for billions of unused cuts along x.
+function _fenc_image_cells(d)
+    I = d.index
+    I isa _JoinIndex && return (I.x.coords,I.y.coords)
+    return (1:d.axes[1].size,1:d.axes[2].size)
+end
+
+function _fenc_write_cuts(io,d)
+    cells = d.target === :image ? _fenc_image_cells(d) : nothing
+    for (i,name) in enumerate(d.parameters)
+        axis = d.axes[i]
+        direction = d.source[i].direction
+        if cells === nothing || length(cells[i]) == axis.size
+            _fenc_write_axis(io,name,axis; direction)
+        else
+            indices = [j-1 for j in Iterators.drop(cells[i],1)]
+            values = [_fenc_cut(axis,j) for j in indices]
+            flags = isempty(axis.strict) ? nothing : view(axis.strict,indices)
+            _fenc_write_axis(io,name,values,flags; direction)
+        end
+    end
+end
+
+# The original quotient determines the image. The new diagram uses the
+# numbers of its vertices, in the same order as the original classifier.
+function _fenc_list(io,key,pi::_FencMap)
+    d = pi.doc
+    xs,ys = _fenc_image_cells(d)
+    label(cell) = _fenc_id(d,_fenc_rep(d.index,(xs[cell[1]],ys[cell[2]])))
+    _fenc_write_runs(io,key,label,(length(xs),length(ys)))
+end
+
+function _fenc_write_runs(io,key,label,sizes)
     print(io,key)
     previous = 0
     count = 0
@@ -310,8 +379,7 @@ function _fenc_list(io,key,pi::ZnEncoding.ZnEncodingMap{N}) where N
         print(io," ",previous)
         count > 1 && print(io,"*",count)
     end
-    label(cell) = EncodingCore.locate(pi,ntuple(i -> ZnEncoding._slab_rep(pi.coords[i],cell[i]-1),N))
-    _fenc_visit_runs(label,ntuple(_ -> 1,N),ntuple(i -> length(pi.coords[i])+1,N)) do v,n
+    _fenc_visit_runs(label,one.(sizes),sizes) do v,n
         if previous != v
             finish()
             previous = v
@@ -325,16 +393,23 @@ end
 
 function _fenc_write_classifier(io,F,pi,pres,order)
     stages=Vector{Int}[]
+    n = _fringe_nvertices(order)
     while pi isa Union{CompiledEncoding,Encoding.PostcomposedEncodingMap}
+        EncodingCore._classifier_size(pi) == n || _fenc_error("classifier and target have different sizes")
         if pi isa CompiledEncoding
             pi=pi.pi
         else
+            length(pi.pi_of_q) == pi.Qn || _fenc_error("wrong number of intermediate labels")
+            all(v -> 1 <= v <= n,pi.pi_of_q) || _fenc_error("assignment outside the target")
             pushfirst!(stages,pi.pi_of_q)
+            n=pi.Qn
             pi=pi.pi0
         end
     end
+    count = EncodingCore._classifier_size(pi)
+    count === nothing || count == n || _fenc_error("assignment and classifier have different sizes")
     function header(domain)
-        println(io,domain===:finite ? "fenc finite" : domain===:lattice ? "fenc lattice" : "fenc")
+        println(io,domain === :real ? "fenc" : "fenc $domain")
         F === nothing || println(io,_fenc_field(F))
     end
     function target()
@@ -343,6 +418,7 @@ function _fenc_write_classifier(io,F,pi,pres,order)
     end
     function finish(labels)
         for stage in stages
+            isempty(stage) && continue
             println(io,"through ",length(stage))
             _fenc_list(io,"labels",labels)
             labels=stage
@@ -377,16 +453,61 @@ function _fenc_write_classifier(io,F,pi,pres,order)
         println(io,"parameters ",join(params,' '))
         target()
         formulas=[_fringe_poly_formula((;parts=(h,)),params) for h in pi.regions]
-        _fenc_write_cases(io,formulas,stages)
+        _fenc_write_cases(io,enumerate(formulas),stages)
     else
         _fenc_other_classifier(io,F,pi,pres,order,stages,header,target,finish)
     end
 end
-function _fenc_write_cases(io,formulas,stages)
-    println(io,"classifier regions\ncases ",length(formulas))
-    for (i,formula) in enumerate(formulas)
+function _fenc_write_cases(io,cases,stages)
+    println(io,"classifier regions\ncases ",length(cases))
+    for (i,formula) in cases
         v=foldl((a,stage)->stage[a],stages;init=i)
         println(io,"case ",v," = ",formula)
     end
 end
 _fenc_other_classifier(io,F,pi,args...)=_fenc_limit("unsupported classifier $(typeof(pi))")
+
+function _fenc_write_finite_source(io,Q)
+    if Q.labels !== nothing
+        _fenc_write_order(io,_fenc_declaration(_fenc_finite_grades(Q,1:Q.n),Q))
+    elseif isempty(Q.sizes)
+        edges = ((a,b) for (a,bs) in Q.succ for b in bs)
+        _fenc_write_order(io,_FringeOrder(Q.n,_fringe_relation_records(edges)))
+    else
+        println(io,"vertices ",Q.n)
+        println(io,length(Q.sizes) == 1 ? "relations chain" : "relations grid "*join(Q.sizes,' '))
+    end
+end
+
+function _fenc_other_classifier(io,F,pi::_FencMap,pres,order,stages,header,target,finish)
+    d = pi.doc
+    header(d.domain)
+    if d.domain === :finite
+        _fenc_write_finite_source(io,d.source)
+    elseif d.domain === :product
+        for (name,axis) in zip(d.parameters,d.source)
+            _fenc_write_parameter(io,name,axis)
+        end
+    else
+        println(io,"parameters ",join(d.parameters,' '))
+    end
+    target()
+    if d.classifier === :regions
+        return _fenc_write_cases(io,((c.label,c.formula) for c in d.cases),stages)
+    end
+    if d.domain === :finite
+        println(io,"classifier table")
+    else
+        println(io,"classifier cuts")
+        _fenc_write_cuts(io,d)
+    end
+    d.target === :image && return finish(pi)
+    isempty(d.assignments) && return finish(1:_fenc_size(d))
+    # An existing through count is the length of the next assignment,
+    # including labels with empty fibers. Never expand a repeated run.
+    for i in 1:length(d.assignments)-1
+        println(io,"through ",last(d.assignments[i+1].ends))
+        _fenc_list(io,"labels",d.assignments[i])
+    end
+    finish(last(d.assignments))
+end

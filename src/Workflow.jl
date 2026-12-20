@@ -196,6 +196,7 @@ using ..Options: EncodingOptions, ResolutionOptions, DerivedFunctorOptions, Inva
 using ..DataTypes: PointCloud, ImageNd, GraphData, EmbeddedPlanarGraph2D,
                    GradedComplex, MultiCriticalGradedComplex,
                    SimplexTreeMulti, simplex_count, max_simplex_dim, simplex_vertices, simplex_grades
+import ..EncodingCore
 using ..EncodingCore: AbstractPLikeEncodingMap, CompiledEncoding, GridEncodingMap,
                       _compile_encoding_cached
 using ..Results: EncodingResult, EncodedComplexResult, CohomologyDimsResult, ModuleTranslationResult, ResolutionResult, InvariantResult,
@@ -958,6 +959,10 @@ struct _FiniteFringeMap
     order::Serialization._FiniteGrades
 end
 dimension(::_FiniteFringeMap) = nothing
+EncodingCore._classifier_size(pi::_FiniteFringeMap) = pi.order.n
+EncodingCore._supports_representatives(::_FiniteFringeMap) = true
+representatives(pi::_FiniteFringeMap) = Serialization._fenc_finite_grades(pi.order,1:pi.order.n)
+axes_from_encoding(::_FiniteFringeMap) = nothing
 locate(pi::_FiniteFringeMap, x) = Serialization._fringe_grade(pi.order, x)
 _source_precedes(pi::_FiniteFringeMap, x, y) =
     Serialization._fringe_leq(pi.order, locate(pi, x), locate(pi, y))
@@ -1000,13 +1005,12 @@ struct _FringeEncodingMap <: AbstractPLikeEncodingMap
 end
 
 dimension(pi::_FringeEncodingMap) = pi.n
+EncodingCore._classifier_size(pi::_FringeEncodingMap) = length(pi.labels)
 
 function Serialization._fenc_other_classifier(io, F, pi::_FiniteFringeMap, pres, order,
                                                stages, header, target, finish)
-    pres isa Serialization.FringeDocument ||
-        Serialization._fenc_limit("the source order is missing")
     header(:finite)
-    Serialization._fenc_write_order(io, pres.order)
+    Serialization._fenc_write_finite_source(io,pi.order)
     target()
     println(io, "classifier table")
     finish(1:pi.order.n)
@@ -1027,7 +1031,7 @@ function Serialization._fenc_other_classifier(io, F, pi::_FringeEncodingMap, pre
                  for (i, name) in enumerate(spec.names)]
         formulas[id] = isempty(terms) ? "true" : join(terms, " and ")
     end
-    Serialization._fenc_write_cases(io, formulas, stages)
+    Serialization._fenc_write_cases(io, enumerate(formulas), stages)
 end
 
 function _locate_fringe(pi, x)
@@ -1225,16 +1229,15 @@ end
 """
     coarsen(enc::EncodingResult; method=:uptight, cache=:auto) -> EncodingResult
 
-Coarsen/compress the finite encoding poset of an existing `EncodingResult`.
+Construct the full finite module and use its fringe presentation to build
+an uptight encoding. Push the presentation along the resulting assignment
+`g` and rebuild the diagram on the new poset. The only method is `:uptight`.
+For a Fenc input, the expansion limit applies to the original target.
 
-Currently supported:
-- `method=:uptight`: build an uptight encoding from `enc.H`, push the fringe forward
-  along the resulting finite encoding map, rebuild the pmodule, and postcompose the
-  *ambient* classifier so `locate` still works on the new region poset.
-  If `enc.H === nothing`, coarsen materializes a fringe from `enc.M` on demand.
-
-This leaves `enc.backend` unchanged (the ambient encoding backend is still the same),
-but replaces `(P, M, pi, H)` with their coarsened versions.
+If `enc` has a classifier `pi`, the result assigns grade `x` to
+`g(locate(pi, x))`. Membership and order still refer to the original
+grades. No representative grades are required. Use `write_fenc` to save
+the composed classifier with the new diagram.
 
 Cache contract
 - `cache=:auto` uses a one-shot workflow cache,
@@ -1276,8 +1279,7 @@ function coarsen(enc::EncodingResult;
     M2 = pmodule_from_fringe(H2)
 
     # 4) Postcompose old ambient classifier with the coarsening map
-    pi2 = PostcomposedEncodingMap(enc.pi, pi)
-    pi2c = _compile_encoding_cached(pi.P, pi2, session_cache)
+    pi2c = _workflow_postcomposed_classifier(enc, pi, session_cache)
 
     return EncodingResult(pi.P, M2, pi2c;
         H = H2,

@@ -20,6 +20,7 @@ const AC = TamerOp.AbelianCategories
     include("helpers/fenc_export.jl")
     include("helpers/fenc_structured.jl")
     include("helpers/fenc_diagrams.jl")
+    include("helpers/fenc_composition.jl")
 end
 
 @testset "A79 public polyline views respect their own bounds" begin

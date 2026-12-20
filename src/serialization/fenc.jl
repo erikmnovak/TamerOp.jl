@@ -18,15 +18,23 @@ struct _FencAxis
     size::Int
 end
 
+# Several cases may name the same vertex. Keep the predicate text to write
+# a new label without having to reconstruct the formula from its syntax tree.
+struct _FencCase
+    label::Int
+    formula::String
+    predicate::_FringeExpr
+end
+
 struct _Assignment
     ends::Vector{Int}
     first::Vector{Int}
     ranges::BitVector
 end
-function Base.getindex(a::_Assignment, i::Int)
-    k = searchsortedfirst(a.ends, i)
+function _fenc_run_value(a, k, i)
     a.first[k] + (a.ranges[k] ? i - (k == 1 ? 0 : a.ends[k-1]) - 1 : 0)
 end
+Base.getindex(a::_Assignment, i::Int) = _fenc_run_value(a,searchsortedfirst(a.ends,i),i)
 
 """
     FencDocument
@@ -47,7 +55,7 @@ struct FencDocument{F,D,I}
     classifier::Symbol
     axes::Vector{_FencAxis}
     assignments::Vector{_Assignment}
-    cases::Vector{Tuple{Int,_FringeExpr}}
+    cases::Vector{_FencCase}
     diagram::Symbol
     data::D
     index::I
@@ -159,7 +167,7 @@ function _fenc_read_classifier(io,domain,strict)
     allowed || _fenc_error("incompatible source, target and classifier")
     axes = _FencAxis[]
     lists = _Assignment[]
-    cases = Tuple{Int,_FringeExpr}[]
+    cases = _FencCase[]
     horizontal, vertical = _Contract[], _Contract[]
     if cl === :cuts || planar
         axes = [_fenc_axis(io, name, axis) for (name,axis) in zip(params,Q)]

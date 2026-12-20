@@ -140,6 +140,10 @@ end
         M = encoding_module(enc)
         if f.domain === :finite
             pi = encoding_map(enc)
+            coarse = coarsen(enc)
+            @test TOA.check_encoding_result(coarse).valid
+            @test eltype(encoding_representatives(coarse)) === String
+            @test rank_map(exported(coarse),"s","t") == rank_map(enc,"s","t")
             @test TOA.check_rank_query_points(pi,"s","left").valid
             @test !TOA.check_rank_query_points(pi,"left","right").valid
             @test_throws ArgumentError TOA.structure_map(enc,"left","right")

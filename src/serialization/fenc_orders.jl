@@ -59,8 +59,8 @@ function _fenc_project!(P, a, b, generated)
     end
 end
 
-# For a fixed stride intersect each constant run with the runs shifted
-# back by that stride. Each nonempty intersection contributes one pair.
+# Intersect the runs with a copy shifted back by one stride. Two constant
+# runs contribute one pair. If either label varies, visit each such step.
 # The final slab in each block has no successor along this coordinate.
 function _fenc_project_runs!(T,Q,labels,generated)
     stride = 1
@@ -80,8 +80,14 @@ function _fenc_project_runs!(T,Q,labels,generated)
             while labels.ends[right] < i+stride
                 right += 1
             end
-            _fenc_project!(T,labels.first[left],labels.first[right],generated)
-            i = min(labels.ends[left],labels.ends[right]-stride)+1
+            a = _fenc_run_value(labels,left,i)
+            b = _fenc_run_value(labels,right,i+stride)
+            _fenc_project!(T,a,b,generated)
+            if labels.ranges[left] || labels.ranges[right]
+                i += 1
+            else
+                i = min(labels.ends[left],labels.ends[right]-stride)+1
+            end
         end
         stride = block
     end
@@ -105,12 +111,12 @@ function _fenc_assignments!(io,Q,P,generated,lists,strict)
             project(a,b) = _fenc_project!(T, labels[a],labels[b],stage || generated)
             # Within a repetition all projected steps are loops. A range
             # in one chain is already monotone in a second numbered chain.
-            if !isempty(Q.sizes) && !any(labels.ranges)
-                _fenc_project_runs!(T,Q,labels,stage || generated)
-            elseif length(Q.sizes)==1 && length(T.sizes)==1
+            if length(Q.sizes)==1 && length(T.sizes)==1
                 for k in 1:length(labels.ends)-1
                     project(labels.ends[k],labels.ends[k]+1)
                 end
+            elseif !isempty(Q.sizes)
+                _fenc_project_runs!(T,Q,labels,stage || generated)
             elseif length(labels.ends) != 1 || any(labels.ranges)
                 _fenc_edges(project,Q)
             end
@@ -168,12 +174,12 @@ function _fenc_cases!(io,P,generated,params,source,cases,strict)
     for i in 1:_fenc_count(io,"cases")
         m = match(r"^case[ \t]+([^ \t=]+)[ \t]*=[ \t]*(.+)$",_fenc_record(io))
         isnothing(m) && _fenc_error("invalid case record")
-        push!(cases,(_fringe_vertex(P,m[1]),_fringe_formula(m[2],"case $i",vars,false)))
+        push!(cases,_FencCase(_fringe_vertex(P,m[1]),m[2],_fringe_formula(m[2],"case $i",vars,false)))
     end
     strict || return
     isempty(cases) && _fenc_error("no case covers the source")
     _fringe_solver() do ctx
-        _fringe_assert(ctx,_fringe_declarations(length(params),last.(cases)))
+        _fringe_assert(ctx,_fringe_declarations(length(params),[c.predicate for c in cases]))
         _fringe_assert(ctx, _fenc_interval_constraints(source))
         _fringe_sat(ctx,"(and "*join(("(not xr$i)" for i in eachindex(cases))," ")*")") &&
             _fenc_error("the cases leave a gap")
@@ -184,7 +190,8 @@ function _fenc_cases!(io,P,generated,params,source,cases,strict)
             op = axis.direction == 1 ? "<=" : ">="
             _fringe_assert(ctx, "(assert ($op x$i y$i))")
         end
-        for (i,(a,_)) in enumerate(cases), (j,(b,_)) in enumerate(cases)
+        for (i,x) in enumerate(cases), (j,y) in enumerate(cases)
+            a, b = x.label, y.label
             a==b && continue
             !generated && _fringe_leq(P,a,b) && continue
             _fringe_sat(ctx,"(and xr$i yr$j)") && _fenc_project!(P,a,b,generated)

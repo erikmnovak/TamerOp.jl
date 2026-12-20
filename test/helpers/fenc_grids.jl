@@ -98,7 +98,7 @@
         restored = encode(d)
         @test EC.locate(restored.pi,(0,13//2)) == 0
         loose = TOA.InvariantOptions(strict=false)
-        for grid in (enc,restored)
+        for grid in (enc,restored,composed)
             classifier = encoding_map(grid)
             @test rank_map(grid,(-1,7),(1,7);opts=loose) == 0
             @test !TOA.check_rank_query_points(classifier,(-1,7),(1,7)).valid

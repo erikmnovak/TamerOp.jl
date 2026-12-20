@@ -747,7 +747,7 @@ end
 function _rank_query_region(issues, pi, point, name, strict)
     # The grid lookup checks both shape and membership. Its zero is allowed
     # for a permissive rank query even though the point is outside the grid.
-    if _grid_classifier(pi) === nothing
+    if _source_grid(pi) === nothing
         # The general point validator expects vectors. Preserve each coordinate
         # exactly and let the classifier decide whether it accepts the tuple.
         x = point isa Tuple{Vararg{Real}} ? Real[point...] : point

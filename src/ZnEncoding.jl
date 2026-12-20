@@ -14,7 +14,7 @@ using ..Options: EncodingOptions
 using ..EncodingCore: AbstractPLikeEncodingMap, CompiledEncoding
 using ..Stats: _wilson_interval
 
-import ..EncodingCore: locate, locate_many!, locate_many, dimension, representatives, axes_from_encoding
+import ..EncodingCore: locate, locate_many!, locate_many, dimension, representatives, axes_from_encoding, _classifier_size
 import ..RegionGeometry: region_weights, region_adjacency
 import ..FieldLinAlg
 import ..FiniteFringe
@@ -1918,6 +1918,7 @@ end
 # --- Core encoding-map interface ------------------------------------------------
 
 dimension(pi::ZnEncodingMap) = pi.n
+_classifier_size(pi::ZnEncodingMap) = length(pi.sig_y)
 representatives(pi::ZnEncodingMap) = pi.reps
 
 """

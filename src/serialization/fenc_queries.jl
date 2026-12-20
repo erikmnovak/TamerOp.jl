@@ -22,8 +22,8 @@ function _fenc_locate(d,x)
     if d.domain === :finite
         v=x
     elseif d.classifier === :regions
-        for (a,e) in d.cases
-            _fringe_eval(e,x) && return a
+        for c in d.cases
+            _fringe_eval(c.predicate,x) && return c.label
         end
         _fenc_error("no case contains this point")
     elseif d.target === :image

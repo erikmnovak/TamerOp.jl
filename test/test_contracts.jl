@@ -214,6 +214,25 @@ end
     end
 end
 
+@testset "Fenc API and help" begin
+    for name in (:read_fenc, :write_fenc, :fenc_summary)
+        @test name in TamerOp.SIMPLE_API
+        @test getfield(TamerOp, name) === getfield(SER, name) === getfield(TOA, name)
+        @test Base.Docs.hasdoc(TamerOp, name)
+    end
+    for name in (:FencDocument, :UnsupportedFenc, :check_fenc)
+        @test name in TamerOp.ADVANCED_ONLY_API
+        @test getfield(TOA, name) === getfield(SER, name)
+        @test Base.Docs.hasdoc(TOA, name)
+    end
+    @test hasmethod(TamerOp.encode, Tuple{TOA.FencDocument})
+    @test hasmethod(TamerOp.fenc_summary, Tuple{TOA.FencDocument})
+    for T in (TOA.FencDocument, TOA.SCC2020, TamerOp.EncodingResult, TOA.FringeModule, TOA.PModule)
+        @test hasmethod(TamerOp.write_fenc, Tuple{IO,T})
+        @test hasmethod(TamerOp.write_fenc, Tuple{AbstractString,T})
+    end
+end
+
 @testset "Fringe API and help" begin
     for name in (:read_fringe, :write_fringe)
         @test name in TamerOp.SIMPLE_API

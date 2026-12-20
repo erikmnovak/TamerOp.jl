@@ -256,10 +256,12 @@ vertices numbered from 1. Here vertices 1 and 2 correspond to grades
 injective, `*` leaves the corresponding coordinate unrestricted.
 
 To save the correspondence between the original grades and the finite
-vertices, use `save_encoding_json(path, enc)` on a supported encoding.
-To extract just the finite presentation from a saved encoding, use
-`H = load_encoding_json("encoding.json"; output=:fringe)` and then
-`write_fringe("module.fringe", H)`.
+vertices, use [`write_fenc(path, enc)`](FENC.md#write-an-encoding) on a
+supported encoding. To extract a presentation of the finite module, use
+`H = TamerOp.Advanced.fringe_presentation(encode(read_fenc(path)))` and
+then `write_fringe("module.fringe", H)`. This builds the finite module.
+For an existing JSON checkpoint use
+`H = load_encoding_json("encoding.json"; output=:fringe)`.
 
 A presentation can use rational coefficients or a prime field. The
 writer rejects numerical `RealField` coefficients. The real coordinates

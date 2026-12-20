@@ -43,7 +43,12 @@ function _scc_chain(S, coords, degree)
 end
 
 """
-    encode(S::SCC2020; degree=nothing, max_regions=nothing, output=:result, cache=:auto)
+    encode(S::SCC2020; degree=nothing, classifier=:grid, max_regions=nothing, output=:result, cache=:auto)
+
+For a planar presentation, `classifier=:joins` or `:cuts` covers the whole
+plane with a quotient diagram. These choices limit expansion to 10,000 labels
+by default. The default `:grid` represents the window starting at the least
+coordinate of each axis.
 
 Encode the homology of a graded complex read by `read_scc`. The last block
 has degree zero. For ranks `r g 0` the default is degree one and for `r g`
@@ -56,12 +61,18 @@ two points without building the full module. `dimensions(enc)` visits the
 grid and `encoding_module(enc)` materializes the structure maps as well.
 `output=:raw` computes the finite fringe and returns `(P, H, pi)`.
 """
-function encode(S::Serialization.SCC2020; degree::Union{Nothing,Integer}=nothing,
+function encode(S::Serialization.SCC2020; classifier::Symbol=:grid, degree::Union{Nothing,Integer}=nothing,
                 max_regions::Union{Nothing,Integer}=nothing, output::Symbol=:result, cache=:auto)
     normalized = _normalize_encoding_output(output)
     sc = _resolve_workflow_session_cache(cache)
     Serialization.check_scc(S; throw=true)
     k = _scc_degree(S, degree)
+    if classifier !== :grid
+        k == _scc_degree(S, nothing) ||
+            throw(ArgumentError("encode: the quotient must use the presentation degree"))
+        doc = Serialization._fenc_call(() -> Serialization._fenc_from_scc(S, classifier))
+        return encode(doc; max_regions=something(max_regions, 10_000), output, cache=sc)
+    end
     coords = _scc_axes(S, max_regions)
     grades, boundaries = _scc_chain(S, coords, k)
     orientation = ntuple(_ -> 1, length(coords))

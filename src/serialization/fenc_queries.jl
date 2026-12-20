@@ -1,0 +1,359 @@
+# Source grades, file labels and numerical vertex IDs have separate domains.
+function _fenc_ready(d)
+    d.validated || _fenc_limit("read with validation=:strict before evaluating the diagram")
+    return d
+end
+function _fenc_point(d,x)
+    d.domain === :finite && return _fringe_grade(d.source,x)
+    return _fringe_coordinates(length(d.parameters),x,d.domain === :lattice)
+end
+function _fenc_number(sizes,cell)
+    n=0
+    for (w,i) in zip(sizes,cell)
+        n=n*w+(i-1)
+    end
+    return n+1
+end
+function _fenc_locate(d,x)
+    if d.domain === :finite
+        v=x
+    elseif d.classifier === :regions
+        for (a,e) in d.cases
+            _fringe_eval(e,x) && return a
+        end
+        _fenc_error("no case contains this point")
+    elseif d.target === :image
+        p=(_fenc_axis_index(d.axes[1],x[1]),_fenc_axis_index(d.axes[2],x[2]))
+        return _fenc_rep(d.index,p)
+    else
+        v=0
+        for (axis,t) in zip(d.axes,x)
+            v=v*axis.size+(_fenc_axis_index(axis,t)-1)
+        end
+        v+=1
+    end
+    for list in d.assignments
+        v=list[v]
+    end
+    return v
+end
+function _fenc_label(d,a)
+    if d.target!==:image
+        return _fringe_grade(d.order,a)
+    end
+    (a isa Tuple || a isa AbstractVector) && length(a)==2 &&
+        all(i->a[i] isa Integer && !(a[i] isa Bool) && 1<=a[i]<=d.axes[i].size,1:2) ||
+        _fenc_error("expected a pair of cell indices")
+    p=(Int(a[1]),Int(a[2]))
+    _fenc_rep(d.index,p)==p || _fenc_error("$p is not a representative")
+    return p
+end
+
+function _fenc_file_label(d,x)
+    v=_fenc_call(() -> _fenc_locate(_fenc_ready(d),_fenc_point(d,x)))
+    return isempty(d.names) ? v : d.names[v]
+end
+
+"""Return the file label of a source grade, including named vertices and planar pairs."""
+EncodingCore.locate(d::FencDocument,x) = _fenc_file_label(d,x)
+EncodingCore.locate(d::FencDocument,x::AbstractVector{<:Real}) = _fenc_file_label(d,x)
+EncodingCore.locate(d::FencDocument,x::NTuple{N,<:Real}) where N = _fenc_file_label(d,x)
+EncodingCore.locate(d::FencDocument,x::Tuple{Vararg{Real}}) = _fenc_file_label(d,x)
+
+function _fenc_leq(d,a,b)
+    I=d.index
+    I===nothing && return _fringe_leq(d.order,a,b)
+    I isa _JoinIndex && return _fenc_below(a,b)
+    I isa _ComponentGrid && return _fringe_leq(I.graph,I.ids[a],I.ids[b])
+    return _fenc_route(I,a,b,false)
+end
+
+function _fenc_cell(d,a::Int)
+    i,j=divrem(a-1,d.axes[2].size)
+    return (i+1,j+1)
+end
+_fenc_cell(d,a::_Cell)=a
+
+function _fenc_fringe_rank(data,a,b)
+    spec = data.spec
+    source = _fringe_bits(spec,a)
+    target = a == b ? source : _fringe_bits(spec,b)
+    return _fringe_selected_rank(data.doc,source[spec.cols],target[spec.rows])
+end
+
+# For a diagonal presentation the independent columns are exactly the
+# surviving nonzero diagonal entries. Projection keeps their coefficients.
+function _fenc_diagonal_map(F,data,a,b)
+    A = data.doc.matrix
+    if A.form === :constant
+        n = _fenc_fringe_rank(data,a,a)
+        m = _fenc_fringe_rank(data,b,b)
+        return _FringeMatrix((m,n),:constant,[one(coeff_type(F))])
+    end
+    function basis(p)
+        spec = data.spec
+        flags = _fringe_bits(spec,p)
+        return [i for i in 1:min(size(A)...) if flags[spec.cols[i]] &&
+                flags[spec.rows[i]] && !iszero(A[i,i])]
+    end
+    u,v = basis(a),basis(b)
+    common = intersect(u,v)
+    return sparse(searchsortedfirst.(Ref(v),common), searchsortedfirst.(Ref(u),common),
+                  ones(coeff_type(F),length(common)), length(v),length(u))
+end
+
+function _fenc_fringe_basis(F,data,a)
+    flags=_fringe_bits(data.spec,a)
+    rows=findall(flags[data.spec.rows])
+    cols=findall(flags[data.spec.cols])
+    A=Matrix(data.doc.matrix[rows,cols])
+    isempty(A) && return rows,zeros(coeff_type(F),length(rows),0)
+    _,piv=FieldLinAlg.rref(F,A)
+    return rows,A[:,collect(Int,piv)]
+end
+function _fenc_dim(d,a)
+    d.diagram===:constant && return d.data
+    d.diagram===:matrices && return d.data.dims[a]
+    d.diagram===:fringe && return _fenc_fringe_rank(d.data,a,a)
+    cell = _fenc_cell(d,a)
+    return _fenc_grid_rank(d.data,cell,cell)
+end
+"""Dimension at a Fenc target label in the notation of the file."""
+Modules.dim_at(d::FencDocument,a) = _fenc_call(() -> _fenc_dim(_fenc_ready(d),_fenc_label(d,a)))
+
+function _fenc_path_product(adj,maps,a,b)
+    haskey(maps,(a,b)) && return maps[(a,b)]
+    parent=Dict(a=>a)
+    todo=[a]
+    for i in todo
+        for j in adj[i]
+            haskey(parent,j) && continue
+            parent[j]=i
+            if j==b
+                C=maps[(i,j)]
+                while i!=a
+                    C=_fenc_product(C,maps[(parent[i],i)])
+                    i=parent[i]
+                end
+                return C
+            end
+            push!(todo,j)
+        end
+    end
+    _fenc_error("no directed path between labels")
+end
+function _fenc_arrow(d,a,b)
+    F=d.field
+    a==b && return _fenc_identity(F,_fenc_dim(d,a))
+    if d.diagram===:quotient && d.index isa _MatchedGrid
+        route=_fenc_route(d.index,a,b,true)
+        C=nothing
+        for k in 2:length(route)
+            p,q=route[k-1],route[k]
+            M=_fenc_below(p,q) ? _fenc_grid_map(d.data,p,q) :
+                                _fenc_inverse(F,_fenc_grid_map(d.data,q,p))
+            C=C===nothing ? M : M*C
+        end
+        return C
+    end
+    _fenc_leq(d,a,b) || _fenc_error("expected ordered target labels")
+    if d.diagram===:quotient
+        I=d.index
+        if I isa _ComponentGrid
+            return _fenc_path_product(I.graph.succ,I.maps,I.ids[a],I.ids[b])
+        end
+        return _fenc_grid_map(d.data,_fenc_cell(d,a),_fenc_cell(d,b))
+    elseif d.diagram===:constant
+        return _fenc_identity(F,d.data)
+    elseif d.diagram===:matrices
+        m,n=d.data.dims[b],d.data.dims[a]
+        min(m,n)==0 && return zeros(coeff_type(F),m,n)
+        return _fenc_path_product(d.data.adj,d.data.maps,a,b)
+    end
+    d.data.doc.matrix isa _FringeMatrix && return _fenc_diagonal_map(F,d.data,a,b)
+    rows,A=_fenc_fringe_basis(F,d.data,a)
+    keep,B=_fenc_fringe_basis(F,d.data,b)
+    min(size(A,2),size(B,2))==0 && return zeros(coeff_type(F),size(B,2),size(A,2))
+    return FieldLinAlg.solve_fullcolumn(F,B,A[searchsortedfirst.(Ref(rows),keep),:];cache=false)
+end
+
+"""Map on target labels `source` and `target`, or on two ordered source grades `x, y`."""
+function Modules.structure_map(d::FencDocument;source,target)
+    return _fenc_call(() -> _fenc_arrow(_fenc_ready(d),_fenc_label(d,source),_fenc_label(d,target)))
+end
+function _fenc_ordered_grades(d,x,y)
+    _fenc_ready(d)
+    u,v=_fenc_point(d,x),_fenc_point(d,y)
+    ok=d.source===nothing ? all(i->u[i]<=v[i],eachindex(u)) : _fringe_leq(d.source,u,v)
+    ok || _fenc_error("expected ordered source grades")
+    return u,v
+end
+function _fenc_pair(d,x,y)
+    u,v = _fenc_ordered_grades(d,x,y)
+    return _fenc_locate(d,u),_fenc_locate(d,v)
+end
+function _fenc_source_rank(d,x,y)
+    u,v = _fenc_ordered_grades(d,x,y)
+    if d.diagram === :quotient
+        # Transport within either fiber is invertible and preserves rank.
+        cell(p) = ntuple(i -> _fenc_axis_index(d.axes[i],p[i]),2)
+        return _fenc_grid_rank(d.data,cell(u),cell(v))
+    end
+    return _fenc_target_rank(d,_fenc_locate(d,u),_fenc_locate(d,v))
+end
+function _fenc_target_rank(d,a,b)
+    a == b && return _fenc_dim(d,a)
+    if d.diagram === :fringe
+        _fenc_leq(d,a,b) || _fenc_error("expected ordered target labels")
+        return _fenc_fringe_rank(d.data,a,b)
+    end
+    if d.diagram === :quotient
+        u,v = _fenc_cell(d,a),_fenc_cell(d,b)
+        _fenc_below(u,v) && return _fenc_grid_rank(d.data,u,v)
+    end
+    return _fenc_rank(d.field,_fenc_arrow(d,a,b))
+end
+Modules.structure_map(d::FencDocument,x,y) = _fenc_call(() -> _fenc_arrow(d,_fenc_pair(d,x,y)...))
+
+function _fenc_rank(F,M)
+    M isa _FringeMatrix && return M.form===:constant ? Int(!iszero(only(M.values)) && all(>(0),size(M))) :
+        M.form===:identity ? size(M,1) : count(!iszero,M.values)
+    return isempty(M) ? 0 : FieldLinAlg.rank(F,M)
+end
+
+# Lexicographic numbering for Julia's integer vertex interface. Only the
+# requested column needs to be decoded. Direct document queries use pairs.
+function _fenc_column(I::_JoinIndex,k)
+    lo=searchsortedfirst(I.y.coords,I.x.minima[k])
+    return (I.y.coords[j] for j in lo:length(I.y.coords) if I.y.minima[j]<=I.x.coords[k])
+end
+function _fenc_column(I::_MatchedGrid,k)
+    return (j for j in 1:I.n if !_fenc_marked(I.v,j-1,k) &&
+        _fenc_cross(I.h,k-1,j,last(_fenc_slab(I.v,j,k,I.n)))==0)
+end
+_fenc_col(I::_JoinIndex,k)=I.x.coords[k]
+_fenc_col(::_MatchedGrid,k)=k
+function _fenc_vertex(d,i)
+    1<=i<=_fenc_size(d) || _fenc_error("vertex $i out of bounds")
+    I=d.index
+    I===nothing && return i
+    I isa _ComponentGrid && return I.labels[i]
+    k=searchsortedfirst(I.ends,i)
+    r=i-(k==1 ? 0 : I.ends[k-1])
+    for (j,y) in enumerate(_fenc_column(I,k))
+        j==r && return (_fenc_col(I,k),y)
+    end
+    _fenc_error("missing representative")
+end
+function _fenc_id(d,p)
+    I=d.index
+    I===nothing && return p
+    I isa _ComponentGrid && return I.ids[p]
+    k=I isa _JoinIndex ? searchsortedfirst(I.x.coords,p[1]) : p[1]
+    for (i,y) in enumerate(_fenc_column(I,k))
+        y==p[2] && return (k==1 ? 0 : I.ends[k-1])+i
+    end
+    _fenc_error("unknown representative")
+end
+
+struct _FencPoset{D} <: AbstractPoset
+    doc::D
+    cache::FiniteFringe.PosetCache
+    limit::Union{Int,Nothing}
+end
+nvertices(P::_FencPoset)=_fenc_size(P.doc)
+function FiniteFringe.leq(P::_FencPoset,i::Int,j::Int)
+    _fenc_leq(P.doc,_fenc_vertex(P.doc,i),_fenc_vertex(P.doc,j))
+end
+function _fenc_guard(n,limit)
+    limit===nothing || n<=limit || _fenc_limit("expanding $n labels exceeds max_regions=$limit")
+end
+function FiniteFringe.leq_matrix(P::_FencPoset)
+    n=nvertices(P)
+    _fenc_guard(n,P.limit)
+    labels=[_fenc_vertex(P.doc,i) for i in 1:n]
+    order = falses(n,n)
+    for j in 1:n, i in 1:n
+        order[i,j] = _fenc_leq(P.doc,labels[i],labels[j])
+    end
+    return order
+end
+
+struct _FencMap{D}
+    doc::D
+end
+EncodingCore.dimension(pi::_FencMap) = DataTypes.parameter_dim(pi.doc)
+_fenc_vertex_id(d,x) = _fenc_id(d,_fenc_locate(d,_fenc_point(d,x)))
+EncodingCore.locate(pi::_FencMap,x) = _fenc_vertex_id(pi.doc,x)
+EncodingCore.locate(pi::_FencMap,x::AbstractVector{<:Real}) = _fenc_vertex_id(pi.doc,x)
+EncodingCore.locate(pi::_FencMap,x::NTuple{N,<:Real}) where N = _fenc_vertex_id(pi.doc,x)
+EncodingCore.locate(pi::_FencMap,x::Tuple{Vararg{Real}}) = _fenc_vertex_id(pi.doc,x)
+function EncodingCore.check_encoding_map(pi::_FencMap;throw::Bool=false)
+    return (;kind=:encoding_map,valid=pi.doc.validated,issues=String[],
+        parameter_dim=DataTypes.parameter_dim(pi.doc),map_type=typeof(pi),vertices=_fenc_size(pi.doc))
+end
+function EncodingCore.check_query_point(pi::_FencMap,x;throw::Bool=false)
+    issues=String[]
+    try
+        _fenc_point(pi.doc,x)
+    catch e
+        (throw || !(e isa Union{DimensionMismatch,ArgumentError})) && rethrow()
+        push!(issues,sprint(showerror,e))
+    end
+    return (;valid=isempty(issues),issues)
+end
+
+mutable struct _FencModule{D,P}
+    doc::D
+    P::P
+    limit::Union{Int,Nothing}
+    cached::Union{Nothing,PModule}
+    lock::ReentrantLock
+end
+field(M::_FencModule)=M.doc.field
+_result_payload_poset(M::_FencModule)=M.P
+_module_materialized(M::_FencModule)=M.cached!==nothing
+Results._try_module_dims(M::_FencModule) = M.cached === nothing ? nothing : M.cached.dims
+Results._provenance_field(M::_FencModule)=M.doc.field
+function Results.module_dims(M::_FencModule)
+    _fenc_guard(nvertices(M.P),M.limit)
+    M.cached === nothing || return M.cached.dims
+    return [_fenc_dim(M.doc,_fenc_vertex(M.doc,i)) for i in 1:nvertices(M.P)]
+end
+function materialize_module(M::_FencModule)
+    lock(M.lock) do
+        M.cached===nothing || return M.cached
+        d=M.doc
+        _fenc_guard(nvertices(M.P),M.limit)
+        labels=[_fenc_vertex(d,i) for i in 1:nvertices(M.P)]
+        dims=Int[_fenc_dim(d,i) for i in labels]
+        K=coeff_type(d.field)
+        maps=Dict{_Cell,Matrix{K}}()
+        entries = Int128(0)
+        for (i,j) in FiniteFringe.cover_edges(M.P)
+            entries += widen(dims[i])*dims[j]
+            M.limit === nothing || entries <= 20_000_000 ||
+                _fenc_limit("dense cover maps exceed 20 million entries. Use individual queries or explicitly allow expansion with max_regions=nothing")
+            maps[(i,j)]=Matrix(_fenc_arrow(d,labels[i],labels[j]))
+        end
+        M.cached=PModule{K}(M.P,dims,maps;field=d.field)
+        return M.cached
+    end
+end
+
+function _fenc_result(d;max_regions=10_000, compile=EncodingCore.compile_encoding)
+    _fenc_ready(d)
+    max_regions===nothing || (max_regions isa Int && max_regions>0) ||
+        _fenc_error("max_regions must be a positive integer or nothing")
+    P = if d.order!==nothing && !isempty(d.order.sizes) && d.order.n>0
+        _fringe_poset(d.order)
+    elseif d.order!==nothing && d.order.n<=1024 && (max_regions===nothing || d.order.n<=max_regions)
+        _fringe_poset(d.order)
+    else
+        _FencPoset(d,FiniteFringe.PosetCache(),max_regions)
+    end
+    pi=compile(P,_FencMap(d))
+    M=_FencModule(d,P,max_regions,nothing,ReentrantLock())
+    opts=EncodingOptions(;backend=:data,field=d.field,max_regions)
+    return EncodingResult(P,M,pi; presentation=d,opts,meta=(provenance=(construction=(requested=:fenc,effective=:fenc),),))
+end

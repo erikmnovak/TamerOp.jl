@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- [Fenc](FENC.md) files record a finite encoding with its classifier.
+  Use `read_fenc`, `TamerOp.Advanced.check_fenc` and `write_fenc` to read, check and save
+  encodings. `rank_map` accepts grades or target labels. Implicit planar
+  quotients support queries without expanding the entire poset, including
+  files that specify contracted grid steps.
+- `encode(S; classifier=:joins)` and `encode(S; classifier=:cuts)` construct
+  encodings of planar SCC2020 presentations on the full plane. The default
+  `encode(S)` still uses the grid starting at the first threshold.
 - [Fringe](FRINGE.md) presentations now enter through `read_fringe` or
   `load_data`. `encode` accepts PolynomialQQ, Flange and Finite presentations.
   `rank_map(doc, p, q)` computes one map rank directly. RestrictedAnalytic
@@ -16,7 +24,7 @@
   regions and structured matrices. Finite presentations can also use
   compact order records and indexed region families.
 - Use `write_fringe(path, H)` to save a finite presentation and
-  `save_encoding_json(path, enc)` to save a supported encoding with its
+  `write_fenc(path, enc)` to save a supported encoding with its
   classifier. The [PL fringe instructions](FRINGE.md#existing-pl-fringe-files)
   explain how to convert files from version 0.2.2.
 - [SCC2020](SCC2020.md) presentations and graded chain complexes can now

@@ -104,7 +104,7 @@ function _fringe_order(o, validation)
             width = _fringe_nat(s)
             width > 0 && remaining % width == 0 ||
                 _fringe_error("grid sizes must be positive and multiply to $n")
-            remaining ÷= width
+            remaining = div(remaining, width)
             push!(P.sizes, width)
         end
         remaining == 1 || _fringe_error("grid sizes must multiply to $n")

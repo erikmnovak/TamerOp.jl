@@ -7,7 +7,7 @@ _inspection_poset(P::AbstractPoset) = P
 _inspection_poset(M::Modules.PModule) = M.Q
 _inspection_poset(enc::EncodingResult) = Results.encoding_poset(enc)
 _inspection_field(M::Modules.PModule) = M.field
-_inspection_field(enc::EncodingResult) = Results.provenance(enc).field
+_inspection_field(enc::EncodingResult) = Results._coefficient_field(enc)
 _inspection_dimensions(M::Modules.PModule) = dimensions(M).stalks
 _inspection_dimensions(enc::EncodingResult) = copy(dimensions(enc))
 
@@ -220,7 +220,7 @@ function _inspection_region_panel(enc, selection; box=nothing, prepared=nothing)
     region = isempty(selection.query_points) ? _visual_spec(pi, :region_labels; box, prepared_geometry=prepared) :
         _visual_spec(pi, :query_overlay; points=selection.query_points, box, prepared_geometry=prepared, query_roles)
     subtitle = "Solid/dashed: included/excluded; dotted: window cut\nColors and IDs match the finite-poset panel"
-    pi isa ZnEncodingMap && (subtitle *= "\nInteger fibers: nearest-lattice tiles; ties round-to-even")
+    _lattice_tiles(pi) && (subtitle *= "\nInteger fibers: nearest-lattice tiles; ties round-to-even")
     isempty(region.metadata.warnings) || (subtitle *= "\nDrawing precision warning: inspect exact query/geometry metadata.")
     return VisualizationSpec(region.kind; title="Parameter regions", subtitle,
         layers=region.layers, axes=region.axes, interaction=region.interaction,

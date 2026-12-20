@@ -59,6 +59,34 @@ function _fenc_project!(P, a, b, generated)
     end
 end
 
+# For a fixed stride intersect each constant run with the runs shifted
+# back by that stride. Each nonempty intersection contributes one pair.
+# The final slab in each block has no successor along this coordinate.
+function _fenc_project_runs!(T,Q,labels,generated)
+    stride = 1
+    for width in Iterators.reverse(Q.sizes)
+        width == 1 && continue
+        block = stride*width
+        i = left = right = 1
+        while i <= Q.n-stride
+            offset = (i-1) % block
+            if offset >= block-stride
+                i += block-offset
+                continue
+            end
+            while labels.ends[left] < i
+                left += 1
+            end
+            while labels.ends[right] < i+stride
+                right += 1
+            end
+            _fenc_project!(T,labels.first[left],labels.first[right],generated)
+            i = min(labels.ends[left],labels.ends[right]-stride)+1
+        end
+        stride = block
+    end
+end
+
 function _fenc_assignments!(io,Q,P,generated,lists,strict)
     while true
         line = _fenc_record(io)
@@ -77,7 +105,9 @@ function _fenc_assignments!(io,Q,P,generated,lists,strict)
             project(a,b) = _fenc_project!(T, labels[a],labels[b],stage || generated)
             # Within a repetition all projected steps are loops. A range
             # in one chain is already monotone in a second numbered chain.
-            if length(Q.sizes)==1 && (!any(labels.ranges) || length(T.sizes)==1)
+            if !isempty(Q.sizes) && !any(labels.ranges)
+                _fenc_project_runs!(T,Q,labels,stage || generated)
+            elseif length(Q.sizes)==1 && length(T.sizes)==1
                 for k in 1:length(labels.ends)-1
                     project(labels.ends[k],labels.ends[k]+1)
                 end

@@ -100,8 +100,6 @@ end
     @test isdefined(TOA, :finite_fringe_from_m2)
     @test isdefined(TOA.Serialization, :parse_finite_fringe_json)
     @test isdefined(TOA.Serialization, :finite_fringe_from_m2)
-    @test isdefined(TOA.Serialization, :save_encoding_json)
-    @test isdefined(TOA.Serialization, :load_encoding_json)
     @test isdefined(TOA.Serialization, :save_mpp_decomposition_json)
     @test isdefined(TOA.Serialization, :load_mpp_decomposition_json)
     @test isdefined(TOA.Serialization, :save_mpp_image_json)

@@ -116,14 +116,14 @@ ambient_module(r::VectorPropagation) = r.ambient
     provenance(r::VectorPropagation)
 
 Return the finite base, field, source vertex, copied source coordinates and
-their basis convention, together with retained encoding provenance when
-available. Path checks concern the selected columns; no homology-basis or
+their basis convention. For an encoded source, the report also gives its
+finite base, coefficient field and classifier type. Path checks concern the selected columns; no homology-basis or
 direct-summand identification is inferred.
 """
 Results.provenance(r::VectorPropagation) = (;category=:finite_poset_representations,
     base_poset=r.ambient.Q,field=r.ambient.field,source_vertex=r.source,
     source_coordinates=copy(r.vectors),basis_convention=r.context.basis_convention,
-    encoding=r.context.encoding===nothing ? nothing : Results.provenance(r.context.encoding),
+    encoding=r.context.encoding===nothing ? nothing : Results._encoding_context(r.context.encoding),
     path_independence=:selected_columns_checked,summand=:not_certified)
 Base.show(io::IO, r::VectorPropagation) = print(io, "VectorPropagation(source=", r.source,
     ", columns=", size(r.vectors,2), ", nonzero_stalks=", count(d -> d !== nothing && d > 0, r.image_dimensions), ")")

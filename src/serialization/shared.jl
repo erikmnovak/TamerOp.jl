@@ -9,8 +9,7 @@ serialization summary helpers.
 
 This is the cheap-first inspection surface for TamerOp-owned JSON
 artifacts. Use [`artifact_kind`](@ref), [`schema_version`](@ref),
-[`artifact_field`](@ref), [`artifact_poset_kind`](@ref),
-[`has_encoding_map`](@ref), [`has_dense_leq`](@ref), and
+[`artifact_field`](@ref), and
 [`artifact_size_bytes`](@ref) instead of reading raw JSON fields by hand.
 """
 struct JSONArtifactSummary{P,R}
@@ -33,12 +32,9 @@ end
 function artifact_kind end
 function schema_version end
 function artifact_field end
-function artifact_poset_kind end
 function artifact_path end
 function artifact_profile_hint end
 function artifact_data_kind end
-function has_encoding_map end
-function has_dense_leq end
 function artifact_size_bytes end
 
 """
@@ -84,12 +80,9 @@ end
 @inline artifact_kind(summary::JSONArtifactSummary) = get(summary.report, :kind, nothing)
 @inline schema_version(summary::JSONArtifactSummary) = get(summary.report, :schema_version, nothing)
 @inline artifact_field(summary::JSONArtifactSummary) = get(summary.report, :field, nothing)
-@inline artifact_poset_kind(summary::JSONArtifactSummary) = get(summary.report, :poset_kind, nothing)
 @inline artifact_path(summary::JSONArtifactSummary) = summary.path
 @inline artifact_profile_hint(summary::JSONArtifactSummary) = get(summary.report, :profile_hint, nothing)
 @inline artifact_data_kind(summary::JSONArtifactSummary) = get(summary.report, :data_kind, nothing)
-@inline has_encoding_map(summary::JSONArtifactSummary) = get(summary.report, :has_pi, nothing)
-@inline has_dense_leq(summary::JSONArtifactSummary) = get(summary.report, :has_dense_leq, nothing)
 @inline artifact_size_bytes(summary::JSONArtifactSummary) = get(summary.report, :size_bytes, nothing)
 
 function Base.show(io::IO, summary::JSONArtifactSummary)
@@ -137,12 +130,9 @@ end
     artifact_kind(summary::JSONArtifactSummary)
     schema_version(summary::JSONArtifactSummary)
     artifact_field(summary::JSONArtifactSummary)
-    artifact_poset_kind(summary::JSONArtifactSummary)
     artifact_path(summary::JSONArtifactSummary)
     artifact_profile_hint(summary::JSONArtifactSummary)
     artifact_data_kind(summary::JSONArtifactSummary)
-    has_encoding_map(summary::JSONArtifactSummary)
-    has_dense_leq(summary::JSONArtifactSummary)
     artifact_size_bytes(summary::JSONArtifactSummary)
 
 Semantic accessors for JSON artifact summaries.
@@ -285,20 +275,6 @@ end
     return pretty === nothing ? defaults.pretty : pretty
 end
 
-@inline function _resolve_encoding_output_mode(output::Symbol)::Symbol
-    output === :fringe && return :fringe
-    output === :fringe_with_pi && return :fringe_with_pi
-    output === :encoding_result && return :encoding_result
-    error("output must be one of :fringe, :fringe_with_pi, :encoding_result.")
-end
-
-@inline function _resolve_encoding_save_profile(profile::Symbol)
-    profile === :compact && return (include_pi=true, include_leq=:auto, pretty=false)
-    profile === :portable && return (include_pi=true, include_leq=true, pretty=false)
-    profile === :debug && return (include_pi=true, include_leq=true, pretty=true)
-    throw(ArgumentError("profile must be :compact, :portable, or :debug."))
-end
-
 @inline function _artifact_size_or_nothing(path::AbstractString)
     try
         return filesize(path)
@@ -316,42 +292,6 @@ end
     catch
         return nothing
     end
-end
-
-@inline function _field_kind_from_obj(coeff_obj)
-    if coeff_obj === nothing
-        return nothing
-    end
-    return haskey(coeff_obj, "kind") ? String(coeff_obj["kind"]) : nothing
-end
-
-@inline function _poset_kind_from_obj(poset_obj)
-    poset_obj === nothing && return nothing
-    return haskey(poset_obj, "kind") ? String(poset_obj["kind"]) : nothing
-end
-
-function _poset_has_dense_leq(poset_obj)
-    poset_obj === nothing && return nothing
-    haskey(poset_obj, "leq") && return true
-    if haskey(poset_obj, "left")
-        left = _poset_has_dense_leq(poset_obj["left"])
-        right = _poset_has_dense_leq(poset_obj["right"])
-        return something(left, false) || something(right, false)
-    end
-    return false
-end
-
-@inline function _encoding_profile_hint(has_pi::Bool, has_dense::Union{Nothing,Bool}, pretty_hint::Union{Nothing,Bool})
-    has_dense === nothing && return nothing
-    pretty_hint === nothing && return nothing
-    if has_pi && !has_dense && !pretty_hint
-        return :compact
-    elseif has_pi && has_dense && !pretty_hint
-        return :portable
-    elseif has_pi && has_dense && pretty_hint
-        return :debug
-    end
-    return nothing
 end
 
 @inline function _owned_profile_hint(pretty_hint::Union{Nothing,Bool})
@@ -382,8 +322,7 @@ Cheap-first metadata probe for TamerOp-owned JSON artifacts.
 This is the canonical inspection path when you want to understand what a file
 contains before paying the cost of a full load. The returned
 [`JSONArtifactSummary`](@ref) records artifact kind, schema version, file path,
-file size, and format-specific hints such as encoding-map presence, poset kind,
-dense-`leq` inclusion, or an inferred encoding save profile.
+file size and, where available, the data kind and save profile.
 
 `inspect_json` does not fully validate the artifact schema. Use the
 corresponding `check_*_json` helper when you need strict contract validation
@@ -403,25 +342,7 @@ function inspect_json(path::AbstractString)
     size_bytes = _artifact_size_or_nothing(path)
     pretty_hint = _json_pretty_hint(path)
 
-    report = if kind == "FiniteEncodingFringe"
-        poset = obj["poset"]
-        coeff = obj["coeff_field"]
-        has_pi = haskey(obj, "pi")
-        dense_leq = _poset_has_dense_leq(poset)
-        (
-            kind = kind,
-            schema_version = schema,
-            field = _field_kind_from_obj(coeff),
-            poset_kind = _poset_kind_from_obj(poset),
-            nvertices = haskey(poset, "n") ? Int(poset["n"]) : missing,
-            n_upsets = haskey(obj, "U") && haskey(obj["U"], "nrows") ? Int(obj["U"]["nrows"]) : missing,
-            n_downsets = haskey(obj, "D") && haskey(obj["D"], "nrows") ? Int(obj["D"]["nrows"]) : missing,
-            has_pi = has_pi,
-            has_dense_leq = dense_leq,
-            profile_hint = _encoding_profile_hint(has_pi, dense_leq, pretty_hint),
-            size_bytes = size_bytes,
-        )
-    elseif kind == "ExtendedPersistenceDiagram"
+    report = if kind == "ExtendedPersistenceDiagram"
         (kind=kind,schema_version=schema,field="Fp",
             field_characteristic=get(obj,"field_characteristic",missing),order=get(obj,"order",missing),
             interval_counts=get(obj,"interval_counts",missing),profile_hint=_owned_profile_hint(pretty_hint),size_bytes=size_bytes)
@@ -503,7 +424,6 @@ helper: it does not perform full schema validation.
 @inline json_artifact_summary(path::AbstractString) = inspect_json(path)
 
 """
-    encoding_json_summary(path) -> JSONArtifactSummary
     dataset_json_summary(path) -> JSONArtifactSummary
     pipeline_json_summary(path) -> JSONArtifactSummary
     mpp_decomposition_json_summary(path) -> JSONArtifactSummary
@@ -518,8 +438,6 @@ contract (by kind) and otherwise return the same summary object as
 expect and want a notebook-friendly summary before deciding whether a strict
 `check_*_json` or a full `load_*_json` call is warranted.
 """
-@inline encoding_json_summary(path::AbstractString) =
-    _expect_artifact_kind(inspect_json(path), "FiniteEncodingFringe", :encoding_json_summary)
 @inline dataset_json_summary(path::AbstractString) =
     _expect_artifact_kind(inspect_json(path),
                           ("PointCloud", "GraphData", "ImageNd", "EmbeddedPlanarGraph2D", "GradedComplex", "MultiCriticalGradedComplex", "SimplexTreeMulti"),
@@ -611,17 +529,11 @@ end
         return (; artifact_kind=nothing,
                 schema_version=nothing,
                 artifact_field=nothing,
-                artifact_poset_kind=nothing,
-                has_encoding_map=nothing,
-                has_dense_leq=nothing,
                 size_bytes=nothing)
     end
     return (; artifact_kind=artifact_kind(summary),
             schema_version=schema_version(summary),
             artifact_field=artifact_field(summary),
-            artifact_poset_kind=artifact_poset_kind(summary),
-            has_encoding_map=has_encoding_map(summary),
-            has_dense_leq=has_dense_leq(summary),
             size_bytes=artifact_size_bytes(summary))
 end
 
@@ -662,7 +574,6 @@ end
 """
     check_dataset_json(path; throw=false) -> NamedTuple
     check_pipeline_json(path; throw=false) -> NamedTuple
-    check_encoding_json(path; throw=false) -> NamedTuple
     check_mpp_decomposition_json(path; throw=false) -> NamedTuple
     check_mpp_image_json(path; throw=false) -> NamedTuple
 
@@ -702,10 +613,7 @@ end
 
 """
     check_json_save_profile(profile; throw=false) -> NamedTuple
-    check_encoding_save_profile(profile; throw=false) -> NamedTuple
-    check_include_leq_option(x; throw=false) -> NamedTuple
     check_serialization_validation_mode(x; throw=false) -> NamedTuple
-    check_encoding_output_mode(x; throw=false) -> NamedTuple
 
 Validate the strict option contracts used by Serialization save/load entrypoints.
 
@@ -714,8 +622,7 @@ threaded into heavier save/load calls. They return structured reports by
 default and raise `ArgumentError` only when `throw=true`.
 
 `check_json_save_profile` validates the generic owned-artifact save contract
-(`:compact` / `:debug`). `check_encoding_save_profile` validates the richer
-encoding-only profile contract (`:compact` / `:portable` / `:debug`).
+(`:compact` / `:debug`).
 """
 @inline function check_json_save_profile(profile; throw::Bool=false)
     normalized = let
@@ -729,35 +636,6 @@ encoding-only profile contract (`:compact` / `:portable` / `:debug`).
         profile,
         x -> _resolve_owned_json_save_profile(Symbol(x)),
         :check_json_save_profile;
-        normalized=normalized,
-        throw=throw,
-    )
-end
-
-@inline function check_encoding_save_profile(profile; throw::Bool=false)
-    normalized = let
-        try
-            _resolve_encoding_save_profile(Symbol(profile))
-        catch
-            nothing
-        end
-    end
-    return _check_serialization_option(
-        profile,
-        x -> _resolve_encoding_save_profile(Symbol(x)),
-        :check_encoding_save_profile;
-        normalized=normalized,
-        throw=throw,
-    )
-end
-
-@inline function check_include_leq_option(x; throw::Bool=false)
-    normalized = (x === :auto || x isa Bool) ? x : nothing
-    return _check_serialization_option(
-        x,
-        value -> ((value === :auto || value isa Bool) ||
-                  error("include_leq must be :auto, true, or false.")),
-        :check_include_leq_option;
         normalized=normalized,
         throw=throw,
     )
@@ -780,36 +658,11 @@ end
     )
 end
 
-@inline function check_encoding_output_mode(x; throw::Bool=false)
-    normalized = let
-        try
-            _resolve_encoding_output_mode(Symbol(x))
-        catch
-            nothing
-        end
-    end
-    return _check_serialization_option(
-        x,
-        value -> _resolve_encoding_output_mode(Symbol(value)),
-        :check_encoding_output_mode;
-        normalized=normalized,
-        throw=throw,
-    )
-end
-
 @inline function check_pipeline_json(path::AbstractString; throw::Bool=false)
     return _check_owned_json(path,
                              "PipelineJSON",
                              () -> load_pipeline_json(path),
                              :check_pipeline_json;
-                             throw=throw)
-end
-
-@inline function check_encoding_json(path::AbstractString; throw::Bool=false)
-    return _check_owned_json(path,
-                             "FiniteEncodingFringe",
-                             () -> _load_encoding_json_v1(read(path); output=:fringe, validation=:strict),
-                             :check_encoding_json;
                              throw=throw)
 end
 
@@ -1029,12 +882,10 @@ end
     return include_leq
 end
 
-# Typed encoding JSON schema (v1) for fast load paths.
+# Typed coefficient and matrix records for external CAS input.
 abstract type _CoeffFieldJSON end
-abstract type _PosetJSON end
 abstract type _MaskJSON end
 abstract type _PhiJSON end
-abstract type _PiJSON end
 
 Base.@kwdef mutable struct _QQFieldJSON <: _CoeffFieldJSON
     kind::String = "qq"
@@ -1058,44 +909,6 @@ Base.@kwdef mutable struct _MaskPackedWordsJSON <: _MaskJSON
     ncols::Int = 0
     words_per_row::Int = 0
     words::Vector{UInt64} = UInt64[]
-end
-
-Base.@kwdef mutable struct _FinitePosetJSON <: _PosetJSON
-    kind::String = "FinitePoset"
-    n::Int = 0
-    leq::_MaskPackedWordsJSON = _MaskPackedWordsJSON()
-end
-
-Base.@kwdef mutable struct _ProductOfChainsPosetJSON <: _PosetJSON
-    kind::String = "ProductOfChainsPoset"
-    n::Int = 0
-    sizes::Vector{Int} = Int[]
-    orientation::Vector{Int} = Int[]
-    leq::Union{Nothing,_MaskPackedWordsJSON} = nothing
-end
-
-Base.@kwdef mutable struct _GridPosetJSON <: _PosetJSON
-    kind::String = "GridPoset"
-    n::Int = 0
-    coords::Vector{Vector{Float64}} = Vector{Vector{Float64}}()
-    exact_coords::Union{Nothing,_ExactCoordinateRowsJSON} = nothing
-    leq::Union{Nothing,_MaskPackedWordsJSON} = nothing
-end
-
-Base.@kwdef mutable struct _ProductPosetJSON <: _PosetJSON
-    kind::String = "ProductPoset"
-    n::Int = 0
-    left::Union{Nothing,_PosetJSON} = nothing
-    right::Union{Nothing,_PosetJSON} = nothing
-    leq::Union{Nothing,_MaskPackedWordsJSON} = nothing
-end
-
-Base.@kwdef mutable struct _SignaturePosetJSON <: _PosetJSON
-    kind::String = "SignaturePoset"
-    n::Int = 0
-    sig_y::_MaskPackedWordsJSON = _MaskPackedWordsJSON()
-    sig_z::_MaskPackedWordsJSON = _MaskPackedWordsJSON()
-    leq::Union{Nothing,_MaskPackedWordsJSON} = nothing
 end
 
 Base.@kwdef mutable struct _PhiQQChunksJSON <: _PhiJSON
@@ -1124,71 +937,6 @@ Base.@kwdef mutable struct _PhiRealFlatJSON <: _PhiJSON
     data::Vector{Float64} = Float64[]
 end
 
-Base.@kwdef mutable struct _FaceGeneratorJSON
-    b::Vector{Int} = Int[]
-    tau::Vector{Int} = Int[]
-end
-
-Base.@kwdef mutable struct _GridEncodingMapJSON <: _PiJSON
-    kind::String = "GridEncodingMap"
-    coords::Vector{Vector{Float64}} = Vector{Vector{Float64}}()
-    exact_coords::Union{Nothing,_ExactCoordinateRowsJSON} = nothing
-    orientation::Vector{Int} = Int[]
-    integer_axes::Union{Nothing,Vector{Bool}} = nothing
-end
-
-Base.@kwdef mutable struct _ZnEncodingMapJSON <: _PiJSON
-    kind::String = "ZnEncodingMap"
-    n::Int = 0
-    coords::Vector{Vector{Int}} = Vector{Vector{Int}}()
-    sig_y::_MaskPackedWordsJSON = _MaskPackedWordsJSON()
-    sig_z::_MaskPackedWordsJSON = _MaskPackedWordsJSON()
-    reps::Vector{Vector{Int}} = Vector{Vector{Int}}()
-    flats::Vector{_FaceGeneratorJSON} = _FaceGeneratorJSON[]
-    injectives::Vector{_FaceGeneratorJSON} = _FaceGeneratorJSON[]
-    cell_shape::Union{Nothing,Vector{Int}} = nothing
-    cell_strides::Union{Nothing,Vector{Int}} = nothing
-    cell_to_region::Union{Nothing,Vector{Int}} = nothing
-end
-
-Base.@kwdef mutable struct _PLEncodingMapBoxesJSON <: _PiJSON
-    kind::String = "PLEncodingMapBoxes"
-    n::Int = 0
-    coords::Vector{Vector{Float64}} = Vector{Vector{Float64}}()
-    sig_y::_MaskPackedWordsJSON = _MaskPackedWordsJSON()
-    sig_z::_MaskPackedWordsJSON = _MaskPackedWordsJSON()
-    reps::Vector{Vector{Float64}} = Vector{Vector{Float64}}()
-    exact_reps::Union{Nothing,_ExactCoordinateRowsJSON} = nothing
-    Ups::Vector{Vector{Float64}} = Vector{Vector{Float64}}()
-    Downs::Vector{Vector{Float64}} = Vector{Vector{Float64}}()
-    cell_shape::Vector{Int} = Int[]
-    cell_strides::Vector{Int} = Int[]
-    cell_to_region::Vector{Int} = Int[]
-    coord_flags::Vector{Vector{UInt8}} = Vector{Vector{UInt8}}()
-    axis_is_uniform::Vector{Bool} = Bool[]
-    axis_step::Vector{Float64} = Float64[]
-    axis_min::Vector{Float64} = Float64[]
-end
-
-Base.@kwdef mutable struct _CoordinateSemanticsJSON
-    grade_scale::String = ""
-    orientation::Vector{Int} = Int[]
-    grade_arithmetic::String = "not_recorded"
-end
-
-Base.@kwdef mutable struct _FiniteEncodingFringeJSONV1
-    kind::String = ""
-    schema_version::Int = 0
-    poset::_PosetJSON = _FinitePosetJSON()
-    U::_MaskJSON = _MaskPackedWordsJSON()
-    D::_MaskJSON = _MaskPackedWordsJSON()
-    coeff_field::_CoeffFieldJSON = _QQFieldJSON()
-    phi::_PhiJSON = _PhiQQChunksJSON()
-    pi::Union{Nothing,_PiJSON} = nothing
-    coordinate_semantics::Union{Nothing,_CoordinateSemanticsJSON} = nothing
-    mathematical_provenance::Any = nothing
-end
-
 JSON3.StructTypes.StructType(::Type{_CoeffFieldJSON}) = JSON3.StructTypes.AbstractType()
 JSON3.StructTypes.subtypekey(::Type{_CoeffFieldJSON}) = :kind
 JSON3.StructTypes.subtypes(::Type{_CoeffFieldJSON}) = (
@@ -1199,21 +947,6 @@ JSON3.StructTypes.subtypes(::Type{_CoeffFieldJSON}) = (
 JSON3.StructTypes.StructType(::Type{_QQFieldJSON}) = JSON3.StructTypes.Mutable()
 JSON3.StructTypes.StructType(::Type{_RealFieldJSON}) = JSON3.StructTypes.Mutable()
 JSON3.StructTypes.StructType(::Type{_FpFieldJSON}) = JSON3.StructTypes.Mutable()
-
-JSON3.StructTypes.StructType(::Type{_PosetJSON}) = JSON3.StructTypes.AbstractType()
-JSON3.StructTypes.subtypekey(::Type{_PosetJSON}) = :kind
-JSON3.StructTypes.subtypes(::Type{_PosetJSON}) = (
-    FinitePoset = _FinitePosetJSON,
-    ProductOfChainsPoset = _ProductOfChainsPosetJSON,
-    GridPoset = _GridPosetJSON,
-    ProductPoset = _ProductPosetJSON,
-    SignaturePoset = _SignaturePosetJSON,
-)
-JSON3.StructTypes.StructType(::Type{_FinitePosetJSON}) = JSON3.StructTypes.Mutable()
-JSON3.StructTypes.StructType(::Type{_ProductOfChainsPosetJSON}) = JSON3.StructTypes.Mutable()
-JSON3.StructTypes.StructType(::Type{_GridPosetJSON}) = JSON3.StructTypes.Mutable()
-JSON3.StructTypes.StructType(::Type{_ProductPosetJSON}) = JSON3.StructTypes.Mutable()
-JSON3.StructTypes.StructType(::Type{_SignaturePosetJSON}) = JSON3.StructTypes.Mutable()
 
 JSON3.StructTypes.StructType(::Type{_MaskJSON}) = JSON3.StructTypes.AbstractType()
 JSON3.StructTypes.subtypekey(::Type{_MaskJSON}) = :kind
@@ -1232,20 +965,6 @@ JSON3.StructTypes.subtypes(::Type{_PhiJSON}) = (
 JSON3.StructTypes.StructType(::Type{_PhiQQChunksJSON}) = JSON3.StructTypes.Mutable()
 JSON3.StructTypes.StructType(::Type{_PhiFpFlatJSON}) = JSON3.StructTypes.Mutable()
 JSON3.StructTypes.StructType(::Type{_PhiRealFlatJSON}) = JSON3.StructTypes.Mutable()
-
-JSON3.StructTypes.StructType(::Type{_PiJSON}) = JSON3.StructTypes.AbstractType()
-JSON3.StructTypes.subtypekey(::Type{_PiJSON}) = :kind
-JSON3.StructTypes.subtypes(::Type{_PiJSON}) = (
-    GridEncodingMap = _GridEncodingMapJSON,
-    ZnEncodingMap = _ZnEncodingMapJSON,
-    PLEncodingMapBoxes = _PLEncodingMapBoxesJSON,
-)
-JSON3.StructTypes.StructType(::Type{_FaceGeneratorJSON}) = JSON3.StructTypes.Mutable()
-JSON3.StructTypes.StructType(::Type{_GridEncodingMapJSON}) = JSON3.StructTypes.Mutable()
-JSON3.StructTypes.StructType(::Type{_ZnEncodingMapJSON}) = JSON3.StructTypes.Mutable()
-JSON3.StructTypes.StructType(::Type{_PLEncodingMapBoxesJSON}) = JSON3.StructTypes.Mutable()
-JSON3.StructTypes.StructType(::Type{_FiniteEncodingFringeJSONV1}) = JSON3.StructTypes.Mutable()
-JSON3.StructTypes.StructType(::Type{_CoordinateSemanticsJSON}) = JSON3.StructTypes.Mutable()
 
 @inline _field_from_typed(obj::_QQFieldJSON) = QQField()
 @inline function _field_from_typed(obj::_RealFieldJSON)

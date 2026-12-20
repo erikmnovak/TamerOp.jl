@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Use `write_fenc` and `encode(read_fenc(path))` to save and reopen finite
+  encodings. [Saved classifiers](FENC.md#work-with-a-saved-classifier)
+  retain their source domains and coordinate directions. Saved views can
+  also refer to a `.fenc` file and preserve the bases of selected vectors.
+- `describe(enc).field` gives the coefficient field without constructing
+  the finite module. Keep the filtration and construction choices
+  separately if you need to reproduce an encoding.
 - `write_fenc` saves [native grids](FENC.md#save-a-native-grid) with their
   source intervals and coordinate directions. `read_fenc` accepts products
   of real and integer intervals and exact algebraic thresholds. Grid rank

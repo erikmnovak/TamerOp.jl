@@ -70,7 +70,7 @@ end
 
 function _gr_grid(M::PModule, pi, budget)
     _gr_field(M)
-    grid = _unwrap_compiled(pi)
+    grid = _grid_classifier(pi)
     grid isa GridEncodingMap{2} ||
         throw(ArgumentError("GRIL requires a two-dimensional GridEncodingMap (or its compiled wrapper)"))
     grid.orientation == (1,1) || throw(ArgumentError("GRIL requires positively oriented grid axes"))

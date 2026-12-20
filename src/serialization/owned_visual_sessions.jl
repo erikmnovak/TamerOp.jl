@@ -78,6 +78,7 @@ function _visual_relative_resource(base_dir, relative; must_exist=true)
 end
 
 function _visual_source_artifact(text::AbstractString)
+    startswith(lstrip(text), "{") || return _fenc_result(read_fenc(IOBuffer(text)))
     kind = get(JSON3.read(text), "kind", nothing)
     if kind in ("PersistenceDiagram","ExtendedPersistenceDiagram")
         return mktempdir() do dir
@@ -85,8 +86,6 @@ function _visual_source_artifact(text::AbstractString)
             write(path, text)
             kind=="PersistenceDiagram" ? load_persistence_diagram_json(path) : load_extended_persistence_json(path)
         end
-    elseif kind == "FiniteEncodingFringe"
-        return _load_encoding_json_v1(codeunits(text); output=:encoding_result, validation=:strict)
     end
     return visual_source_from_json(text)
 end

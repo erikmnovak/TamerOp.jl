@@ -37,7 +37,7 @@ using ..EncodingCore: AbstractPLikeEncodingMap, CompiledEncoding, compile_encodi
                       _compile_encoding_cached
 using ..Results: EncodingResult, EncodedComplexResult, CohomologyDimsResult, ResolutionResult, InvariantResult,
                  _encoding_with_session_cache
-import ..Results: provenance, materialize_module, module_dims, _materialize_complex, _provenance_field,
+import ..Results: provenance, materialize_module, module_dims, _materialize_complex, _coefficient_field,
                   _module_materialized, _complex_materialized, _show_stored_dimensions, _result_payload_poset
 import ..EncodingCore: locate, dimension, representatives, axes_from_encoding, _grid_vertex_count
 
@@ -1274,7 +1274,7 @@ WingVeinBifiltration(; grid=(32, 32), bbox=nothing, orientation=(-1, 1),
 Lower-star filtration of the planar or one-dimensional Delaunay support.
 Higher-dimensional inputs throw by default. `highdim_policy=:rips` explicitly
 substitutes the function-coordinate projection of a function-Rips complex;
-this is a different construction, recorded by `provenance(encode(...))`.
+this gives a different filtration.
 """
 struct DelaunayLowerStarFiltration{P<:NamedTuple} <: AbstractFiltration
     params::P
@@ -1302,7 +1302,7 @@ with exact predicates; the bounded native route resolves cospheres by a coherent
 lexicographic triangulation. Duplicate spatial sites are rejected; lower affine
 dimensions retain their ambient metric. Higher-dimensional inputs throw by default. `highdim_policy=:rips` explicitly
 substitutes a Rips filtration with diameter grades, not squared alpha radii.
-Inspect `provenance(encode(...)).construction` before comparing these scales.
+Check the filtration and its scale before comparing the results.
 """
 struct AlphaFiltration{P<:NamedTuple} <: AbstractFiltration
     params::P
@@ -4996,7 +4996,7 @@ mutable struct _LazyEncodedModule
     dims::Any
 end
 
-_provenance_field(M::_LazyEncodedModule) = M.lazy.field
+_coefficient_field(M::_LazyEncodedModule) = M.lazy.field
 
 
 @inline function _lazy_encoded_module_from_lazy(lazy::LazyModuleCochainComplex, degree::Int)
@@ -13537,7 +13537,7 @@ function _execute_ingestion_plan(plan::IngestionPlan, trace::_IngestionExecution
     # Promote once at the grid boundary, preserving all supplied values.
     axis_scalar = promote_type(map(eltype, axes_final)...)
     # A result owns its classifier grid: later edits to requested axes must
-    # not change point labels while leaving the stored module/provenance fixed.
+    # not change point labels while leaving the stored module fixed.
     axes_final = map(a -> axis_scalar.(a), axes_final)
     _validate_axes_sorted(axes_final)
     _validate_axes_kind(axes_final; axis_kind=axis_kind)
@@ -13598,7 +13598,7 @@ function _execute_ingestion_plan(plan::IngestionPlan, trace::_IngestionExecution
         lazyC === nothing && (lazyC = build_lazy())
         return _call_ingestion_stage(_materialize_cochain, lazyC; check=true)
     end
-    result_provenance = _ingestion_provenance(
+    result_provenance = stage in (:encoded_complex, :cohomology_dims) ? _ingestion_provenance(
         plan, P, axes_final, orientation_final, degree, stage, trace;
         grades = ST !== nothing ? ST.grade_data :
                  direct_payload !== nothing ? Iterators.flatten(direct_payload.grades_by_dim) :
@@ -13606,7 +13606,7 @@ function _execute_ingestion_plan(plan::IngestionPlan, trace::_IngestionExecution
         cell_counts = ST !== nothing ? DataTypes.cell_counts(ST) :
                       direct_payload !== nothing ? map(length, direct_payload.grades_by_dim) :
                       DataTypes.cell_counts(G),
-    )
+    ) : nothing
     if stage == :encoded_complex
         lazyC === nothing && (lazyC = build_lazy())
         return EncodedComplexResult(
@@ -13670,8 +13670,8 @@ function _execute_ingestion_plan(plan::IngestionPlan, trace::_IngestionExecution
     if stage == :flange
         return _call_ingestion_stage(flange_presentation, M, pi)
     end
-    res = EncodingResult(P, M, pi2; H=H_cached, presentation=(data=data, filtration=filtration),
-                         opts=EncodingOptions(; backend=:data, poset_kind=pipeline.poset_kind, field=field), backend=:data, meta=(provenance=result_provenance,))
+    res = EncodingResult(P, M, pi2; H=H_cached,
+                         opts=EncodingOptions(; backend=:data, poset_kind=pipeline.poset_kind, field=field), backend=:data)
     return res
 end
 

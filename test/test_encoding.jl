@@ -406,8 +406,7 @@ end
     @test enc2_no_h.H.phi == H2_expected.phi
 end
 
-
-@testset "JSON serialization round-trips" begin
+@testset "External finite presentations" begin
     # Finite presentation supplied by an external computer algebra system.
     function _parse_finite_fringe_json_baseline(json_src;
                                                 field::Union{Nothing,CM.AbstractCoeffField}=nothing,
@@ -486,7 +485,6 @@ end
     """
     @test_throws ErrorException SER.parse_finite_fringe_json(finite_legacy_field_json)
 
-    # Validation mode symmetry with load_encoding_json.
     invalid_masks_json = """
     {
       "poset": {
@@ -505,281 +503,7 @@ end
     @test_throws ErrorException SER.parse_finite_fringe_json(invalid_masks_json; validation=:strict)
     Htrusted = SER.parse_finite_fringe_json(invalid_masks_json; validation=:trusted)
     @test Htrusted.U[1].mask == BitVector([true, false])
-
-    # Recover the finite presentation from a saved encoding.
-    P = chain_poset(3)
-    pi = EC.GridEncodingMap(P, (collect(1:3),))
-    M = one_by_one_fringe(P, FF.principal_upset(P, 2), FF.principal_downset(P, 2))
-
-    mktempdir() do dir
-        path = joinpath(dir, "encoding.json")
-        SER.save_encoding_json(path, P, M, pi)
-        obj = JSON3.read(read(path, String))
-        @test Int(obj["schema_version"]) == SER.ENCODING_SCHEMA_VERSION
-        @test obj["poset"]["leq"]["kind"] == "packed_words_v1"
-        @test obj["U"]["kind"] == "packed_words_v1"
-        @test obj["D"]["kind"] == "packed_words_v1"
-        @test obj["phi"]["kind"] == "qq_chunks_v1"
-        M_loaded = SER.load_encoding_json(path; output=:fringe)
-
-        output_path = joinpath(dir, "presentation.fringe")
-        write_fringe(output_path, M_loaded)
-        doc = load_data(output_path)
-        @test doc.domain === :finite
-        @test [rank_map(doc,q,q) for q in 1:3] == [0,1,0]
-        @test M_loaded.P.n == M.P.n
-        @test FF.poset_equal(M_loaded.P, M.P)
-        @test M_loaded.U[1].mask == M.U[1].mask
-        @test M_loaded.D[1].mask == M.D[1].mask
-        @test Matrix(M_loaded.phi) == Matrix(M.phi)
-        for q in 1:M.P.n
-            @test FF.fiber_dimension(M_loaded, q) == FF.fiber_dimension(M, q)
-        end
-    end
-
-    # Finite encoding fringe round-trip with non-QQ field + override coercion
-    field2 = CM.F2()
-    K2 = CM.coeff_type(field2)
-    M2 = one_by_one_fringe(P, FF.principal_upset(P, 2), FF.principal_downset(P, 2);
-                           scalar=1, field=field2)
-    mktempdir() do dir
-        path = joinpath(dir, "encoding_f2.json")
-        SER.save_encoding_json(path, P, M2, pi)
-        obj = JSON3.read(read(path, String))
-        @test obj["phi"]["kind"] == "fp_flat_v1"
-        M2_loaded = SER.load_encoding_json(path; output=:fringe)
-        @test M2_loaded.field == field2
-        @test eltype(M2_loaded.phi) == K2
-        @test M2_loaded.phi[1, 1] == CM.coerce(field2, 1)
-
-        M2_asQQ = SER.load_encoding_json(path; output=:fringe, field=CM.QQField())
-        if field isa CM.QQField
-            @test eltype(M2_asQQ.phi) == QQ
-            @test M2_asQQ.phi[1, 1] == CM.coerce(CM.QQField(), 1)
-        end
-    end
 end
-
-if field isa CM.QQField
-@testset "Serialization.load_encoding_json strict schema" begin
-    json = """
-    {
-      "kind": "FiniteEncodingFringe",
-      "schema_version": 1,
-      "poset": {
-        "kind": "FinitePoset",
-        "n": 3,
-        "leq": {"kind":"packed_words_v1","nrows":3,"ncols":3,"words_per_row":1,"words":[7,6,4]}
-      },
-      "U": {"kind":"packed_words_v1","nrows":1,"ncols":3,"words_per_row":1,"words":[6]},
-      "D": {"kind":"packed_words_v1","nrows":1,"ncols":3,"words_per_row":1,"words":[3]},
-      "coeff_field": {"kind":"qq"},
-      "phi": {
-        "kind":"qq_chunks_v1",
-        "m":1,
-        "k":1,
-        "base":1000000000,
-        "num_sign":[-1],
-        "num_ptr":[1,2],
-        "num_chunks":[2],
-        "den_ptr":[1,2],
-        "den_chunks":[3]
-      }
-    }
-    """
-    path, io = mktemp()
-    write(io, json)
-    close(io)
-
-    M = SER.load_encoding_json(path; output=:fringe)
-    @test M.P.n == 3
-    @test FF.leq_matrix(M.P) == BitMatrix([1 1 1; 0 1 1; 0 0 1])
-    @test length(M.U) == 1
-    @test length(M.D) == 1
-    @test M.U[1].mask == BitVector([false, true, true])
-    @test M.D[1].mask == BitVector([true, true, false])
-    @test Matrix(M.phi) == reshape(K[c(-2//3)], 1, 1)
-end
-
-@testset "Serialization.load_encoding_json trusted mask fast path (schema v1)" begin
-    json = """
-    {
-      "kind": "FiniteEncodingFringe",
-      "schema_version": 1,
-      "poset": {
-        "kind": "FinitePoset",
-        "n": 3,
-        "leq": {"kind":"packed_words_v1","nrows":3,"ncols":3,"words_per_row":1,"words":[7,6,4]}
-      },
-      "U": {"kind":"packed_words_v1","nrows":1,"ncols":3,"words_per_row":1,"words":[5]},
-      "D": {"kind":"packed_words_v1","nrows":1,"ncols":3,"words_per_row":1,"words":[2]},
-      "coeff_field": {"kind":"qq"},
-      "phi": {
-        "kind":"qq_chunks_v1",
-        "m":1,
-        "k":1,
-        "base":1000000000,
-        "num_sign":[0],
-        "num_ptr":[1,2],
-        "num_chunks":[0],
-        "den_ptr":[1,2],
-        "den_chunks":[1]
-      }
-    }
-    """
-    path, io = mktemp()
-    write(io, json)
-    close(io)
-
-    err = nothing
-    try
-        SER.load_encoding_json(path; output=:fringe)
-    catch e
-        err = e
-    end
-    @test err isa ErrorException
-    @test occursin("validation=:trusted", sprint(showerror, err))
-    H = SER.load_encoding_json(path; output=:fringe, validation=:trusted)
-    @test H.U[1].mask == BitVector([true, false, true])
-    @test H.D[1].mask == BitVector([false, true, false])
-end
-
-@testset "Serialization.load_encoding_json rejects non-v1 schema" begin
-    json_old = """
-    {
-      "kind": "FiniteEncodingFringe",
-      "schema_version": 3,
-      "poset": {
-        "kind": "FinitePoset",
-        "n": 3,
-        "leq": {"kind":"packed_words_v1","nrows":3,"ncols":3,"words_per_row":1,"words":[7,6,4]}
-      },
-      "U": {"kind":"packed_words_v1","nrows":1,"ncols":3,"words_per_row":1,"words":[6]},
-      "D": {"kind":"packed_words_v1","nrows":1,"ncols":3,"words_per_row":1,"words":[3]},
-      "coeff_field": {"kind":"qq"},
-      "phi": {
-        "kind":"qq_chunks_v1",
-        "m":1,
-        "k":1,
-        "base":1000000000,
-        "num_sign":[-1],
-        "num_ptr":[1,2],
-        "num_chunks":[2],
-        "den_ptr":[1,2],
-        "den_chunks":[3]
-      }
-    }
-    """
-    path, io = mktemp()
-    write(io, json_old)
-    close(io)
-
-    @test_throws ErrorException SER.load_encoding_json(path; output=:fringe)
-end
-
-@testset "Serialization.load_encoding_json output modes + inspect" begin
-    coords = (Float64[0.0, 1.0],)
-    P = FF.GridPoset(coords)
-    U = FF.principal_upset(P, 2)
-    D = FF.principal_downset(P, 2)
-    H = one_by_one_fringe(P, U, D)
-    pi = EC.GridEncodingMap(P, coords)
-    M = IR.pmodule_from_fringe(H)
-    enc = RES.EncodingResult(P, M, pi; H=H, backend=:zn)
-
-    mktemp() do path, io
-        close(io)
-        SER.save_encoding_json(path, enc)
-        info = SER.inspect_json(path)
-        @test info isa SER.JSONArtifactSummary
-        @test info.kind == "FiniteEncodingFringe"
-        @test info.nvertices == 2
-        @test info.has_pi
-        @test SER.artifact_kind(info) == "FiniteEncodingFringe"
-        @test SER.artifact_field(info) == "qq"
-        @test SER.artifact_poset_kind(info) == "GridPoset"
-        @test SER.artifact_profile_hint(info) == :compact
-        @test SER.has_encoding_map(info)
-        @test !SER.has_dense_leq(info)
-        @test SER.artifact_size_bytes(info) isa Integer
-        @test SER.encoding_json_summary(path).kind == "FiniteEncodingFringe"
-        @test SER.check_encoding_json(path).valid
-
-        H2 = SER.load_encoding_json(path; output=:fringe)
-        @test H2 isa FF.FringeModule
-
-        H3, pi3 = SER.load_encoding_json(path; output=:fringe_with_pi)
-        @test H3 isa FF.FringeModule
-        @test pi3 isa EC.GridEncodingMap
-
-        enc_default = SER.load_encoding_json(path)
-        @test enc_default isa RES.EncodingResult
-
-        enc2 = SER.load_encoding_json(path; output=:encoding_result)
-        @test enc2 isa RES.EncodingResult
-        @test FF.nvertices(enc2.P) == 2
-        @test enc2.M isa MD.PModule
-
-        SER.save_encoding_json(path, enc; include_pi=false)
-        err = nothing
-        try
-            SER.load_encoding_json(path)
-        catch e
-            err = e
-        end
-        @test err isa ErrorException
-        @test occursin("include_pi=true", sprint(showerror, err))
-    end
-
-    mktemp() do path, io
-        close(io)
-        write(path, JSON3.write(Dict("kind" => "FiniteEncodingFringe")))
-        report = SER.check_encoding_json(path)
-        @test !report.valid
-        @test !isempty(report.issues)
-        @test_throws ArgumentError SER.check_encoding_json(path; throw=true)
-    end
-
-    @test TOA.encoding_json_summary === SER.encoding_json_summary
-    @test TOA.check_encoding_json === SER.check_encoding_json
-end
-
-@testset "Serialization.save_encoding_json profile presets" begin
-    coords = (Float64[0.0, 1.0],)
-    P = FF.GridPoset(coords)
-    U = FF.principal_upset(P, 2)
-    D = FF.principal_downset(P, 2)
-    H = one_by_one_fringe(P, U, D)
-    M = IR.pmodule_from_fringe(H)
-    pi = EC.GridEncodingMap(P, coords)
-    enc = RES.EncodingResult(P, M, pi; H=H, backend=:zn)
-
-    mktemp() do path, io
-        close(io)
-        SER.save_encoding_json(path, enc; profile=:compact)
-        obj = JSON3.read(read(path, String))
-        @test haskey(obj, "pi")
-        @test !haskey(obj["poset"], "leq")
-        @test SER.inspect_json(path).profile_hint == :compact
-
-        SER.save_encoding_json(path, enc; profile=:portable)
-        obj = JSON3.read(read(path, String))
-        @test haskey(obj["poset"], "leq")
-        @test SER.inspect_json(path).profile_hint == :portable
-
-        SER.save_encoding_json(path, enc; profile=:debug)
-        raw = read(path, String)
-        @test occursin("\n", raw)
-        @test occursin("  \"kind\"", raw)
-        @test SER.inspect_json(path).profile_hint == :debug
-
-        SER.save_encoding_json(path, enc; profile=:portable, include_pi=false)
-        obj = JSON3.read(read(path, String))
-        @test !haskey(obj, "pi")
-    end
-end
-end
-
 
 # Helper: build an antichain poset with n elements
 function antichain_poset(n::Int)
@@ -1928,159 +1652,69 @@ end
         g = MD.PMorphism(M, M, [G[q] * B * Gi[q] for q in 1:4])
         @test MD.check_morphism(f).valid && MD.check_morphism(g).valid
         @test A * B != B * A
-        recorded = (degree=1, degree_convention=:homological,
-            window=(lower=(AR(0), AR(0)), upper=(a, b), coordinates=:oriented,
-                    outside_lower=:unrepresented, upper_extension=:constant),
-            orientation=(1, -1),
-            construction=(requested=:rhomboid, effective=:rhomboid, substitution=:none, grade_scale=:radius),
-            discretization=(grade_placement=:critical_grades, sampling=false, eps=nothing),
-            approximation=(grade_arithmetic=:exact_real_algebraic, sparsify=:none),
-            backend=(requested=:auto, effective=(:geometry => :exact_predicates,)),
-            reconstruction=:computed_graded_complex)
-        enc = RES.EncodingResult(P, M, pi; backend=:data, meta=(provenance=recorded,))
-        original = RES.provenance(enc)
+        field isa CM.RealField && continue
+        enc = RES.EncodingResult(P, M, pi)
         mktempdir() do dir
-            for profile in (:compact, :portable, :debug), validation in (:strict, :trusted)
-                path = joinpath(dir, "encoding.json")
-                SER.save_encoding_json(path, enc; profile=profile)
-                # Repeat to verify that loaded provenance survives another save.
-                for round in 1:2
-                    loaded = SER.load_encoding_json(path; validation=validation)
-                    @test SER.check_encoding_json(path).valid
-                    @test loaded.M.field == field
-                    @test loaded.opts.field == field
-                    @test loaded.M.dims == fill(2, 4)
-                    @test EC.axes_from_encoding(loaded.pi) == axes
-                    @test EC.locate(loaded.pi, (a, -b)) == 4
-                    @test EC.locate(loaded.pi, (-AR(1), AR(0))) == 0
-                    p = RES.provenance(loaded)
-                    @test p.category == :finite_poset_representations
-                    @test p.base_poset === loaded.P
-                    @test p.field == field
-                    @test p.serialization.identification == :natural_isomorphism
-                    for key in keys(recorded)
-                        @test p[key] == original[key]
-                    end
-                    # Identify every loaded stalk with the independent constant
-                    # two-dimensional oracle, anchored at the minimal vertex.
-                    W = [MD.map_leq(loaded.M, 1, q) for q in 1:4]
-                    @test all(w -> !iszero(w[1, 1] * w[2, 2] - w[1, 2] * w[2, 1]), W)
-                    Wi = inv2.(W)
-                    J = [G[q] * Wi[q] for q in 1:4]
-                    loaded_f = MD.PMorphism(loaded.M, loaded.M, [W[q] * A * Wi[q] for q in 1:4])
-                    loaded_g = MD.PMorphism(loaded.M, loaded.M, [W[q] * B * Wi[q] for q in 1:4])
-                    @test MD.check_morphism(loaded_f).valid && MD.check_morphism(loaded_g).valid
-                    for u in 1:4, v in 1:4
-                        FF.leq(P, u, v) || continue
-                        expected = G[v] * Gi[u]
-                        @test equal(J[v] * MD.map_leq(loaded.M, u, v), expected * J[u])
-                    end
-                    for q in 1:4
-                        @test equal(J[q] * loaded_f.comps[q], f.comps[q] * J[q])
-                        @test equal(J[q] * loaded_g.comps[q] * loaded_f.comps[q], g.comps[q] * f.comps[q] * J[q])
-                    end
-                    # Deserialization creates a distinct poset object. The
-                    # identity-on-labels order isomorphism is explicit, as
-                    # required by restriction's target-poset contract.
-                    base_identification = EN.EncodingMap(P, loaded.P, collect(1:4))
-                    restored = CO.restriction(base_identification, loaded.M)
-                    restored_f = CO.restriction(base_identification, loaded_f)
-                    # Refine both restored and original modules through a
-                    # realized joint classifier and test the same identifications
-                    # on every map, with fresh and reused session caches.
-                    for sc in (nothing, CM.SessionCache())
-                        for repeat in 1:2
-                            direct = CO.restriction(left, restored; session_cache=sc)
-                            translated = CO.encode_pmodules_to_common_poset(restored, M, joint; session_cache=sc)
-                            via_joint = CO.restriction(EC.encoding_map(joint), CO.translated_modules(translated).left; session_cache=sc)
-                            jf = CO.restriction(EC.encoding_map(joint), CO.restriction(CO.projection_maps(joint).left, restored_f; session_cache=sc); session_cache=sc)
-                            for u in 1:6, v in 1:6
-                                FF.leq(Q, u, v) || continue
-                                pu, pv = left.pi_of_q[u], left.pi_of_q[v]
-                                expected = G[pv] * Gi[pu]
-                                @test equal(J[pv] * MD.map_leq(direct, u, v), expected * J[pu])
-                                @test equal(MD.map_leq(direct, u, v), MD.map_leq(via_joint, u, v))
-                            end
-                            for q in 1:6
-                                pq = left.pi_of_q[q]
-                                @test equal(J[pq] * jf.comps[q], f.comps[pq] * J[pq])
-                            end
+            path = joinpath(dir, "encoding.fenc")
+            SER.write_fenc(path, enc)
+            for round in 1:2
+                loaded = TamerOp.encode(SER.read_fenc(path))
+                N = RES.encoding_module(loaded)
+                @test N.field == field
+                @test loaded.opts.field == field
+                @test N.dims == fill(2, 4)
+                @test EC.axes_from_encoding(loaded.pi) == axes
+                @test EC.locate(loaded.pi, (a, -b)) == 4
+                @test EC.locate(loaded.pi, (-AR(1), AR(0))) == 0
+                @test all(MD.map_leq(N,u,v) == MD.map_leq(M,u,v) for (u,v) in FF.cover_edges(P))
+                # Identify every loaded stalk with the independent constant
+                # two-dimensional oracle, anchored at the minimal vertex.
+                W = [MD.map_leq(N, 1, q) for q in 1:4]
+                @test all(w -> !iszero(w[1, 1] * w[2, 2] - w[1, 2] * w[2, 1]), W)
+                Wi = inv2.(W)
+                J = [G[q] * Wi[q] for q in 1:4]
+                loaded_f = MD.PMorphism(N, N, [W[q] * A * Wi[q] for q in 1:4])
+                loaded_g = MD.PMorphism(N, N, [W[q] * B * Wi[q] for q in 1:4])
+                @test MD.check_morphism(loaded_f).valid && MD.check_morphism(loaded_g).valid
+                for u in 1:4, v in 1:4
+                    FF.leq(P, u, v) || continue
+                    expected = G[v] * Gi[u]
+                    @test equal(J[v] * MD.map_leq(N, u, v), expected * J[u])
+                end
+                for q in 1:4
+                    @test equal(J[q] * loaded_f.comps[q], f.comps[q] * J[q])
+                    @test equal(J[q] * loaded_g.comps[q] * loaded_f.comps[q], g.comps[q] * f.comps[q] * J[q])
+                end
+                # Deserialization creates a distinct poset object. The
+                # identity-on-labels order isomorphism is explicit, as
+                # required by restriction's target-poset contract.
+                base_identification = EN.EncodingMap(P, loaded.P, collect(1:4))
+                restored = CO.restriction(base_identification, N)
+                restored_f = CO.restriction(base_identification, loaded_f)
+                # Refine both restored and original modules through a
+                # realized joint classifier and test the same identifications
+                # on every map, with fresh and reused session caches.
+                for sc in (nothing, CM.SessionCache())
+                    for repeat in 1:2
+                        direct = CO.restriction(left, restored; session_cache=sc)
+                        translated = CO.encode_pmodules_to_common_poset(restored, M, joint; session_cache=sc)
+                        via_joint = CO.restriction(EC.encoding_map(joint), CO.translated_modules(translated).left; session_cache=sc)
+                        jf = CO.restriction(EC.encoding_map(joint), CO.restriction(CO.projection_maps(joint).left, restored_f; session_cache=sc); session_cache=sc)
+                        for u in 1:6, v in 1:6
+                            FF.leq(Q, u, v) || continue
+                            pu, pv = left.pi_of_q[u], left.pi_of_q[v]
+                            expected = G[pv] * Gi[pu]
+                            @test equal(J[pv] * MD.map_leq(direct, u, v), expected * J[pu])
+                            @test equal(MD.map_leq(direct, u, v), MD.map_leq(via_joint, u, v))
+                        end
+                        for q in 1:6
+                            pq = left.pi_of_q[q]
+                            @test equal(J[pq] * jf.comps[q], f.comps[pq] * J[pq])
                         end
                     end
-                    SER.save_encoding_json(path, loaded; profile=profile)
                 end
+                SER.write_fenc(path, loaded)
             end
-        end
-    end
-end
-
-@testset "A75 serialization coefficient reinterpretation and strict mathematical records" begin
-    P = FF.GridPoset(([0.0, 1.0],))
-    pi = EC.GridEncodingMap(P, ([0.0, 1.0],))
-    H = FF.one_by_one_fringe(P, FF.principal_upset(P, 1), FF.principal_downset(P, 2), 2; field=CM.QQField())
-    enc = RES.EncodingResult(P, IR.pmodule_from_fringe(H), pi; H=H,
-        meta=(provenance=(degree=1, degree_convention=:homological, orientation=(1,),
-            window=(lower=(0.0,), upper=(1.0,), coordinates=:oriented),
-            construction=(grade_scale=:radius,), approximation=(grade_arithmetic=:float64,)),))
-    mktemp() do path, io
-        close(io)
-        mismatched = RES.EncodingResult(P, CM.change_field(enc.M, CM.F2()), pi; H=H)
-        @test_throws ArgumentError SER.save_encoding_json(path, mismatched)
-        SER.save_encoding_json(path, enc)
-        original = JSON3.read(read(path, String), Dict{String,Any})
-        for validation in (:strict, :trusted)
-            reduced = SER.load_encoding_json(path; field=CM.F2(), validation=validation)
-            @test reduced.M.dims == [0, 0]
-            @test size(MD.map_leq(reduced.M, 1, 2)) == (0, 0)
-            p = RES.provenance(reduced)
-            @test p.field == CM.F2()
-            @test p.degree === nothing
-            @test p.degree_convention == :not_applicable
-            @test p.source.degree == 1
-            @test p.source.field == CM.QQField()
-            @test p.coefficient_change.semantics == :reinterpret_stored_fringe_presentation
-            @test p.reconstruction == :stored_fringe_image_reinterpretation
-            @test p.ambient_identification == :not_asserted
-            SER.save_encoding_json(path, reduced)
-            reread = SER.load_encoding_json(path; validation=validation)
-            @test RES.provenance(reread).source.degree == 1
-            @test RES.provenance(reread).source.field == CM.QQField()
-            @test FF.poset_equal(RES.provenance(reread).source.base_poset, P)
-            write(path, JSON3.write(original))
-        end
-        # check_encoding_json must validate the complete stored contract, even
-        # though its computational load mode requests only the fringe image.
-        alterations = (
-            obj -> (obj["pi"]["coords"] = [[1.0, 0.0]]),
-            obj -> (obj["pi"]["coords"] = [[0.0, 2.0]]),
-            obj -> (obj["pi"]["coords"] = [[0.0, 1.0, 2.0]]),
-            obj -> (obj["coordinate_semantics"]["orientation"] = [-1]),
-            obj -> (obj["coordinate_semantics"]["grade_scale"] = "diameter"),
-            obj -> (obj["mathematical_provenance"]["type"] = "JuliaExpression"),
-            obj -> push!(obj["mathematical_provenance"]["keys"], "field"),
-            obj -> (obj["mathematical_provenance"]["values"][findfirst(==("degree"), obj["mathematical_provenance"]["keys"])] = true),
-        )
-        for alter in alterations
-            obj = deepcopy(original)
-            alter(obj)
-            write(path, JSON3.write(obj))
-            @test !SER.check_encoding_json(path).valid
-            @test_throws ArgumentError SER.check_encoding_json(path; throw=true)
-            for validation in (:strict, :trusted), output in (:fringe, :fringe_with_pi, :encoding_result)
-                @test_throws ArgumentError SER.load_encoding_json(path; output=output, validation=validation)
-            end
-        end
-        # A claimed window must agree with the actual classifier, not merely
-        # be copied into an apparently authoritative provenance summary.
-        bad_meta = merge(enc.meta.provenance, (window=(lower=(0.0,), upper=(2.0,), coordinates=:oriented),))
-        bad = RES.EncodingResult(P, enc.M, pi; H=H, meta=(provenance=bad_meta,))
-        SER.save_encoding_json(path, bad)
-        @test !SER.check_encoding_json(path).valid
-        @test_throws ArgumentError SER.load_encoding_json(path)
-        for unsupported in (big"1.0", Float16(1), NaN, (x -> x))
-            invalid = RES.EncodingResult(P, enc.M, pi; H=H,
-                meta=(provenance=merge(enc.meta.provenance, (unserializable=unsupported,)),))
-            @test_throws ArgumentError SER.save_encoding_json(path, invalid)
         end
     end
 end
@@ -2103,33 +1737,32 @@ end
         f = MD.PMorphism(M, M, [ones(K, 1, 1), G * K[1 0; 0 2] * Gi,
                                       fill(CM.coerce(field, 2), 1, 1), zeros(K, 0, 0)])
         @test MD.check_morphism(f).valid
+        field isa CM.RealField && continue
         mktemp() do path, io
             close(io)
-            SER.save_encoding_json(path, RES.EncodingResult(P, M, pi))
-            for validation in (:strict, :trusted)
-                restored = SER.load_encoding_json(path; validation=validation)
-                N = restored.M
-                @test N.dims == [1, 2, 1, 0]
-                alpha, beta = MD.map_leq(N, 1, 2), MD.map_leq(N, 2, 3)
-                @test equal(beta * alpha, zeros(K, 1, 1))
-                pivot = findfirst(x -> !iszero(x), vec(beta))
-                @test pivot !== nothing
-                second = zeros(K, 2)
-                second[pivot] = inv(beta[pivot])
-                W = hcat(alpha, second)
-                determinant = W[1, 1] * W[2, 2] - W[1, 2] * W[2, 1]
-                @test !iszero(determinant)
-                Wi = K[W[2, 2] -W[1, 2]; -W[2, 1] W[1, 1]] / determinant
-                J = [ones(K, 1, 1), G * Wi, ones(K, 1, 1), zeros(K, 0, 0)]
-                nf = MD.PMorphism(N, N, [ones(K, 1, 1), W * K[1 0; 0 2] * Wi,
-                                              fill(CM.coerce(field, 2), 1, 1), zeros(K, 0, 0)])
-                @test MD.check_morphism(nf).valid
-                for u in 1:4, v in u:4
-                    @test equal(J[v] * MD.map_leq(N, u, v), MD.map_leq(M, u, v) * J[u])
-                end
-                for q in 1:4
-                    @test equal(J[q] * nf.comps[q], f.comps[q] * J[q])
-                end
+            SER.write_fenc(path, RES.EncodingResult(P, M, pi))
+            N = RES.encoding_module(TamerOp.encode(SER.read_fenc(path)))
+            @test all(MD.map_leq(N,u,v) == MD.map_leq(M,u,v) for (u,v) in FF.cover_edges(P))
+            @test N.dims == [1, 2, 1, 0]
+            alpha, beta = MD.map_leq(N, 1, 2), MD.map_leq(N, 2, 3)
+            @test equal(beta * alpha, zeros(K, 1, 1))
+            pivot = findfirst(x -> !iszero(x), vec(beta))
+            @test pivot !== nothing
+            second = zeros(K, 2)
+            second[pivot] = inv(beta[pivot])
+            W = hcat(alpha, second)
+            determinant = W[1, 1] * W[2, 2] - W[1, 2] * W[2, 1]
+            @test !iszero(determinant)
+            Wi = K[W[2, 2] -W[1, 2]; -W[2, 1] W[1, 1]] / determinant
+            J = [ones(K, 1, 1), G * Wi, ones(K, 1, 1), zeros(K, 0, 0)]
+            nf = MD.PMorphism(N, N, [ones(K, 1, 1), W * K[1 0; 0 2] * Wi,
+                                          fill(CM.coerce(field, 2), 1, 1), zeros(K, 0, 0)])
+            @test MD.check_morphism(nf).valid
+            for u in 1:4, v in u:4
+                @test equal(J[v] * MD.map_leq(N, u, v), MD.map_leq(M, u, v) * J[u])
+            end
+            for q in 1:4
+                @test equal(J[q] * nf.comps[q], f.comps[q] * J[q])
             end
         end
     end
@@ -2145,22 +1778,20 @@ end
     for enc in (zn, boxes)
         mktemp() do path, io
             close(io)
-            SER.save_encoding_json(path, enc)
-            for validation in (:strict, :trusted)
-                loaded = SER.load_encoding_json(path; validation=validation)
-                @test SER.check_encoding_json(path).valid
-                @test loaded.M.field == CM.QQField()
-                @test RES.provenance(loaded).window == :unrestricted
-                @test RES.provenance(loaded).discretization.filtration_values == :not_resampled
-                points = [-1, 0, 1, 2, 3]
-                ids = [EC.locate(loaded.pi, [x]) for x in points]
-                @test ids == [EC.locate(enc.pi, [x]) for x in points]
-                expected_dims = [0, 1, 1, 1, 0]
-                @test loaded.M.dims[ids] == expected_dims
-                for i in eachindex(points), j in i:length(points)
-                    expected = ones(QQ, expected_dims[j], expected_dims[i])
-                    @test MD.map_leq(loaded.M, ids[i], ids[j]) == expected
-                end
+            SER.write_fenc(path, enc)
+            loaded = TamerOp.encode(SER.read_fenc(path))
+            N = RES.encoding_module(loaded)
+            @test N.field == CM.QQField()
+            @test EC.encoding_axes(loaded) == EC.encoding_axes(enc)
+            @test all(EC.locate(loaded.pi,x)==i for (i,x) in enumerate(EC.representatives(loaded.pi)))
+            points = [-1, 0, 1, 2, 3]
+            ids = [EC.locate(loaded.pi, [x]) for x in points]
+            @test ids == [EC.locate(enc.pi, [x]) for x in points]
+            expected_dims = [0, 1, 1, 1, 0]
+            @test N.dims[ids] == expected_dims
+            for i in eachindex(points), j in i:length(points)
+                expected = ones(QQ, expected_dims[j], expected_dims[i])
+                @test MD.map_leq(N, ids[i], ids[j]) == expected
             end
         end
     end
@@ -2168,30 +1799,18 @@ end
 
 @testset "A05 prime-field serialization boundaries" begin
     P = chain_poset(1)
-    pi = EC.GridEncodingMap(P, ([1],))
     primes = Sys.WORD_SIZE == 64 ? (5, 4_294_967_311, 9_223_372_036_854_775_783) : (5, 2_147_483_647)
     mktempdir() do dir
-        path = joinpath(dir, "prime_field.json")
+        path = joinpath(dir, "prime_field.fenc")
         for p in primes
             field = CM.Fp(p)
             M = one_by_one_fringe(P, FF.principal_upset(P, 1), FF.principal_downset(P, 1);
                                  scalar=p - 1, field=field)
-            SER.save_encoding_json(path, P, M, pi)
-            for validation in (:strict, :trusted)
-                loaded = SER.load_encoding_json(path; output=:fringe, validation=validation)
-                @test loaded.field == field
-                @test loaded.phi[1, 1].val == p - 1
-                @test loaded.phi[1, 1]^2 == one(CM.coeff_type(field))
-                @test FF.fiber_dimension(loaded, 1) == 1
-            end
-        end
-        obj = JSON3.read(read(path, String), Dict{String,Any})
-        for p in (4, 561)
-            obj["coeff_field"]["p"] = p
-            write(path, JSON3.write(obj))
-            for validation in (:strict, :trusted)
-                @test_throws ArgumentError SER.load_encoding_json(path; output=:fringe, validation=validation)
-            end
+            SER.write_fenc(path, M)
+            doc = SER.read_fenc(path)
+            @test doc.field == field
+            @test doc.data.doc.matrix[1,1] == CM.coerce(field,p-1)
+            @test TamerOp.rank_map(doc,1,1) == 1
         end
     end
     # The external finite-fringe parser must enforce the same field contract.

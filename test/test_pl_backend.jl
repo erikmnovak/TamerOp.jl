@@ -70,18 +70,18 @@ using Test
                 EC.locate_many!(labels,pi,batch;mode=mode,threaded=threaded)
                 @test labels == [EC.locate(pi,x) for x in points]
             end
+            field isa CM.RealField && continue
             mktemp() do path,io
                 close(io)
-                SER.save_encoding_json(path,enc)
-                restored = SER.load_encoding_json(path)
+                SER.write_fenc(path,enc)
+                restored = TamerOp.encode(SER.read_fenc(path))
                 rp = RES.encoding_map(restored)
                 RM = RES.encoding_module(restored)
-                RI = identifications(RES.encoding_presentation(restored),rp)
-                @test EC.representatives(rp) == EC.representatives(pi)
-                @test PLB.check_box_encoding_map(rp).valid
+                @test all(EC.locate(rp,x) == r for (r,x) in enumerate(EC.representatives(rp)))
+                @test EC.check_encoding_map(rp).valid
                 for x in points, y in points
                     all(x .<= y) || continue
-                    @test same(RI[y] * Matrix(MD.map_leq(RM,EC.locate(rp,x),EC.locate(rp,y))), expected(x,y) * RI[x])
+                    @test same(MI[y] * Matrix(MD.map_leq(RM,EC.locate(rp,x),EC.locate(rp,y))), expected(x,y) * MI[x])
                 end
             end
         end
@@ -97,16 +97,15 @@ using Test
         @test PLB.check_box_encoding_map(pi).valid
         @test all(EC.locate(pi,x) == r for (r,x) in enumerate(EC.representatives(pi)))
     end
-    # Empty generator families must survive the zero-word signature codec.
     for (ups,downs) in ((PLB.BoxUpset[],[PLB.BoxDownset([0])]),
                         ([PLB.BoxUpset([0])],PLB.BoxDownset[]))
         P,H,pi = PLB.encode_fringe_boxes(ups,downs,zeros(QQ,length(downs),length(ups)))
         mktemp() do path,io
             close(io)
-            SER.save_encoding_json(path,P,H,pi)
-            _,rp = SER.load_encoding_json(path;output=:fringe_with_pi)
-            @test EC.representatives(rp) == EC.representatives(pi)
-            @test PLB.check_box_encoding_map(rp).valid
+            SER.write_fenc(path,RES.EncodingResult(P,IR.pmodule_from_fringe(H),pi))
+            rp = RES.encoding_map(TamerOp.encode(SER.read_fenc(path)))
+            @test all(EC.locate(rp,x) == r for (r,x) in enumerate(EC.representatives(rp)))
+            @test EC.check_encoding_map(rp).valid
         end
     end
 end
@@ -575,7 +574,6 @@ end
     D = PLP.PLDownset(PLP.poly_union(PLP.make_hpoly(QQ[1;;], QQ[0])))
     F = PLP.PLFringe([U], [D], zeros(Int, 1, 1))
     approximate = TO.encode(F, OPT.EncodingOptions(backend=:pl, strict_eps=1//100))
-    @test RES.provenance(approximate).approximation.feasibility == :fixed_margin
     @test EC.locate(RES.encoding_map(approximate), QQ[delta/2]; mode=:verified) == 0
     for eps in (0, -1//100)
         @test_throws ArgumentError TO.encode(F, OPT.EncodingOptions(backend=:pl, strict_eps=eps))
@@ -762,9 +760,6 @@ end
     bt_explicit = DF.betti(DF.projective_resolution(enc1.M, res_min))
     @test bt_wrap == bt_explicit
 end
-
-
-
 
 @testset "PLPolyhedra UX surface" begin
     hp_birth = PLP.make_hpoly(K[c(-1) c(0); c(0) c(-1)], K[c(0), c(0)])

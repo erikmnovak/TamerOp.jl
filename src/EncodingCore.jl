@@ -541,8 +541,9 @@ dimension(enc::CompiledEncoding) = dimension(enc.pi)
 
 Return representative points for the regions of `pi`, when available.
 
-Representatives are optional data. This accessor may construct them: for a
-grid map it enumerates the Cartesian product of all coordinate axes. Prefer
+Representatives are optional data. On a grid this returns an indexable
+view of the Cartesian product in the original coordinates. Other classifiers
+may construct all representatives when you call this accessor. Prefer
 [`encoding_summary`](@ref) for cheap inspection, and request representatives
 explicitly for plotting or diagnostics. They do not replace the encoding map.
 """
@@ -687,6 +688,12 @@ _source_precedes(pi::GridEncodingMap, x, y) =
 dimension(pi::GridEncodingMap{N}) where {N} = N
 axes_from_encoding(pi::GridEncodingMap) = pi.coords
 
+# A grid here means that each cell is a separate vertex, in native order.
+# A map with cuts and a further quotient need not have this property.
+_grid_classifier(::Any) = nothing
+_grid_classifier(pi::GridEncodingMap) = pi
+_grid_classifier(enc::CompiledEncoding) = _grid_classifier(enc.pi)
+
 """
     encoding_poset(enc) -> P
 
@@ -803,24 +810,19 @@ function locate_many!(dest::AbstractVector{<:Integer}, pi::GridEncodingMap{N},
     return dest
 end
 
-function representatives(pi::GridEncodingMap{N,T}) where {N,T}
-    total = prod(pi.sizes)
-    reps = Vector{NTuple{N,T}}(undef, total)
-    idxs = ones(Int, N)
-    for lin in 1:total
-        reps[lin] = ntuple(i -> pi.orientation[i] == 1 ?
-                          pi.coords[i][idxs[i]] : -pi.coords[i][idxs[i]], N)
-        for i in 1:N
-            idxs[i] += 1
-            if idxs[i] <= pi.sizes[i]
-                break
-            else
-                idxs[i] = 1
-            end
-        end
-    end
-    return reps
+# A product can have many more cells than the sum of its axis lengths.
+# Decode a vertex when requested, in the same order used by _grid_locate.
+struct _GridRepresentatives{N,T,P} <: AbstractVector{NTuple{N,T}}
+    grid::GridEncodingMap{N,T,P}
 end
+Base.size(points::_GridRepresentatives) = (prod(points.grid.sizes),)
+Base.IndexStyle(::Type{<:_GridRepresentatives}) = IndexLinear()
+function Base.getindex(points::_GridRepresentatives{N}, i::Int) where N
+    pi = points.grid
+    cell = CartesianIndices(pi.sizes)[i]
+    return ntuple(k -> _orient(pi.orientation[k],pi.coords[k][cell[k]]),N)
+end
+representatives(pi::GridEncodingMap) = _GridRepresentatives(pi)
 
 """
     check_encoding_map(pi; throw=false) -> NamedTuple

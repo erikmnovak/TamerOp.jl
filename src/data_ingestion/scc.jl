@@ -97,12 +97,6 @@ function encode(S::Serialization.SCC2020; classifier::Symbol=:grid, degree::Unio
     L = _lazy_cochain_complex_from_grades_and_boundaries(grades, boundaries, P, coords; field=S.field)
     M = _lazy_encoded_module_from_lazy(L, k)
     opts = EncodingOptions(; backend=:data, field=S.field, max_regions)
-    prov = (degree=k, degree_convention=:homological, orientation,
-            construction=(requested=:scc2020, effective=:scc2020, substitution=:none),
-            window=(lower=first.(coords), upper=last.(coords), coordinates=:oriented,
-                    outside_lower=:unrepresented, upper_extension=:constant),
-            discretization=(grade_placement=:critical_grades, sampling=false, quantization=:none),
-            approximation=(geometry=:exact_rational,), final_grades=Serialization.scc_grades(S; degree=0) !== nothing)
-    enc = EncodingResult(P, M, pi; presentation=S, opts, meta=(provenance=prov,))
+    enc = EncodingResult(P, M, pi; presentation=S, opts)
     return normalized === :raw ? (P, fringe_presentation(enc), pi) : enc
 end

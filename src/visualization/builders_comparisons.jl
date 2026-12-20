@@ -9,12 +9,11 @@ const _ComparisonObject = Union{Modules.PModule,EncodingResult,OrdinaryPersisten
                    units="parameter")
 
 One finite module, encoded module, or ordinary persistence diagram in a visual
-comparison. The coefficient field and recorded provenance come from the object.
-`degree` selects an ordinary diagram's homology degree (default zero); for a
-module it documents the degree, if any, and must agree with recorded provenance.
-The other strings are the author's modeling context, retained separately from
-recorded provenance: they neither certify an approximation nor override it.
-Supply informative descriptions when comparing constructions or discretizations.
+comparison. The coefficient field comes from the object. For an ordinary
+diagram, `degree` selects a homology degree and defaults to zero. For a
+finite module or encoding, the caller can supply the degree as context.
+The descriptions of the filtration, construction and approximation also
+come from the caller.
 Use `compare_visuals` to declare corresponding query locations.
 """
 struct ComparisonCase{T}
@@ -28,13 +27,7 @@ function ComparisonCase(object::_ComparisonObject;degree=nothing,filtration="not
     for (key,value) in pairs((;filtration,construction,approximation,units))
         value isa AbstractString && !isempty(strip(value)) || throw(ArgumentError("$key must be a nonempty description."))
     end
-    native=object isa EncodingResult ? Results.provenance(object) :
-        object isa OrdinaryPersistence.PersistenceDiagram ? OrdinaryPersistence.provenance(object) : NamedTuple()
-    # Ordinary diagrams contain several degrees; their provenance describes the
-    # convention rather than fixing the degree selected by this case.
-    known=object isa OrdinaryPersistence.PersistenceDiagram ? nothing : get(native,:degree,nothing)
-    known===nothing || degree===nothing || known==degree || throw(ArgumentError("degree disagrees with recorded provenance."))
-    d=object isa OrdinaryPersistence.PersistenceDiagram ? something(degree,0) : (degree===nothing ? known : degree)
+    d=object isa OrdinaryPersistence.PersistenceDiagram ? something(degree,0) : degree
     ComparisonCase(object,d,(;filtration=String(filtration),construction=String(construction),
         approximation=String(approximation),units=String(units)))
 end
@@ -42,7 +35,7 @@ _comparison_field(c::ComparisonCase)=c.object isa OrdinaryPersistence.Persistenc
     c.object.field : _inspection_field(c.object)
 function describe(c::ComparisonCase)
     obj=c.object
-    native=obj isa EncodingResult ? Results.provenance(obj) :
+    native=obj isa EncodingResult ? Results._encoding_context(obj) :
         obj isa OrdinaryPersistence.PersistenceDiagram ? OrdinaryPersistence.provenance(obj) : NamedTuple()
     orientation=if obj isa EncodingResult && _inspection_has_geometry(obj)
         pi=_inspection_classifier(encoding_map(obj))

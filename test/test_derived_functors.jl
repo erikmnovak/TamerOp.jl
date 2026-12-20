@@ -1627,27 +1627,16 @@ end
         K = CM.coeff_type(field)
         P = FF.FinitePoset(reshape(Bool[1], 1, 1))
         M = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
-        # Stale metadata must not override the actual field or finite category.
-        enc = RES.EncodingResult(P, M, nothing; backend=:test,
-            meta=(provenance=(field=:incorrect, base_poset=:incorrect,
-                category=:incorrect, degree=2, degree_convention=:homological,
-                window=(lower=(0,), upper=(3,)), orientation=(-1,),
-                construction=(requested=:provided, effective=:provided, substitution=:none)),))
-        p = RES.provenance(enc)
-        @test p.field == field
-        @test p.base_poset === P
-        @test p.category == :finite_poset_representations
-        @test p.degree == 2
-        @test p.orientation == (-1,)
-        @test RES.result_summary(enc).provenance == p
-        @test occursin("finite_poset_representations", sprint(show, MIME"text/plain"(), enc))
+        enc = RES.EncodingResult(P, M, nothing; backend=:test)
+        @test RES.result_summary(enc).field == field
+        @test RES.encoding_poset(enc) === P
         @test CM.change_field(enc, field) === enc
         inv = RES.InvariantResult(enc, :custom, [1];
             opts=OPT.InvariantOptions(box=([1], [2])), meta=(parameters=(method=:provided,),))
         ip = RES.provenance(inv)
         @test ip.field == field && ip.base_poset === P
-        @test ip.source == p
-        @test ip.window == p.window
+        @test ip.source.field == field
+        @test ip.source.base_poset === P
         @test ip.query.box == ([1], [2])
         @test ip.query.parameters.method == :provided
         @test ip.evaluation_window == :not_recorded
@@ -1663,7 +1652,7 @@ end
         identity_map = EN.EncodingMap(P, P, [1])
         restricted = TamerOp.restriction(identity_map, enc; cache=nothing)
         rp = RES.provenance(restricted)
-        @test rp.source == p
+        @test rp.source == ip.source
         @test rp.degree === nothing
         @test rp.window == rp.orientation == :not_applicable
         @test rp.reconstruction == :none
@@ -1673,7 +1662,7 @@ end
                 opts=OPT.DerivedFunctorOptions(maxdeg=1), cache=nothing)
             @test [RES.provenance(x).degree for x in translated] == [0, 1]
             @test [RES.provenance(x).degree_convention for x in translated] == [convention, convention]
-            @test [RES.provenance(x).source.degree for x in translated] == [2, 2]
+            @test all(x -> RES.provenance(x).source.base_poset === P,translated)
             @test [RES.translated_module(x).dims for x in translated] == [[1], [0]]
         end
     end
@@ -1696,8 +1685,7 @@ end
     enc = RES.EncodingResult(P, M, nothing)
     changed = CM.change_field(enc, CM.F3())
     @test changed.opts.field == CM.F3()
-    @test RES.provenance(changed).field == CM.F3()
-    @test RES.provenance(changed).coefficient_change.semantics == :reinterpret_stored_module_matrices
+    @test RES.result_summary(changed).field == CM.F3()
 end
 
 @testset "A13 A71 public encoding and refinement provenance" begin
@@ -1722,18 +1710,9 @@ end
     face = FZ.face(1, [false])
     flange = FZ.Flange{QQ}(1, [FZ.IndFlat(face, [0])], [FZ.IndInj(face, [1])], ones(QQ, 1, 1); field=CM.QQField())
     native = TamerOp.encode(flange)
-    p = RES.provenance(native)
-    @test p.backend == (requested=:auto, effective=:zn)
-    @test p.window == :unrestricted
-    @test p.discretization.filtration_values == :not_resampled
-    @test p.refinement == :single_encoding
     coarse = TamerOp.coarsen(native)
-    cp = RES.provenance(coarse)
-    @test cp.refinement.kind == :uptight_quotient
-    @test cp.refinement.source_poset === native.P
-    @test cp.base_poset === coarse.P
-    @test cp.source == p
-    @test cp.ambient_identification == :not_asserted
+    @test RES.result_summary(coarse).field == RES.result_summary(native).field
+    @test FF.nvertices(coarse.P) <= FF.nvertices(native.P)
 end
 
 @testset "Tor boundary assembly parity" begin

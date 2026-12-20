@@ -122,6 +122,14 @@ end
     write_fenc(io, TamerOp.EncodingResult(boxes.P,boxes.M,composed))
     d = read_fenc(IOBuffer(take!(io)))
     @test d.classifier === :cuts && length(d.assignments)==2
+    V = TamerOp.Visualization
+    restored = encode(d)
+    samples = [(-1,0),(0,0),(0,1),(0,2)]
+    panel = V.visual_spec(restored;kind=:query_overlay,points=samples)
+    @test [q.region_id for q in panel.metadata.query_readout] ==
+          [EC.locate(boxes.pi,p) for p in samples]
+    @test !describe(restored).materialized
+    @test V.visual_spec(restored;kind=:module_inspector,point=(0,1)).metadata.inspection.dimension == 1
     for x in -1:1, y in -1:2
         point = (x,y)
         @test TOA.locate(d,point) == TOA.locate(encoding_map(boxes),point)

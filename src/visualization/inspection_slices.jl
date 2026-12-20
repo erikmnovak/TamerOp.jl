@@ -123,14 +123,11 @@ function _inspection_slice_global_events(pi, line, limit)
             retain((bound - origin) / slope)
         end
     else
-        splits = pi isa GridEncodingMap ? encoding_axes(pi) : critical_coordinates(pi)
+        splits = _visual_splits(pi)
         for i in 1:2
             iszero(line.direction[i]) && continue
             for coordinate in splits[i]
                 boundary = _visual_exact_coordinate(coordinate)
-                # Match the existing exact nearest-lattice extension. The
-                # half-integer itself is a separate stratum, retaining ties.
-                pi isa ZnEncodingMap && (boundary -= 1//2)
                 retain((boundary - line.basepoint[i]) / line.direction[i])
             end
         end

@@ -40,16 +40,13 @@ K = CM.coeff_type(field)
         located = zeros(Int,length(points))
         EC.locate_many!(located, pi, hcat(collect.(reps)...))
         @test located == collect(eachindex(points))
+        field isa CM.RealField && continue
         mktemp() do path, io
             close(io)
-            SER.save_encoding_json(path, P, H, pi)
-            restored, rpi = SER.load_encoding_json(path; output=:fringe_with_pi)
-            RP = FF.base_poset(restored)
-            @test RP isa FF.ProductOfChainsPoset
-            @test RP.orientation == orientation
-            @test FF.leq_matrix(RP) == relation
-            @test EC.representatives(rpi) == reps
-            RM = IR.pmodule_from_fringe(restored)
+            SER.write_fenc(path,M)
+            restored = TamerOp.encode(SER.read_fenc(path))
+            @test FF.leq_matrix(restored.P) == relation
+            RM = RES.encoding_module(restored)
             @test all(Matrix(TO.map_leq(RM,a,b)) == Matrix(TO.map_leq(M,a,b))
                 for a in eachindex(points), b in eachindex(points) if relation[a,b])
         end

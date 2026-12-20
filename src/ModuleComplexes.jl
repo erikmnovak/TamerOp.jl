@@ -53,7 +53,7 @@ import ..Modules: pointwise_dual, _pointwise_dual, _dual_morphism
 import ..IndicatorResolutions
 import ..AbelianCategories
 import ..ChainComplexes
-import ..Results: provenance, _result_payload_poset, _provenance_field
+import ..Results: provenance, _result_payload_poset, _coefficient_field
 using ..AbelianCategories: kernel_with_inclusion, image_with_inclusion, _cokernel_module
 
 
@@ -657,7 +657,7 @@ end
 
 poset(C::ModuleCochainComplex) = C.terms[1].Q
 _result_payload_poset(C::ModuleCochainComplex) = isempty(C.terms) ? nothing : first(C.terms).Q
-_provenance_field(C::ModuleCochainComplex) = isempty(C.terms) ? nothing : first(C.terms).field
+_coefficient_field(C::ModuleCochainComplex) = isempty(C.terms) ? nothing : first(C.terms).field
 
 """
     change_field(C::ModuleCochainComplex, field)

@@ -1,0 +1,125 @@
+# A closed initial threshold with no final bound gives the same cells as
+# GridEncodingMap. Keep other domains and very long range records implicit.
+_fenc_cut(a, j) = iszero(a.step) ? a.values[j] : first(a.values) + (j-1)*a.step
+
+function _fenc_window_grid(d)
+    d.domain === :product && d.target === :cells || return nothing
+    for (axis,cuts) in zip(d.source,d.axes)
+        lo, hi, closed, _ = _oriented_bounds(axis)
+        lo !== nothing && closed && hi === nothing && !any(cuts.strict) || return nothing
+        !iszero(cuts.step) && cuts.size > _FENC_MAX_CELLS && return nothing
+    end
+    coords = ntuple(length(d.axes)) do i
+        lo = first(_oriented_bounds(d.source[i]))
+        a = d.axes[i]
+        T = lo isa QQ && eltype(a.values) === QQ && a.step isa QQ ? QQ : AlgebraicReal
+        T[j == 1 ? lo : _fenc_cut(a,j-1) for j in 1:a.size]
+    end
+    P = ProductOfChainsPoset(map(length,coords))
+    return GridEncodingMap(P,coords; orientation=Tuple(a.direction for a in d.source),
+                           integer_axes=Tuple(a.integer for a in d.source))
+end
+
+# Only the recovered grid changes numbering. Translate a vertex at the
+# diagram boundary, including for individual rank queries before expansion.
+function _fenc_vertex(M::_FencModule,i)
+    grid = EncodingCore._grid_classifier(M.classifier)
+    grid === nothing && return _fenc_vertex(M.doc,i)
+    1 <= i <= nvertices(M.P) || _fenc_error("vertex $i out of bounds")
+    return _fenc_number(grid.sizes,Tuple(CartesianIndices(grid.sizes)[i]))
+end
+
+EncodingCore._grade_axes(pi::_FencMap) = pi.doc.domain === :finite ? nothing : Tuple(pi.doc.source)
+EncodingCore._supports_axes(pi::_FencMap) = !isempty(pi.doc.axes)
+EncodingCore._supports_representatives(pi::_FencMap) = pi.doc.classifier !== :regions
+function EncodingCore._source_precedes(pi::_FencMap,x,y)
+    d = pi.doc
+    a,b = _fenc_point(d,x),_fenc_point(d,y)
+    d.domain === :finite && return _fringe_leq(d.source,a,b)
+    return all(i -> _axis_precedes(d.source[i].direction,a[i],b[i]),eachindex(d.source))
+end
+
+function ZnEncoding.critical_coordinates(pi::_FencMap)
+    isempty(pi.doc.axes) && return nothing
+    return map(Tuple(pi.doc.axes)) do a
+        values = if iszero(a.step)
+            a.values
+        else
+            _fenc_guard(a.size-1,pi.limit)
+            [_fenc_cut(a,j) for j in 1:a.size-1]
+        end
+        pi.doc.domain === :lattice ? BigInt.(values) : values
+    end
+end
+
+function EncodingCore.axes_from_encoding(pi::_FencMap)
+    cuts = ZnEncoding.critical_coordinates(pi)
+    return pi.doc.domain === :lattice ? map(ZnEncoding._slab_axis,cuts) : cuts
+end
+
+# Work in increasing order. A closed left endpoint also handles singleton
+# cells between an inclusive and a strict comparison at the same threshold.
+function _fenc_sample(axis, cuts, j)
+    lo,hi,closed,_ = _oriented_bounds(axis)
+    if j > 1
+        lo = _fenc_cut(cuts,j-1)
+        closed = isempty(cuts.strict) || !cuts.strict[j-1]
+    end
+    j < cuts.size && (hi = _fenc_cut(cuts,j))
+    t = if lo === nothing
+        hi === nothing ? zero(QQ) : hi - 1
+    elseif closed
+        lo
+    else
+        hi === nothing ? lo + 1 : (lo + hi)/2
+    end
+    return _orient(axis.direction,axis.integer ? BigInt(t) : t)
+end
+
+# Take the first preimage of each label. A repeated label contributes just
+# one candidate, even if its run represents billions of source cells.
+function _fenc_preimages(d,limit)
+    positions = zeros(Int,_fenc_size(d))
+    a = first(d.assignments)
+    start = 1
+    for k in eachindex(a.ends)
+        stop = a.ranges[k] ? a.ends[k] : start
+        _fenc_guard(stop-start+1,limit)
+        for i in start:stop
+            v = a.first[k] + (i-start)
+            for stage in Iterators.drop(d.assignments,1)
+                v = stage[v]
+            end
+            iszero(positions[v]) && (positions[v] = i)
+        end
+        start = a.ends[k]+1
+    end
+    return any(iszero,positions) ? nothing : positions
+end
+
+function EncodingCore.representatives(pi::_FencMap)
+    d = pi.doc
+    d.classifier === :regions && return nothing
+    _fenc_guard(_fenc_size(d),pi.limit)
+    cells = isempty(d.assignments) ? (1:_fenc_size(d)) : _fenc_preimages(d,pi.limit)
+    cells === nothing && return nothing
+    if d.domain === :finite
+        d.source.labels === nothing && return collect(cells)
+        names = Dict(v=>k for (k,v) in d.source.labels)
+        return [names[i] for i in cells]
+    end
+    indices = CartesianIndices(reverse(Tuple(a.size for a in d.axes)))
+    return map(cells) do i
+        cell = d.target === :image ? _fenc_vertex(d,i) : reverse(Tuple(indices[i]))
+        ntuple(k -> _fenc_sample(d.source[k],d.axes[k],cell[k]),length(cell))
+    end
+end
+
+# Planar box and lattice views need the cuts, not a description of the
+# generators that produced them. A small image can still have a huge grid.
+function _fenc_cut_plane(pi::_FencMap)
+    d = pi.doc
+    d.domain in (:real,:lattice) && length(d.axes) == 2 || return nothing
+    pi.limit === nothing || prod(a.size for a in d.axes) <= pi.limit || return nothing
+    return d.domain
+end

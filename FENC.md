@@ -74,8 +74,11 @@ cell indices. On an `EncodingResult`, the usual vertex interface uses
 integers starting at 1. Named vertices follow declaration order. Pairs
 follow lexicographic order. In a Fenc grid the last coordinate changes
 fastest. In a native TamerOp grid the first coordinate changes fastest.
-The writer translates both dimensions and map endpoints. To compare two
-encodings, query the same grades in each.
+When the reader recovers a native grid, it translates the vertex numbers
+for dimensions and both endpoints of each map. The file keeps its original
+numbering. For example, on a grid of size `(2, 4)`, cell `(2, 1)` has number
+5 in the file and number 2 in the native grid. To compare two encodings,
+query the same grades in each.
 
 ### Products of intervals
 
@@ -163,6 +166,50 @@ Grid coordinates are real by default, even when the thresholds are
 integers. Use `PipelineOptions(axis_kind=:zn)` for integer axes in
 ingestion or `integer_axes=(false, true)` when constructing a
 `GridEncodingMap` with one real and one integer coordinate.
+
+### Work with a saved classifier
+
+`encode(saved)` recovers a grid when each cell is a separate vertex, each
+axis has an initial grade and extends indefinitely in its declared direction,
+and every threshold belongs to the cell that starts there. The grid keeps
+the original order on each coordinate. For example, a decreasing integer
+coordinate still rejects fractional queries after loading.
+
+```julia
+restored = encode(saved)
+@assert encoding_axes(restored) == encoding_axes(grid)
+@assert restricted_hilbert(restored) == restricted_hilbert(grid)
+```
+
+`encoding_axes` gives coordinates in increasing index order. For a
+descending axis these are the negatives of the original coordinates.
+`encoding_representatives(restored)` gives a source grade
+for every vertex in the original coordinates. On a grid you can index this
+collection at one vertex without computing the other representatives.
+
+For real cuts the axes give the thresholds. For a lattice they give one
+integer in each slab, including the slab below the first threshold. A strict test
+and an inclusive test at the same threshold can isolate a single point.
+Use the classifier to determine membership. Several cells can have the
+same label. A representative is one grade with that label. Polynomial
+cases and classifiers with unused labels can return `nothing` for the
+representatives.
+
+A saved view can embed a Fenc document or refer to a `.fenc` file.
+For box and lattice classifiers in two dimensions, the inspector uses
+the cuts to recover the regions, including those that consist of a
+single edge or point. Drawing these regions visits the source cells.
+The default limit is 10,000 cells for a classifier read from these cuts.
+
+The view preserves the bases in which selected vectors were given.
+For numerical coefficients, it stores the classifier separately from
+the matrices. A standalone Fenc file requires rational coefficients or
+a prime field.
+
+The classifier tells you which grades give the same label. It cannot
+tell you whether the author used every critical grade when choosing
+thresholds. Keep the input and filtration separately if you need to
+repeat that construction.
 
 Writing `encoding_module(grid)` alone takes the finite target as the
 source. To retain the assignment from the original grades, write `grid`.
@@ -259,6 +306,12 @@ requirement. Reaching a limit does not establish that the file is invalid.
   labels the writer requires explicit materialization with `encoding_module`
   before taking that step. The sparse quotient path avoids this expansion.
 - Strict validation of explicit matrices with nonzero spaces handles up to
-  five million vertices. Exporting an explicit table of cuts from native
-  boxes or lattice data handles up to ten million cells. The compact
-  quotient records do not require such a table.
+  five million vertices.
+- For native boxes and lattices, the writer traverses an existing table
+  in file order. For a lattice stored by signatures it can skip a whole
+  block when the two opposite corners have the same label. Monotonicity
+  forces every cell between them to have that label. The file can still
+  grow in proportion to the number of cells if labels change frequently.
+- A product with a range of more than 250,000 cells on one axis keeps
+  that axis implicit. Point queries use the range directly. Requesting
+  all its thresholds or all representatives is subject to `max_regions`.

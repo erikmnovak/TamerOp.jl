@@ -1,4 +1,6 @@
 # Exact geometry for planar classifier fibers. Float64 is a drawing format only.
+const _GeometricEncoding2D = Union{GridEncodingMap{2},PLEncodingMapBoxes,PLEncodingMap,
+                                   ZnEncodingMap{2},Serialization._FencMap}
 const _VisualRational = Rational{BigInt}
 const _VisualCoordinate = Union{_VisualRational,AlgebraicReal}
 const _VisualPoint = NTuple{2,_VisualCoordinate}
@@ -102,6 +104,12 @@ _visual_locate(pi::GridEncodingMap{2}, p) = locate(pi, collect(_visual_point(p))
 # that rule exactly, without an intermediate floating conversion.
 _visual_locate(pi::ZnEncodingMap, p) = locate(pi, (round(Int, p[1]), round(Int, p[2])))
 
+_lattice_tiles(pi) = pi isa ZnEncodingMap
+_lattice_tiles(pi::Serialization._FencMap) = Serialization._fenc_cut_plane(pi) === :lattice
+function _visual_locate(pi::Serialization._FencMap,p)
+    return locate(pi,_lattice_tiles(pi) ? round.(BigInt,Tuple(p)) : p)
+end
+
 function _geometry_result(components, box; geometry_kind=:classifier_fibers)
     area(c) = c.dimension == 2 ? abs(sum(c.vertices[i][1] * c.vertices[mod1(i+1, length(c.vertices))][2] -
         c.vertices[i][2] * c.vertices[mod1(i+1, length(c.vertices))][1] for i in eachindex(c.vertices))) / 2 : zero(_VisualRational)
@@ -123,7 +131,7 @@ function _rectangular_geometry_2d(pi, splits; box=nothing, geometry_kind=:classi
     default_points = if all(!isempty, splits)
         [ntuple(i -> minimum(splits[i]), 2), ntuple(i -> maximum(splits[i]), 2)]
     else
-        collect(encoding_representatives(pi))
+        something(encoding_representatives(pi),_VisualPoint[])
     end
     view = _visual_box_2d(box === nothing ? _visual_default_box_2d(default_points) : box)
     edges = ntuple(i -> sort!(unique(vcat([view[1][i]],
@@ -170,14 +178,16 @@ function _region_geometry_2d(pi::GridEncodingMap{2}; box=nothing)
     return _rectangular_geometry_2d(pi, splits; box)
 end
 
-function _region_geometry_2d(pi::PLEncodingMapBoxes{2}; box=nothing)
-    return _rectangular_geometry_2d(pi, pi.coords; box)
+# Use the same exact boundaries for filled regions and for line slices.
+function _visual_splits(pi)
+    coords = pi isa GridEncodingMap ? encoding_axes(pi) : critical_coordinates(pi)
+    _lattice_tiles(pi) || return coords
+    return ntuple(i -> [_visual_exact_coordinate(c) - 1//2 for c in coords[i]],2)
 end
 
-function _region_geometry_2d(pi::ZnEncodingMap{2}; box=nothing)
-    # A slab starting at integer c starts at c-1/2 in a unit-tile drawing.
-    splits = ntuple(i -> [_visual_exact_coordinate(c) - 1//2 for c in pi.coords[i]], 2)
-    return _rectangular_geometry_2d(pi, splits; box, geometry_kind=:nearest_lattice_tiles)
+function _region_geometry_2d(pi::Union{PLEncodingMapBoxes{2},ZnEncodingMap{2},Serialization._FencMap}; box=nothing)
+    kind = _lattice_tiles(pi) ? :nearest_lattice_tiles : :classifier_fibers
+    return _rectangular_geometry_2d(pi,_visual_splits(pi);box,geometry_kind=kind)
 end
 
 function _region_geometry_2d(pi::PLEncodingMap; box=nothing)

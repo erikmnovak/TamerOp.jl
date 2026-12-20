@@ -21,6 +21,10 @@
             enc = encode(doc)
             @test !describe(enc).materialized
             @test TOA.check_encoding_result(enc).valid
+            pi = encoding_map(enc)
+            P = encoding_poset(enc)
+            report = TOA.check_poset(P; throw=true)
+            @test report.valid && report.nvertices == e["size"]
             for (x,v,n) in e["at"]
                 p = grade(x)
                 @test TOA.locate(doc,p) == grade(v)
@@ -43,9 +47,11 @@
                 @test_throws ArgumentError TOA.locate(doc,p)
                 @test_throws ArgumentError rank_map(enc,p,p)
                 @test !TamerOp.EncodingCore.check_query_point(encoding_map(enc),p).valid
+                @test !TOA.check_rank_query_points(pi,p,p).valid
             end
             for (x,y,ordered) in get(e,"order",[])
                 p,q = grade(x),grade(y)
+                @test TOA.check_rank_query_points(pi,p,q).valid == ordered
                 if ordered
                     r = rank_map(doc; source=TOA.locate(doc,p),target=TOA.locate(doc,q))
                     @test rank_map(doc,p,q) == rank_map(enc,p,q) == r
@@ -66,6 +72,9 @@
             else
                 @test_throws TOA.UnsupportedFenc encoding_module(enc)
                 @test_throws TOA.UnsupportedFenc dimensions(enc)
+                @test_throws TOA.UnsupportedFenc TOA.leq_matrix(P)
+                @test_throws TOA.UnsupportedFenc FF.cover_edges(P)
+                @test !describe(enc).materialized
             end
             buf=IOBuffer()
             write_fenc(buf,doc)

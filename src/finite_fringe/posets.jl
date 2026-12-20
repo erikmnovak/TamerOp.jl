@@ -113,11 +113,12 @@ const CHAIN_PARENT_DENSE_MAX_TOTAL_ENTRIES = Ref(8_000_000)
     mode === :never && return false
     mode === :auto || error("UPDOWN cache mode must be one of :auto, :always, :never (got $(repr(mode))).")
     _updown_cache_skip_auto(P) && return false
-    return n * n <= _updown_cache_threshold(P)
+    # An implicit order can have more pairs than fit in an Int.
+    return n == 0 || n <= div(_updown_cache_threshold(P), n)
 end
 
 function _build_updown_indices(P::AbstractPoset)
-    n = nvertices(P)
+    n = _dense_order_size(P)
     up = [Int[] for _ in 1:n]
     down = [Int[] for _ in 1:n]
     @inbounds for i in 1:n, j in 1:n
@@ -542,6 +543,17 @@ Return `true` iff `i <= j` in the poset `P`.
 leq(::AbstractPoset, ::Int, ::Int) =
     error("leq(P, i, j) is not implemented for $(typeof(P)).")
 
+# A reader may limit expansion while keeping the ordinary product order
+# and its local queries. Check before constructing even the list of edges.
+abstract type _OrderExpansionLimit end
+_check_order_expansion(::AbstractPoset) = nothing
+function _dense_order_size(P)
+    _check_order_expansion(P)
+    n = nvertices(P)
+    n <= isqrt(typemax(Int)) || throw(ArgumentError("a $n by $n order matrix exceeds the array size limit"))
+    return n
+end
+
 """
     leq_matrix(P) -> BitMatrix
 
@@ -549,7 +561,7 @@ Materialize the order matrix for `P`. This is a fallback and should be avoided
 for large structured posets.
 """
 function leq_matrix(P::AbstractPoset)
-    n = nvertices(P)
+    n = _dense_order_size(P)
     L = falses(n, n)
     @inbounds for i in 1:n, j in 1:n
         L[i, j] = leq(P, i, j)
@@ -592,6 +604,7 @@ leq_col(P::AbstractPoset, j::Int) = downset_indices(P, j)
 Structural equality of finite posets, defaulting to order-matrix comparison.
 """
 function poset_equal(P::AbstractPoset, Q::AbstractPoset)
+    P === Q && return true
     nvertices(P) == nvertices(Q) || return false
     return leq_matrix(P) == leq_matrix(Q)
 end
@@ -752,7 +765,16 @@ struct ProductOfChainsPoset{N} <: AbstractPoset
     strides::NTuple{N,Int}
     orientation::NTuple{N,Int}
     cache::PosetCache
+    limit::Union{Nothing,_OrderExpansionLimit}
 end
+ProductOfChainsPoset{N}(sizes, strides, orientation, cache) where N =
+    ProductOfChainsPoset{N}(sizes, strides, orientation, cache, nothing)
+ProductOfChainsPoset(sizes::NTuple{N,Int}, strides, orientation, cache) where N =
+    ProductOfChainsPoset{N}(sizes, strides, orientation, cache)
+_with_order_limit(P::ProductOfChainsPoset, limit::_OrderExpansionLimit) =
+    ProductOfChainsPoset(P.sizes, P.strides, P.orientation, P.cache, limit)
+_check_order_expansion(P::ProductOfChainsPoset) =
+    P.limit === nothing ? nothing : _check_order_expansion(P.limit, nvertices(P))
 
 @inline function _fringe_describe(P::ProductOfChainsPoset)
     return (kind=:product_of_chains_poset,
@@ -1149,6 +1171,8 @@ type:
 - [`GridPoset`](@ref): positive axis sizes, stride consistency, and strictly
   increasing coordinate axes;
 - [`ProductPoset`](@ref): validity of both factors;
+- implicit Fenc targets use the order verified during reading and check the
+  size of its index without visiting every label;
 - [`RegionsPoset`](@ref): validity of the base poset, the region partition,
   acyclicity of the induced graph, and consistency of the stored order data.
 
@@ -1544,7 +1568,7 @@ end
 function cover_edges(P::ProductOfChainsPoset{N};
                      cached::Bool=true) where {N}
     return _cover_edges_cached_or_build!(P, cached) do
-        n = nvertices(P)
+        n = _dense_order_size(P)
         edges = Tuple{Int,Int}[]
         coords = Vector{Int}(undef, N)
         @inbounds for idx in 1:n
@@ -1610,6 +1634,7 @@ matrix. Applying this operation twice returns `P` itself.
 opposite_poset(P::AbstractPoset) = OppositePoset(P, PosetCache())
 opposite_poset(P::OppositePoset) = P.parent
 nvertices(P::OppositePoset) = nvertices(P.parent)
+_check_order_expansion(P::OppositePoset) = _check_order_expansion(P.parent)
 leq(P::OppositePoset, i::Int, j::Int) = leq(P.parent, j, i)
 upset_indices(P::OppositePoset, i::Int) = downset_indices(P.parent, i)
 downset_indices(P::OppositePoset, i::Int) = upset_indices(P.parent, i)

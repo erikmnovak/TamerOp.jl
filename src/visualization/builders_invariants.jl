@@ -224,11 +224,14 @@ _visual_rank_query_points(pi, x, y; throw::Bool=true) =
     check_rank_query_points(pi, collect(x), collect(y); throw=throw)
 _visual_rank_query_points(pi::CompiledEncoding, x, y; kwargs...) =
     _visual_rank_query_points(encoding_map(pi), x, y; kwargs...)
+_visual_rank_query_points(pi::GridEncodingMap, x, y; throw::Bool=true) =
+    check_rank_query_points(pi, x, y; throw)
 function _visual_rank_query_points(pi::Union{ZnEncodingMap,Serialization._FencMap}, x, y; throw::Bool=true)
-    _lattice_tiles(pi) || return check_rank_query_points(pi,collect(x),collect(y);throw)
+    _lattice_tiles(pi) || return check_rank_query_points(pi,x,y;throw)
     all(x[i] <= y[i] for i in eachindex(x)) ||
         Base.throw(ArgumentError("rank_query_overlay requires coordinatewise x <= y before nearest-lattice rounding."))
-    return check_rank_query_points(pi, round.(Int, collect(x)), round.(Int, collect(y)); throw=throw)
+    T = pi isa ZnEncodingMap ? Int : BigInt
+    return check_rank_query_points(pi, round.(T, x), round.(T, y); throw)
 end
 
 function _collect_rank_query_pairs(; pair=nothing, pairs=nothing)

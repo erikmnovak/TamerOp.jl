@@ -6,6 +6,41 @@
     @test_throws ArgumentError rank_map(bridge,"p","s")
     @test_throws ArgumentError rank_map(encode(bridge),"p","s")
     @test TOA.locate(bridge,"q") == TOA.locate(bridge,"r") == "b"
+    # p and s lie on different chains. Their labels have a composite map.
+    for (file,x,y,r) in (("finite/bridge","p","s",1),
+                         ("plane/diamond",[0,1],[1,0],2),
+                         ("product/radius",[2,25],[3,50],2))
+        d = read_fenc(IOBuffer(inputs[file*".fenc"]))
+        e = encode(d)
+        pi = encoding_map(e)
+        report = TOA.check_rank_query_points(pi,x,y)
+        @test !report.valid && report.x_valid && report.y_valid
+        @test report.parameter_dim == (d.domain === :finite ? nothing : 2)
+        @test_throws ArgumentError TOA.check_rank_query_points(pi,x,y;throw=true)
+        @test_throws ArgumentError rank_map(d,x,y)
+        @test_throws ArgumentError rank_map(e,x,y)
+        @test rank_map(e;source=report.x_region,target=report.y_region) == r
+        @test !describe(e).materialized
+        M = encoding_module(e)
+        @test_throws ArgumentError rank_map(M,pi,x,y)
+        @test rank_map(M,pi,x,x) == rank_map(d,x,x)
+    end
+    e = encode(bridge)
+    @test TOA.check_rank_query_points(encoding_map(e),"p","q").valid
+    @test !TOA.check_rank_query_points(encoding_map(e),"p","unknown").valid
+    limited = encoding_poset(encode(bridge;max_regions=2))
+    @test TOA.check_poset(limited).valid
+    @test first(FF.upset_indices(limited,1)) == 1
+    @test limited.cache.upsets === nothing
+    @test_throws TOA.UnsupportedFenc FF._build_updown_indices(limited)
+    @test_throws TOA.UnsupportedFenc TOA.leq_matrix(FF.opposite_poset(limited))
+    diamond = encode(read_fenc(IOBuffer(inputs["plane/diamond.fenc"])))
+    @test TOA.check_rank_query_points(encoding_map(diamond),[-1,-1],[1,1]).valid
+    inv = invariant(diamond;which=:rank_invariant)
+    panel = TOA.visual_spec(inv;kind=:rank_query_overlay,pair=((-1,-1),(1,1)),box=([-2,-2],[2,2]))
+    @test only(panel.metadata.query_results).rank == 1
+    @test_throws ArgumentError TOA.visual_spec(inv;kind=:rank_query_overlay,
+        pair=((0,1),(1,0)),box=([-2,-2],[2,2]))
     @test_throws TOA.UnsupportedFenc read_fenc(IOBuffer(inputs["plane/detour.fenc"]); max_cells=1)
     syntax = read_fenc(IOBuffer(inputs["finite/bridge.fenc"]); validation=:syntax)
     @test !describe(syntax).validated
@@ -97,6 +132,12 @@ end
             @test TOA.locate(d,p) == TOA.locate(encoding_map(enc),p)
         end
         M = encoding_module(enc)
+        if f.domain === :finite
+            pi = encoding_map(enc)
+            @test TOA.check_rank_query_points(pi,"s","left").valid
+            @test !TOA.check_rank_query_points(pi,"left","right").valid
+            @test_throws ArgumentError rank_map(M,pi,"left","right")
+        end
         a = exported(M)
         b = exported(TOA.fringe_presentation(enc))
         @test a.classifier == b.classifier == :identity
@@ -124,6 +165,11 @@ end
     @test d.classifier === :cuts && length(d.assignments)==2
     V = TamerOp.Visualization
     restored = encode(d)
+    for enc in (boxes,restored)
+        @test TOA.locate(encoding_map(enc),(0,1)) == TOA.locate(encoding_map(enc),(0,0))
+        @test_throws ArgumentError rank_map(enc,(0,1),(0,0))
+        @test !TOA.check_rank_query_points(encoding_map(enc),[0,1],[0,0]).valid
+    end
     samples = [(-1,0),(0,0),(0,1),(0,2)]
     panel = V.visual_spec(restored;kind=:query_overlay,points=samples)
     @test [q.region_id for q in panel.metadata.query_readout] ==

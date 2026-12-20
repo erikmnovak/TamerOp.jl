@@ -69,6 +69,13 @@ enc = encode(doc)
 M = encoding_module(enc)
 ```
 
+The same order on grades applies to `rank_map(enc, x, y)` and
+`rank_map(M, encoding_map(enc), x, y)`. To check a pair before asking
+for its rank, use `A.check_rank_query_points(encoding_map(enc), x, y)`.
+The report gives the two vertex numbers when both lookups succeed.
+If the grades are incomparable, `valid` is false even when the vertex
+numbers agree. For a finite source, `parameter_dim` is `nothing`.
+
 On the document, labels are names, integers starting at 1 or pairs of
 cell indices. On an `EncodingResult`, the usual vertex interface uses
 integers starting at 1. Named vertices follow declaration order. Pairs
@@ -180,6 +187,12 @@ restored = encode(saved)
 @assert encoding_axes(restored) == encoding_axes(grid)
 @assert restricted_hilbert(restored) == restricted_hilbert(grid)
 ```
+
+By default a rank query rejects grades outside the grid. With
+`opts = A.InvariantOptions(strict=false)`, `rank_map(restored, x, y; opts)`
+returns zero when either grade lies outside the grid, just as it did
+before saving. Two grades inside the grid must still be ordered.
+Queries on the document itself always require grades in its source.
 
 `encoding_axes` gives coordinates in increasing index order. For a
 descending axis these are the negatives of the original coordinates.
@@ -296,10 +309,16 @@ requirement. Reaching a limit does not establish that the file is invalid.
   merging overlaps. When the interval conditions fail, the
   general algorithm visits individual cells. `read_fenc(io; max_cells=250_000)`
   limits this last calculation. Set `max_cells=nothing` to remove that limit.
-- `encode(doc; max_regions=10_000)` limits expansion. `dimensions(enc)` visits
+- `A.check_poset(encoding_poset(enc))` checks a product by its axes and
+  strides. For an implicit image it uses the order verified during reading
+  and checks the number of labels against the index of representatives.
+  Neither check lists all pairs of labels.
+- `encode(doc; max_regions=10_000)` limits expansion. The limit applies to
+  the full order matrix and the cover graph, including those of a recovered
+  grid. `dimensions(enc)` visits
   the labels. `encoding_module(enc)` also builds the cover maps and caches
   the module. `output=:raw` constructs a finite Fringe presentation.
-  Set `max_regions=nothing` on the document to remove the label limit.
+  Use `encode(doc; max_regions=nothing)` to remove the label limit.
   By default expansion also stops at 20 million entries across the dense
   cover matrices. Removing the label limit removes this guard as well.
 - Exporting a native grid generally constructs its module. Above 250,000

@@ -31,7 +31,7 @@ using ..CoreModules: _foreach_workchunk, EncodingCache, AbstractCoeffField, Regi
 using ..Options: InvariantOptions
 using ..EncodingCore: _grid_classifier, PLikeEncodingMap, CompiledEncoding, GridEncodingMap, encoding_poset,
                        locate, axes_from_encoding, dimension, representatives,
-                       check_query_point
+                       check_query_point, _rank_labels, _source_precedes
 using Statistics: mean
 using ..Stats: _wilson_interval
 using ..Encoding: EncodingMap

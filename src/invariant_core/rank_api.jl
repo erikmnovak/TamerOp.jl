@@ -76,7 +76,8 @@ end
 """
     rank_map(M, pi, x, y, opts::InvariantOptions) -> Int
 
-Compute `rank_map(M, a, b)` after locating points `x` and `y` in an encoding.
+Compute the rank from grade `x` to grade `y`. Both grades must be ordered
+in the source, even if the classifier gives them the same label.
 
 This encoded-point overload resolves:
 - `a = locate(pi, x)`
@@ -90,30 +91,11 @@ Strictness semantics:
 - if `strict=false` and either point maps to `0`, the query returns `0`,
 - any `cache` / `memo` keyword is then forwarded to the direct-poset query.
 """
-function rank_map(M::PModule{K}, pi, x, y, opts::InvariantOptions;
+function rank_map(M::Union{PModule{K},FringeModule{K}}, pi, x, y, opts::InvariantOptions;
                   cache = nothing, memo = nothing)::Int where {K}
-    strict0 = opts.strict === nothing ? true : opts.strict
-
-    a = locate(pi, x)
-    b = locate(pi, y)
-
-    if (a == 0 || b == 0)
-        strict0 && error("rank_map: locate(pi, x) or locate(pi, y) returned 0 (unknown region)")
-        return 0
-    end
-
-    return rank_map(M, a, b; cache = cache, memo = memo)
-end
-
-function rank_map(H::FringeModule{K}, pi, x, y, opts::InvariantOptions;
-                  cache = nothing, memo = nothing)::Int where {K}
-    a, b = locate(pi, x), locate(pi, y)
-    if a == 0 || b == 0
-        (opts.strict === nothing || opts.strict) &&
-            error("rank_map: locate(pi, x) or locate(pi, y) returned 0 (unknown region)")
-        return 0
-    end
-    return rank_map(H, a, b; cache, memo)
+    labels = _rank_labels(pi, x, y, opts.strict !== false)
+    labels === nothing && return 0
+    return rank_map(M, labels...; cache, memo)
 end
 
 # For p <= q, an interval contributes exactly when it contains both grades.

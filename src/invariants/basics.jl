@@ -137,12 +137,7 @@ function rank_query(M::Union{PModule{K},FringeModule{K}},
     a = _rank_query_locate!(rc, xt)
     b = _rank_query_locate!(rc, yt)
 
-    strict0 = opts.strict === nothing ? true : opts.strict
-    if a == 0 || b == 0
-        strict0 && error("rank_query: locate(pi, x) or locate(pi, y) returned 0 (unknown region)")
-        return 0
-    end
-
+    _rank_labels(pi, xt, yt, opts.strict !== false; labels=(a,b)) === nothing && return 0
     return _rank_cache_get!(rc, a, b) do
         rank_map(M, a, b; cache=cache, memo=memo)
     end

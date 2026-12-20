@@ -170,6 +170,11 @@ K = CM.coeff_type(field)
     @test Cprod[idxp(1, 1), idxp(2, 1)]
     @test Cprod[idxp(1, 1), idxp(1, 2)]
     @test !Cprod[idxp(1, 1), idxp(2, 2)]
+
+    # Squaring this size in machine integers gives zero.
+    wide = 1 << (div(Sys.WORD_SIZE, 2))
+    @test !FF._should_cache_updown(Pprod,wide)
+    @test_throws ArgumentError FF.leq_matrix(FF.ProductOfChainsPoset((wide,)))
 end
 
 @testset "upset_indices/downset_indices contract" begin

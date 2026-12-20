@@ -743,59 +743,60 @@ function _validation_report(::Type{S}, kind::Symbol, issues::Vector{String}; thr
     return S(report)
 end
 
+# Keep the individual labels in the report even if the pair is unordered.
+function _rank_query_region(issues, pi, point, name, strict)
+    # The grid lookup checks both shape and membership. Its zero is allowed
+    # for a permissive rank query even though the point is outside the grid.
+    if _grid_classifier(pi) === nothing
+        # The general point validator expects vectors. Preserve each coordinate
+        # exactly and let the classifier decide whether it accepts the tuple.
+        x = point isa Tuple{Vararg{Real}} ? Real[point...] : point
+        report = check_query_point(pi, x)
+        if !report.valid
+            append!(issues, report.issues)
+            return nothing
+        end
+    end
+    try
+        v = locate(pi, point)
+        strict && v == 0 && push!(issues, "locate(pi, $name) returned 0 for a strict rank query.")
+        return v
+    catch err
+        err isa InterruptException && rethrow()
+        push!(issues, "locate(pi, $name) failed: $(sprint(showerror, err))")
+        return nothing
+    end
+end
+
 """
     check_rank_query_points(pi, x, y; opts=InvariantOptions(), throw=false)
 
-Validate a pair of rank-query points against the default `rank_query` contract.
+Check that both grades belong to the source and that `x` precedes or equals
+`y` in its order. The report includes both labels when available. A finite
+source has `parameter_dim=nothing`.
 
-This checks:
-- point shapes against `dimension(pi)`,
-- whether `locate(pi, x)` / `locate(pi, y)` succeed,
-- whether unknown regions are acceptable under `opts.strict`.
+With `opts.strict=false`, a label of zero is allowed and the rank is zero.
+Two grades with nonzero labels must still be ordered.
 """
 function check_rank_query_points(pi::PLikeEncodingMap, x, y;
     opts::InvariantOptions = InvariantOptions(),
     throw::Bool = false)
     issues = String[]
-    xrep = check_query_point(pi, x; throw=false)
-    yrep = check_query_point(pi, y; throw=false)
-    !xrep.valid && append!(issues, xrep.issues)
-    !yrep.valid && append!(issues, yrep.issues)
-
-    strict0 = opts.strict === nothing ? true : opts.strict
-    xr = nothing
-    yr = nothing
-    if xrep.valid
-        try
-            xr = locate(pi, x)
-        catch err
-            push!(issues, "locate(pi, x) failed: $(sprint(showerror, err))")
-        end
+    strict = opts.strict !== false
+    xr = _rank_query_region(issues, pi, x, :x, strict)
+    yr = _rank_query_region(issues, pi, y, :y, strict)
+    if isempty(issues) && xr != 0 && yr != 0 && !_source_precedes(pi, x, y)
+        push!(issues, "Expected ordered source grades.")
     end
-    if yrep.valid
-        try
-            yr = locate(pi, y)
-        catch err
-            push!(issues, "locate(pi, y) failed: $(sprint(showerror, err))")
-        end
-    end
-    if strict0
-        xr == 0 && push!(issues, "locate(pi, x) returned 0 under strict rank-query semantics.")
-        yr == 0 && push!(issues, "locate(pi, y) returned 0 under strict rank-query semantics.")
-    end
-
     return _validation_report(RankQueryValidationSummary, :rank_query_points, issues;
         throw=throw,
-        parameter_dim=xrep.parameter_dim,
-        strict=strict0,
+        parameter_dim=dimension(pi),
+        strict=strict,
         x_region=xr,
         y_region=yr,
-        x_valid=xrep.valid,
-        y_valid=yrep.valid)
+        x_valid=xr !== nothing && (!strict || xr != 0),
+        y_valid=yr !== nothing && (!strict || yr != 0))
 end
-
-check_rank_query_points(enc::CompiledEncoding, x, y; kwargs...) =
-    check_rank_query_points(_unwrap_compiled(enc), x, y; kwargs...)
 
 """
     check_support_box(pi; opts=InvariantOptions(), throw=false)

@@ -2118,6 +2118,10 @@ end
         enc = RES.EncodingResult(P,M,EC.compile_encoding(P,pi))
         start_x, end_x = index_sign == 1 ? (0,2coordinate_sign) : (2coordinate_sign,0)
         a, b = (start_x,0), (end_x,2)
+        @test rank_map(enc,a,b) == rank_map(M,pi,a,b) == 1
+        @test TOA.check_rank_query_points(encoding_map(enc),a,b).valid
+        @test_throws ArgumentError rank_map(enc,b,a)
+        @test !TOA.check_rank_query_points(pi,b,a).valid
         for kind in (:module_inspector, :rank_section)
             spec = kind == :module_inspector ?
                 V.visual_spec(enc;kind,parameter_pair=(a,b)) :

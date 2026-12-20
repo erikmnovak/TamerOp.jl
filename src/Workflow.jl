@@ -201,7 +201,7 @@ using ..EncodingCore: AbstractPLikeEncodingMap, CompiledEncoding, GridEncodingMa
 using ..Results: EncodingResult, EncodedComplexResult, CohomologyDimsResult, ModuleTranslationResult, ResolutionResult, InvariantResult,
                  _encoding_with_session_cache, materialize_module, module_dims, encoding_complex, _materialize_complex,
                  _coefficient_field, provenance
-import ..EncodingCore: _grid_classifier, _source_precedes, check_encoding_map, check_query_point, locate, dimension, representatives, axes_from_encoding, _grid_strides,
+import ..EncodingCore: _grid_classifier, _source_precedes, _rank_labels, check_encoding_map, check_query_point, locate, dimension, representatives, axes_from_encoding, _grid_strides,
                       GridEncodingMap
 import ..Serialization
 import ..Serialization: TAMER_FEATURE_SCHEMA_VERSION, feature_schema_header, validate_feature_metadata_schema
@@ -929,8 +929,9 @@ end
     encode(doc::FencDocument; max_regions=10_000, output=:result, cache=:auto)
 
 Use the classifier and diagram recorded in a Fenc file. Individual rank queries
-leave the diagram implicit. `max_regions` guards full dimension and module
-requests. Set it to `nothing` to explicitly remove the limit.
+leave the diagram implicit. `max_regions` limits requests for all dimensions,
+the full module, the order matrix or the cover graph. Set it to `nothing`
+to remove the limit.
 """
 function encode(d::Serialization.FencDocument; max_regions=10_000, output::Symbol=:result, cache=:auto)
     sc = _resolve_workflow_session_cache(cache)
@@ -958,6 +959,8 @@ struct _FiniteFringeMap
 end
 dimension(::_FiniteFringeMap) = nothing
 locate(pi::_FiniteFringeMap, x) = Serialization._fringe_grade(pi.order, x)
+_source_precedes(pi::_FiniteFringeMap, x, y) =
+    Serialization._fringe_leq(pi.order, locate(pi, x), locate(pi, y))
 
 function check_encoding_map(pi::_FiniteFringeMap; throw::Bool=false)
     P = pi.order
@@ -2841,33 +2844,28 @@ rank_map(M::Union{PModule{K},FringeModule{K}}, a::Int, b::Int; kwargs...) where 
 
 Query a comparable pair of finite vertex IDs, or locate two parameter points.
 Lazy homology encodings compute only these stalks and their inclusion map.
-On a native grid the grades must be ordered in the declared directions,
-even within one cell. A grid query outside the source returns zero when
-`opts.strict=false`. A Fenc document rejects grades outside its source.
+The grades must be ordered in the source, even if their labels coincide.
+With `opts.strict=false`, a query outside a native grid returns zero.
+This includes grids recovered from Fenc. A direct query on a Fenc document
+always requires grades in its source.
 """
 function rank_map(enc::EncodingResult; source::Int, target::Int)
     return Invariants.rank_map(enc.M, source, target)
 end
 
 function rank_map(enc::EncodingResult, x, y; opts::InvariantOptions=InvariantOptions())
-    enc.M isa Serialization._FencModule && return rank_map(enc.M.doc,x,y)
-    if enc.presentation isa Serialization.FringeDocument
+    # Query implicit diagrams directly to avoid numbering both labels. A native
+    # grid can also return zero for a grade outside its window.
+    if enc.M isa Serialization._FencModule && (opts.strict !== false || _grid_classifier(enc.pi) === nothing)
+        return rank_map(enc.M.doc, x, y)
+    end
+    if enc.presentation isa Serialization.FringeDocument && enc.presentation.domain !== :finite
         d = enc.presentation
-        if d.domain !== :finite
-            x, y = Serialization._fringe_coordinate_pair(length(d.parameters), d.domain === :lattice, x, y)
-        end
+        x, y = Serialization._fringe_coordinate_pair(length(d.parameters), d.domain === :lattice, x, y)
     end
-    a, b = locate(enc.pi, x), locate(enc.pi, y)
-    if enc.presentation isa Serialization.FringeDocument && enc.presentation.domain === :finite
-        leq(enc.P, a, b) || throw(ArgumentError("Fringe: expected source <= target"))
-    end
-    if a == 0 || b == 0
-        (opts.strict === nothing || opts.strict) &&
-            error("rank_map: points must lie in the encoding")
-        return 0
-    end
-    _source_precedes(enc.pi, x, y) || throw(ArgumentError("rank_map: expected ordered source grades"))
-    return rank_map(enc; source=a, target=b)
+    labels = _rank_labels(enc.pi, x, y, opts.strict !== false)
+    labels === nothing && return 0
+    return rank_map(enc; source=first(labels), target=last(labels))
 end
 
 restricted_hilbert(M::PModule{K}) where {K} = Invariants.restricted_hilbert(M)

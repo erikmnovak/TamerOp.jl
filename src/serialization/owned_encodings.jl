@@ -9,7 +9,8 @@
         return _GridEncodingMapJSON(kind="GridEncodingMap",
                                     coords=exact === nothing ? [collect(ax) for ax in pi.coords] : Vector{Float64}[],
                                     exact_coords=exact,
-                                    orientation=collect(pi.orientation))
+                                    orientation=collect(pi.orientation),
+                                    integer_axes=any(pi.integer_axes) ? collect(pi.integer_axes) : nothing)
     elseif pi isa ZnEncoding.ZnEncodingMap
         return _ZnEncodingMapJSON(
             kind="ZnEncodingMap",
@@ -62,7 +63,9 @@ function _pi_from_typed(P::AbstractPoset, obj::_GridEncodingMapJSON)
     prod(length.(rows)) == nvertices(P) || throw(ArgumentError("stored grid classifier size disagrees with the poset"))
     orientation = ntuple(i -> Int(obj.orientation[i]), n)
     all(o -> o in (-1, 1), orientation) || throw(ArgumentError("stored grid orientation must contain only -1 and 1"))
-    return GridEncodingMap(P, coords; orientation=orientation)
+    integer_axes = obj.integer_axes === nothing ? ntuple(_ -> false,n) : Tuple(obj.integer_axes)
+    length(integer_axes) == n || throw(ArgumentError("GridEncodingMap.integer_axes length mismatch."))
+    return GridEncodingMap(P, coords; orientation, integer_axes)
 end
 
 function _pi_from_typed(::AbstractPoset, obj::_ZnEncodingMapJSON)

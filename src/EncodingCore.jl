@@ -37,7 +37,10 @@ Contributor note
 """
 module EncodingCore
 
-using ..CoreModules: EncodingCache, SessionCache, _encoding_cache!, _WORKFLOW_ENCODING_CACHE_KEY
+using ..CoreModules: QQ, EncodingCache, SessionCache, _encoding_cache!, _WORKFLOW_ENCODING_CACHE_KEY
+using ..ExactReals: AlgebraicReal
+
+include("encoding_core/grade_domains.jl")
 
 """
     AbstractPLikeEncodingMap
@@ -594,13 +597,16 @@ end
 end
 
 """
-    GridEncodingMap(P, coords; orientation=ntuple(_->1, N))
+    GridEncodingMap(P, coords; orientation=ntuple(_->1, N), integer_axes=ntuple(_->false, N))
 
 Axis-aligned grid encoding map for a product-style grid of coordinates.
 
 `coords[i]` stores the sorted coordinates along axis `i`, and `orientation[i]`
  indicates whether the axis is used directly (`+1`) or with reversed sign
- (`-1`).
+ (`-1`). The first stored coordinate is included and the final cell extends
+ indefinitely in the direction of the order. Set `integer_axes[i]` to true
+ to restrict coordinate `i` to integers. Integer thresholds alone do not
+ restrict the source.
 
 Contract
 - `P` is the finite region poset indexed by the grid,
@@ -622,6 +628,12 @@ struct GridEncodingMap{N,T,P} <: AbstractPLikeEncodingMap
     orientation::NTuple{N,Int}
     sizes::NTuple{N,Int}
     strides::NTuple{N,Int}
+    integer_axes::NTuple{N,Bool}
+
+    function GridEncodingMap{N,T,P}(poset, coords, orientation, sizes, strides;
+                                    integer_axes=ntuple(_ -> false, N)) where {N,T,P}
+        new{N,T,P}(poset, coords, orientation, sizes, strides, integer_axes)
+    end
 end
 
 function _grid_strides(sizes::NTuple{N,Int}) where {N}
@@ -633,17 +645,42 @@ function _grid_strides(sizes::NTuple{N,Int}) where {N}
     return ntuple(i -> strides[i], N)
 end
 
+# Finite posets supply their vertex count when the poset owner is loaded.
+_grid_vertex_count(P) = nothing
+
 function GridEncodingMap(P, coords::NTuple{N,AbstractVector};
-                         orientation::NTuple{N,Int}=ntuple(_ -> 1, N)) where {N}
+                         orientation::NTuple{N,Int}=ntuple(_ -> 1, N),
+                         integer_axes::NTuple{N,Bool}=ntuple(_ -> false, N)) where {N}
+    N > 0 || throw(ArgumentError("GridEncodingMap: expected at least one axis."))
     T = promote_type(map(eltype, coords)...)
-    coords = map(a -> a isa Vector{T} ? a : T.(a), coords)
-    sizes = ntuple(i -> length(coords[i]), N)
+    coords = map(a -> a isa Vector{T} ? a : collect(T, a), coords)
+    sizes = map(length, coords)
+    total = foldl(Base.checked_mul, sizes; init=1)
+    vertices = _grid_vertex_count(P)
+    vertices === nothing || total == vertices ||
+        throw(ArgumentError("GridEncodingMap: grid size $total does not match $vertices vertices."))
     for i in 1:N
-        o = orientation[i]
-        (o == 1 || o == -1) || throw(ArgumentError("GridEncodingMap: orientation[$i] must be +1 or -1."))
+        orientation[i] in (-1, 1) || throw(ArgumentError("GridEncodingMap: orientation[$i] must be +1 or -1."))
+        integer_axes[i] && !all(isinteger, coords[i]) &&
+            throw(ArgumentError("GridEncodingMap: expected integer thresholds on axis $i."))
     end
-    return GridEncodingMap{N,T,typeof(P)}(P, coords, orientation, sizes, _grid_strides(sizes))
+    return GridEncodingMap{N,T,typeof(P)}(P, coords, orientation, sizes, _grid_strides(sizes); integer_axes)
 end
+
+# Derive the domain from the same coordinates used by lookup. No separate
+# window or copy of a grid's cut list has to stay in sync with the classifier.
+function _grade_axes(pi::GridEncodingMap)
+    return map(pi.coords, pi.orientation, pi.integer_axes) do coords, direction, integer
+        bound = _grade_value(first(coords))
+        direction == 1 ? _GradeAxis(; integer, direction, lower=bound, left_closed=true) :
+                          _GradeAxis(; integer, direction, upper=-bound, right_closed=true)
+    end
+end
+
+_source_precedes(pi, x, y) = true
+_source_precedes(pi::CompiledEncoding, x, y) = _source_precedes(pi.pi, x, y)
+_source_precedes(pi::GridEncodingMap, x, y) =
+    all(i -> _axis_precedes(pi.orientation[i], x[i], y[i]), eachindex(pi.coords))
 
 dimension(pi::GridEncodingMap{N}) where {N} = N
 axes_from_encoding(pi::GridEncodingMap) = pi.coords
@@ -714,6 +751,7 @@ function _encoding_describe(pi::GridEncodingMap)
         parameter_dim=dimension(pi),
         axis_sizes=Tuple(pi.sizes),
         orientation=pi.orientation,
+        integer_axes=pi.integer_axes,
         nregions=prod(pi.sizes),
     )
 end
@@ -734,59 +772,31 @@ function Base.show(io::IO, ::MIME"text/plain", pi::GridEncodingMap)
           "\n  nregions: ", d.nregions)
 end
 
-function locate(pi::GridEncodingMap{N,T}, x::AbstractVector{<:Real}) where {N,T}
-    length(x) == N || throw(ArgumentError("GridEncodingMap.locate: expected a query vector of length $N, got length $(length(x))."))
+@inline function _grid_locate(pi::GridEncodingMap{N}, x) where {N}
+    length(x) == N || throw(ArgumentError("GridEncodingMap.locate: expected $N coordinates."))
     lin = 1
     for i in 1:N
-        xi = pi.orientation[i] == 1 ? x[i] : -x[i]
-        if xi == 0
-            xi = zero(xi)
-        end
-        idx = searchsortedlast(pi.coords[i], xi)
-        if idx < 1
-            return 0
-        end
+        t = x[i]
+        isfinite(t) && (!pi.integer_axes[i] || isinteger(t)) || return 0
+        u = _orient(pi.orientation[i], t)
+        # Signed zeros determine the same threshold.
+        idx = searchsortedlast(pi.coords[i], iszero(u) ? zero(u) : u)
+        idx == 0 && return 0
         lin += (idx - 1) * pi.strides[i]
     end
     return lin
 end
 
-function locate(pi::GridEncodingMap{N,T}, x::NTuple{N,<:Real}) where {N,T}
-    lin = 1
-    @inbounds for i in 1:N
-        xi = pi.orientation[i] == 1 ? x[i] : -x[i]
-        if xi == 0
-            xi = zero(xi)
-        end
-        idx = searchsortedlast(pi.coords[i], xi)
-        if idx < 1
-            return 0
-        end
-        lin += (idx - 1) * pi.strides[i]
-    end
-    return lin
-end
+locate(pi::GridEncodingMap, x::AbstractVector{<:Real}) = _grid_locate(pi, x)
+locate(pi::GridEncodingMap, x::NTuple{N,<:Real}) where {N} = _grid_locate(pi, x)
+locate(pi::GridEncodingMap, x::Tuple{Vararg{Real}}) = _grid_locate(pi, x)
 
-function locate_many!(dest::AbstractVector{<:Integer}, pi::GridEncodingMap{N,T},
-                      X::AbstractMatrix{<:Real}; kwargs...) where {N,T}
+function locate_many!(dest::AbstractVector{<:Integer}, pi::GridEncodingMap{N},
+                      X::AbstractMatrix{<:Real}; kwargs...) where {N}
     size(X, 1) == N || throw(ArgumentError("locate_many!: expected query matrix with $N rows, got $(size(X, 1))."))
     length(dest) == size(X, 2) || throw(ArgumentError("locate_many!: destination length $(length(dest)) must equal the number of query columns $(size(X, 2))."))
-    _ = kwargs
-    @inbounds for j in 1:size(X, 2)
-        lin = 1
-        for i in 1:N
-            xi = pi.orientation[i] == 1 ? X[i, j] : -X[i, j]
-            if xi == 0
-                xi = zero(xi)
-            end
-            idx = searchsortedlast(pi.coords[i], xi)
-            if idx < 1
-                lin = 0
-                break
-            end
-            lin += (idx - 1) * pi.strides[i]
-        end
-        dest[j] = lin
+    for j in axes(X, 2)
+        dest[j] = _grid_locate(pi, view(X, :, j))
     end
     return dest
 end

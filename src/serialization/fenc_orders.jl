@@ -91,7 +91,49 @@ function _fenc_assignments!(io,Q,P,generated,lists,strict)
     end
 end
 
-function _fenc_cases!(io,P,generated,params,cases,strict)
+# Give an irrational endpoint its own variable. Its minimal polynomial and
+# an isolating interval determine the selected root even at a closed face.
+_fenc_smt_number(n) = n < 0 ? "(- $(-n).0)" : "$n.0"
+_fenc_smt_bound(io, name, x::QQ) =
+    "(/ $(_fenc_smt_number(numerator(x))) $(denominator(x)).0)"
+
+function _fenc_smt_bound(io, name, x::AlgebraicReal)
+    Nemo.is_rational(x.value) && return _fenc_smt_bound(io, name, QQ(x))
+    p, roots, i = _coordinate_root_data(x)
+    print(io, "(declare-const $name Real)(assert (= 0.0 (+")
+    for k in 0:Nemo.degree(p)
+        c = Nemo.coeff(p, k)
+        iszero(c) || print(io, " (* $(_fenc_smt_number(c)) (^ $name $k))")
+    end
+    print(io, ")))")
+    scale = big(2)
+    while true
+        k = floor(BigInt, x * scale)
+        lo, hi = k // scale, (k+1) // scale
+        if (i == 1 || AlgebraicReal(roots[i-1]) <= lo) &&
+           (i == length(roots) || AlgebraicReal(roots[i+1]) >= hi)
+            l, h = _fenc_smt_bound(io, name, lo), _fenc_smt_bound(io, name, hi)
+            print(io, "(assert (< $l $name))(assert (< $name $h))")
+            return name
+        end
+        scale *= scale
+    end
+end
+
+function _fenc_interval_constraints(source)
+    io = IOBuffer()
+    for (i, a) in enumerate(source)
+        for (side, bound, op) in (("l", a.lower, a.left_closed ? ">=" : ">"),
+                                  ("u", a.upper, a.right_closed ? "<=" : "<"))
+            bound === nothing && continue
+            value = _fenc_smt_bound(io, "$side$i", bound)
+            print(io, "(assert ($op x$i $value))(assert ($op y$i $value))")
+        end
+    end
+    return String(take!(io))
+end
+
+function _fenc_cases!(io,P,generated,params,source,cases,strict)
     vars = _fringe_parameters(params)
     for i in 1:_fenc_count(io,"cases")
         m = match(r"^case[ \t]+([^ \t=]+)[ \t]*=[ \t]*(.+)$",_fenc_record(io))
@@ -102,12 +144,16 @@ function _fenc_cases!(io,P,generated,params,cases,strict)
     isempty(cases) && _fenc_error("no case covers the source")
     _fringe_solver() do ctx
         _fringe_assert(ctx,_fringe_declarations(length(params),last.(cases)))
+        _fringe_assert(ctx, _fenc_interval_constraints(source))
         _fringe_sat(ctx,"(and "*join(("(not xr$i)" for i in eachindex(cases))," ")*")") &&
             _fenc_error("the cases leave a gap")
         for i in eachindex(cases), j in 1:i-1
             _fringe_sat(ctx,"(and xr$i xr$j)") && _fenc_error("cases $i and $j overlap")
         end
-        _fringe_assert(ctx,join(("(assert (<= x$i y$i))" for i in eachindex(params))," "))
+        for (i, axis) in enumerate(source)
+            op = axis.direction == 1 ? "<=" : ">="
+            _fringe_assert(ctx, "(assert ($op x$i y$i))")
+        end
         for (i,(a,_)) in enumerate(cases), (j,(b,_)) in enumerate(cases)
             a==b && continue
             !generated && _fringe_leq(P,a,b) && continue

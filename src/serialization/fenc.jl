@@ -12,9 +12,9 @@ const _Contract = NTuple{4,Int}
 const _FENC_MAX_CELLS = 250_000
 
 struct _FencAxis
-    values::Vector{QQ}
+    values::Union{Vector{QQ},Vector{_GradeValue}}
     strict::BitVector
-    step::QQ
+    step::_GradeValue
     size::Int
 end
 
@@ -40,7 +40,7 @@ struct FencDocument{F,D,I}
     field::F
     domain::Symbol
     parameters::Vector{String}
-    source::Union{Nothing,_FiniteGrades}
+    source::Union{Vector{_GradeAxis},_FiniteGrades}
     target::Symbol
     order::Union{Nothing,_FiniteGrades}
     names::Vector{String}
@@ -64,7 +64,9 @@ Inspect the source, target, classifier, diagram and validation status.
 The size of an unchecked image target is unknown. This is also `describe(doc)`.
 """
 function fenc_summary(d::FencDocument)
-    return (; kind=:fenc, field=d.field, domain=d.domain,
+    parameters = d.domain === :finite ? nothing :
+        [merge((; name=d.parameters[i]), _axis_description(a)) for (i,a) in enumerate(d.source)]
+    return (; kind=:fenc, field=d.field, domain=d.domain, parameters,
         parameter_dim=DataTypes.parameter_dim(d), target=d.target, classifier=d.classifier,
         diagram=d.diagram, vertices=(!d.validated && d.order === nothing ? nothing : _fenc_size(d)),
         validated=d.validated)
@@ -101,58 +103,12 @@ function _fenc_select(io, key, forms; default=nothing)
     return forms[i], args[2:end]
 end
 function _fenc_preamble(io)
-    domain, _ = _fenc_select(io, "fenc", (:lattice, :finite); default=:real)
+    domain, _ = _fenc_select(io, "fenc", (:lattice, :product, :finite); default=:real)
     fs = _fringe_words(_fenc_record(io), "field")
     F = fs == ["Q"] ? QQField() :
         length(fs) == 2 && fs[1] == "Fp" ? PrimeField(_fringe_nat(fs[2])) :
         _fenc_error("expected field Q or field Fp p")
     return domain, F
-end
-function _fenc_axis(io, name, lattice)
-    a = _fringe_words(_fenc_record(io), "axis")
-    !isempty(a) && a[1] == name || _fenc_error("expected axis $name")
-    function scalar(s)
-        lattice && occursin('/',s) && _fenc_error("expected an integer threshold")
-        return _fringe_scalar(QQField(), s)
-    end
-    if length(a) == 5 && a[2] == "range"
-        v, h, k = scalar(a[3]), scalar(a[4]), _fringe_nat(a[5])
-        h > 0 && k > 0 || _fenc_error("range requires a positive step and count")
-        return _FencAxis([v], falses(0), h, Base.checked_add(k,1))
-    end
-    words = _fringe_list(join(a,' '), name)
-    iseven(length(words)) && (length(a) == 1 || !isempty(words)) ||
-        _fenc_error("expected threshold tests")
-    vals = QQ[]
-    strict = BitVector()
-    for k in 1:2:length(words)
-        words[k] in (">",">=") || _fenc_error("invalid test on $name")
-        open = words[k] == ">"
-        t = scalar(words[k+1])
-        if lattice && open
-            t += 1
-            open = false
-        end
-        isempty(vals) || (last(vals),last(strict)) < (t,open) ||
-            _fenc_error("axis $name has an empty cell")
-        push!(vals,t)
-        push!(strict,open)
-    end
-    return _FencAxis(vals,strict,zero(QQ),length(vals)+1)
-end
-function _fenc_axis_index(a, x)
-    if !iszero(a.step) && x isa Rational
-        q = (x-first(a.values))/a.step
-        return 1 + Int(clamp(fld(numerator(q),denominator(q))+1,0,a.size-1))
-    end
-    lo, hi = 1, a.size
-    while lo < hi
-        k = lo + ((hi-lo) >> 1)
-        passes = iszero(a.step) ? (a.strict[k] ? x > a.values[k] : x >= a.values[k]) :
-            x >= first(a.values)+(k-1)*a.step
-        passes ? (lo=k+1) : (hi=k)
-    end
-    return lo
 end
 function _fenc_assignment(line, key, n, target)
     tokens = _fringe_list(line,key)
@@ -187,16 +143,14 @@ function _fenc_parse(bytes, strict, limit)
     validation = strict ? :strict : :syntax
     finite = domain === :finite
     src = finite ? _fringe_read_order(io) : nothing
-    Q = finite ? _fringe_order(src,validation) : nothing
-    params = finite ? String[] : _fringe_list(_fenc_record(io),"parameters")
-    finite || _fringe_parameters(params)
+    params, Q = finite ? (String[], _fringe_order(src,validation)) : _fenc_parameters(io,domain)
     target, _ = _fenc_select(io,"target",(:source,:cells,:image); default=:declared)
     decl, P, generated = target === :declared ? _fenc_declared(io,validation) :
         target === :source ? (src,Q,false) : (nothing,nothing,false)
     cl, _ = _fenc_select(io,"classifier",(:identity,:table,:cuts,:regions,:joins,:collapse))
     planar = cl in (:joins,:collapse)
     allowed = finite ? (target === :source ? cl === :identity : target === :declared && cl === :table) :
-        target === :declared ? cl === :cuts || (domain === :real && cl === :regions) :
+        target === :declared ? cl === :cuts || (cl === :regions && all(a -> !a.integer, Q)) :
         target === :cells ? cl === :cuts : target === :image && planar && length(params)==2
     allowed || _fenc_error("incompatible source, target and classifier")
     axes = _FencAxis[]
@@ -204,7 +158,7 @@ function _fenc_parse(bytes, strict, limit)
     cases = Tuple{Int,_FringeExpr}[]
     horizontal, vertical = _Contract[], _Contract[]
     if cl === :cuts || planar
-        axes = [_fenc_axis(io, name, domain === :lattice) for name in params]
+        axes = [_fenc_axis(io, name, axis) for (name,axis) in zip(params,Q)]
         sizes = [a.size for a in axes]
         grid = _fenc_grid(sizes)
         if target === :cells
@@ -214,7 +168,7 @@ function _fenc_parse(bytes, strict, limit)
     end
     if target === :declared
         if cl === :regions
-            _fenc_cases!(io, P, generated, params, cases, strict)
+            _fenc_cases!(io, P, generated, params, Q, cases, strict)
         else
             _fenc_assignments!(io, finite ? Q : grid, P, generated, lists, strict)
         end

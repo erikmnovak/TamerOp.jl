@@ -5,7 +5,10 @@
     "invalid/unclosed.fenc": "The label list never closes.",
     "invalid/extra.fenc": "There is a block after the declared zero maps.",
     "invalid/shape.fenc": "The first map requires two rows with one entry each.",
-    "invalid/zero-repeat.fenc": "A repetition count must be positive."
+    "invalid/zero-repeat.fenc": "A repetition count must be positive.",
+    "invalid/closed-infinity.fenc": "An infinite bound must be open.",
+    "invalid/root-zero-index.fenc": "A root index must be positive.",
+    "invalid/constant-polynomial.fenc": "A root token needs coefficients through at least degree one."
   },
   "semantic_invalid": {
     "invalid/composite.fenc": "9 is not prime.",
@@ -35,7 +38,25 @@
     "invalid/noninvertible.fenc": "The contracted step is not an isomorphism.",
     "invalid/outside.fenc": "Cell index 4 is outside the first axis.",
     "invalid/long-paths.fenc": "Two paths of three covers have composites 1 and 2. No pair of two-step paths has the same endpoints.",
-    "invalid/collapse-cycle.fenc": "Three corners of the square form one component. The remaining corner lies above and below it in the projected order."
+    "invalid/collapse-cycle.fenc": "Three corners of the square form one component. The remaining corner lies above and below it in the projected order.",
+    "invalid/empty-interval.fenc": "The upper endpoint excludes the only possible value.",
+    "invalid/no-integer.fenc": "The interval contains no integer.",
+    "invalid/backwards-bounds.fenc": "The lower bound exceeds the upper bound even though the axis is descending.",
+    "invalid/integer-bound.fenc": "Finite integer bounds require integer tokens.",
+    "invalid/integer-root.fenc": "An integer threshold must be an integer token even when a root equals an integer.",
+    "invalid/wrong-direction.fenc": "A descending axis requires <= or <.",
+    "invalid/constant-cut.fenc": "Every allowed value passes the first test.",
+    "invalid/excluded-cut.fenc": "No grade reaches the excluded upper endpoint.",
+    "invalid/descending-tie.fenc": "Both tests have the same truth set on the integers.",
+    "invalid/range-end.fenc": "The final test is <= 0 and no allowed integer passes it.",
+    "invalid/root-degree.fenc": "The leading coefficient is zero.",
+    "invalid/root-index.fenc": "The polynomial has only two distinct real roots.",
+    "invalid/nonreal.fenc": "The polynomial has no real roots.",
+    "invalid/equal-roots.fenc": "Both inclusive tests use the same positive root.",
+    "invalid/root-step.fenc": "The first real root is negative. A range needs a positive step in either direction.",
+    "invalid/region-endpoint.fenc": "The included positive root of t^2 = 2 has no case.",
+    "invalid/region-direction.fenc": "The descending source requires rim < inner < rest.",
+    "invalid/mixed-regions.fenc": "Polynomial cases require every parameter to be real."
   },
   "unsupported": {
     "unsupported/classifier.fenc": "Unknown classifier selector.",

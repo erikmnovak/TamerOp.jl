@@ -471,12 +471,13 @@ end
     @inbounds return pi.pi_of_q[q]
 end
 
-@inline function EncodingCore.locate(pi::PostcomposedEncodingMap, x::NTuple{N,T}; kwargs...) where {N,T<:Real}
+@inline function EncodingCore.locate(pi::PostcomposedEncodingMap, x::Tuple{Vararg{Real}}; kwargs...)
     q = EncodingCore.locate(pi.pi0, x; kwargs...)
     q == 0 && return 0
     @inbounds return pi.pi_of_q[q]
 end
 
+EncodingCore._source_precedes(pi::PostcomposedEncodingMap, x, y) = EncodingCore._source_precedes(pi.pi0, x, y)
 @inline EncodingCore.dimension(pi::PostcomposedEncodingMap) = EncodingCore.dimension(pi.pi0)
 @inline EncodingCore.axes_from_encoding(pi::PostcomposedEncodingMap) = EncodingCore.axes_from_encoding(pi.pi0)
 

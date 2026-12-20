@@ -39,7 +39,7 @@ using ..Results: EncodingResult, EncodedComplexResult, CohomologyDimsResult, Res
                  _encoding_with_session_cache
 import ..Results: provenance, materialize_module, module_dims, _materialize_complex, _provenance_field,
                   _module_materialized, _complex_materialized, _show_stored_dimensions, _result_payload_poset
-import ..EncodingCore: locate, dimension, representatives, axes_from_encoding, _grid_strides, GridEncodingMap
+import ..EncodingCore: locate, dimension, representatives, axes_from_encoding, _grid_strides, _grid_vertex_count
 
 using ..SimplicialReduction: _collapse_dominated_edges, _flag_simplices, _flag_grades
 import ..Options: _validate_construction_collapse, _validate_construction_sparsify,
@@ -3711,20 +3711,8 @@ function poset_from_axes(axes::NTuple{N,Vector{T}};
     end
 end
 
-function GridEncodingMap(P::AbstractPoset, coords::NTuple{N,Vector{T}};
-                         orientation::NTuple{N,Int}=ntuple(_ -> 1, N)) where {N,T}
-    sizes = ntuple(i -> length(coords[i]), N)
-    total = 1
-    for i in 1:N
-        total *= sizes[i]
-    end
-    total == nvertices(P) || error("GridEncodingMap: grid size $(total) does not match nvertices(P)=$(nvertices(P)).")
-    for i in 1:N
-        o = orientation[i]
-        (o == 1 || o == -1) || error("GridEncodingMap: orientation[$i] must be +1 or -1.")
-    end
-    return GridEncodingMap{N,T,typeof(P)}(P, coords, orientation, sizes, _grid_strides(sizes))
-end
+_grid_vertex_count(P::AbstractPoset) = nvertices(P)
+
 # Section 4: Internal helpers (data ingestion pipeline)
 # -----------------------------------------------------------------------------
 
@@ -13584,7 +13572,8 @@ function _execute_ingestion_plan(plan::IngestionPlan, trace::_IngestionExecution
     cached_module = module_fast_key === nothing ? nothing : _get_geometry_cached(enc_cache, module_fast_key)
     cached_module_hit = cached_module isa NamedTuple && hasproperty(cached_module, :M)
 
-    pi = GridEncodingMap(P, axes_final; orientation=orientation_final)
+    pi = GridEncodingMap(P, axes_final; orientation=orientation_final,
+                         integer_axes=map(_ -> axis_kind === :zn, axes_final))
     # Keep ingestion encode() results self-contained: per-result encoding cache.
     # Session-level cache reuse for ingestion happens at the poset/data level above.
     # Lazy encoding-result and encoded-complex paths defer full-grid representatives

@@ -65,6 +65,8 @@ using ..DataTypes: PointCloud, ImageNd, GraphData, EmbeddedPlanarGraph2D, Graded
                    edge_columns
 using ..Options: FiltrationSpec, ConstructionBudget, ConstructionOptions, PipelineOptions, EncodingOptions
 using ..EncodingCore: GridEncodingMap, CompiledEncoding
+using ..EncodingCore: _GradeAxis, _GradeValue, _grade_value, _orient, _axis_precedes,
+                      _in_axis, _oriented_bounds, _axis_description
 using ..Results: EncodingResult
 import ..Results: materialize_module, provenance, _result_payload_poset, _module_materialized
 import ..ChainComplexes: describe
@@ -94,6 +96,7 @@ include("serialization/fringe_chains.jl")
 include("serialization/fringe_geometry.jl")
 include("serialization/fringe_queries.jl")
 include("serialization/fenc.jl")
+include("serialization/fenc_coordinates.jl")
 include("serialization/fenc_orders.jl")
 include("serialization/fenc_quotients.jl")
 include("serialization/fenc_collapse.jl")

@@ -3,9 +3,13 @@
     root = joinpath(@__DIR__, "..", "fixtures", "interop", "fenc")
     fixture(name) = JSON3.read(read(joinpath(root, name * ".json"), String), Dict{String,Any})
     inputs = fixture("examples")
-    expected = merge((fixture(name) for name in ("basic","finite","plane","large"))...)
+    expected = merge((fixture(name) for name in ("basic","finite","plane","large","product"))...)
     @test Set(keys(inputs)) == Set(name*".fenc" for name in keys(expected))
-    scalar(x) = x isa AbstractString ? prodparse(split(x,'/')) : x
+    AR = TamerOp.ExactReals.AlgebraicReal
+    roots = Dict("root[1](-2,0,1)" => -sqrt(AR(2)), "root[2](-2,0,1)" => sqrt(AR(2)),
+                 "root[2](4,0,-4,0,1)" => sqrt(AR(2)), "root[2](-8,0,1)" => sqrt(AR(8)),
+                 "root[1](-1,0,0,1)" => AR(1))
+    scalar(x) = x isa AbstractString ? (haskey(roots,x) ? roots[x] : prodparse(split(x,'/'))) : x
     prodparse(t) = parse(BigInt,t[1]) // parse(BigInt,t[2])
     grade(x) = x isa AbstractVector ? Tuple(scalar.(x)) : x
     for name in sort!(collect(keys(expected)))
@@ -33,6 +37,22 @@
             for (a,b) in get(e,"incomparable",[])
                 @test_throws ArgumentError rank_map(doc; source=grade(a),target=grade(b))
                 @test_throws ArgumentError rank_map(doc; source=grade(b),target=grade(a))
+            end
+            for x in get(e,"outside",[])
+                p = grade(x)
+                @test_throws ArgumentError TOA.locate(doc,p)
+                @test_throws ArgumentError rank_map(enc,p,p)
+                @test !TamerOp.EncodingCore.check_query_point(encoding_map(enc),p).valid
+            end
+            for (x,y,ordered) in get(e,"order",[])
+                p,q = grade(x),grade(y)
+                if ordered
+                    r = rank_map(doc; source=TOA.locate(doc,p),target=TOA.locate(doc,q))
+                    @test rank_map(doc,p,q) == rank_map(enc,p,q) == r
+                else
+                    @test_throws ArgumentError rank_map(doc,p,q)
+                    @test_throws ArgumentError rank_map(enc,p,q)
+                end
             end
             @test !describe(enc).materialized
             if e["size"] < 100

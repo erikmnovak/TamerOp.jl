@@ -1134,6 +1134,7 @@ Base.@kwdef mutable struct _GridEncodingMapJSON <: _PiJSON
     coords::Vector{Vector{Float64}} = Vector{Vector{Float64}}()
     exact_coords::Union{Nothing,_ExactCoordinateRowsJSON} = nothing
     orientation::Vector{Int} = Int[]
+    integer_axes::Union{Nothing,Vector{Bool}} = nothing
 end
 
 Base.@kwdef mutable struct _ZnEncodingMapJSON <: _PiJSON

@@ -1,6 +1,6 @@
 # Fenc conformance data
 
-The [Fenc conformance guide](https://github.com/erikmnovak/fenc-format/blob/b39b9641862fef647b0163eb95ae175c18b86f8a/conformance/README.md)
+The [Fenc conformance guide](https://github.com/erikmnovak/fenc-format/blob/1ac51524169bff72ef0d6e1df507b1d94e703a92/conformance/README.md)
 specifies the queries and expected rejections. The tests use a local snapshot.
 
 `examples.json` and `conformance.json` map paths relative to the two

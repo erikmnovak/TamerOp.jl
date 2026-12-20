@@ -5,7 +5,11 @@ function _fenc_ready(d)
 end
 function _fenc_point(d,x)
     d.domain === :finite && return _fringe_grade(d.source,x)
-    return _fringe_coordinates(length(d.parameters),x,d.domain === :lattice)
+    point = _fringe_coordinates(length(d.parameters), x, d.domain === :lattice)
+    for (i, axis) in enumerate(d.source)
+        _in_axis(axis, point[i]) || _fenc_error("coordinate $(d.parameters[i]) is outside the source")
+    end
+    return point
 end
 function _fenc_number(sizes,cell)
     n=0
@@ -23,12 +27,12 @@ function _fenc_locate(d,x)
         end
         _fenc_error("no case contains this point")
     elseif d.target === :image
-        p=(_fenc_axis_index(d.axes[1],x[1]),_fenc_axis_index(d.axes[2],x[2]))
+        p=(_fenc_index(d,1,x[1]),_fenc_index(d,2,x[2]))
         return _fenc_rep(d.index,p)
     else
         v=0
-        for (axis,t) in zip(d.axes,x)
-            v=v*axis.size+(_fenc_axis_index(axis,t)-1)
+        for (i,axis) in enumerate(d.axes)
+            v=v*axis.size+(_fenc_index(d,i,x[i])-1)
         end
         v+=1
     end
@@ -184,7 +188,8 @@ end
 function _fenc_ordered_grades(d,x,y)
     _fenc_ready(d)
     u,v=_fenc_point(d,x),_fenc_point(d,y)
-    ok=d.source===nothing ? all(i->u[i]<=v[i],eachindex(u)) : _fringe_leq(d.source,u,v)
+    ok = d.domain === :finite ? _fringe_leq(d.source,u,v) :
+        all(i -> _axis_precedes(d.source[i].direction, u[i], v[i]), eachindex(d.source))
     ok || _fenc_error("expected ordered source grades")
     return u,v
 end
@@ -196,7 +201,7 @@ function _fenc_source_rank(d,x,y)
     u,v = _fenc_ordered_grades(d,x,y)
     if d.diagram === :quotient
         # Transport within either fiber is invertible and preserves rank.
-        cell(p) = ntuple(i -> _fenc_axis_index(d.axes[i],p[i]),2)
+        cell(p) = ntuple(i -> _fenc_index(d,i,p[i]),2)
         return _fenc_grid_rank(d.data,cell(u),cell(v))
     end
     return _fenc_target_rank(d,_fenc_locate(d,u),_fenc_locate(d,v))

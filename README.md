@@ -174,6 +174,8 @@ enc = encode(doc)
 ```
 
 For an encoding you have already computed, use `write_fenc(path, enc)`.
+For a [native grid](FENC.md#save-a-native-grid) this preserves the source
+intervals, the order on each coordinate and exact algebraic thresholds.
 The [Fenc guide](FENC.md) explains which classifiers the writer supports,
 how to [query a label](FENC.md#query-an-encoding) and when a calculation
 requires [expanding the target](FENC.md#validation-and-size-limits).

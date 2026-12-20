@@ -3,9 +3,13 @@
     root = joinpath(@__DIR__, "..", "fixtures", "interop", "fenc")
     fixture(name) = JSON3.read(read(joinpath(root, name * ".json"), String), Dict{String,Any})
     inputs = fixture("examples")
-    expected = merge((fixture(name) for name in ("basic","finite","plane","large"))...)
+    expected = merge((fixture(name) for name in ("basic","finite","plane","large","product"))...)
     @test Set(keys(inputs)) == Set(name*".fenc" for name in keys(expected))
-    scalar(x) = x isa AbstractString ? prodparse(split(x,'/')) : x
+    AR = TamerOp.ExactReals.AlgebraicReal
+    roots = Dict("root[1](-2,0,1)" => -sqrt(AR(2)), "root[2](-2,0,1)" => sqrt(AR(2)),
+                 "root[2](4,0,-4,0,1)" => sqrt(AR(2)), "root[2](-8,0,1)" => sqrt(AR(8)),
+                 "root[1](-1,0,0,1)" => AR(1))
+    scalar(x) = x isa AbstractString ? (haskey(roots,x) ? roots[x] : prodparse(split(x,'/'))) : x
     prodparse(t) = parse(BigInt,t[1]) // parse(BigInt,t[2])
     grade(x) = x isa AbstractVector ? Tuple(scalar.(x)) : x
     for name in sort!(collect(keys(expected)))
@@ -34,6 +38,22 @@
                 @test_throws ArgumentError rank_map(doc; source=grade(a),target=grade(b))
                 @test_throws ArgumentError rank_map(doc; source=grade(b),target=grade(a))
             end
+            for x in get(e,"outside",[])
+                p = grade(x)
+                @test_throws ArgumentError TOA.locate(doc,p)
+                @test_throws ArgumentError rank_map(enc,p,p)
+                @test !TamerOp.EncodingCore.check_query_point(encoding_map(enc),p).valid
+            end
+            for (x,y,ordered) in get(e,"order",[])
+                p,q = grade(x),grade(y)
+                if ordered
+                    r = rank_map(doc; source=TOA.locate(doc,p),target=TOA.locate(doc,q))
+                    @test rank_map(doc,p,q) == rank_map(enc,p,q) == r
+                else
+                    @test_throws ArgumentError rank_map(doc,p,q)
+                    @test_throws ArgumentError rank_map(enc,p,q)
+                end
+            end
             @test !describe(enc).materialized
             if e["size"] < 100
                 M=encoding_module(enc)
@@ -61,4 +81,55 @@
             @test_throws ArgumentError read_fenc(IOBuffer(text))
         end
     end
+end
+
+@testset "Fenc exact endpoints and large ranges" begin
+    AR = TamerOp.ExactReals.AlgebraicReal
+    r = sqrt(AR(2))
+    function product(axis, cuts)
+        read_fenc(IOBuffer("fenc product\nfield Q\nparameter t $axis\ntarget cells\n" *
+                           "classifier cuts\naxis t $cuts\ndiagram constant 1\n"))
+    end
+    d = product("real (-inf,3] descending", "range root[2](-2,0,1) root[2](-2,0,1) 1000000000")
+    @test describe(d).vertices == 1_000_000_001
+    @test length(only(d.axes).values) == 1
+    @test TOA.locate(d,(r,)) == 2
+    @test TOA.locate(d,(0,)) == 3
+    @test TOA.locate(d,(-999_999_998*r,)) == 1_000_000_001
+    @test TOA.locate(d,(-999_999_998*r + 1//100,)) == 1_000_000_000
+    @test rank_map(d,(3,),(-10^12,)) == 1
+    d = product("real [0,1]", "(\n > 0\n >= root[1](-1,2)\n > 1/2\n >= 1\n)")
+    @test [TOA.locate(d,(x,)) for x in (0,1//4,1//2,3//4,1)] == 1:5
+    @test_throws ArgumentError product("real (0,1]", "> 0")
+    @test_throws ArgumentError product("real [0,1)", ">= 1")
+    @test_throws ArgumentError product("real", ">= 1/2 >= root[1](-1,2)")
+    @test_throws ArgumentError product("integer", ">= root[1](-1,1)")
+    @test_throws ArgumentError product("integer", ">= 1/1")
+    @test_throws ArgumentError product("real", ">= root[1](1,0,1)")
+end
+
+@testset "Fenc grid squares" begin
+    text = """
+    fenc product
+    field Q
+    parameter x real [0,inf)
+    parameter y real (-inf,1] descending
+    target cells
+    classifier cuts
+    axis x >= 1
+    axis y <= 0
+    diagram matrices
+    dimensions 1*4
+    maps 4
+    map 1 2
+    matrix constant 2
+    map 1 3
+    matrix constant 3
+    map 2 4
+    matrix constant 9
+    map 3 4
+    matrix constant 6
+    """
+    @test TOA.structure_map(read_fenc(IOBuffer(text)),(0,1),(1,0)) == fill(18,1,1)
+    @test_throws ArgumentError read_fenc(IOBuffer(replace(text,"constant 9"=>"constant 8")))
 end

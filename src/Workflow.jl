@@ -201,7 +201,7 @@ using ..EncodingCore: AbstractPLikeEncodingMap, CompiledEncoding, GridEncodingMa
 using ..Results: EncodingResult, EncodedComplexResult, CohomologyDimsResult, ModuleTranslationResult, ResolutionResult, InvariantResult,
                  _encoding_with_session_cache, materialize_module, module_dims, encoding_complex, _materialize_complex,
                  _presentation_encoding_meta, provenance
-import ..EncodingCore: check_encoding_map, check_query_point, locate, dimension, representatives, axes_from_encoding, _grid_strides,
+import ..EncodingCore: _source_precedes, check_encoding_map, check_query_point, locate, dimension, representatives, axes_from_encoding, _grid_strides,
                       GridEncodingMap
 import ..Serialization
 import ..Serialization: TAMER_FEATURE_SCHEMA_VERSION, feature_schema_header, validate_feature_metadata_schema
@@ -2872,7 +2872,9 @@ rank_map(M::Union{PModule{K},FringeModule{K}}, a::Int, b::Int; kwargs...) where 
 
 Query a comparable pair of finite vertex IDs, or locate two parameter points.
 Lazy homology encodings compute only these stalks and their inclusion map.
-Point queries respect `opts.strict` for points outside the encoding.
+On a native grid the grades must be ordered in the declared directions,
+even within one cell. A grid query outside the source returns zero when
+`opts.strict=false`. A Fenc document rejects grades outside its source.
 """
 function rank_map(enc::EncodingResult; source::Int, target::Int)
     return Invariants.rank_map(enc.M, source, target)
@@ -2895,6 +2897,7 @@ function rank_map(enc::EncodingResult, x, y; opts::InvariantOptions=InvariantOpt
             error("rank_map: points must lie in the encoding")
         return 0
     end
+    _source_precedes(enc.pi, x, y) || throw(ArgumentError("rank_map: expected ordered source grades"))
     return rank_map(enc; source=a, target=b)
 end
 

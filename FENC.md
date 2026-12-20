@@ -72,7 +72,42 @@ M = encoding_module(enc)
 On the document, labels are names, integers starting at 1 or pairs of
 cell indices. On an `EncodingResult`, the usual vertex interface uses
 integers starting at 1. Named vertices follow declaration order. Pairs
-follow lexicographic order. A grid advances the last coordinate first.
+follow lexicographic order. In a Fenc grid the last coordinate changes
+fastest. In a native TamerOp grid the first coordinate changes fastest.
+The writer translates both dimensions and map endpoints. To compare two
+encodings, query the same grades in each.
+
+### Products of intervals
+
+Suppose a radius increases from zero and an integer level decreases from
+seven. The following classifier has four cells.
+
+```text
+fenc product
+field Q
+parameter r real [0,inf)
+parameter k integer (-inf,7] descending
+
+target cells
+classifier cuts
+axis r >= root[2](-2,0,1)
+axis k <= 5
+
+diagram constant 1
+```
+
+The grade $(1,7)$ precedes $(2,5)$ because $1 \leq 2$ and $7 \geq 5$.
+The grades $(1,5)$ and $(2,7)$ are incomparable. The grade $(1,8)$ lies
+outside the source, as does $(1,5.5)$. A query on the document rejects
+either grade. Inspect `describe(doc).parameters` for the bounds, which
+endpoints belong to each interval and the direction of each coordinate.
+
+The first cut is at $\sqrt{2}$. The coefficients in `root[2](-2,0,1)`
+give the polynomial $-2+t^2$ in increasing powers of $t$. The index
+selects its second distinct real root in increasing numerical order.
+TamerOp compares these values exactly. A floating point query uses the
+exact value of the supplied number, so a rounded approximation to a root
+can lie on a different side of the cut.
 
 ## Write an encoding
 
@@ -105,10 +140,32 @@ The native polyhedral encoder requires closed generator pieces. If a rational
 `encode(read_fringe(path))`. This uses the polynomial formulas, including
 the strict boundary. The resulting encoding can be saved with `write_fenc`.
 
-The supported fields are the rationals and prime fields. The writer needs
-a classifier defined on the whole source. If an encoding covers only a
-window, writing `encoding_module(enc)` alone takes its finite target as
-the source. This loses the assignment from the original grades.
+The supported coefficient fields are the rationals and prime fields.
+The field has no effect on the interpretation of a grade.
+
+### Save a native grid
+
+```julia
+cloud = PointCloud([[0.0], [1.0], [3.0]])
+grid = encode(cloud, FiltrationSpec(kind=:rips, max_dim=1); degree=0)
+write_fenc("grid.fenc", grid)
+saved = read_fenc("grid.fenc")
+@assert rank_map(saved, (0,), (1,)) == rank_map(grid, (0,), (1,))
+```
+
+The first coordinate on each axis gives the included endpoint of the
+source. Each subsequent coordinate starts another cell. The final cell
+extends indefinitely in the direction of the order. For example, the
+stored coordinates `[-7, -5]` with orientation `-1` give the endpoint
+`7` and the test `<= 5`. Pass the original level to a query.
+
+Grid coordinates are real by default, even when the thresholds are
+integers. Use `PipelineOptions(axis_kind=:zn)` for integer axes in
+ingestion or `integer_axes=(false, true)` when constructing a
+`GridEncodingMap` with one real and one integer coordinate.
+
+Writing `encoding_module(grid)` alone takes the finite target as the
+source. To retain the assignment from the original grades, write `grid`.
 
 ## Start with a planar presentation
 
@@ -147,8 +204,12 @@ A zero relation still contributes its grade to this classifier.
 `write_fenc(path, S)` defaults to `:joins`. Pass `classifier=:cuts` to keep
 all cells. Both choices require two parameters, ranks `r g` or `r g 0` and
 all generator grades. The presentation degree is zero or one, respectively.
-The existing `encode(S)` uses the grid starting at the first threshold of
-each axis. Grades below that window are outside its domain.
+`write_fenc(path, encode(S))` keeps the window starting at the first
+threshold of each axis. Grades below that window are outside its domain.
+For a planar presentation in its presentation degree, the writer can
+save the sparse quotient directly while the module is lazy. Once you
+materialize the module, the writer preserves its chosen bases by saving
+the dimensions and matrices.
 
 ### Read an existing contraction
 
@@ -166,7 +227,9 @@ from the file. It does not choose contractions or certify minimality.
 `read_fenc` checks the file by default. This includes order preservation,
 coverage and disjointness of polynomial cases, agreement of matrix products
 along different paths and validity of quotient relations. For a generated
-order it projects comparisons through the classifier. An explicitly
+order it projects comparisons through the classifier. Polynomial cases
+require real coordinates. The checks use only grades in the declared
+intervals and respect the direction of each coordinate. An explicitly
 declared order can have additional comparisons and unused vertices.
 
 `validation=:syntax` skips global checks. The resulting document supports
@@ -192,6 +255,9 @@ requirement. Reaching a limit does not establish that the file is invalid.
   Set `max_regions=nothing` on the document to remove the label limit.
   By default expansion also stops at 20 million entries across the dense
   cover matrices. Removing the label limit removes this guard as well.
+- Exporting a native grid generally constructs its module. Above 250,000
+  labels the writer requires explicit materialization with `encoding_module`
+  before taking that step. The sparse quotient path avoids this expansion.
 - Strict validation of explicit matrices with nonzero spaces handles up to
   five million vertices. Exporting an explicit table of cuts from native
   boxes or lattice data handles up to ten million cells. The compact

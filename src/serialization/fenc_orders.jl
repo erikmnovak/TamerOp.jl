@@ -91,7 +91,49 @@ function _fenc_assignments!(io,Q,P,generated,lists,strict)
     end
 end
 
-function _fenc_cases!(io,P,generated,params,cases,strict)
+# Give an irrational endpoint its own variable. Its minimal polynomial and
+# an isolating interval determine the selected root even at a closed face.
+_fenc_smt_number(n) = n < 0 ? "(- $(-n).0)" : "$n.0"
+_fenc_smt_bound(io, name, x::QQ) =
+    "(/ $(_fenc_smt_number(numerator(x))) $(denominator(x)).0)"
+
+function _fenc_smt_bound(io, name, x::AlgebraicReal)
+    Nemo.is_rational(x.value) && return _fenc_smt_bound(io, name, QQ(x))
+    p, roots, i = _coordinate_root_data(x)
+    print(io, "(declare-const $name Real)(assert (= 0.0 (+")
+    for k in 0:Nemo.degree(p)
+        c = Nemo.coeff(p, k)
+        iszero(c) || print(io, " (* $(_fenc_smt_number(c)) (^ $name $k))")
+    end
+    print(io, ")))")
+    scale = big(2)
+    while true
+        k = floor(BigInt, x * scale)
+        lo, hi = k // scale, (k+1) // scale
+        if (i == 1 || AlgebraicReal(roots[i-1]) <= lo) &&
+           (i == length(roots) || AlgebraicReal(roots[i+1]) >= hi)
+            l, h = _fenc_smt_bound(io, name, lo), _fenc_smt_bound(io, name, hi)
+            print(io, "(assert (< $l $name))(assert (< $name $h))")
+            return name
+        end
+        scale *= scale
+    end
+end
+
+function _fenc_interval_constraints(source)
+    io = IOBuffer()
+    for (i, a) in enumerate(source)
+        for (side, bound, op) in (("l", a.lower, a.left_closed ? ">=" : ">"),
+                                  ("u", a.upper, a.right_closed ? "<=" : "<"))
+            bound === nothing && continue
+            value = _fenc_smt_bound(io, "$side$i", bound)
+            print(io, "(assert ($op x$i $value))(assert ($op y$i $value))")
+        end
+    end
+    return String(take!(io))
+end
+
+function _fenc_cases!(io,P,generated,params,source,cases,strict)
     vars = _fringe_parameters(params)
     for i in 1:_fenc_count(io,"cases")
         m = match(r"^case[ \t]+([^ \t=]+)[ \t]*=[ \t]*(.+)$",_fenc_record(io))
@@ -102,12 +144,16 @@ function _fenc_cases!(io,P,generated,params,cases,strict)
     isempty(cases) && _fenc_error("no case covers the source")
     _fringe_solver() do ctx
         _fringe_assert(ctx,_fringe_declarations(length(params),last.(cases)))
+        _fringe_assert(ctx, _fenc_interval_constraints(source))
         _fringe_sat(ctx,"(and "*join(("(not xr$i)" for i in eachindex(cases))," ")*")") &&
             _fenc_error("the cases leave a gap")
         for i in eachindex(cases), j in 1:i-1
             _fringe_sat(ctx,"(and xr$i xr$j)") && _fenc_error("cases $i and $j overlap")
         end
-        _fringe_assert(ctx,join(("(assert (<= x$i y$i))" for i in eachindex(params))," "))
+        for (i, axis) in enumerate(source)
+            op = axis.direction == 1 ? "<=" : ">="
+            _fringe_assert(ctx, "(assert ($op x$i y$i))")
+        end
         for (i,(a,_)) in enumerate(cases), (j,(b,_)) in enumerate(cases)
             a==b && continue
             !generated && _fringe_leq(P,a,b) && continue
@@ -180,10 +226,26 @@ function _fenc_product(A,B)
 end
 
 function _fenc_same_map(A,B)
+    isempty(A) && return size(A) == size(B)
     if A isa _FringeMatrix && B isa _FringeMatrix && A.form === B.form
         return size(A)==size(B) && A.values==B.values
     end
     return A == B
+end
+
+# Paths in a product of chains differ only by exchanging adjacent steps on
+# distinct axes. Check each elementary square instead of traversing all
+# descendants of each cell. An index step is the stride along that axis.
+function _fenc_grid_paths(adj, maps)
+    for (a, neighbors) in enumerate(adj)
+        for j in eachindex(neighbors), i in 1:j-1
+            b, c = neighbors[i], neighbors[j]
+            d = b + (c - a)
+            left = _fenc_product(maps[(b,d)], maps[(a,b)])
+            right = _fenc_product(maps[(c,d)], maps[(a,c)])
+            _fenc_same_map(left, right) || _fenc_error("unequal paths between $a and $d")
+        end
+    end
 end
 
 function _fenc_paths(F,adj,topo,maps)
@@ -234,7 +296,7 @@ function _fenc_matrices(io,F,P,strict)
             end
         end
         length(maps)==n || _fenc_error("map is not on a cover")
-        _fenc_paths(F,adj,topo,maps)
+        isempty(P.sizes) ? _fenc_paths(F,adj,topo,maps) : _fenc_grid_paths(adj,maps)
     end
     return (; dims,maps,adj)
 end

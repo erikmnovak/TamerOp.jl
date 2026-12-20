@@ -4,8 +4,11 @@
     write_fenc(path_or_io, enc)
     write_fenc(path_or_io, S; classifier=:joins)
 
-Write a validated encoding. A document retains its original choices. For a
-planar SCC2020 presentation choose `:joins` or `:cuts` for the full cell grid.
+Write a validated encoding. A document retains its original choices. A native
+grid keeps its source intervals, coordinate directions and exact thresholds.
+The last coordinate advances fastest in the file. Compare grades when vertex
+numbers differ. Writing a planar SCC2020 presentation directly uses the
+whole plane with `:joins` or `:cuts`. Writing `encode(S)` keeps its window.
 """
 function write_fenc(io::IO,d::FencDocument)
     d.validated || check_fenc(d;throw=true)
@@ -46,7 +49,7 @@ function _fenc_from_scc(S,cl)
     axes,q = _fenc_scc_data(S,cl)
     grid = _fenc_grid([axis.size for axis in axes])
     joined = cl === :joins
-    return FencDocument(S.field, :real, ["x","y"], nothing, joined ? :image : :cells,
+    return FencDocument(S.field, :real, ["x","y"], fill(_GradeAxis(),2), joined ? :image : :cells,
                         joined ? nothing : grid, String[], cl, axes, _Assignment[],
                         Tuple{Int,_FringeExpr}[], :quotient, q, joined ? _fenc_joins(q) : nothing,
                         nothing, true)
@@ -58,6 +61,10 @@ function _fenc_write_quotient(io,F,cl,axes,q)
     for i in 1:2
         _fenc_write_axis(io,("x","y")[i],axes[i].values)
     end
+    return _fenc_write_columns(io, q)
+end
+
+function _fenc_write_columns(io, q)
     A = q.columns
     println(io,"\ndiagram quotient\ngenerators ",size(A,1))
     for (x,y) in q.births
@@ -78,16 +85,29 @@ function write_fenc(io::IO,S::SCC2020;classifier::Symbol=:joins)
     return _fenc_write_quotient(io,S.field,classifier,axes,q)
 end
 
-function _fenc_write_axis(io,name,values,flags=nothing)
+_fenc_coordinate_text(x::QQ) = _fringe_text(x)
+function _fenc_coordinate_text(x::AlgebraicReal)
+    Nemo.is_rational(x.value) && return _fringe_text(QQ(x))
+    root = _algebraic_coordinate_obj(x)
+    return "root[$(root.real_root_index)]($(join(root.polynomial, ',')))"
+end
+
+function _fenc_write_axis(io,name,values,flags=nothing; direction=1)
     print(io,"axis ",name)
-    if flags===nothing && length(values)>=3 &&
-       all(i->values[i]-values[i-1]==values[2]-values[1],3:length(values))
-        println(io," range ",_fringe_text(QQ(first(values)))," ",
-                _fringe_text(QQ(values[2])-QQ(values[1]))," ",length(values))
-        return
+    # Subtract exact values. Equal floating differences alone do not imply
+    # that the reconstructed progression passes through every stored cut.
+    value(i) = _grade_value(values[i])
+    text(i) = _fenc_coordinate_text(_orient(direction, value(i)))
+    if flags === nothing && length(values) >= 3
+        step = value(2) - value(1)
+        if all(i -> value(i)-value(i-1) == step, 3:length(values))
+            println(io," range ",text(1)," ",_fenc_coordinate_text(step)," ",length(values))
+            return
+        end
     end
-    for (i,v) in enumerate(values)
-        print(io,flags!==nothing && flags[i]==0x02 ? " > " : " >= ",_fringe_text(QQ(v)))
+    for i in eachindex(values)
+        strict = flags !== nothing && flags[i] == 0x02
+        print(io, direction == 1 ? " >" : " <", strict ? " " : "= ", text(i))
     end
     println(io)
 end
@@ -117,22 +137,24 @@ function _fenc_list(io,key,items)
     println(io)
 end
 
-function _fenc_write_maps(io,M,edges;names=nothing)
-    if !isempty(M.dims) && all(==(first(M.dims)),M.dims) &&
-            all(e->Modules.structure_map(M;source=e[1],target=e[2])==_fenc_identity(M.field,first(M.dims)),edges)
-        println(io,"diagram constant ",first(M.dims))
+# Edges and dimensions use file order. Translate both endpoints only when
+# retrieving a native matrix, so a permutation never changes its bases.
+function _fenc_write_maps(io,M,edges; ids=eachindex(M.dims))
+    dims = view(M.dims, ids)
+    arrow(a,b) = Modules.structure_map(M; source=ids[a],target=ids[b])
+    if !isempty(dims) && all(==(first(dims)),dims) &&
+            all(e -> arrow(e...) == _fenc_identity(M.field,first(dims)), edges)
+        println(io,"diagram constant ",first(dims))
         return
     end
     println(io,"diagram matrices")
-    _fenc_list(io,"dimensions",M.dims)
-    used(e) = M.dims[e[1]]>0 && M.dims[e[2]]>0
+    _fenc_list(io,"dimensions",dims)
+    used(e) = dims[e[1]] > 0 && dims[e[2]] > 0
     println(io,"maps ",count(used,edges))
-    name(i)=names===nothing ? i : names[i]
     for (a,b) in edges
         used((a,b)) || continue
-        println(io,"map ",name(a)," ",name(b))
-        A=Modules.structure_map(M;source=a,target=b)
-        B,form=_fringe_export_matrix(A,:auto)
+        println(io,"map ",a," ",b)
+        B,form = _fringe_export_matrix(arrow(a,b),:auto)
         _fringe_write_matrix(io,B,_fringe_storage(B,form))
     end
 end
@@ -176,15 +198,74 @@ function write_fenc(io::IO,enc::EncodingResult)
     pi=enc.pi
     pi===nothing && _fenc_limit("missing classifier. Write the finite module separately for the identity encoding")
     pi isa CompiledEncoding && pi.P!==enc.P && _fenc_error("classifier and diagram have different targets")
-    raw = pi
-    while raw isa Union{CompiledEncoding,Encoding.PostcomposedEncodingMap}
-        raw = raw isa CompiledEncoding ? raw.pi : raw.pi0
+    grid = pi isa CompiledEncoding ? pi.pi : pi
+    if grid isa GridEncodingMap
+        _fenc_check_grid(grid, enc.P)
+        if _fenc_cell_target(grid)
+            q = _fenc_grid_quotient(enc.M, grid, enc.presentation)
+            q === nothing || return _fenc_call(() -> _fenc_window_quotient(io, grid, q))
+        end
+        if !_module_materialized(enc.M) && nvertices(enc.P) > _FENC_MAX_CELLS
+            _fenc_limit("materialize the grid explicitly before exporting more than $_FENC_MAX_CELLS vertices")
+        end
     end
-    raw isa GridEncodingMap && _fenc_limit("a windowed grid has no label below its first coordinate. For a planar presentation use write_fenc(io, S)")
     M = materialize_module(enc.M)
     base = _fenc_base(M)
     base===enc.P || _fenc_error("module and encoding have different targets")
+    if grid isa GridEncodingMap && M isa PModule && _fenc_cell_target(grid)
+        return _fenc_call(() -> _fenc_window_matrices(io, grid, M))
+    end
     return _fenc_call(() -> _fenc_explicit(io,M,pi,enc.presentation))
+end
+
+# Native grids advance the first index first. This view visits native IDs
+# in the order of the file without allocating a permutation of the cells.
+function _fenc_native_ids(pi)
+    permutation = reverse(ntuple(identity, length(pi.sizes)))
+    return vec(PermutedDimsArray(LinearIndices(pi.sizes), permutation))
+end
+
+function _fenc_check_grid(pi, P)
+    pi.P === P || _fenc_error("grid and encoding have different targets")
+    EncodingCore.check_encoding_map(pi; throw=true)
+end
+
+_fenc_cell_target(pi) = pi.P isa Union{GridPoset,ProductOfChainsPoset} &&
+    pi.P.sizes == pi.sizes && pi.P.strides == pi.strides &&
+    (pi.P isa GridPoset || all(==(1), pi.P.orientation))
+
+function _fenc_write_window(io, F, pi, target)
+    _fringe_export_field(F)
+    println(io,"fenc product\n",_fenc_field(F))
+    for (i, axis) in enumerate(EncodingCore._grade_axes(pi))
+        print(io, "parameter x$i ", axis.integer ? "integer " : "real ")
+        if axis.direction == 1
+            println(io, "[",_fenc_coordinate_text(axis.lower),",inf)")
+        else
+            println(io, "(-inf,",_fenc_coordinate_text(axis.upper),"] descending")
+        end
+    end
+    target()
+    println(io, "classifier cuts")
+    for (i, axis) in enumerate(pi.coords)
+        _fenc_write_axis(io, "x$i", view(axis,2:length(axis)); direction=pi.orientation[i])
+    end
+end
+
+function _fenc_window_matrices(io, pi, M)
+    buf = IOBuffer()
+    _fenc_write_window(buf, M.field, pi, () -> println(buf,"\ntarget cells"))
+    edges = _fringe_grid_edges(collect(reverse(pi.sizes)), length(M.dims))
+    _fenc_write_maps(buf, M, edges; ids=_fenc_native_ids(pi))
+    write_fenc(io, read_fenc(seekstart(buf)))
+end
+
+_fenc_grid_quotient(M, pi, presentation) = nothing
+function _fenc_window_quotient(io, pi, data)
+    buf = IOBuffer()
+    _fenc_write_window(buf, data.field, pi, () -> println(buf,"\ntarget cells"))
+    _fenc_write_columns(buf, data.quotient)
+    write_fenc(io, read_fenc(seekstart(buf)))
 end
 
 function _fenc_write_classifier(io,F,pi,pres,order)
@@ -220,6 +301,10 @@ function _fenc_write_classifier(io,F,pi,pres,order)
         target()
         println(io,"classifier table")
         finish(pi.pi_of_q)
+    elseif pi isa GridEncodingMap
+        _fenc_check_grid(pi, pi.P)
+        _fenc_write_window(io, F, pi, target)
+        finish(_fenc_native_ids(pi))
     elseif pi isa Union{ZnEncoding.ZnEncodingMap,PLBackend.PLEncodingMapBoxes}
         lattice=pi isa ZnEncoding.ZnEncodingMap
         header(lattice ? :lattice : :real)

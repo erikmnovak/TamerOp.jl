@@ -32,7 +32,12 @@ end
 @testset "Fenc quotient on the plane" begin
     S = read_scc(IOBuffer("scc2020\n2\n2 2 0\n2 1 ; 1 2\n3 1 ; 1\n0 1 ;\n1 0 ;\n"))
     window = encode(S)
-    @test_throws TOA.UnsupportedFenc write_fenc(IOBuffer(),window)
+    saved = IOBuffer()
+    write_fenc(saved,window)
+    bounded = read_fenc(seekstart(saved))
+    @test bounded.domain == :product && bounded.target == :cells && bounded.diagram == :quotient
+    @test describe(bounded).vertices == 8
+    @test_throws ArgumentError TOA.locate(bounded,(-1,0))
     @test !describe(window).materialized
     @test_throws ArgumentError encode(S; classifier=:joins,degree=0)
     @test_throws ArgumentError encode(S; classifier=:other)
@@ -42,6 +47,10 @@ end
     @test describe(joins.presentation).vertices == 6
     @test TOA.locate(joins.presentation,(1,1)) == (3,3)
     @test TOA.structure_map(joins.presentation,(1,1),(2,1)) == [1 1]
+    for x in 0:3, y in 0:1, a in x:3, b in y:1
+        @test TOA.structure_map(bounded,(x,y),(a,b)) == TOA.structure_map(cuts.presentation,(x,y),(a,b))
+        @test rank_map(bounded,(x,y),(a,b)) == rank_map(window,(x,y),(a,b))
+    end
     for x in -1:3, y in -1:1, a in x:3, b in y:1
         p,q = (x,y),(a,b)
         expected = min(x,y)<0 ? 0 : rank_map(window,p,q)
@@ -140,3 +149,5 @@ end
         @test rank_map(doc,(0,0),(3,1)) == 1
     end
 end
+
+include("fenc_grids.jl")

@@ -11,6 +11,22 @@ function _scc_degree(S, degree)
     return Int(degree)
 end
 
+# In the presentation degree the kernel is the entire generator space.
+# Use the encoding's own birth indices and copied boundary. The input SCC
+# may have changed since encoding, and its grades start one cell later on
+# the full plane. Once a basis has been chosen, export its actual matrices.
+function Serialization._fenc_grid_quotient(M::_LazyEncodedModule, pi::GridEncodingMap{2},
+                                            ::Serialization.SCC2020)
+    M.cached_module === nothing || return nothing
+    L, k = M.lazy, M.degree + 1
+    L.P === pi.P && L.axes == pi.coords && L.orientation == pi.orientation || return nothing
+    k + 1 == length(L.births_by_dim) || return nothing
+    (k == 1 || (k == 2 && isempty(L.births_by_dim[1]))) || return nothing
+    q = Serialization._FencQuotient(L.births_by_dim[k], L.births_by_dim[k+1],
+                                    dropzeros!(copy(L.boundaries[k])))
+    return (; field=L.field, quotient=q)
+end
+
 function _scc_axes(S::Serialization.SCC2020{N}, max_regions) where {N}
     coords = ntuple(N) do i
         axis = sort!(unique!(QQ[g[i] for block in S.grades for g in block]))

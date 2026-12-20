@@ -19,11 +19,21 @@ JSON3.StructTypes.StructType(::Type{_ExactCoordinateRowsJSON}) = JSON3.StructTyp
 
 const _COORDINATE_POLYNOMIAL_RING = first(Nemo.polynomial_ring(Nemo.ZZ, :x; cached=false))
 
-function _algebraic_coordinate_obj(x::AlgebraicReal)
-    p = Nemo.minpoly(_COORDINATE_POLYNOMIAL_RING, x.value)
+function _coordinate_roots(p)
     roots = sort!(filter(isreal, Nemo.roots(Nemo.QQBar, p)))
+    return unique!(roots)
+end
+
+function _coordinate_root_data(x::AlgebraicReal)
+    p = Nemo.minpoly(_COORDINATE_POLYNOMIAL_RING, x.value)
+    roots = _coordinate_roots(p)
     index = findfirst(==(x.value), roots)
     index === nothing && error("exact coordinate has no real root in its minimal polynomial")
+    return p, roots, index
+end
+
+function _algebraic_coordinate_obj(x::AlgebraicReal)
+    p, _, index = _coordinate_root_data(x)
     return _AlgebraicCoordinateJSON(
         polynomial=[string(Nemo.coeff(p, i)) for i in 0:Nemo.degree(p)],
         real_root_index=index)
@@ -42,7 +52,7 @@ function _algebraic_coordinate_from_obj(obj::_AlgebraicCoordinateJSON)
     foldl(gcd, coefficients; init=big(0)) == 1 ||
         throw(ArgumentError("algebraic minimal polynomial must be primitive"))
     p = _COORDINATE_POLYNOMIAL_RING(coefficients)
-    roots = sort!(filter(isreal, Nemo.roots(Nemo.QQBar, p)))
+    roots = _coordinate_roots(p)
     1 <= obj.real_root_index <= length(roots) ||
         throw(ArgumentError("algebraic coordinate real_root_index is outside the sorted real roots"))
     root = roots[obj.real_root_index]

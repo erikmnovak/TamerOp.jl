@@ -979,7 +979,7 @@ end
         @test enc2.M.field == F2
         @test enc2.H === nothing
         @test enc2.presentation === nothing
-        @test RES.provenance(enc2).coefficient_change.semantics == :reinterpret_stored_module_matrices
+        @test RES.result_summary(enc2).field == RES.encoding_module(enc2).field
 
         # --- ResolutionResult ---
         res = RES.ResolutionResult(M; enc=enc)
@@ -2759,8 +2759,6 @@ end
         @test size(Nlo_qr, 2) == n - rbase
         @test norm(Ahi * Nhi_qr) <= 1e-7
         @test norm(Alo * Nlo_qr) <= 1e-7
-
-
 
         # Oracle family 2: large sparse ill-conditioned full-column solve.
         # We validate by residual envelope rather than exact X recovery.

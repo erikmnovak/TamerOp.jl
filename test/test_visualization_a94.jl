@@ -237,5 +237,6 @@ end
     @test !RES.result_summary(enc).materialized
     @test _a94_values(V.visual_spec(c;view=:rank),:first)==[1,1]
     @test RES.result_summary(enc).materialized
-    @test_throws ArgumentError V.ComparisonCase(enc;degree=0)
+    @test V.ComparisonCase(enc).degree === nothing
+    @test V.ComparisonCase(enc;degree=1).degree == 1
 end

@@ -40,10 +40,10 @@ preserve the `ChangeOfPosets` methods, their return types and their keywords.
 Hom, Ext, resolutions, and hyper-derived computations belong to the reported
 finite representation category; Tor pairs modules over its incidence algebra.
 An encoding classifier alone does not identify them with ambient derived
-functors. `provenance(result)` exposes the actual category and field. Inspect
-the input encoding's provenance for its geometric construction and sampling
-contract; native algebraic results retain their finite base, not an original
-dataset. Abstract product transport is distinct from a realized joint image.
+functors. `provenance(result)` exposes the actual category and field of a
+derived result. Use `describe(enc)` and `encoding_map(enc)` to inspect its
+input. Keep the construction and sampling choices separately when they are
+needed to interpret the encoding.
 
 Ownership map
 - `encode`, `coarsen`, `common_refinement`, `restriction`,
@@ -200,8 +200,8 @@ using ..EncodingCore: AbstractPLikeEncodingMap, CompiledEncoding, GridEncodingMa
                       _compile_encoding_cached
 using ..Results: EncodingResult, EncodedComplexResult, CohomologyDimsResult, ModuleTranslationResult, ResolutionResult, InvariantResult,
                  _encoding_with_session_cache, materialize_module, module_dims, encoding_complex, _materialize_complex,
-                 _presentation_encoding_meta, provenance
-import ..EncodingCore: _source_precedes, check_encoding_map, check_query_point, locate, dimension, representatives, axes_from_encoding, _grid_strides,
+                 _coefficient_field, provenance
+import ..EncodingCore: _grid_classifier, _source_precedes, check_encoding_map, check_query_point, locate, dimension, representatives, axes_from_encoding, _grid_strides,
                       GridEncodingMap
 import ..Serialization
 import ..Serialization: TAMER_FEATURE_SCHEMA_VERSION, feature_schema_header, validate_feature_metadata_schema
@@ -715,7 +715,7 @@ finite model. It lets later operations use the same represented module for
 different questions. Recovery of the original module refers to the domain
 and mathematical assumptions of the selected construction.
 
-Inspect an encoding with `describe(enc)` and `provenance(enc)`. Use
+Inspect an encoding with `describe(enc)`. Use
 `encoding_poset(enc)` and `encoding_map(enc)` for its finite labels and
 assignment map. `encoding_module(enc)` provides the module, explicitly
 computing its spaces and structure maps if they were stored lazily;
@@ -786,7 +786,7 @@ The returned EncodingResult stores:
 - H : the pushed-down fringe module on P (optional but populated here)
 - M : the finite-poset module pmodule_from_fringe(H)
 - pi: the classifier map from the original domain to P
-- presentation / opts / backend / meta : provenance
+- optional presentation, runtime options and user metadata
 
 Cache contract
 - `cache=:auto` allocates a one-shot workflow cache for the call,
@@ -857,8 +857,7 @@ function encode(FG::Flange{K}, enc::EncodingOptions;
                                                  session_cache=session_cache)
     H, M = _workflow_zn_pushforward_module(P, pi, FG2, session_cache, enc.poset_kind)
     pi2 = _compile_encoding_cached(P, pi, session_cache)
-    res = EncodingResult(P, M, pi2; H=H, presentation=FG2, opts=enc, backend=:zn,
-                         meta=_presentation_encoding_meta(enc, :zn))
+    res = EncodingResult(P, M, pi2; H=H, presentation=FG2, opts=enc, backend=:zn)
     return _return_encoding(res, output)
 end
 
@@ -904,8 +903,7 @@ function encode(FGs::Union{AbstractVector{<:Flange}, Tuple{Vararg{Flange}}},
     for i in eachindex(FGs2)
         H = Hs[i]
         out[i] = EncodingResult(P, Ms[i], pi2;
-                                H=H, presentation=FGs2[i], opts=enc, backend=:zn,
-                                meta=_presentation_encoding_meta(enc, :zn; joint=true))
+                                H=H, presentation=FGs2[i], opts=enc, backend=:zn)
     end
     return output === :result ? out : [_return_encoding(enc_i, output) for enc_i in out]
 end
@@ -951,8 +949,8 @@ function rank_map(d::Serialization.FencDocument;source,target)
 end
 function Invariants.rank_map(M::Serialization._FencModule,a::Int,b::Int;kwargs...)
     d=M.doc
-    return Serialization._fenc_target_rank(d, Serialization._fenc_vertex(d,a),
-                                           Serialization._fenc_vertex(d,b))
+    return Serialization._fenc_target_rank(d, Serialization._fenc_vertex(M,a),
+                                           Serialization._fenc_vertex(M,b))
 end
 
 struct _FiniteFringeMap
@@ -1080,8 +1078,7 @@ function encode(d::Serialization.FringeDocument;
             M = pmodule_from_fringe(H)
         end
         opts = EncodingOptions(; field=d.field, max_regions)
-        res = EncodingResult(P, M, pi; H, presentation=d, opts, backend=:finite,
-                             meta=_presentation_encoding_meta(opts, :finite))
+        res = EncodingResult(P, M, pi; H, presentation=d, opts, backend=:finite)
         return _return_encoding(res, normalized)
     end
     spec = Serialization._fringe_prepare(d, :strict)
@@ -1098,8 +1095,7 @@ function encode(d::Serialization.FringeDocument;
     pi = _FringeEncodingMap(length(d.parameters), spec.exprs, Dict(b=>i for (i,b) in enumerate(patterns)))
     compiled = _compile_encoding_cached(P, pi, session_cache)
     opts = EncodingOptions(; field=d.field, max_regions)
-    res = EncodingResult(P, M, compiled; H, presentation=d, opts, backend=:fringe,
-                         meta=_presentation_encoding_meta(opts, :fringe))
+    res = EncodingResult(P, M, compiled; H, presentation=d, opts, backend=:fringe)
     return _return_encoding(res, normalized)
 end
 
@@ -1111,8 +1107,7 @@ function encode(F::PLPolyhedra.PLFringe, enc::EncodingOptions=EncodingOptions();
     M = pmodule_from_fringe(H)
     b = choose_pl_backend(F; opts=enc)
     pi2 = _compile_encoding_cached(P, pi, session_cache)
-    res = EncodingResult(P, M, pi2; H=H, presentation=F, opts=enc, backend=b,
-                         meta=_presentation_encoding_meta(enc, b))
+    res = EncodingResult(P, M, pi2; H=H, presentation=F, opts=enc, backend=b)
     return _return_encoding(res, output)
 end
 
@@ -1127,7 +1122,7 @@ function encode(Ups::Vector{BoxUpset}, Downs::Vector{BoxDownset}, Phi::AbstractM
     pi2 = _compile_encoding_cached(P, pi, session_cache)
     res = EncodingResult(P, M, pi2;
                          H=H, presentation=(Ups=Ups, Downs=Downs, Phi=Phi),
-                         opts=enc, backend=b, meta=_presentation_encoding_meta(enc, b))
+                         opts=enc, backend=b)
     return _return_encoding(res, output)
 end
 
@@ -1171,7 +1166,7 @@ function _encode_synthetic_box_fringe(B,
     pi2 = _compile_encoding_cached(P, pi, session_cache)
     res = EncodingResult(P, M, pi2;
                          H=H, presentation=B,
-                         opts=enc, backend=b, meta=_presentation_encoding_meta(enc, b))
+                         opts=enc, backend=b)
     return _return_encoding(res, output)
 end
 
@@ -1192,8 +1187,7 @@ function encode(Fs::AbstractVector{<:PLPolyhedra.PLFringe}, enc::EncodingOptions
     for i in eachindex(Fs)
         H = Hs[i]
         out[i] = EncodingResult(P, pmodule_from_fringe(H), pi2;
-                                H=H, presentation=Fs[i], opts=enc, backend=:pl,
-                                meta=_presentation_encoding_meta(enc, :pl; joint=true))
+                                H=H, presentation=Fs[i], opts=enc, backend=:pl)
     end
     return output === :result ? out : [_return_encoding(enc_i, output) for enc_i in out]
 end
@@ -1282,39 +1276,12 @@ function coarsen(enc::EncodingResult;
     pi2 = PostcomposedEncodingMap(enc.pi, pi)
     pi2c = _compile_encoding_cached(pi.P, pi2, session_cache)
 
-    # 5) Preserve meta (Dict or NamedTuple), but record what happened
-    meta2 = if enc.meta isa AbstractDict
-        d = copy(enc.meta)
-        d[:coarsen_method] = method
-        d[:coarsen_n_before] = nvertices(enc.P)
-        d[:coarsen_n_after] = nvertices(pi.P)
-        d
-    elseif enc.meta isa NamedTuple
-        merge(enc.meta, (coarsen_method = method, coarsen_n_before = nvertices(enc.P), coarsen_n_after = nvertices(pi.P)))
-    else
-        Dict{Symbol,Any}(
-            :orig_meta => enc.meta,
-            :coarsen_method => method,
-            :coarsen_n_before => nvertices(enc.P),
-            :coarsen_n_after => nvertices(pi.P),
-        )
-    end
-
-    refinement_provenance = merge(provenance(enc), (
-        base_poset=pi.P,
-        refinement=(kind=:uptight_quotient, source_poset=enc.P, map=pi),
-        source=provenance(enc), ambient_identification=:not_asserted))
-    if meta2 isa AbstractDict
-        meta2[:provenance] = refinement_provenance
-    else
-        meta2 = merge(meta2, (provenance=refinement_provenance,))
-    end
     return EncodingResult(pi.P, M2, pi2c;
         H = H2,
         presentation = enc.presentation,
         opts = enc.opts,
         backend = enc.backend,
-        meta = meta2,
+        meta = enc.meta,
     )
 end
 
@@ -1400,10 +1367,12 @@ Return the backend symbol used during encoding.
 """
 backend(enc::EncodingResult) = enc.backend
 
+FiniteFringe.field(enc::EncodingResult) = _coefficient_field(enc)
+
 """
     presentation(enc::EncodingResult)
 
-Return the original presentation object used to create `enc`.
+Return the retained presentation or Fenc document, or `nothing` if absent.
 """
 presentation(enc::EncodingResult) = enc.presentation
 
@@ -1491,7 +1460,7 @@ derived_pushforward_right(pi::EncodingMap, object::Union{PModule,PMorphism}; kwa
 Canonical workflow wrapper for change-of-poset restriction on an encoded module.
 
 This delegates to `ChangeOfPosets.restriction(pi, pmodule(enc); ...)`, wraps the
-translated module in a typed workflow result, and preserves provenance through
+translated module in a typed workflow result, and retains the input through
 [`source_result`](@ref).
 
 Because restriction along `pi : Q -> P` does not generally determine an ambient
@@ -1516,7 +1485,7 @@ Canonical workflow wrapper for left pushforward along a finite monotone map.
 
 This delegates to `ChangeOfPosets.pushforward_left(pi, pmodule(enc); ...)`,
 postcomposes the ambient classifier when available, and returns a typed
-[`ModuleTranslationResult`](@ref) that keeps provenance from `enc`.
+[`ModuleTranslationResult`](@ref) that keeps `enc` as its source.
 """
 function pushforward_left(pi, enc::EncodingResult; cache=:auto, kwargs...)
     session_cache = _resolve_workflow_session_cache(cache)
@@ -2957,7 +2926,7 @@ function _rank_signed_measure_from_rectangle_signed_barcode(sb::SignedMeasures.R
                                                             pi,
                                                             opts::InvariantOptions;
                                                             keep_endpoints::Bool=true) where {N}
-    raw_pi = pi isa CompiledEncoding ? pi.pi : pi
+    raw_pi = _grid_classifier(pi)
     raw_pi isa GridEncodingMap{N} ||
         throw(ArgumentError("rank_signed_measure: fallback path requires a GridEncodingMap encoding."))
     birth_axes, death_axes = SignedMeasures._rectangle_signed_barcode_grid_semantic_axes(

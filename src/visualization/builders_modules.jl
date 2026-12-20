@@ -7,7 +7,7 @@ _inspection_poset(P::AbstractPoset) = P
 _inspection_poset(M::Modules.PModule) = M.Q
 _inspection_poset(enc::EncodingResult) = Results.encoding_poset(enc)
 _inspection_field(M::Modules.PModule) = M.field
-_inspection_field(enc::EncodingResult) = Results.provenance(enc).field
+_inspection_field(enc::EncodingResult) = Results._coefficient_field(enc)
 _inspection_dimensions(M::Modules.PModule) = dimensions(M).stalks
 _inspection_dimensions(enc::EncodingResult) = copy(dimensions(enc))
 

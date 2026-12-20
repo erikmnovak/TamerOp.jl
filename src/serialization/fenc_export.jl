@@ -193,12 +193,11 @@ function write_fenc(io::IO,M::Union{PModule,FringeModule})
     return _fenc_call(() -> _fenc_explicit(io,M,nothing,nothing))
 end
 function write_fenc(io::IO,enc::EncodingResult)
-    enc.M isa _FencModule && enc.pi isa CompiledEncoding && enc.pi.pi isa _FencMap &&
-        enc.pi.pi.doc===enc.M.doc && enc.P===enc.M.P && return write_fenc(io,enc.M.doc)
+    enc.M isa _FencModule && enc.pi isa CompiledEncoding && enc.pi.pi===enc.M.classifier && enc.P===enc.M.P && return write_fenc(io,enc.M.doc)
     pi=enc.pi
     pi===nothing && _fenc_limit("missing classifier. Write the finite module separately for the identity encoding")
     pi isa CompiledEncoding && pi.P!==enc.P && _fenc_error("classifier and diagram have different targets")
-    grid = pi isa CompiledEncoding ? pi.pi : pi
+    grid = EncodingCore._grid_classifier(pi)
     if grid isa GridEncodingMap
         _fenc_check_grid(grid, enc.P)
         if _fenc_cell_target(grid)
@@ -220,9 +219,10 @@ end
 
 # Native grids advance the first index first. This view visits native IDs
 # in the order of the file without allocating a permutation of the cells.
-function _fenc_native_ids(pi)
-    permutation = reverse(ntuple(identity, length(pi.sizes)))
-    return vec(PermutedDimsArray(LinearIndices(pi.sizes), permutation))
+_fenc_native_ids(pi) = _fenc_file_order(pi.sizes)
+function _fenc_file_order(sizes)
+    permutation = reverse(ntuple(identity, length(sizes)))
+    return vec(PermutedDimsArray(LinearIndices(sizes), permutation))
 end
 
 function _fenc_check_grid(pi, P)
@@ -230,9 +230,14 @@ function _fenc_check_grid(pi, P)
     EncodingCore.check_encoding_map(pi; throw=true)
 end
 
-_fenc_cell_target(pi) = pi.P isa Union{GridPoset,ProductOfChainsPoset} &&
-    pi.P.sizes == pi.sizes && pi.P.strides == pi.strides &&
-    (pi.P isa GridPoset || all(==(1), pi.P.orientation))
+function _fenc_cell_target(pi)
+    if pi.P isa FinitePoset
+        return FiniteFringe.poset_equal(pi.P,ProductOfChainsPoset(pi.sizes))
+    end
+    return pi.P isa Union{GridPoset,ProductOfChainsPoset} &&
+        pi.P.sizes == pi.sizes && pi.P.strides == pi.strides &&
+        (pi.P isa GridPoset || all(==(1), pi.P.orientation))
+end
 
 function _fenc_write_window(io, F, pi, target)
     _fringe_export_field(F)
@@ -266,6 +271,52 @@ function _fenc_window_quotient(io, pi, data)
     _fenc_write_window(buf, data.field, pi, () -> println(buf,"\ntarget cells"))
     _fenc_write_columns(buf, data.quotient)
     write_fenc(io, read_fenc(seekstart(buf)))
+end
+
+# Dense tables already hold every label. Read them through a view in file
+# order. For a lattice with only signatures, generate runs on demand.
+function _fenc_cell_labels(pi)
+    sizes = Tuple(length(a)+1 for a in pi.coords)
+    foldl(Base.checked_mul,sizes;init=1)
+    pi.cell_to_region === nothing && return pi
+    return view(pi.cell_to_region,_fenc_file_order(sizes))
+end
+
+# A monotone map that agrees at opposite corners is constant on the box.
+# Bisect the first varying coordinate so each emitted box is one contiguous
+# run in file order. The stack is bounded by the bit length of the cell count.
+function _fenc_visit_runs(emit, label, lo, hi)
+    a = label(lo)
+    if lo == hi || a == label(hi)
+        emit(a,prod(hi .- lo .+ 1))
+        return
+    end
+    k = findfirst(i -> lo[i] != hi[i],eachindex(lo))
+    mid = lo[k] + ((hi[k]-lo[k]) >> 1)
+    _fenc_visit_runs(emit,label,lo,Base.setindex(hi,mid,k))
+    _fenc_visit_runs(emit,label,Base.setindex(lo,mid+1,k),hi)
+end
+
+function _fenc_list(io,key,pi::ZnEncoding.ZnEncodingMap{N}) where N
+    print(io,key)
+    previous = 0
+    count = 0
+    function finish()
+        count == 0 && return
+        print(io," ",previous)
+        count > 1 && print(io,"*",count)
+    end
+    label(cell) = EncodingCore.locate(pi,ntuple(i -> ZnEncoding._slab_rep(pi.coords[i],cell[i]-1),N))
+    _fenc_visit_runs(label,ntuple(_ -> 1,N),ntuple(i -> length(pi.coords[i])+1,N)) do v,n
+        if previous != v
+            finish()
+            previous = v
+            count = 0
+        end
+        count += n
+    end
+    finish()
+    println(io)
 end
 
 function _fenc_write_classifier(io,F,pi,pres,order)
@@ -315,22 +366,7 @@ function _fenc_write_classifier(io,F,pi,pres,order)
         for i in 1:pi.n
             _fenc_write_axis(io,params[i],pi.coords[i],lattice ? nothing : pi.coord_flags[i])
         end
-        widths=length.(pi.coords).+1
-        prod(big.(widths))<=10_000_000 || _fenc_limit("too many cells for explicit assignments")
-        # The file advances the last coordinate first. Native tables use
-        # strides in the opposite order.
-        labels=Int[]
-        for I in CartesianIndices(reverse(Tuple(widths)))
-            indices=reverse(Tuple(I))
-            if pi.cell_to_region===nothing
-                p=ntuple(i->ZnEncoding._slab_rep(pi.coords[i],indices[i]-1),pi.n)
-                push!(labels,EncodingCore.locate(pi,p))
-            else
-                j=1+sum((indices[i]-1)*pi.cell_strides[i] for i in 1:pi.n)
-                push!(labels,pi.cell_to_region[j])
-            end
-        end
-        finish(labels)
+        finish(_fenc_cell_labels(pi))
     elseif pi isa PLPolyhedra.PLEncodingMap
         header(:real)
         params=["x$i" for i in 1:pi.n]

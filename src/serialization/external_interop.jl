@@ -509,79 +509,6 @@ end
     return !(obj isa AbstractVector) && haskey(obj, "kind") && String(obj["kind"]) == "packed_words_v1"
 end
 
-function _parse_poset_from_typed(poset_obj::_FinitePosetJSON)
-    n = poset_obj.n
-    leq = _decode_bitmatrix(poset_obj.leq, "FinitePoset.leq", n, n)
-    P = FinitePoset(leq)
-    _clear_cover_cache!(P)
-    return P
-end
-
-function _parse_poset_from_typed(poset_obj::_ProductOfChainsPosetJSON)
-    P = ProductOfChainsPoset(poset_obj.sizes; orientation=poset_obj.orientation)
-    poset_obj.n == nvertices(P) || error("ProductOfChainsPoset.n mismatch.")
-    _clear_cover_cache!(P)
-    return P
-end
-
-function _parse_poset_from_typed(poset_obj::_GridPosetJSON)
-    coords_any = _coordinate_rows_from_obj(poset_obj.coords, poset_obj.exact_coords)
-    coords = ntuple(i -> coords_any[i], length(coords_any))
-    P = GridPoset(coords)
-    poset_obj.n == nvertices(P) || error("GridPoset.n mismatch.")
-    _clear_cover_cache!(P)
-    return P
-end
-
-function _parse_poset_from_typed(poset_obj::_ProductPosetJSON)
-    poset_obj.left === nothing && error("ProductPoset missing required key 'left'.")
-    poset_obj.right === nothing && error("ProductPoset missing required key 'right'.")
-    P1 = _parse_poset_from_typed(poset_obj.left)
-    P2 = _parse_poset_from_typed(poset_obj.right)
-    P = ProductPoset(P1, P2)
-    poset_obj.n == nvertices(P) || error("ProductPoset.n mismatch.")
-    _clear_cover_cache!(P)
-    return P
-end
-
-function _parse_poset_from_typed(poset_obj::_SignaturePosetJSON)
-    sig_y = _parse_signature_rows_packed(poset_obj.sig_y, "SignaturePoset.sig_y")
-    sig_z = _parse_signature_rows_packed(poset_obj.sig_z, "SignaturePoset.sig_z")
-    P = SignaturePoset(sig_y, sig_z)
-    poset_obj.n == nvertices(P) || error("SignaturePoset.n mismatch.")
-    _clear_cover_cache!(P)
-    return P
-end
-
-function _parse_poset_from_typed(poset_obj::_PosetJSON)
-    error("Unsupported typed poset payload: $(typeof(poset_obj))")
-end
-
-@inline function _pack_masks_obj(masks::AbstractVector{<:BitVector};
-                                ncols::Int=isempty(masks) ? 0 : length(first(masks)))
-    nrows = length(masks)
-    nw = max(1, cld(max(ncols, 1), 64))
-    words = zeros(UInt64, nrows * nw)
-    @inbounds for i in 1:nrows
-        mask = masks[i]
-        length(mask) == ncols || error("mask row length mismatch at row $(i).")
-        base = (i - 1) * nw
-        chunks = mask.chunks
-        nchunks = length(chunks)
-        for w in 1:min(nchunks, nw)
-            words[base + w] = chunks[w]
-        end
-        if ncols > 0
-            words[base + nw] &= _mask_lastword(ncols)
-        end
-    end
-    return _MaskPackedWordsJSON(kind="packed_words_v1",
-                                nrows=nrows,
-                                ncols=ncols,
-                                words_per_row=nw,
-                                words=words)
-end
-
 @inline function _decode_masks_from_words(words::Matrix{UInt64}, nrows::Int, ncols::Int)
     nw = size(words, 1)
     masks = Vector{BitVector}(undef, nrows)
@@ -795,20 +722,6 @@ end
 const _QQ_CHUNK_BASE = 1_000_000_000
 const _QQ_CHUNK_BASE_BIG = BigInt(_QQ_CHUNK_BASE)
 
-@inline function _bigint_to_chunks!(chunks::Vector{UInt32}, ptr::Vector{Int}, x::BigInt)
-    y = abs(x)
-    if y == 0
-        push!(chunks, UInt32(0))
-        push!(ptr, length(chunks) + 1)
-        return
-    end
-    while y != 0
-        y, r = divrem(y, _QQ_CHUNK_BASE)
-        push!(chunks, UInt32(r))
-    end
-    push!(ptr, length(chunks) + 1)
-end
-
 @inline function _chunks_to_bigint(chunks::Vector{UInt32}, ptr::Vector{Int}, idx::Int, name::String)
     a = ptr[idx]
     b = ptr[idx + 1] - 1
@@ -819,50 +732,6 @@ end
         x += Int(chunks[t])
     end
     return x
-end
-
-function _phi_obj(H::FringeModule)
-    m, k = size(H.phi)
-    if H.field isa QQField
-        len = m * k
-        num_sign = Vector{Int8}(undef, len)
-        num_ptr = Int[1]
-        den_ptr = Int[1]
-        num_chunks = UInt32[]
-        den_chunks = UInt32[]
-        sizehint!(num_ptr, len + 1)
-        sizehint!(den_ptr, len + 1)
-        @inbounds for idx in 1:len
-            q = QQ(H.phi[idx])
-            num = numerator(q)
-            den = denominator(q)
-            num_sign[idx] = num > 0 ? Int8(1) : (num < 0 ? Int8(-1) : Int8(0))
-            _bigint_to_chunks!(num_chunks, num_ptr, num)
-            _bigint_to_chunks!(den_chunks, den_ptr, den)
-        end
-        return _PhiQQChunksJSON(kind="qq_chunks_v1",
-                                m=m,
-                                k=k,
-                                base=_QQ_CHUNK_BASE,
-                                num_sign=num_sign,
-                                num_ptr=num_ptr,
-                                num_chunks=num_chunks,
-                                den_ptr=den_ptr,
-                                den_chunks=den_chunks)
-    elseif H.field isa PrimeField
-        data = Vector{Int}(undef, m * k)
-        @inbounds for idx in 1:(m * k)
-            data[idx] = Int(coerce(H.field, H.phi[idx]).val)
-        end
-        return _PhiFpFlatJSON(kind="fp_flat_v1", m=m, k=k, data=data)
-    elseif H.field isa RealField
-        data = Vector{Float64}(undef, m * k)
-        @inbounds for idx in 1:(m * k)
-            data[idx] = Float64(H.phi[idx])
-        end
-        return _PhiRealFlatJSON(kind="real_flat_v1", m=m, k=k, data=data)
-    end
-    error("Unsupported coefficient field for phi serialization: $(typeof(H.field))")
 end
 
 function _decode_phi(phi_obj::_PhiQQChunksJSON,

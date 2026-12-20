@@ -42,12 +42,12 @@ function _visual_module_source_obj(M;max_vertices)
         "edges"=>[Dict("source"=>u,"target"=>v,"matrix"=>visual_data_to_json(A)) for ((u,v),A) in edges])
 end
 
-function _visual_module_source_from_obj(obj;max_vertices,shared_poset=nothing)
+function _visual_module_source_from_obj(obj;max_vertices)
     _visual_data_keys(obj,("kind","schema_version","basis_convention","poset","field","dimensions","edges"),"module source")
     obj["kind"]=="CoordinatePModule" && obj["schema_version"]===1 && obj["basis_convention"]=="stored_coordinates" ||
         throw(ArgumentError("unsupported coordinate module source schema"))
     _visual_source_check_poset_budget(obj["poset"],max_vertices)
-    P=shared_poset===nothing ? _parse_poset_from_obj(obj["poset"]) : shared_poset
+    P=_parse_poset_from_obj(obj["poset"])
     _visual_data_canonical_json(_poset_obj(P))==_visual_data_canonical_json(obj["poset"]) ||
         throw(ArgumentError("source poset differs from its canonical owned representation"))
     field=visual_data_from_json(obj["field"])
@@ -95,14 +95,68 @@ function _visual_owned_source_restore(loadfn,payload)
     end
 end
 
+# Numerical matrices live in the view's coordinate module. Use the same
+# classifier records as an exact encoding, with no diagram in the payload.
+# Supply a zero diagram only while validating the classifier in isolation.
+function _visual_classifier_text(enc)
+    pi = enc.pi
+    grid = EncodingCore._grid_classifier(pi)
+    buf = IOBuffer()
+    if grid !== nothing && _fenc_cell_target(grid)
+        _fenc_check_grid(grid,enc.P)
+        _fenc_write_window(buf,QQField(),grid,() -> println(buf,"\ntarget cells"))
+    elseif pi isa CompiledEncoding && pi.pi isa _FencMap
+        return first(split(String(copy(pi.pi.doc.bytes)),"\ndiagram "; limit=2))*"\n"
+    else
+        order,_,_ = _fringe_export_order(enc.P)
+        _fenc_write_classifier(buf,QQField(),pi,enc.presentation,order)
+    end
+    return String(take!(buf))
+end
+
+function _visual_encoding_source(enc,max_vertices)
+    _visual_source_vertex_budget(nvertices(enc.P),max_vertices)
+    if enc.M isa _FencModule
+        buf = IOBuffer()
+        write_fenc(buf,enc)
+    else
+        M = materialize_module(enc.M)
+        M.Q === enc.P || throw(ArgumentError("encoding and module have different targets"))
+        if M.field isa RealField
+            return Dict("source_kind"=>"numerical_encoding","classifier"=>_visual_classifier_text(enc),
+                        "module"=>_visual_module_source_obj(M;max_vertices))
+        end
+        # Store the actual coordinates of every map, even when the original
+        # lazy construction could also be written as a quotient presentation.
+        buf = IOBuffer()
+        write_fenc(buf,EncodingResult(enc.P,M,enc.pi;presentation=enc.presentation,opts=enc.opts))
+    end
+    return Dict("source_kind"=>"encoding","fenc"=>String(take!(buf)))
+end
+
+function _visual_numeric_encoding(p,max_vertices)
+    _visual_data_keys(p,("source_kind","classifier","module"),"numerical source")
+    M = _visual_module_source_from_obj(p["module"];max_vertices)
+    M.field isa RealField || throw(ArgumentError("expected numerical coefficient field"))
+    doc = read_fenc(IOBuffer(p["classifier"] * "diagram constant 0\n"))
+    _visual_source_vertex_budget(_fenc_size(doc),max_vertices)
+    e = _fenc_result(doc;max_regions=max_vertices)
+    FiniteFringe.poset_equal(e.P,M.Q) || throw(ArgumentError("classifier and module have different targets"))
+    grid = EncodingCore._grid_classifier(e.pi)
+    pi = grid === nothing ? e.pi.pi : GridEncodingMap(M.Q,grid.coords;
+            orientation=grid.orientation,integer_axes=grid.integer_axes)
+    return EncodingResult(M.Q,M,EncodingCore.compile_encoding(M.Q,pi);
+                          opts=EncodingOptions(;field=M.field))
+end
+
 """
     Serialization.visual_source_to_json(object; max_vertices=10_000)
 
 Save a supported source as canonical owned JSON text, independently of a view.
 Finite modules retain their labelled poset, coefficient field and every cover
-matrix in the original stalk bases. Encodings reuse the owned encoding format
-and add that coordinate module, so reopening a selected vector does not silently
-change bases. Ordinary diagrams reuse their full owned result format. Runtime
+matrix in the original stalk bases. Exact encodings store a Fenc document.
+Numerical encodings store the classifier and the coordinate module.
+Ordinary diagrams reuse their full owned result format. Runtime
 caches, callbacks and construction workspaces are excluded.
 """
 function visual_source_to_json(object;max_vertices=10_000)
@@ -113,14 +167,7 @@ function visual_source_to_json(object;max_vertices=10_000)
     payload=if object isa MD.PModule
         Dict("source_kind"=>"pmodule","module"=>_visual_module_source_obj(object;max_vertices))
     elseif object isa EncodingResult
-        _visual_source_vertex_budget(nvertices(object.P),max_vertices)
-        M=materialize_module(object.M)
-        M.Q===object.P || throw(ArgumentError("encoding and coordinate module use different poset objects"))
-        object.opts.field==M.field || throw(ArgumentError("encoding options disagree with the coordinate module field"))
-        opts=NamedTuple{fieldnames(typeof(object.opts))}(Tuple(getfield(object.opts,k) for k in fieldnames(typeof(object.opts))))
-        Dict("source_kind"=>"encoding","encoding"=>_visual_owned_source_payload(save_encoding_json,object),
-            "module"=>_visual_module_source_obj(M;max_vertices),"options"=>visual_data_to_json(opts),
-            "backend"=>String(object.backend))
+        _visual_encoding_source(object,max_vertices)
     elseif object isa OP.PersistenceDiagram
         Dict("source_kind"=>"persistence_diagram","diagram"=>_visual_owned_source_payload(save_persistence_diagram_json,object))
     elseif object isa OP.ExtendedPersistenceDiagram
@@ -135,8 +182,8 @@ end
     Serialization.visual_source_from_json(text; max_vertices=10_000)
 
 Restore a supported mathematical source, checking its owned schema, field,
-labelled poset, matrix shapes and cover-path independence. Encoding sources keep
-the saved coordinate bases as well as the separately owned fringe/classifier.
+labelled poset, matrix shapes and cover-path independence. Encoding sources preserve
+the classifier and the saved coordinate bases.
 """
 function visual_source_from_json(text::AbstractString;max_vertices=10_000)
     try
@@ -150,24 +197,12 @@ function visual_source_from_json(text::AbstractString;max_vertices=10_000)
             _visual_data_keys(p,("source_kind","module"),"module source payload")
             return _visual_module_source_from_obj(p["module"];max_vertices)
         elseif p["source_kind"]=="encoding"
-            _visual_data_keys(p,("source_kind","encoding","module","options","backend"),"encoding source payload")
-            _visual_source_check_poset_budget(p["encoding"]["poset"],max_vertices)
-            enc=_visual_owned_source_restore(load_encoding_json,p["encoding"])
-            M=_visual_module_source_from_obj(p["module"];max_vertices,shared_poset=enc.P)
-            field=provenance(enc).field
-            M.field==field && M.dims==materialize_module(enc.M).dims || throw(ArgumentError("coordinate module disagrees with the owned encoding field or dimensions"))
-            o=visual_data_from_json(p["options"])
-            o isa NamedTuple && keys(o)==(:backend,:max_regions,:strict_eps,:poset_kind,:field) || throw(ArgumentError("invalid saved encoding options"))
-            opts=EncodingOptions(;o...)
-            opts.field==field || throw(ArgumentError("encoding options disagree with the source field"))
-            p["backend"] isa AbstractString && !isempty(p["backend"]) || throw(ArgumentError("invalid encoding backend identity"))
-            recorded=_encoding_provenance_from_obj(p["encoding"]["mathematical_provenance"],enc.pi)
-            meta=(;provenance=recorded)
-            if haskey(p["encoding"],"coordinate_semantics")
-                sem=p["encoding"]["coordinate_semantics"]
-                meta=merge(meta,(;coordinate_semantics=(;grade_scale=Symbol(sem["grade_scale"]),orientation=Tuple(Int.(sem["orientation"])),grade_arithmetic=Symbol(sem["grade_arithmetic"]))))
-            end
-            return EncodingResult(enc.P,M,enc.pi;H=enc.H,opts,backend=Symbol(p["backend"]),meta)
+            _visual_data_keys(p,("source_kind","fenc"),"encoding source payload")
+            d = read_fenc(IOBuffer(p["fenc"]))
+            _visual_source_vertex_budget(_fenc_size(d),max_vertices)
+            return _fenc_result(d;max_regions=max_vertices)
+        elseif p["source_kind"]=="numerical_encoding"
+            return _visual_numeric_encoding(p,max_vertices)
         elseif p["source_kind"]=="persistence_diagram"
             _visual_data_keys(p,("source_kind","diagram"),"persistence source payload")
             return _visual_owned_source_restore(load_persistence_diagram_json,p["diagram"])

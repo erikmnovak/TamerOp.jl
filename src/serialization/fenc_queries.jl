@@ -284,8 +284,9 @@ function FiniteFringe.leq_matrix(P::_FencPoset)
     return order
 end
 
-struct _FencMap{D}
+struct _FencMap{D} <: EncodingCore.AbstractPLikeEncodingMap
     doc::D
+    limit::Union{Int,Nothing}
 end
 EncodingCore.dimension(pi::_FencMap) = DataTypes.parameter_dim(pi.doc)
 _fenc_vertex_id(d,x) = _fenc_id(d,_fenc_locate(d,_fenc_point(d,x)))
@@ -308,8 +309,9 @@ function EncodingCore.check_query_point(pi::_FencMap,x;throw::Bool=false)
     return (;valid=isempty(issues),issues)
 end
 
-mutable struct _FencModule{D,P}
+mutable struct _FencModule{D,P,C}
     doc::D
+    classifier::C
     P::P
     limit::Union{Int,Nothing}
     cached::Union{Nothing,PModule}
@@ -319,18 +321,18 @@ field(M::_FencModule)=M.doc.field
 _result_payload_poset(M::_FencModule)=M.P
 _module_materialized(M::_FencModule)=M.cached!==nothing
 Results._try_module_dims(M::_FencModule) = M.cached === nothing ? nothing : M.cached.dims
-Results._provenance_field(M::_FencModule)=M.doc.field
+Results._coefficient_field(M::_FencModule)=M.doc.field
 function Results.module_dims(M::_FencModule)
     _fenc_guard(nvertices(M.P),M.limit)
     M.cached === nothing || return M.cached.dims
-    return [_fenc_dim(M.doc,_fenc_vertex(M.doc,i)) for i in 1:nvertices(M.P)]
+    return [_fenc_dim(M.doc,_fenc_vertex(M,i)) for i in 1:nvertices(M.P)]
 end
 function materialize_module(M::_FencModule)
     lock(M.lock) do
         M.cached===nothing || return M.cached
         d=M.doc
         _fenc_guard(nvertices(M.P),M.limit)
-        labels=[_fenc_vertex(d,i) for i in 1:nvertices(M.P)]
+        labels=[_fenc_vertex(M,i) for i in 1:nvertices(M.P)]
         dims=Int[_fenc_dim(d,i) for i in labels]
         K=coeff_type(d.field)
         maps=Dict{_Cell,Matrix{K}}()
@@ -350,15 +352,19 @@ function _fenc_result(d;max_regions=10_000, compile=EncodingCore.compile_encodin
     _fenc_ready(d)
     max_regions===nothing || (max_regions isa Int && max_regions>0) ||
         _fenc_error("max_regions must be a positive integer or nothing")
-    P = if d.order!==nothing && !isempty(d.order.sizes) && d.order.n>0
+    grid = _fenc_window_grid(d)
+    P = if grid !== nothing
+        grid.P
+    elseif d.order!==nothing && !isempty(d.order.sizes) && d.order.n>0
         _fringe_poset(d.order)
     elseif d.order!==nothing && d.order.n<=1024 && (max_regions===nothing || d.order.n<=max_regions)
         _fringe_poset(d.order)
     else
         _FencPoset(d,FiniteFringe.PosetCache(),max_regions)
     end
-    pi=compile(P,_FencMap(d))
-    M=_FencModule(d,P,max_regions,nothing,ReentrantLock())
+    classifier = grid === nothing ? _FencMap(d,max_regions) : grid
+    pi=compile(P,classifier)
+    M=_FencModule(d,classifier,P,max_regions,nothing,ReentrantLock())
     opts=EncodingOptions(;backend=:data,field=d.field,max_regions)
-    return EncodingResult(P,M,pi; presentation=d,opts,meta=(provenance=(construction=(requested=:fenc,effective=:fenc),),))
+    return EncodingResult(P,M,pi; presentation=d,opts)
 end

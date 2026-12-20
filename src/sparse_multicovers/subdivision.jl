@@ -200,13 +200,6 @@ function encode(r::SparseMulticover;degree=0,field=QQField(),cache=:auto)
     G,cuts=_stratified_complex(r)
     enc=encode(G,DataIngestion.GradedFiltration();degree=Int(degree),field,cache)
     pi=SparseMulticoverEncodingMap(enc.pi,enc.P,cuts,size(r.points,1))
-    source_provenance=merge(provenance(enc),(;
-        construction=(requested=:sparse_multicover,effective=:sparse_subdivision_cech,substitution=:none),
-        discretization=(kind=:exact_radius_stratification,boundary=:singleton_and_open_intervals),
-        approximation=provenance(r),orientation=(1,1),window=:nonnegative_radius_positive_integer_depth,
-        parameter_coordinates=(:radius,:negative_depth)))
-    meta=merge(enc.meta,(;sparse_multicover=provenance(r),provenance=source_provenance,
-        parameter_coordinates=(:radius,:negative_depth)))
     EncodingResult(enc.P,enc.M,pi;opts=enc.opts,backend=enc.backend,
-        presentation=(;sparse_multicover=r),meta)
+        presentation=(;sparse_multicover=r),meta=(;parameter_coordinates=(:radius,:negative_depth)))
 end

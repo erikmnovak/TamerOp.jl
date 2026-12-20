@@ -487,12 +487,9 @@ end
             @test SER.artifact_kind(dataset_info) == "PointCloud"
             @test SER.schema_version(dataset_info) === nothing
             @test SER.artifact_field(dataset_info) === nothing
-            @test SER.artifact_poset_kind(dataset_info) === nothing
             @test SER.artifact_path(dataset_info) == dataset_path
             @test SER.artifact_profile_hint(dataset_info) == :compact
             @test SER.artifact_data_kind(dataset_info) == "PointCloud"
-            @test SER.has_encoding_map(dataset_info) === nothing
-            @test SER.has_dense_leq(dataset_info) === nothing
             @test SER.artifact_size_bytes(dataset_info) isa Integer
             @test SER.json_artifact_summary(dataset_path).kind == "PointCloud"
             @test SER.dataset_json_summary(dataset_path).kind == "PointCloud"
@@ -530,12 +527,9 @@ end
             @test TOA.artifact_kind === SER.artifact_kind
             @test TOA.schema_version === SER.schema_version
             @test TOA.artifact_field === SER.artifact_field
-            @test TOA.artifact_poset_kind === SER.artifact_poset_kind
             @test TOA.artifact_path === SER.artifact_path
             @test TOA.artifact_profile_hint === SER.artifact_profile_hint
             @test TOA.artifact_data_kind === SER.artifact_data_kind
-            @test TOA.has_encoding_map === SER.has_encoding_map
-            @test TOA.has_dense_leq === SER.has_dense_leq
             @test TOA.artifact_size_bytes === SER.artifact_size_bytes
             @test TOA.json_artifact_summary === SER.json_artifact_summary
             @test TOA.dataset_json_summary === SER.dataset_json_summary
@@ -554,31 +548,13 @@ end
             @test_throws ArgumentError SER.check_json_save_profile(:portable; throw=true)
             @test_throws ArgumentError SER.check_json_save_profile(:bad; throw=true)
 
-            @test SER.check_encoding_save_profile(:compact).valid
-            @test SER.check_encoding_save_profile(:compact).normalized == (include_pi=true, include_leq=:auto, pretty=false)
-            @test !SER.check_encoding_save_profile(:bad).valid
-            @test_throws ArgumentError SER.check_encoding_save_profile(:bad; throw=true)
-
-            @test SER.check_include_leq_option(:auto).valid
-            @test SER.check_include_leq_option(true).valid
-            @test !SER.check_include_leq_option(:bad).valid
-            @test_throws ArgumentError SER.check_include_leq_option(:bad; throw=true)
-
             @test SER.check_serialization_validation_mode(:strict).valid
             @test SER.check_serialization_validation_mode(:strict).normalized === true
             @test !SER.check_serialization_validation_mode(:bad).valid
             @test_throws ArgumentError SER.check_serialization_validation_mode(:bad; throw=true)
 
-            @test SER.check_encoding_output_mode(:fringe).valid
-            @test SER.check_encoding_output_mode(:fringe).normalized === :fringe
-            @test !SER.check_encoding_output_mode(:bad).valid
-            @test_throws ArgumentError SER.check_encoding_output_mode(:bad; throw=true)
-
             @test TOA.check_json_save_profile === SER.check_json_save_profile
-            @test TOA.check_encoding_save_profile === SER.check_encoding_save_profile
-            @test TOA.check_include_leq_option === SER.check_include_leq_option
             @test TOA.check_serialization_validation_mode === SER.check_serialization_validation_mode
-            @test TOA.check_encoding_output_mode === SER.check_encoding_output_mode
         end
 
         mktemp() do path, io
@@ -641,115 +617,6 @@ end
             spec = TamerOp.FiltrationSpec(kind=:rips, max_dim=1, axes=([0.0, 1.0],))
             @test_throws ArgumentError SER.save_pipeline_json(path, data, spec; profile=:portable)
         end
-    end
-
-    mktemp() do path, io
-        close(io)
-        data = TamerOp.PointCloud([[0.0], [1.0]])
-        spec = TamerOp.FiltrationSpec(kind=:rips, max_dim=1, axes=([0.0, 1.0],))
-        enc = TamerOp.encode(data, spec; degree=0)
-        SER.save_encoding_json(path, enc)
-        H2, pi2 = SER.load_encoding_json(path; output=:fringe_with_pi)
-        @test FF.nvertices(H2.P) == FF.nvertices(enc.P)
-        @test EC.axes_from_encoding(pi2) == EC.axes_from_encoding(enc.pi)
-        enc2 = SER.load_encoding_json(path; output=:encoding_result)
-        @test enc2 isa RES.EncodingResult
-        @test FF.nvertices(enc2.P) == FF.nvertices(enc.P)
-    end
-
-    mktemp() do path, io
-        close(io)
-        F = FZ.face(1, [1])
-        flats = [FZ.IndFlat(F, [0]; id=:F)]
-        injectives = [FZ.IndInj(F, [0]; id=:E)]
-        FG = FZ.Flange{K}(1, flats, injectives, [c(1)]; field=field)
-        enc = TamerOp.encode(FG; backend=:zn)
-        @test enc.pi isa EC.CompiledEncoding
-        @test enc.pi.meta isa CM.EncodingCache
-        SER.save_encoding_json(path, enc; include_pi=false)
-        obj = JSON3.read(read(path, String))
-        @test !haskey(obj, "pi")
-        info = SER.inspect_json(path)
-        @test !info.has_pi
-        @test_throws ErrorException SER.load_encoding_json(path; output=:fringe_with_pi)
-        SER.save_encoding_json(path, enc; include_pi=true)
-        obj = JSON3.read(read(path, String))
-        @test obj["pi"]["kind"] == "ZnEncodingMap"
-        @test obj["pi"]["sig_y"]["kind"] == "packed_words_v1"
-        @test obj["pi"]["sig_z"]["kind"] == "packed_words_v1"
-        H2, pi2 = SER.load_encoding_json(path; output=:fringe_with_pi)
-        @test EC.axes_from_encoding(pi2) == EC.axes_from_encoding(enc.pi)
-    end
-
-    mktemp() do path, io
-        close(io)
-        Ups = [PLB.BoxUpset([0.0, 0.0])]
-        Downs = [PLB.BoxDownset([1.0, 1.0])]
-        enc = TamerOp.encode(Ups, Downs; backend=:pl_backend)
-        @test enc.pi isa EC.CompiledEncoding
-        @test enc.pi.meta isa CM.EncodingCache
-        SER.save_encoding_json(path, enc.P, enc.H, enc.pi)
-        obj = JSON3.read(read(path, String))
-        @test obj["pi"]["kind"] == "PLEncodingMapBoxes"
-        @test obj["pi"]["sig_y"]["kind"] == "packed_words_v1"
-        @test obj["pi"]["sig_z"]["kind"] == "packed_words_v1"
-        H2, pi2 = SER.load_encoding_json(path; output=:fringe_with_pi)
-        @test EC.axes_from_encoding(pi2) == EC.axes_from_encoding(enc.pi)
-    end
-
-    mktemp() do path, io
-        close(io)
-        sig_y = BitVector[
-            BitVector([false, false]),
-            BitVector([true,  false]),
-            BitVector([true,  true]),
-        ]
-        sig_z = BitVector[
-            BitVector([false]),
-            BitVector([false]),
-            BitVector([false]),
-        ]
-        P = TamerOp.ZnEncoding.SignaturePoset(sig_y, sig_z)
-        U = FF.upset_closure(P, trues(FF.nvertices(P)))
-        D = FF.downset_closure(P, trues(FF.nvertices(P)))
-        H = FF.FringeModule{K}(P, [U], [D], reshape([c(1)], 1, 1); field=field)
-        pi = EC.GridEncodingMap(P, (collect(1:FF.nvertices(P)),))
-        SER.save_encoding_json(path, P, H, pi)
-        obj = JSON3.read(read(path, String))
-        @test Int(obj["schema_version"]) == TamerOp.Serialization.ENCODING_SCHEMA_VERSION
-        @test obj["U"]["kind"] == "packed_words_v1"
-        @test obj["D"]["kind"] == "packed_words_v1"
-        @test obj["phi"]["kind"] == "qq_chunks_v1" || obj["phi"]["kind"] == "fp_flat_v1" || obj["phi"]["kind"] == "real_flat_v1"
-        @test obj["poset"]["sig_y"]["kind"] == "packed_words_v1"
-        @test obj["poset"]["sig_z"]["kind"] == "packed_words_v1"
-        @test !haskey(obj["poset"], "leq")
-        H2 = SER.load_encoding_json(path; output=:fringe)
-        @test H2.P isa TamerOp.ZnEncoding.SignaturePoset
-        @test H2.P.sig_y isa TamerOp.ZnEncoding.PackedSignatureRows
-        @test H2.P.sig_z isa TamerOp.ZnEncoding.PackedSignatureRows
-        @test FF.nvertices(H2.P) == FF.nvertices(P)
-        @test FF.leq_matrix(H2.P) == FF.leq_matrix(P)
-
-        SER.save_encoding_json(path, P, H, pi; include_leq=false)
-        H2 = SER.load_encoding_json(path; output=:fringe)
-        @test H2.P isa TamerOp.ZnEncoding.SignaturePoset
-        @test FF.nvertices(H2.P) == FF.nvertices(P)
-        @test FF.leq_matrix(H2.P) == FF.leq_matrix(P)
-    end
-
-    mktemp() do path, io
-        close(io)
-        P = FF.FinitePoset(BitMatrix([1 1; 0 1]))
-        U = FF.principal_upset(P, 2)
-        D = FF.principal_downset(P, 2)
-        H = FF.FringeModule{K}(P, [U], [D], reshape([c(1)], 1, 1); field=field)
-        pi = EC.GridEncodingMap(P, (collect(1:FF.nvertices(P)),))
-        SER.save_encoding_json(path, P, H, pi)
-        obj = JSON3.read(read(path, String))
-        @test obj["U"]["kind"] == "packed_words_v1"
-        @test obj["D"]["kind"] == "packed_words_v1"
-        @test obj["poset"]["leq"]["kind"] == "packed_words_v1"
-        @test haskey(obj["poset"], "leq")
     end
 
     # Multi-input flange contract: tuple/vector only (no 2/3-arg varargs wrappers).
@@ -1613,27 +1480,6 @@ end
         return SER._dataset_from_obj(JSON3.read(raw))
     end
 
-    function _load_encoding_json_strict_baseline(path::AbstractString)
-        raw = read(path, String)
-        obj = JSON3.read(raw, SER._FiniteEncodingFringeJSONV1)
-        obj.kind == "FiniteEncodingFringe" || error("Unsupported encoding JSON kind: $(obj.kind)")
-        obj.schema_version == SER.ENCODING_SCHEMA_VERSION ||
-            error("Unsupported encoding JSON schema_version: $(obj.schema_version)")
-        P = SER._parse_poset_from_typed(obj.poset)
-        n = FF.nvertices(P)
-        Umasks = SER._decode_masks(obj.U, "U", n)
-        Dmasks = SER._decode_masks(obj.D, "D", n)
-        U = SER._build_upsets(P, Umasks, true)
-        D = SER._build_downsets(P, Dmasks, true)
-        saved_field = SER._field_from_typed(obj.coeff_field)
-        m = length(D)
-        k = length(U)
-        Phi = SER._decode_phi(obj.phi, saved_field, saved_field, m, k)
-        H = FF.FringeModule{CM.coeff_type(saved_field)}(P, U, D, Phi; field=saved_field)
-        obj.pi === nothing && error("baseline strict load requires stored pi.")
-        return H, SER._pi_from_typed(P, obj.pi)
-    end
-
     mktemp() do path, io
         close(io)
         data = TamerOp.PointCloud([[0.0, 1.0], [2.0, 3.0], [4.0, 5.0]])
@@ -1685,19 +1531,6 @@ end
         @test new_data.weights == old_data.weights
     end
 
-    mktemp() do path, io
-        close(io)
-        data = TamerOp.PointCloud([[0.0], [1.0]])
-        spec = TamerOp.FiltrationSpec(kind=:rips, max_dim=1, axes=([0.0, 1.0],))
-        enc = TamerOp.encode(data, spec; degree=0)
-        SER.save_encoding_json(path, enc)
-        H_new, pi_new = SER.load_encoding_json(path; output=:fringe_with_pi, validation=:strict)
-        H_old, pi_old = _load_encoding_json_strict_baseline(path)
-        @test H_new.phi == H_old.phi
-        @test [U.mask for U in H_new.U] == [U.mask for U in H_old.U]
-        @test [D.mask for D in H_new.D] == [D.mask for D in H_old.D]
-        @test EC.axes_from_encoding(pi_new) == EC.axes_from_encoding(pi_old)
-    end
 end
 
 @testset "Data pipeline: construction contract is strict" begin
@@ -2182,7 +2015,6 @@ end
             enc = encode(d)
             @test TOA.check_encoding_result(enc).valid
             if d.domain === :finite
-                @test provenance(enc).orientation === :declared_order
                 @test FF.nvertices(enc.P) == spec.order.n
                 if spec.order.n <= 100
                     @test count(FF.leq_matrix(enc.P)) - spec.order.n == length(key.maps)
@@ -2496,7 +2328,6 @@ end
     @test occursin("PolynomialQQ", sprint(show, doc))
     p, q = (-1//4,1//16), (0,1//4)
     enc = encode(doc; cache=SessionCache())
-    @test provenance(enc).approximation.feasibility == :exact_real
     @test rank_map(enc,p,p) == 2
     @test rank_map(enc,p,q) == rank_map(enc,q,q) == 1
     @test rank_map(enc,[-1//4,1//17],q) == 0
@@ -2709,9 +2540,7 @@ end
     sc = SessionCache()
     enc = encode(S; cache=sc)
     @test enc isa EncodingResult
-    @test provenance(enc).degree == 1
-    @test provenance(enc).field == CM.F2()
-    @test provenance(enc).construction.effective == :scc2020
+    @test TamerOp.describe(enc).field == CM.F2()
     @test encoding_poset(encode(S; cache=sc, degree=1)) === encoding_poset(enc)
     @test encoding_axes(enc) == ([0, 1, 2, 3], [0, 1])
     @test rank_map(enc, (0, 1), (2, 1)) == 1
@@ -2793,7 +2622,7 @@ end
         src = "scc2020\n3\n1 1 0\n--field $name\n-1/3 .5 1.2e+1;1:-2\n-2/3 0 -1e-1 ;\n"
         s = read_scc(IOBuffer(src); field=F)
         @test TOA.scc_grades(s; degree=2) == [(-1//3, 1//2, 12)]
-        @test provenance(encode(s)).field == F
+        @test TamerOp.describe(encode(s)).field == F
         @test last(dimensions(encode(s))) == (F == CM.F2() ? 1 : 0)
         @test rank_map(encode(s), [-2//3, 0, -1//10], [-1//3, 1//2, 12]) == (F == CM.F2() ? 1 : 0)
         io = IOBuffer()
@@ -7861,7 +7690,6 @@ end
         @test RES.encoding_map(enc) === enc.pi
         @test EC.encoding_axes(enc) == spec.params[:axes]
         @test EC.encoding_axes(EC.compile_encoding(enc)) == spec.params[:axes]
-        @test RES.provenance(enc).degree == 1
         @test enc.pi.reps === nothing
         session_enc = RES._encoding_with_session_cache(enc, CM.SessionCache())
         @test session_enc.M === lazy
@@ -7984,12 +7812,8 @@ end
                 for lazy in (true, false)
                     DI._ENCODING_RESULT_LAZY_MODULE[] = lazy
                     enc = DI.encode(G, spec; degree=1, field, cache)
-                    p = RES.provenance(enc)
-                    @test p.field == field
-                    @test p.degree == 1 && p.degree_convention === :homological
-                    @test p.orientation == (1,1)
-                    @test p.window.lower == (0.,0.) && p.window.upper == (1.,1.)
-                    @test p.discretization.grade_placement === :critical_grades
+                    @test DI.describe(enc).field == field
+                    @test EC.encoding_axes(enc) == ([0.,1.],[0.,1.])
                     @test DI.module_dims(enc.M) == [1,2,1,1]
                     M = RES.encoding_module(enc)
                     labels = [EC.locate(enc.pi, q) for q in queries]
@@ -8057,7 +7881,7 @@ end
         label = EC.locate(windowed.pi,(1.,0.))
         axes[1][2] = 2.
         @test EC.locate(windowed.pi,(1.,0.)) == label
-        @test RES.provenance(windowed).window.upper == (1.,1.)
+        @test last.(EC.encoding_axes(windowed)) == (1.,1.)
         if Threads.nthreads() > 1
             copies = fetch.([Threads.@spawn DI.encode(G,spec;degree=1,stage=:module,cache=session)
                              for _ in 1:8])
@@ -8068,7 +7892,7 @@ end
     end
 end
 
-@testset "A13 ingestion mathematical provenance" begin
+@testset "A13 encoding axes, dimensions and coefficient fields" begin
     # Two vertices merge at grade 1. Exact critical-grid homology has dimensions
     # [2,1,1]; floor-snapping the edge to 0 changes them to [1,1]. Sampling the
     # original module on [0,2] would instead produce [2,1].
@@ -8077,31 +7901,17 @@ end
     with_fields(FIELDS_FULL) do field
         fine_spec = OPT.FiltrationSpec(kind=:graded, axes=([0.,1.,2.],))
         fine = TamerOp.encode(graded, fine_spec; degree=0, field=field)
-        p = RES.provenance(fine)
-        @test p.category === :finite_poset_representations
-        @test p.field == field
-        @test p.base_poset === fine.P
-        @test p.degree == 0
-        @test p.degree_convention === :homological
-        @test p.orientation == (1,)
-        @test p.window.lower == (0.,) && p.window.upper == (2.,)
-        @test p.window.coordinates === :oriented
-        @test p.window.upper_extension === :constant
-        @test p.discretization.grade_placement === :critical_grades
-        @test p.discretization.sampling === false
+        @test EC.encoding_axes(fine) == ([0.,1.,2.],)
         @test fine.M.cached_module === nothing
         @test fine.M.dims === nothing
-        @test DI.describe(fine).provenance.degree == 0
+        @test DI.describe(fine).field == field
         @test fine.M.cached_module === nothing
         @test fine.M.dims === nothing
         @test _enc_dims(fine) == [2,1,1]
 
         coarse_spec = OPT.FiltrationSpec(kind=:graded, axes=([0.,2.],))
         coarse = TamerOp.encode(graded, coarse_spec; field=field)
-        cp = RES.provenance(coarse)
-        @test cp.discretization.grade_placement === :floor_snapped
-        @test cp.discretization.sampling === false
-        @test cp.reconstruction === :floor_snapped_graded_complex
+        @test EC.encoding_axes(coarse) == ([0.,2.],)
         @test _enc_dims(coarse) == [1,1]
 
         dims = TamerOp.encode(graded, fine_spec; degree=0, field=field, stage=:cohomology_dims)
@@ -8113,21 +7923,18 @@ end
         @test RES.provenance(complex).degree === nothing
         @test RES.provenance(complex).degree_range == -1:0
         @test RES.provenance(complex).degree_convention === :cohomological
-        @test RES.provenance(complex).discretization == p.discretization
+        @test RES.provenance(complex).discretization.grade_placement === :critical_grades
 
         graph = DT.GraphData(2, [(1,2)])
         graph_result = TamerOp.encode(graph, OPT.FiltrationSpec(kind=:graph_lower_star,
             vertex_values=[0.,1.]); field=field)
-        @test RES.provenance(graph_result).construction.effective === :graph_lower_star
         @test _enc_dims(graph_result) == [1,1]
         image = DT.ImageNd(reshape([0.,1.], 2, 1))
         image_result = TamerOp.encode(image, DI.ImageLowerStarFiltration(); field=field)
-        @test RES.provenance(image_result).construction.effective === :lower_star
-        @test RES.provenance(image_result).approximation.grade_arithmetic === :float64
         @test _enc_dims(image_result) == [1,1]
     end
 
-    implicit_axes = TamerOp.encode(graded, OPT.FiltrationSpec(kind=:graded, axes=nothing))
+    implicit_axes = TamerOp.encode(graded, OPT.FiltrationSpec(kind=:graded, axes=nothing); stage=:encoded_complex)
     @test RES.provenance(implicit_axes).discretization.axes_source === :computed_grades
     @test RES.provenance(implicit_axes).discretization.grade_placement === :critical_grades
     @test _enc_dims(implicit_axes) == [2,1]
@@ -8145,22 +7952,12 @@ end
     @test interpreted.M.field == FIELD_F2
     @test _enc_dims(interpreted) == [0]
     @test _enc_dims(recomputed) == [1]
-    ip = RES.provenance(interpreted)
-    @test ip.field == FIELD_F2
-    @test ip.degree === nothing
-    @test ip.reconstruction === :stored_matrix_reinterpretation
-    @test ip.coefficient_change.semantics === :reinterpret_stored_module_matrices
-    @test ip.source.field == FIELD_QQ
-    @test ip.source.degree == 1
+    @test DI.describe(interpreted).field == FIELD_F2
     @test interpreted.H === nothing && interpreted.presentation === nothing
 
     # Rounded grades and floor placement are separate operations.
     shifted = DT.GradedComplex([Int[1,2], Int[1]], [boundary], [(0.,), (0.,), (0.76,)])
     rounded = TamerOp.encode(shifted, OPT.FiltrationSpec(kind=:graded, eps=0.5))
-    rp = RES.provenance(rounded)
-    @test rp.discretization.quantization === :nearest_multiple
-    @test rp.discretization.eps == 0.5
-    @test rp.discretization.grade_placement === :critical_grades
     @test EC.axes_from_encoding(rounded.pi) == ([0.,1.],)
     @test _enc_dims(rounded) == [2,1]
 
@@ -8168,8 +7965,7 @@ end
     # ordinary ascending physical coordinates.
     graph = DT.GraphData(2, [(1,2)])
     reversed = TamerOp.encode(graph, DI.GraphCoreFiltration())
-    @test RES.provenance(reversed).orientation == (1,-1)
-    @test RES.provenance(reversed).window.coordinates === :oriented
+    @test EC._grid_classifier(reversed.pi).orientation == (1,-1)
 end
 
 @testset "A13 explicit Delaunay substitution at every stage" begin
@@ -8195,7 +7991,7 @@ end
         estimate = DI.estimate_ingestion(points, explicit_spec)
         @test any(occursin("substitutes a different Rips", warning) for warning in DI.estimate_warnings(estimate))
         for filtration in (explicit_spec, DI.to_filtration(explicit_spec))
-            result = TamerOp.encode(points, filtration)
+            result = TamerOp.encode(points, filtration; stage=:encoded_complex)
             p = RES.provenance(result)
             @test p.construction.requested === kind
             @test p.construction.effective === (kind === :alpha ? :rips : :function_rips)
@@ -8227,25 +8023,25 @@ end
         DI._set_pointcloud_delaunay_2d_impl!((points; max_dim=2) -> nothing)
         spec = OPT.FiltrationSpec(kind=:alpha, max_dim=1, delaunay_backend=:fast)
         for iteration in 1:2
-            result = TamerOp.encode(points, spec)
+            result = TamerOp.encode(points, spec; stage=:cohomology_dims)
             p = RES.provenance(result)
             @test p.backend.requested.delaunay === :fast
             @test (:delaunay => :naive) in p.backend.effective
             @test !((:delaunay => :fast) in p.backend.effective)
             @test p.construction.grade_scale === :squared_radius
-            @test _enc_dims(result) == [3,1,1]
+            @test result.dims == [3,1,1]
         end
     finally
         DI._set_pointcloud_delaunay_2d_impl!(old_impl)
     end
     sparse_spec = OPT.FiltrationSpec(kind=:rips, max_dim=1, knn=1,
         nn_backend=:bruteforce, construction=OPT.ConstructionOptions(sparsify=:knn))
-    sparse_result = TamerOp.encode(points, sparse_spec)
+    sparse_result = TamerOp.encode(points, sparse_spec; stage=:cohomology_dims)
     sp = RES.provenance(sparse_result)
     @test sp.approximation.sparsify === :knn
     @test sp.approximation.neighbor_search === :exact_search
     @test (:knn_graph => :bruteforce) in sp.backend.effective
-    @test _enc_dims(sparse_result) == [3,1]
+    @test sparse_result.dims == [3,1]
 
     refs = (DI._POINTCLOUD_KNN_GRAPH_IMPL, DI._POINTCLOUD_KNN_DISTANCES_IMPL,
             DI._POINTCLOUD_RADIUS_GRAPH_IMPL, DI._POINTCLOUD_RADIUS_GRAPH_EDGES_IMPL)
@@ -8254,7 +8050,7 @@ end
         decline(args...; kwargs...) = nothing
         DI._set_pointcloud_nn_impl!(knn_graph=decline, knn_distances=decline,
                                    radius_graph=decline, radius_graph_edges=decline)
-        result = TamerOp.encode(points, DI.GraphCoreFiltration(radius=1., nn_backend=:approx))
+        result = TamerOp.encode(points, DI.GraphCoreFiltration(radius=1., nn_backend=:approx);stage=:encoded_complex)
         p = RES.provenance(result)
         @test p.backend.requested.neighbors === :approx
         @test (:radius_graph => :bruteforce) in p.backend.effective
@@ -8302,10 +8098,6 @@ end
                 @test batched == labels
             end
             @test TamerOp.dimensions(enc)[labels] == [3, 2, 2, 1, 1]
-            evidence = RES.provenance(enc)
-            @test evidence.approximation.grade_arithmetic === :exact_real_algebraic
-            @test evidence.construction.grade_scale === :radius
-            @test evidence.discretization.grade_placement === :critical_grades
             @test enc.M.cached_module === nothing
         end
     end
@@ -8703,28 +8495,17 @@ end
     pi = EC.GridEncodingMap(P, axes)
     H = FF.one_by_one_fringe(P, FF.principal_upset(P, 1), FF.principal_downset(P, 3), 1; field=CM.QQField())
     M = IR.pmodule_from_fringe(H)
-    enc = RES.EncodingResult(P, M, pi; H=H,
-        meta=(provenance=(construction=(grade_scale=:radius,), orientation=(1, 1),
-                          approximation=(grade_arithmetic=:exact_real_algebraic,)),))
+    enc = RES.EncodingResult(P, M, pi; H=H)
     mktemp() do path, io
         close(io)
-        SER.save_encoding_json(path, enc)
-        for mode in (:strict, :trusted)
-            loaded = SER.load_encoding_json(path; validation=mode)
-            @test EC.axes_from_encoding(loaded.pi) == axes
-            @test loaded.P.coords == P.coords
-            @test EC.locate(loaded.pi, AR[(r1 + r2)/2, 0]) == 2
-            @test EC.locate(loaded.pi, AR[r2, 0]) == 3
-            @test loaded.M.dims == [1, 1, 1]
-            @test MD.map_leq(loaded.M, 1, 3) == ones(QQ, 1, 1)
-            p = RES.provenance(loaded)
-            @test p.base_poset === loaded.P
-            @test p.field == CM.QQField()
-            @test p.coordinate_semantics == (grade_scale=:radius, orientation=(1, 1),
-                                               grade_arithmetic=:exact_real_algebraic)
-            SER.save_encoding_json(path, loaded)
-            @test RES.provenance(SER.load_encoding_json(path)).coordinate_semantics == p.coordinate_semantics
-        end
+        SER.write_fenc(path, enc)
+        loaded = TamerOp.encode(SER.read_fenc(path))
+        @test EC.axes_from_encoding(loaded.pi) == axes
+        @test EC.locate(loaded.pi, AR[(r1 + r2)/2, 0]) == 2
+        @test EC.locate(loaded.pi, AR[r2, 0]) == 3
+        N = RES.encoding_module(loaded)
+        @test N.dims == [1, 1, 1]
+        @test MD.map_leq(N, 1, 3) == ones(QQ, 1, 1)
     end
 end
 
@@ -8950,7 +8731,7 @@ end
         spec = OPT.FiltrationSpec(kind=:rhomboid, backend=:auto,
             depth_range=(1,2), axes=([0,2],[-2,-1]))
         enc = DI.encode(points, spec; field=CM.F3(), cache=nothing)
-        evidence = RES.provenance(enc)
+        evidence = RES.provenance(DI.encode(points, spec; stage=:encoded_complex, cache=nothing))
         @test evidence.backend.requested.multicover === :auto
         @test (:multicover => (n < 32 ? :exhaustive : :incremental)) in evidence.backend.effective
         M = RES.encoding_module(enc)
@@ -8985,7 +8766,7 @@ end
             end
             enc = DI.encode(points,zero_window;field,cache=CM.SessionCache())
             @test all(iszero,RES.module_dims(enc.M))
-            p = RES.provenance(enc)
+            p = RES.provenance(DI.encode(points,zero_window;field,stage=:encoded_complex))
             @test p.window.lower == (0,-2) && p.window.upper == (0,-2)
             @test p.construction.depth_range == (2,2)
             @test p.construction.model === (backend === :subdivision_cech ? :subdivision_cech : :sliced_rhomboid)
@@ -8993,8 +8774,8 @@ end
             @test (:multicover => (backend === :auto ? :exhaustive : backend)) in p.backend.effective
             depths = DI.RhomboidFiltration(;backend,depth_range=(0,2),radius=0,construction)
             all_depths = DI.encode(points,depths;field)
-            @test RES.provenance(all_depths).window.lower == (0,-2)
-            @test RES.provenance(all_depths).window.upper == (0,0)
+            @test first.(EC.encoding_axes(all_depths)) == (0,-2)
+            @test last.(EC.encoding_axes(all_depths)) == (0,0)
             @test sort(RES.module_dims(all_depths.M)) == [0,1,2]
         end
     end
@@ -9043,7 +8824,7 @@ end
     empty_filtration = DI.RhomboidFiltration(depth_range=(2,2),radius=0)
     quantized_empty = DI.encode(points,empty_filtration;pipeline=OPT.PipelineOptions(eps=0.5))
     @test RES.module_dims(quantized_empty.M) == [0]
-    @test RES.provenance(quantized_empty).window.lower == (0,-2)
+    @test first.(EC.encoding_axes(quantized_empty)) == (0,-2)
     four_space = DT.PointCloud(vcat(zeros(Int,1,4),Matrix{Int}(I,4,4)))
     @test_throws ArgumentError DI.plan_ingestion(four_space,DI.RhomboidFiltration(backend=:incremental))
     @test_throws ArgumentError DI.estimate_ingestion(four_space,DI.RhomboidFiltration(backend=:incremental))
@@ -9271,7 +9052,7 @@ end
     end
 end
 
-@testset "A66-A68 encoding-result roundtrip preserves the multicover module and provenance" begin
+@testset "A66-A68 encoding-result roundtrip preserves the multicover module and classifier" begin
     isdefined(@__MODULE__, :_a72_rref) || include(joinpath(@__DIR__, "helpers", "geometric_persistence_oracles.jl"))
     AR = TamerOp.ExactReals.AlgebraicReal
     birth = sqrt(AR(2))
@@ -9288,12 +9069,6 @@ end
             radius=last(radii), max_dim=2, axes=oriented_axes, construction=construction)
         enc = DI.encode(points, spec; field=field)
         M = RES.encoding_module(enc)
-        recorded = RES.provenance(enc)
-        @test recorded.construction.model === (backend === :exhaustive ? :sliced_rhomboid : :subdivision_cech)
-        @test recorded.construction.depth_range == (1, 2)
-        @test recorded.window.lower == (0, -2)
-        @test recorded.window.upper == (3//2, -1)
-        @test recorded.approximation.grade_arithmetic === :exact_real_algebraic
         @test EC.axes_from_encoding(enc.pi) == oriented_axes
         anchor = EC.locate(enc.pi, AR[0, 1])
         terminal = EC.locate(enc.pi, AR[last(radii), 1])
@@ -9325,8 +9100,6 @@ end
                 rebuilt = DI.encode(restored_points, restored_spec; field=field, degree=degree)
                 rebuilt_M = RES.encoding_module(rebuilt)
                 @test EC.axes_from_encoding(rebuilt.pi) == oriented_axes
-                @test RES.provenance(rebuilt).window == recorded.window
-                @test RES.provenance(rebuilt).construction == recorded.construction
                 @test rebuilt_M.dims == M.dims
                 RJ = identify(rebuilt_M)
                 for u in eachindex(RJ), v in eachindex(RJ)
@@ -9337,44 +9110,36 @@ end
                 end
             end
         end
+        field isa CM.RealField && continue
         mktemp() do path, io
             close(io)
-            SER.save_encoding_json(path, enc)
-            for validation in (:strict, :trusted)
-                loaded = SER.load_encoding_json(path; validation=validation)
-                @test SER.check_encoding_json(path).valid
-                @test loaded.M.field == field
-                @test loaded.opts.field == field
-                @test EC.axes_from_encoding(loaded.pi) == oriented_axes
-                restored = RES.provenance(loaded)
-                for key in (:degree, :degree_convention, :window, :orientation, :construction,
-                            :discretization, :approximation, :backend, :reconstruction)
-                    @test restored[key] == recorded[key]
-                end
-                @test restored.serialization.identification === :natural_isomorphism
-                @test restored.base_poset === loaded.P
-                for r in radii, depth in 1:2
-                    q = EC.locate(loaded.pi, AR[r, depth])
-                    @test q == EC.locate(enc.pi, AR[r, depth])
-                    expected = r < birth ? (depth == 1 ? 2 : 0) : 1
-                    @test loaded.M.dims[q] == expected
-                    @test M.dims[q] == expected
-                end
-                J = identify(loaded.M)
-                # The explicit stalkwise identification also compares the
-                # loaded diagram to the actual pre-save homology module.
-                comparison = [_a72_solve(original_identification[q], J[q]) for q in eachindex(J)]
-                for u in eachindex(J), v in eachindex(J)
-                    FF.leq(loaded.P, u, v) || continue
-                    du, dv = loaded.M.dims[u], loaded.M.dims[v]
-                    expected = du == 0 || dv == 0 ? zeros(K, dv, du) :
-                               du == dv ? Matrix{K}(I, du, du) : ones(K, 1, 2)
-                    @test _a72_equal(J[v] * MD.map_leq(loaded.M, u, v), expected * J[u])
-                    @test _a72_equal(original_identification[v] * MD.map_leq(M, u, v),
-                                     expected * original_identification[u])
-                    @test _a72_equal(comparison[v] * MD.map_leq(loaded.M, u, v),
-                                     MD.map_leq(M, u, v) * comparison[u])
-                end
+            SER.write_fenc(path, enc)
+            loaded = TamerOp.encode(SER.read_fenc(path))
+            N = RES.encoding_module(loaded)
+            @test N.field == field
+            @test loaded.opts.field == field
+            @test EC.axes_from_encoding(loaded.pi) == oriented_axes
+            for r in radii, depth in 1:2
+                q = EC.locate(loaded.pi, AR[r, depth])
+                @test q == EC.locate(enc.pi, AR[r, depth])
+                expected = r < birth ? (depth == 1 ? 2 : 0) : 1
+                @test N.dims[q] == expected
+                @test M.dims[q] == expected
+            end
+            J = identify(N)
+            # The explicit stalkwise identification also compares the
+            # loaded diagram to the actual pre-save homology module.
+            comparison = [_a72_solve(original_identification[q], J[q]) for q in eachindex(J)]
+            for u in eachindex(J), v in eachindex(J)
+                FF.leq(loaded.P, u, v) || continue
+                du, dv = N.dims[u], N.dims[v]
+                expected = du == 0 || dv == 0 ? zeros(K, dv, du) :
+                           du == dv ? Matrix{K}(I, du, du) : ones(K, 1, 2)
+                @test _a72_equal(J[v] * MD.map_leq(N, u, v), expected * J[u])
+                @test _a72_equal(original_identification[v] * MD.map_leq(M, u, v),
+                                 expected * original_identification[u])
+                @test _a72_equal(comparison[v] * MD.map_leq(N, u, v),
+                                 MD.map_leq(M, u, v) * comparison[u])
             end
         end
     end
@@ -9526,7 +9291,6 @@ end
             @test built.grades == reference.grades
             @test built.boundaries == reference.boundaries
             encoded = DI.encode(points,raw;cache=nothing)
-            @test RES.provenance(encoded).construction.depth_range isa Tuple{Int,Int}
             actual = RES.encoding_module(encoded)
             @test actual.dims == reference_module.dims
             for u in eachindex(actual.dims),v in eachindex(actual.dims)

@@ -172,8 +172,6 @@ end
         enc=TamerOp.encode(r;field,degree=0)
         M=TamerOp.Workflow.pmodule(enc)
         @test EC.check_encoding_map(enc.pi).valid
-        @test TamerOp.provenance(enc).construction.effective===:sparse_subdivision_cech
-        @test TamerOp.provenance(enc).approximation.interleaving_factor==2
         # Before any slowing, independent unions of intervals have 3,2,1
         # connected components. At depth two, the first overlap is at 1/2.
         for (radius,depth,expected) in ((0,1,3),(1//2,1,2),(5,1,1),

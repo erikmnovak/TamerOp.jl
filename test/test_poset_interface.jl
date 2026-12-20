@@ -1678,9 +1678,6 @@ with_fields(FIELDS_FULL) do field
         TamerOp.encode(tiny_F, OPT.EncodingOptions(backend=backend, field=field)))
         @test enc.backend == (backend == :auto ? :pl_backend : :pl)
         @test enc.opts.strict_eps === nothing
-        @test RES.provenance(enc).approximation.strict_eps === nothing
-        @test RES.provenance(enc).approximation.effective_strict_eps === nothing
-        @test RES.provenance(enc).approximation.feasibility == (backend == :auto ? :not_applicable : :exact_rational)
         M = RES.encoding_module(enc)
         pi = RES.encoding_map(enc)
         for mode in (:fast, :verified)

@@ -22,33 +22,15 @@ function _encoding_provenance(P, field, pi, meta; backend=:not_recorded,
         encoding=(map_type=typeof(pi), backend=backend)))
 end
 
-function provenance(enc::EncodingResult)
-    field = _provenance_field(enc.M)
-    return _encoding_provenance(enc.P, field, enc.pi, enc.meta; backend=enc.backend)
-end
+# Derived results can describe their source without keeping its construction.
+_encoding_context(enc::EncodingResult) = (; category=:finite_poset_representations,
+    base_poset=enc.P, field=_coefficient_field(enc), encoding=(map_type=typeof(enc.pi),))
+_encoding_context(enc::Union{CohomologyDimsResult,EncodedComplexResult}) = provenance(enc)
 
 function provenance(enc::CohomologyDimsResult)
     p = _encoding_provenance(enc.P, enc.field, enc.pi, enc.meta;
         degree=enc.degree, degree_convention=:cohomological)
     return merge(p, (degree=enc.degree, output=:dimension_function))
-end
-
-function _presentation_encoding_meta(opts::EncodingOptions, backend::Symbol; joint::Bool=false)
-    return (provenance=(window=:unrestricted,
-        orientation=backend === :finite ? :declared_order : :coordinatewise,
-        construction=(requested=:presentation_encoding, effective=:presentation_encoding,
-                      substitution=:none),
-        refinement=joint ? :joint_presentation_encoding : :single_encoding,
-        discretization=(kind=:finite_encoding, filtration_values=:not_resampled),
-        approximation=(construction=:none_requested,
-            geometry=backend === :zn ? :integer_coordinates :
-                     backend === :fringe ? :semialgebraic :
-                     backend === :finite ? :finite_poset : :backend_numerical_contract,
-            strict_eps=opts.strict_eps,
-            effective_strict_eps=backend === :pl ? opts.strict_eps : nothing,
-            feasibility=backend === :fringe ? :exact_real : backend === :pl ?
-                (opts.strict_eps === nothing ? :exact_rational : :fixed_margin) : :not_applicable),
-        backend=(requested=opts.backend, effective=backend)),)
 end
 
 function provenance(enc::EncodedComplexResult)
@@ -59,9 +41,9 @@ function provenance(enc::EncodedComplexResult)
 end
 
 function provenance(res::ModuleTranslationResult)
-    source = res.source === nothing ? NamedTuple() : provenance(res.source)
+    source = res.source === nothing ? NamedTuple() : _encoding_context(res.source)
     P = getproperty(res.M, :Q)
-    p = _encoding_provenance(P, _provenance_field(res.M), res.classifier, res.meta)
+    p = _encoding_provenance(P, _coefficient_field(res.M), res.classifier, res.meta)
     derived_degree = res.meta isa NamedTuple || res.meta isa AbstractDict ?
         get(res.meta, :derived_degree, nothing) : nothing
     convention = res.kind === :derived_pushforward_left ? :homological :
@@ -79,7 +61,7 @@ function provenance(res::ModuleTranslationResult)
 end
 
 function provenance(res::ResolutionResult)
-    source = res.enc === nothing ? NamedTuple() : provenance(res.enc)
+    source = res.enc === nothing ? NamedTuple() : _encoding_context(res.enc)
     native = applicable(provenance, res.res) ? provenance(res.res) : NamedTuple()
     return merge((category=:finite_poset_representations, base_poset=nothing,
         field=nothing, degree=:not_recorded, degree_convention=:not_recorded),
@@ -87,7 +69,7 @@ function provenance(res::ResolutionResult)
 end
 
 function provenance(inv::InvariantResult)
-    source = provenance(inv.enc)
+    source = _encoding_context(inv.enc)
     recorded = _recorded_provenance(inv.meta)
     return merge(source, recorded, (category=source.category,
         base_poset=source.base_poset, field=source.field, invariant=inv.which,
@@ -96,29 +78,7 @@ function provenance(inv::InvariantResult)
                max_axis_len=inv.opts.max_axis_len, box=inv.opts.box,
                pl_mode=inv.opts.pl_mode,
                parameters=inv.meta isa NamedTuple ? get(inv.meta, :parameters, NamedTuple()) : :not_recorded),
-        # The source window is known; requested query options alone do not
-        # certify the evaluation window of arbitrary user-supplied invariants.
-        evaluation_window=get(recorded, :evaluation_window, :not_recorded),
-        window=source.window))
-end
-
-function _field_reinterpretation_meta(enc::EncodingResult, field)
-    p = merge(provenance(enc), (field=field,
-        source=provenance(enc), degree=nothing, degree_convention=:not_applicable,
-        reconstruction=:stored_matrix_reinterpretation,
-        construction=(requested=:coefficient_reinterpretation,
-                      effective=:coefficient_reinterpretation, substitution=:none),
-        coefficient_change=(from=_provenance_field(enc.M), to=field,
-            semantics=:reinterpret_stored_module_matrices),
-        ambient_identification=:not_asserted))
-    if enc.meta isa NamedTuple
-        return merge(enc.meta, (provenance=p,))
-    elseif enc.meta isa AbstractDict
-        out = copy(enc.meta)
-        out[:provenance] = p
-        return out
-    end
-    return (provenance=p, source_meta=enc.meta)
+        evaluation_window=get(recorded, :evaluation_window, :not_recorded)))
 end
 
 function _complex_field_reinterpretation_meta(enc::EncodedComplexResult, field)

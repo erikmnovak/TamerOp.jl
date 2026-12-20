@@ -116,7 +116,7 @@ end
     else
         @test_throws ArgumentError O.persistence_diagram(cube,TamerOp.AlphaFiltration(delaunay_backend=:fast))
     end
-    enc=TamerOp.encode(cube,f;degree=2)
+    enc=TamerOp.encode(cube,f;stage=:encoded_complex)
     p=TamerOp.provenance(enc)
     @test p.construction.effective===:alpha
     @test p.construction.substitution===:none

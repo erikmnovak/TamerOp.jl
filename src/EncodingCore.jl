@@ -687,6 +687,12 @@ _source_precedes(pi::GridEncodingMap, x, y) =
 dimension(pi::GridEncodingMap{N}) where {N} = N
 axes_from_encoding(pi::GridEncodingMap) = pi.coords
 
+# A grid here means that each cell is a separate vertex, in native order.
+# A map with cuts and a further quotient need not have this property.
+_grid_classifier(::Any) = nothing
+_grid_classifier(pi::GridEncodingMap) = pi
+_grid_classifier(enc::CompiledEncoding) = _grid_classifier(enc.pi)
+
 """
     encoding_poset(enc) -> P
 

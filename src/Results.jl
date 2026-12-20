@@ -60,8 +60,11 @@ function result_summary end
 """
     provenance(result) -> NamedTuple
 
-Inspect the mathematical meaning and recorded construction of a result without
-materializing it. Reports identify the actual coefficient field and finite
+For a finite encoding, use `describe(enc)` for its field and `encoding_map(enc)`
+for its classifier. The encoding carries no record of how its grades were chosen.
+
+Inspect the mathematical meaning and recorded construction of other results
+without materializing them. Reports identify the actual coefficient field and finite
 base poset, degree convention, encoding, window and orientation, and recorded
 construction, discretization and approximation choices. `:not_recorded` means
 that the producer did not supply the information; it is not an exactness claim.
@@ -118,7 +121,7 @@ end
 @inline _try_module_dims(x) = hasproperty(x, :dims) ? getproperty(x, :dims) : nothing
 @inline _module_materialized(x) = true
 @inline _complex_materialized(x) = true
-@inline _provenance_field(x) = hasproperty(x, :field) ? getproperty(x, :field) : nothing
+@inline _coefficient_field(x) = hasproperty(x, :field) ? getproperty(x, :field) : nothing
 @inline _try_complex_term_count(x) = try length(getproperty(x, :terms)) catch; nothing end
 @inline _try_complex_degree_range(x) = try getproperty(x, :tmin):getproperty(x, :tmax) catch; nothing end
 @inline _materialize_complex(C) = C
@@ -195,7 +198,7 @@ used for algebraic questions, invariants, and figures.
 - the encoding map `pi`,
 - optional supporting algebraic data `H`, such as a pushed-down fringe
   presentation or cohomological data, depending on the construction,
-- optional presentation/provenance data,
+- an optional presentation and user metadata,
 - the encoding options used to produce the result.
 
 Prefer semantic accessors such as [`encoding_poset`](@ref), [`encoding_module`](@ref), and
@@ -222,6 +225,8 @@ EncodingResult(P, M, pi;
                backend::Symbol=opts.backend,
                meta=NamedTuple()) =
     EncodingResult(P, M, pi, H, presentation, opts, backend, meta)
+
+_coefficient_field(enc::EncodingResult) = _coefficient_field(enc.M)
 
 """
     CohomologyDimsResult(P, dims, pi; degree=0, field=QQField(), meta=NamedTuple())
@@ -370,7 +375,7 @@ hand-built storage represents the same module or uses the same coordinate bases.
 `presentation_stalk` / `presentation_map` to inspect its image coordinates.
 """
 encoding_presentation(enc::EncodingResult) =
-    _encoding_presentation(enc.H, enc.P, _provenance_field(enc.M))
+    _encoding_presentation(enc.H, enc.P, _coefficient_field(enc.M))
 
 # The finite-fringe owner attaches the supported witness type after loading.
 _encoding_presentation(H, P, field) = nothing
@@ -459,7 +464,11 @@ encoding_axes(enc::EncodingResult) = encoding_axes(enc.pi)
 encoding_axes(enc::CohomologyDimsResult) = encoding_axes(enc.pi)
 encoding_axes(enc::EncodedComplexResult) = encoding_axes(enc.pi)
 
-encoding_representatives(enc::EncodingResult) = encoding_representatives(compile_encoding(enc))
+_check_representative_budget(M) = nothing
+function encoding_representatives(enc::EncodingResult)
+    _check_representative_budget(enc.M)
+    return encoding_representatives(compile_encoding(enc))
+end
 encoding_representatives(enc::CohomologyDimsResult) = encoding_representatives(compile_encoding(enc))
 encoding_representatives(enc::EncodedComplexResult) = encoding_representatives(compile_encoding(enc))
 
@@ -483,7 +492,7 @@ function Base.show(io::IO, ::MIME"text/plain", enc::EncodingResult)
           "\n  materialized: ", d.materialized,
           "\n  module_dims: ")
     _show_stored_dimensions(io, d.module_dims)
-    _show_result_provenance(io, d.provenance)
+    print(io, "\n  field: ", d.field)
 end
 
 function Base.show(io::IO, enc::CohomologyDimsResult)
@@ -664,7 +673,7 @@ Computed dimension, invariant and resolution wrappers require recomputation
 and reject relabelling over a different field.
 """
 function change_field(enc::EncodingResult, field::AbstractCoeffField)
-    _provenance_field(enc.M) == field && return enc
+    _coefficient_field(enc.M) == field && return enc
     M2 = change_field(materialize_module(enc.M), field)
     return EncodingResult(enc.P, M2, enc.pi;
                           H=nothing,
@@ -673,7 +682,7 @@ function change_field(enc::EncodingResult, field::AbstractCoeffField)
                               max_regions=enc.opts.max_regions, strict_eps=enc.opts.strict_eps,
                               poset_kind=enc.opts.poset_kind, field=field),
                           backend=enc.backend,
-                          meta=_field_reinterpretation_meta(enc, field))
+                          meta=enc.meta)
 end
 
 function change_field(enc::CohomologyDimsResult, field::AbstractCoeffField)
@@ -764,14 +773,14 @@ function check_encoded_complex_result(enc::EncodedComplexResult; throw::Bool=fal
     _result_poset_length(enc.P) === nothing && push!(issues, "encoding poset must be a supported finite poset.")
     _check_result_base!(issues, enc.P, _result_payload_poset(enc.C), "encoded complex")
     enc.field isa AbstractCoeffField || push!(issues, "field must be an AbstractCoeffField.")
-    isequal(_provenance_field(enc.C), enc.field) || push!(issues, "complex coefficient field disagrees with the result field.")
+    isequal(_coefficient_field(enc.C), enc.field) || push!(issues, "complex coefficient field disagrees with the result field.")
     if _try_complex_term_count(enc.C) === nothing
         push!(issues, "encoded complex should expose term storage for inspection.")
     else
         for term in enc.C.terms
             term === nothing && continue
             _check_result_base!(issues, enc.P, _result_payload_poset(term), "complex term")
-            isequal(_provenance_field(term), enc.field) || push!(issues, "complex term coefficient field disagrees with the result field.")
+            isequal(_coefficient_field(term), enc.field) || push!(issues, "complex term coefficient field disagrees with the result field.")
             _check_result_dimensions!(issues, enc.P, _try_module_dims(term), "complex term dimensions")
         end
     end
@@ -884,7 +893,7 @@ function _result_describe(enc::EncodingResult)
         has_presentation=enc.presentation !== nothing,
         module_dims=dims,
         materialized=_module_materialized(enc.M),
-        provenance=provenance(enc),
+        field=_coefficient_field(enc.M),
     )
 end
 

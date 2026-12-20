@@ -325,7 +325,7 @@ sparse triples otherwise. Set `storage` to `:identity`, `:diagonal`,
 The writer checks the presentation and the chosen form before opening the
 path. For a document, `validation=:syntax` skips the geometric checks and
 allows RestrictedAnalytic formulas. To save an encoding with its classifier,
-use [`save_encoding_json`](@ref).
+use [`write_fenc`](@ref).
 """
 function write_fringe(dest::Union{IO,AbstractString}, d::FringeDocument;
                       storage::Symbol=:auto, validation::Symbol=:strict)

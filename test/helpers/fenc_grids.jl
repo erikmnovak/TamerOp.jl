@@ -14,10 +14,19 @@
         @test d.domain == :product && d.classifier == :cuts
         @test describe(d).vertices == length(reps)
         @test sort([TOA.locate(d,x) for x in reps]) == collect(eachindex(reps))
+        reloaded = encode(d)
+        @test EC.encoding_axes(reloaded) == EC.encoding_axes(enc)
+        @test EC.encoding_representatives(reloaded) == reps
+        @test EC.locate_many(reloaded.pi,hcat(collect.(reps)...)) == collect(eachindex(reps))
+        @test RES.module_dims(reloaded.M) == M.dims
+        @test !describe(reloaded).materialized
         for (i,x) in enumerate(reps), (j,y) in enumerate(reps)
             FF.leq(enc.P,i,j) || continue
             @test TOA.structure_map(d,x,y) == TOA.structure_map(M;source=i,target=j)
             @test rank_map(d,x,y) == rank_map(enc,x,y)
+            @test rank_map(reloaded;source=i,target=j) == rank_map(d,x,y)
+            @test TOA.structure_map(encoding_module(reloaded);source=i,target=j) ==
+                TOA.structure_map(M;source=i,target=j)
         end
         return d
     end
@@ -84,13 +93,33 @@
         @test TOA.structure_map(staged,(2,7),(2,3)) == fill(3,1,1)
         @test rank_map(composed,(0,7),(1//2,6)) == 1
         @test_throws ArgumentError rank_map(composed,(0,6),(0,7))
-        mktemp() do path, io
-            close(io)
-            TamerOp.Serialization.save_encoding_json(path,enc)
-            restored = TamerOp.Serialization.load_encoding_json(path)
-            @test EC.locate(restored.pi,(0,13//2)) == 0
-            @test describe(saved_grid(restored)).parameters == describe(d).parameters
+        restored = encode(d)
+        @test EC.locate(restored.pi,(0,13//2)) == 0
+        @test describe(saved_grid(restored)).parameters == describe(d).parameters
+        @test EC.encoding_representatives(restored) == EC.encoding_representatives(enc)
+        view = SER.visual_source_from_json(SER.visual_source_to_json(enc))
+        @test EC.locate(view.pi,(2,7)) == 2
+        @test MD.map_leq(encoding_module(view),2,6) == MD.map_leq(encoding_module(enc),2,6)
+        @test TamerOp.restricted_hilbert(restored) == TamerOp.restricted_hilbert(enc)
+        mktempdir() do dir
+            path = joinpath(dir,"grid.fenc")
+            write_fenc(path,enc)
+            ref = SER.visual_session_reference(;object=enc,object_path=path,base_dir=dir)
+            opened = SER.visual_session_source(ref,dir)
+            @test EC.locate(opened.pi,(2,7)) == 2
+            @test MD.map_leq(encoding_module(opened),2,6) == fill(3//1,1,1)
         end
+    end
+
+    @testset "Grid invariants after reopening" begin
+        P = FF.ProductOfChainsPoset((2,3))
+        pi = EC.GridEncodingMap(P,([0,2],[0,3,5]))
+        H = FF.one_by_one_fringe(P,FF.principal_upset(P,2),FF.principal_downset(P,6),one(QQ))
+        enc = RES.EncodingResult(P,IR.pmodule_from_fringe(H),pi)
+        restored = encode(saved_grid(enc))
+        @test TamerOp.restricted_hilbert(restored) == TamerOp.restricted_hilbert(enc)
+        a,b = TamerOp.rank_signed_measure(enc),TamerOp.rank_signed_measure(restored)
+        @test a.axes == b.axes && a.inds == b.inds && a.wts == b.wts
     end
 
     @testset "A lazy presentation with more cells than the export guard" begin
@@ -99,6 +128,11 @@
         d = saved_grid(enc)
         @test describe(d).vertices == 501^2
         @test d.diagram == :quotient && isempty(d.assignments)
+        lazy = encode(d)
+        @test length.(EC.encoding_axes(lazy)) == (501,501)
+        @test_throws TOA.UnsupportedFenc EC.encoding_representatives(lazy)
+        @test rank_map(lazy;source=1,target=501^2) == 1
+        @test !describe(lazy).materialized
         @test rank_map(d,(0,0),(500,500)) == 1
         @test !describe(enc).materialized
         @test occursin("axis x1 range 1 1 500",String(copy(d.bytes)))
@@ -119,5 +153,47 @@
         @test TOA.locate(d,(a,b)) == TOA.locate(d,((a+b)/2,b)) == 2
         @test TOA.locate(d,(b,b)) == 3
         @test_throws ArgumentError TOA.locate(d,(-b,b))
+    end
+end
+
+@testset "Fenc classifier interfaces" begin
+    d = read_fenc(IOBuffer("""
+        fenc product
+        field Q
+        parameter x real (0,3]
+        parameter y integer [1,5) descending
+        target cells
+        classifier cuts
+        axis x >= 1 > 1 > 2
+        axis y < 3
+        diagram constant 1
+        """))
+    enc = encode(d)
+    @test EC.encoding_axes(enc) == ([1,1,2],[-2])
+    reps = EC.encoding_representatives(enc)
+    @test all(EC.locate(enc.pi,p) == i for (i,p) in enumerate(reps))
+    @test reps[3] == (1,4) && reps[4] == (1,2)
+    @test EC.locate_many(enc.pi,hcat(collect.(reps)...)) == collect(1:8)
+    @test !describe(enc).materialized
+
+    # One threshold distinguishes regions. The other cuts refine the cell
+    # decomposition without changing the classifier.
+    face = FZ.Face(2,[false,true])
+    native = encode(FZ.Flange{QQ}(2,[FZ.IndFlat(face,[0,0])],
+                    [FZ.IndInj(face,[0,0])],ones(QQ,1,1)))
+    pi = encoding_map(native).pi
+    coords = (collect(-5000:4999),collect(1:10000))
+    lattice = TamerOp.ZnEncoding.ZnEncodingMap(2,coords,pi.sig_y,pi.sig_z,pi.reps,
+                                               pi.flats,pi.injectives,pi.sig_to_region)
+    io = IOBuffer()
+    write_fenc(io,RES.EncodingResult(native.P,native.M,lattice))
+    @test position(io) < 2000
+    doc = read_fenc(seekstart(io))
+    loaded = encode(doc)
+    @test length(only(doc.assignments).ends) == 3
+    @test length(EC.encoding_representatives(loaded)) == 3
+    for x in (-5001,-1,0,1,5000), y in (0,10001)
+        @test EC.locate(loaded.pi,(x,y)) == EC.locate(pi,(x,y))
+        @test rank_map(loaded,(x,y),(x,y)) == Int(x==0)
     end
 end

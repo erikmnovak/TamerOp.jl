@@ -220,16 +220,15 @@ end
     for field in (C.QQField(),C.F3(),C.RealField(Float64))
         object,A,B=_a100_source_module(field)
         pi=TamerOp.EncodingCore.GridEncodingMap(object.Q,([0,1,2],))
-        enc=R.EncodingResult(object.Q,object,pi;opts=TamerOp.Options.EncodingOptions(;field),
-            backend=:test_source,meta=(;provenance=(;degree=1,degree_convention=:homological,window=:finite_fixture)))
+        enc=R.EncodingResult(object.Q,object,pi;opts=TamerOp.Options.EncodingOptions(;field))
         text=S.visual_source_to_json(enc)
         restored=S.visual_source_from_json(text)
-        @test restored.P===restored.M.Q
+        N=R.encoding_module(restored)
+        @test restored.P===N.Q
         @test restored.pi.P===restored.P
-        @test restored.backend==:test_source
-        @test R.provenance(restored).degree==1
-        @test M.structure_map(restored.M;source=1,target=2)==A
-        @test M.structure_map(restored.M;source=1,target=3)==B*A
+        @test R.encoding_axes(restored)==([0,1,2],)
+        @test M.structure_map(N;source=1,target=2)==A
+        @test M.structure_map(N;source=1,target=3)==B*A
         @test S.visual_source_to_json(restored)==text
     end
     O=TamerOp.OrdinaryPersistence

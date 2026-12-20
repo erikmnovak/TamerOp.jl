@@ -213,7 +213,8 @@ end
         end
     end
     a=_a104_squares(FIELD_QQ);r=TamerOp.propagate(a.enc;source=6,vectors=[1,1])
-    @test TamerOp.provenance(r).encoding==TamerOp.provenance(a.enc)
+    @test TamerOp.provenance(r).encoding.base_poset === a.enc.P
+    @test TamerOp.provenance(r).encoding.field == TamerOp.describe(a.enc).field
     wrong=AC.VectorPropagation(r.ambient,r.source,r.vectors,r.images,r.image_dimensions,
         (;encoding=_a104_squares(FIELD_QQ).enc,basis_convention=:ambient_stalk_coordinates))
     @test !AC.check_propagation(wrong).report.valid

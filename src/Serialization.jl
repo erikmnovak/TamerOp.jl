@@ -11,7 +11,7 @@ Use `read_scc` and `write_scc` for SCC2020 graded matrices.
 Separation of concerns
 ----------------------
 A) Internal formats (owned/stable):
-   - `save_*_json` / `load_*_json` for datasets, pipelines, encodings and diagrams.
+   - `save_*_json` / `load_*_json` for datasets, pipelines and diagrams.
    - Schemas are controlled by TamerOp. Loaders are intentionally strict.
    - Cheap-first UX: `inspect_json`, `*_json_summary`, and `check_*_json`
      should be the normal first stop before a full load.
@@ -68,7 +68,7 @@ using ..EncodingCore: GridEncodingMap, CompiledEncoding
 using ..EncodingCore: _GradeAxis, _GradeValue, _grade_value, _orient, _axis_precedes,
                       _in_axis, _oriented_bounds, _axis_description
 using ..Results: EncodingResult
-import ..Results: materialize_module, provenance, _result_payload_poset, _module_materialized
+import ..Results: materialize_module, _result_payload_poset, _module_materialized
 import ..ChainComplexes: describe
 import ..ZnEncoding
 import ..PLPolyhedra
@@ -76,13 +76,11 @@ import ..PLBackend
 import ..IndicatorResolutions: pmodule_from_fringe, fringe_presentation
 
 const PIPELINE_SCHEMA_VERSION = 3
-const ENCODING_SCHEMA_VERSION = 1
 const TAMER_FEATURE_SCHEMA_VERSION = v"0.2.0"
 
 include("serialization/coordinates.jl")
 include("serialization/shared.jl")
 include("serialization/owned_datasets.jl")
-include("serialization/owned_encodings.jl")
 include("serialization/external_interop.jl")
 include("serialization/external_scc.jl")
 include("serialization/fringe_formulas.jl")
@@ -101,6 +99,7 @@ include("serialization/fenc_orders.jl")
 include("serialization/fenc_quotients.jl")
 include("serialization/fenc_collapse.jl")
 include("serialization/fenc_queries.jl")
+include("serialization/fenc_classifiers.jl")
 include("serialization/fenc_export.jl")
 include("serialization/external_cas.jl")
 include("serialization/owned_mppi.jl")

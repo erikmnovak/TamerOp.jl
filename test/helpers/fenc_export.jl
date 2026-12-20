@@ -130,12 +130,19 @@ end
             (i>j || (f.domain === :finite && (i,j)==(2,3))) && continue
             @test rank_map(d,p,q) == rank_map(f,p,q)
             @test TOA.locate(d,p) == TOA.locate(encoding_map(enc),p)
+            @test TOA.dim_at(enc,p) == rank_map(f,p,p)
+            @test TOA.structure_map(enc,p,q) == TOA.structure_map(d,p,q)
+        end
+        if f.domain === :lattice
+            @test_throws ArgumentError TOA.dim_at(enc,(1//2,))
+            @test_throws ArgumentError TOA.structure_map(enc,(0,),(1//2,))
         end
         M = encoding_module(enc)
         if f.domain === :finite
             pi = encoding_map(enc)
             @test TOA.check_rank_query_points(pi,"s","left").valid
             @test !TOA.check_rank_query_points(pi,"left","right").valid
+            @test_throws ArgumentError TOA.structure_map(enc,"left","right")
             @test_throws ArgumentError rank_map(M,pi,"left","right")
         end
         a = exported(M)

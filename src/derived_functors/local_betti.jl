@@ -7,25 +7,10 @@
 # not have this interpretation.
 using SparseArrays: spzeros, findnz
 import ..FiniteFringe
-import ..IndicatorResolutions
 using ..CoreModules: _foreach_workchunk
 
-_query_poset(M::PModule) = M.Q
-_query_poset(H::FiniteFringe.FringeModule) = H.P
-_query_module(M::PModule, labels::Vector{Int}) = (M, labels)
-
-function _query_subposet(P, labels::Vector{Int})
-    labels == 1:FiniteFringe.nvertices(P) && return P
-    return FiniteFringe.FinitePoset([FiniteFringe.leq(P, a, b) for a in labels, b in labels])
-end
-
-function _query_module(H::FiniteFringe.FringeModule{K}, labels::Vector{Int}) where {K}
-    P = _query_subposet(H.P, labels)
-    U = [FiniteFringe.Upset(P, BitVector(u.mask[labels])) for u in H.U]
-    D = [FiniteFringe.Downset(P, BitVector(d.mask[labels])) for d in H.D]
-    restricted = FiniteFringe.FringeModule{K}(P, U, D, H.phi; field=H.field)
-    return IndicatorResolutions.pmodule_from_fringe(restricted), collect(eachindex(labels))
-end
+import ..Modules: _query_poset, _query_module
+import ..Results
 
 _grid_betti_shape(::FiniteFringe.AbstractPoset) = nothing
 _grid_betti_shape(P::FiniteFringe.ProductOfChainsPoset) = (P.sizes, P.strides, P.orientation)
@@ -190,4 +175,16 @@ function betti_table(M::Union{PModule,FiniteFringe.FringeModule}; vertices=nothi
     end
     B = betti_table(projective_resolution(M, opts; threads); pad_to)
     return vertices === nothing ? B : _selected_betti_columns(B, _betti_vertices(_query_poset(M), vertices), pad_to)
+end
+
+# A local formula requires a product of chains. Keep the ordinary resolution
+# and the owner's expansion limits for other orders and broad selections.
+function betti_table(M::Modules._ImplicitDiagram; vertices=nothing,
+        opts::ResolutionOptions=ResolutionOptions(), pad_to::Union{Nothing,Int}=nothing,
+        threads::Bool=(Threads.nthreads()>1))
+    if vertices !== nothing && !Results._module_materialized(M)
+        result = _selected_betti_table(M, vertices, opts, pad_to; threads)
+        result === nothing || return result
+    end
+    return betti_table(Results.materialize_module(M); vertices, opts, pad_to, threads)
 end

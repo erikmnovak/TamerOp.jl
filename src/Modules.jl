@@ -13,6 +13,7 @@ import ..FiniteFringe: AbstractPoset, FinitePoset, cover_edges, leq, nvertices,
        _chain_parent_dense, _chain_parent_dict
 import ..IndicatorTypes
 import ..FieldLinAlg
+import ..Results
 import ..Results: _result_payload_poset
 import Base.Threads
 
@@ -837,6 +838,60 @@ function structure_map(M::PModule{K};
                        cache::Union{Nothing,CoverCache}=nothing,
                        opts::ModuleOptions=ModuleOptions()) where {K}
     return map_leq(M, Int(source), Int(target); cache=cache, opts=opts)
+end
+
+# A diagram can supply a restriction without constructing its full module.
+# Each owner implements _restricted_diagram(M, Q, vertices). Vertex i of Q
+# represents vertices[i] in M. Use the same basis at that vertex for every
+# selection, and the original composite on each cover of the induced order.
+abstract type _ImplicitDiagram end
+function _restricted_diagram end
+
+_query_poset(M::Union{PModule,_ImplicitDiagram}) = _result_payload_poset(M)
+_query_poset(H::FiniteFringe.FringeModule) = H.P
+_query_module(M::PModule, labels::Vector{Int}) = (M, labels)
+
+function _query_subposet(P, labels::Vector{Int})
+    labels == 1:nvertices(P) && return P
+    return FinitePoset([leq(P, a, b) for a in labels, b in labels])
+end
+
+function _query_module(M::Union{_ImplicitDiagram,FiniteFringe.FringeModule}, labels::Vector{Int})
+    if M isa _ImplicitDiagram && Results._module_materialized(M)
+        return _query_module(Results.materialize_module(M), labels)
+    end
+    Q = _query_subposet(_query_poset(M), labels)
+    return _restricted_diagram(M, Q, labels), collect(eachindex(labels))
+end
+
+function _diagram_vertex(P, v)
+    v isa Integer && !(v isa Bool) && 1 <= v <= nvertices(P) ||
+        throw(ArgumentError("expected a vertex in 1:$(nvertices(P))"))
+    return Int(v)
+end
+
+function dim_at(M::_ImplicitDiagram, v::Integer)
+    i = _diagram_vertex(_query_poset(M), v)
+    dims = Results._try_module_dims(M)
+    dims === nothing || return dims[i]
+    selected, ids = _query_module(M, [i])
+    return dim_at(selected, only(ids))
+end
+
+dim_at(H::FiniteFringe.FringeModule, v::Integer) =
+    FiniteFringe.fiber_dimension(H, _diagram_vertex(H.P, v))
+
+function structure_map(M::Union{_ImplicitDiagram,FiniteFringe.FringeModule};
+                       source::Integer, target::Integer)
+    P = _query_poset(M)
+    a, b = _diagram_vertex(P, source), _diagram_vertex(P, target)
+    leq(P, a, b) || throw(ArgumentError("expected ordered target vertices"))
+    if a == b
+        K = coeff_type(Results._coefficient_field(M))
+        return Diagonal(ones(K,dim_at(M,a)))
+    end
+    selected, ids = _query_module(M, [a,b])
+    return map_leq(selected, first(ids), last(ids))
 end
 
 @inline function _module_field_label(field::AbstractCoeffField)

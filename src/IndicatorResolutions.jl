@@ -32,7 +32,7 @@ using ..Modules: CoverCache, _get_cover_cache, _clear_cover_cache!,
                  zero_pmodule, zero_morphism, map_leq, map_leq_many, map_leq_many!,
                  MapLeqQueryBatch, prepare_map_leq_batch, id_morphism,
                  check_module, check_morphism
-import ..Modules: id_morphism
+import ..Modules: id_morphism, _restricted_diagram
 
 import ..AbelianCategories
 using ..AbelianCategories: kernel_with_inclusion, _cokernel_module, _CoverGraphLists, _cover_graph_lists
@@ -3283,6 +3283,13 @@ end
         return factors
     end
     return fill(nothing, length(B))
+end
+
+function _restricted_diagram(H::FiniteFringe.FringeModule{K}, P, labels) where {K}
+    U = [FiniteFringe.Upset(P, BitVector(u.mask[labels])) for u in H.U]
+    D = [FiniteFringe.Downset(P, BitVector(d.mask[labels])) for d in H.D]
+    restricted = FiniteFringe.FringeModule{K}(P, U, D, H.phi; field=H.field)
+    return pmodule_from_fringe(restricted)
 end
 
 """

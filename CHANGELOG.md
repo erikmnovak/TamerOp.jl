@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `TamerOp.Advanced.dim_at` and `TamerOp.Advanced.structure_map` accept
+  finite encodings. Pass grades as arguments or use keywords for target
+  vertices. [Individual queries](FENC.md#query-an-encoding) leave implicit
+  diagrams unexpanded. Selected Betti columns also work on grids reopened
+  from Fenc and on chains stored as Fringe intervals.
 - Rank queries, validators and rank overlays check the order of the source
   grades even when their labels coincide. A grid reopened from Fenc honors
   `strict=false` for queries outside its source.

@@ -213,6 +213,11 @@ end
 end
 
 @testset "Fenc API and help" begin
+    for name in (:dim_at, :structure_map)
+        @test name in TamerOp.ADVANCED_ONLY_API
+        @test getfield(TOA, name) === getfield(TamerOp.Modules, name)
+        @test Base.Docs.hasdoc(TOA, name)
+    end
     for name in (:read_fenc, :write_fenc, :fenc_summary)
         @test name in TamerOp.SIMPLE_API
         @test getfield(TamerOp, name) === getfield(SER, name) === getfield(TOA, name)

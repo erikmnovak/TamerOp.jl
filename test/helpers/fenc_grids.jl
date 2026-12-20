@@ -23,6 +23,8 @@
         for (i,x) in enumerate(reps), (j,y) in enumerate(reps)
             FF.leq(enc.P,i,j) || continue
             @test TOA.structure_map(d,x,y) == TOA.structure_map(M;source=i,target=j)
+            @test TOA.structure_map(reloaded,x,y) == TOA.structure_map(reloaded;source=i,target=j) ==
+                  TOA.structure_map(M;source=i,target=j)
             @test rank_map(d,x,y) == rank_map(enc,x,y)
             @test rank_map(reloaded;source=i,target=j) == rank_map(d,x,y)
             @test TOA.structure_map(encoding_module(reloaded);source=i,target=j) ==
@@ -112,6 +114,12 @@
         @test_throws ArgumentError TOA.visual_spec(invariant(encode(d);which=:rank_invariant);
             kind=:rank_query_overlay,pair=((0,6),(0,7)),box=([0,0],[2,7]))
         capped = encode(d;max_regions=2)
+        @test TOA.structure_map(capped,(0,7),(2,5)) ==
+              TOA.structure_map(capped;source=1,target=4) == [4;;]
+        @test TOA.structure_map(capped;source=1,target=2) == [2;;]
+        @test TOA.structure_map(capped;source=2,target=4) == [2;;]
+        @test_throws ArgumentError TOA.structure_map(capped,(0,6),(0,7))
+        @test !describe(capped).materialized
         @test TOA.check_poset(capped.P).valid
         @test rank_map(capped,(0,7),(2,5)) == 1
         @test_throws TOA.UnsupportedFenc TOA.leq_matrix(capped.P)

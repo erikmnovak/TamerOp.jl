@@ -100,10 +100,7 @@ function _fenc_diagonal_map(F,data,a,b)
         return [i for i in 1:min(size(A)...) if flags[spec.cols[i]] &&
                 flags[spec.rows[i]] && !iszero(A[i,i])]
     end
-    u,v = basis(a),basis(b)
-    common = intersect(u,v)
-    return sparse(searchsortedfirst.(Ref(v),common), searchsortedfirst.(Ref(u),common),
-                  ones(coeff_type(F),length(common)), length(v),length(u))
+    return _interval_arrow(coeff_type(F),basis(a),basis(b))
 end
 
 function _fenc_fringe_basis(F,data,a)
@@ -342,7 +339,7 @@ function EncodingCore.check_query_point(pi::_FencMap,x;throw::Bool=false)
             parameter_dim=_fenc_dimension(pi.doc),map_type=typeof(pi))
 end
 
-mutable struct _FencModule{D,P,C}
+mutable struct _FencModule{D,P,C} <: Modules._ImplicitDiagram
     doc::D
     classifier::C
     P::P
@@ -355,28 +352,62 @@ _result_payload_poset(M::_FencModule)=M.P
 _module_materialized(M::_FencModule)=M.cached!==nothing
 Results._try_module_dims(M::_FencModule) = M.cached === nothing ? nothing : M.cached.dims
 Results._coefficient_field(M::_FencModule)=M.doc.field
+
+# A diagram can be reused with a different classifier. Only the original
+# pairing can answer grade queries or be written directly from the file.
+function _original_fenc(enc::EncodingResult)
+    M, pi = enc.M, enc.pi
+    M isa _FencModule && enc.P === M.P || return nothing
+    pi isa CompiledEncoding && pi.pi === M.classifier || return nothing
+    return M.doc
+end
+
+# A grade already determines a file label. For an implicit image, converting
+# it to an integer and back could scan an entire column of representatives.
+_fenc_grade_dimension(d,x) = _fenc_call(() -> _fenc_dim(d,_fenc_locate(d,_fenc_point(d,x))))
+
+function Modules.dim_at(M::_FencModule, v::Integer)
+    i = Modules._diagram_vertex(M.P,v)
+    return _fenc_dim(M.doc,_fenc_vertex(M,i))
+end
+
+function _fenc_endpoints(M::_FencModule, source, target)
+    a = _fenc_vertex(M,source)
+    return a, source == target ? a : _fenc_vertex(M,target)
+end
+
+function Modules.structure_map(M::_FencModule; source::Integer, target::Integer)
+    a = Modules._diagram_vertex(M.P,source)
+    b = Modules._diagram_vertex(M.P,target)
+    return _fenc_call(() -> _fenc_arrow(M.doc,_fenc_endpoints(M,a,b)...))
+end
+
 function Results.module_dims(M::_FencModule)
     _fenc_guard(nvertices(M.P),M.limit)
     M.cached === nothing || return M.cached.dims
     return [_fenc_dim(M.doc,_fenc_vertex(M,i)) for i in 1:nvertices(M.P)]
 end
+function Modules._restricted_diagram(M::_FencModule, P, vertices)
+    P === M.P && _fenc_guard(nvertices(P),M.limit)
+    d = M.doc
+    labels = [_fenc_vertex(M,i) for i in vertices]
+    dims = Int[_fenc_dim(d,i) for i in labels]
+    K = coeff_type(d.field)
+    maps = Dict{_Cell,Matrix{K}}()
+    entries = Int128(0)
+    for (i,j) in FiniteFringe.cover_edges(P)
+        entries += widen(dims[i])*dims[j]
+        M.limit === nothing || entries <= 20_000_000 ||
+            _fenc_limit("dense cover maps exceed 20 million entries. Use individual queries or explicitly allow expansion with max_regions=nothing")
+        maps[i,j] = Matrix(_fenc_arrow(d,labels[i],labels[j]))
+    end
+    return PModule{K}(P,dims,maps;field=d.field)
+end
+
 function materialize_module(M::_FencModule)
     lock(M.lock) do
-        M.cached===nothing || return M.cached
-        d=M.doc
-        _fenc_guard(nvertices(M.P),M.limit)
-        labels=[_fenc_vertex(M,i) for i in 1:nvertices(M.P)]
-        dims=Int[_fenc_dim(d,i) for i in labels]
-        K=coeff_type(d.field)
-        maps=Dict{_Cell,Matrix{K}}()
-        entries = Int128(0)
-        for (i,j) in FiniteFringe.cover_edges(M.P)
-            entries += widen(dims[i])*dims[j]
-            M.limit === nothing || entries <= 20_000_000 ||
-                _fenc_limit("dense cover maps exceed 20 million entries. Use individual queries or explicitly allow expansion with max_regions=nothing")
-            maps[(i,j)]=Matrix(_fenc_arrow(d,labels[i],labels[j]))
-        end
-        M.cached=PModule{K}(M.P,dims,maps;field=d.field)
+        M.cached === nothing || return M.cached
+        M.cached = Modules._restricted_diagram(M,M.P,1:nvertices(M.P))
         return M.cached
     end
 end

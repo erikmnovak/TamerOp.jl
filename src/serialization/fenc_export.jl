@@ -193,7 +193,8 @@ function write_fenc(io::IO,M::Union{PModule,FringeModule})
     return _fenc_call(() -> _fenc_explicit(io,M,nothing,nothing))
 end
 function write_fenc(io::IO,enc::EncodingResult)
-    enc.M isa _FencModule && enc.pi isa CompiledEncoding && enc.pi.pi===enc.M.classifier && enc.P===enc.M.P && return write_fenc(io,enc.M.doc)
+    original = _original_fenc(enc)
+    original === nothing || return write_fenc(io,original)
     pi=enc.pi
     pi===nothing && _fenc_limit("missing classifier. Write the finite module separately for the identity encoding")
     pi isa CompiledEncoding && pi.P!==enc.P && _fenc_error("classifier and diagram have different targets")

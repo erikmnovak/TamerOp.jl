@@ -1,14 +1,12 @@
 # Read-only selected homology queries: build only the requested stalks and
 # inclusion maps, and only chain degrees t-1, t, t+1. Never populate the parent
 # encoding's full-grid active lists, dimensions or module cache.
-import ..DerivedFunctors: _query_poset, _query_module, _betti_may_be_nonzero
+import ..DerivedFunctors: _betti_may_be_nonzero
+import ..Modules: _query_module
 import ..InvariantCore: rank_map
 
-_query_poset(M::_LazyEncodedModule) = M.lazy.P
-
-function _query_module(M::_LazyEncodedModule, labels::Vector{Int})
+function Modules._restricted_diagram(M::_LazyEncodedModule, P, labels)
     L = M.lazy
-    P = DerivedFunctors._query_subposet(L.P, labels)
     sizes = length.(L.axes)
     strides = ntuple(i -> prod(sizes[1:i-1]; init=1), length(sizes))
     points = [ntuple(i -> div(v-1, strides[i]) % sizes[i] + 1, length(sizes)) for v in labels]
@@ -22,7 +20,7 @@ function _query_module(M::_LazyEncodedModule, labels::Vector{Int})
         Any[nothing for _ in L.boundaries], points, L.births_by_dim, active,
         Any[nothing for _ in 1:nd], Any[nothing for _ in 1:nd],
         Any[nothing for _ in L.diffs])
-    return _cohomology_module_from_lazy(local_complex, M.degree), collect(eachindex(labels))
+    return _cohomology_module_from_lazy(local_complex, M.degree)
 end
 
 function _in_entrance_join_closure(births::Vector{NTuple{N,Int}}, point::NTuple{N,Int}) where {N}
@@ -51,18 +49,6 @@ function _betti_may_be_nonzero(M::_LazyEncodedModule, v::Int)
     # the closure. Native grid births define free one-critical chain modules
     # under zero-below/constant-above extension, including a coarsened grid.
     return _in_entrance_join_closure(births, point) || _in_entrance_join_closure(upper, point)
-end
-
-function DerivedFunctors.betti_table(M::_LazyEncodedModule; vertices=nothing,
-        opts::ResolutionOptions=ResolutionOptions(), pad_to::Union{Nothing,Int}=nothing,
-        threads::Bool=(Threads.nthreads()>1))
-    M.cached_module === nothing || return DerivedFunctors.betti_table(M.cached_module;
-        vertices, opts, pad_to, threads)
-    if vertices !== nothing
-        result = DerivedFunctors._selected_betti_table(M, vertices, opts, pad_to; threads)
-        result === nothing || return result
-    end
-    return DerivedFunctors.betti_table(materialize_module(M); vertices, opts, pad_to, threads)
 end
 
 function rank_map(M::_LazyEncodedModule, a::Int, b::Int; cache=nothing, memo=nothing)::Int

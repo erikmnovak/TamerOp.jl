@@ -19,6 +19,7 @@ const AC = TamerOp.AbelianCategories
     include("helpers/fenc.jl")
     include("helpers/fenc_export.jl")
     include("helpers/fenc_structured.jl")
+    include("helpers/fenc_diagrams.jl")
 end
 
 @testset "A79 public polyline views respect their own bounds" begin
@@ -2262,6 +2263,12 @@ end
     @test !describe(enc).materialized
     @test rank_map(enc, 1, 2) == rank_map(enc, 19999, 20000) == 0
     @test rank_map(enc, 2, 19999) == 1
+    @test TOA.dim_at(enc,2) == TOA.dim_at(enc;vertex=19999) == 1
+    @test size(TOA.structure_map(enc,1,2)) == (1,0)
+    @test size(TOA.structure_map(enc,19999,20000)) == (0,1)
+    @test TOA.structure_map(enc,2,19999) == [1;;]
+    @test betti_table(enc;vertices=[1,2,19999,20000]) == [0 1 0 0; 0 0 0 1]
+    @test !describe(enc).materialized
     io = IOBuffer()
     write_fringe(io, large)
     @test position(io) < 512
@@ -2282,8 +2289,16 @@ end
         d = read_fringe(IOBuffer(input))
         enc = encode(d)
         @test dimensions(enc) == [2,2,2,2,1]
+        left = TOA.structure_map(enc,1,2)
+        right = TOA.structure_map(enc;source=2,target=5)
+        @test left == [0 0; 0 1] && right == [0 1]
+        @test right * left == TOA.structure_map(enc,1,5)
+        @test_throws ArgumentError TOA.structure_map(enc,5,1)
+        @test betti_table(enc;vertices=[5,2,1,2]) == [0 1 2 1; 1 1 0 1]
         @test !describe(enc).materialized
         M = encoding_module(enc)
+        @test betti_table(enc;vertices=[5,2,1,2]) == betti_table(M;vertices=[5,2,1,2])
+        @test TOA.structure_map(M;source=1,target=5) == right * left
         @test describe(enc).materialized
         @test M === encoding_module(enc)
         @test Matrix(MD.map_leq(M,1,2)) == [0 0; 0 1]
@@ -2384,6 +2399,8 @@ end
     enc = encode(root; max_regions=nothing)
     a = sqrt(AlgebraicReal(2))
     @test rank_map(enc, (a,), (a,)) == 1
+    @test TOA.dim_at(enc,(a,)) == 1
+    @test TOA.structure_map(enc,(a,),(a,)) == [1;;]
     @test rank_map(enc, (7//5,), (3//2,)) == 0
     @test sort(dimensions(enc)) == [0,0,1]
 
@@ -2402,6 +2419,7 @@ end
     enc = encode(replacement)
     @test rank_map(enc,[0],[0]) == rank_map(enc,[1],[1]) == 1
     @test rank_map(enc,[0],[1]) == 0
+    @test TOA.structure_map(enc,[0],[1]) == [0;;]
 
     for (c,r,matrix) in (("","","dense"),(" A","","dense"),(""," A","sparse 0"))
         d = read_doc("region A=true\ncolumns$c\nrows$r\nmatrix $matrix")
@@ -10330,6 +10348,29 @@ end
     @test length(cache.cubical)==1
 end
 
+@testset "Selected diagram bases in homology" begin
+    # Two cycles at 0, a third at 1, then a relation identifying the
+    # original cycles at 2. Only the last vertex has an incoming boundary.
+    G = DT.GradedComplex([Int[],[1,2,3],[1]],
+                         [spzeros(Int,0,3),sparse(reshape([1,-1,0],3,1))],
+                         [(0,),(0,),(1,),(2,)])
+    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101),CM.RealField(Float64))
+        enc = TamerOp.encode(G,DI.GradedFiltration();field,degree=1)
+        A = TOA.structure_map(enc,(0,),(1,))
+        B = TOA.structure_map(enc;source=2,target=3)
+        C = TOA.structure_map(enc,(0,),(2,))
+        @test size(A) == (3,2) && size(B) == (2,3)
+        @test !iszero(C[:,1]) && C[:,1] == C[:,2]
+        @test B*A == C
+        @test enc.M.cached_module === enc.M.dims === nothing
+        @test all(isnothing,enc.M.lazy.active_by_dim)
+        M = TamerOp.encoding_module(enc)
+        for (a,b,X) in ((1,2,A),(2,3,B),(1,3,C))
+            @test X == TOA.structure_map(M;source=a,target=b)
+        end
+    end
+end
+
 @testset "A31 lazy selected homology and Betti queries" begin
     for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101),CM.RealField(Float64)), degree in (1,2)
         # One cycle killed independently in each parameter: H_t is a single
@@ -10348,7 +10389,10 @@ end
         for a in 1:4,b in 1:4
             FF.leq(enc.P,a,b) || continue
             @test TamerOp.rank_map(enc;source=a,target=b)==(a==b==1 ? 1 : 0)
+            @test size(TOA.structure_map(enc;source=a,target=b)) == (Int(b==1),Int(a==1))
         end
+        @test TOA.dim_at(enc,(0,0)) == 1
+        @test TOA.dim_at(enc;vertex=4) == 0
         @test TamerOp.rank_map(enc,(0,0),(0,0))==1
         @test TamerOp.rank_map(enc,(0,0),(2,2))==0
         @test_throws ErrorException TamerOp.rank_map(enc;source=2,target=3)
@@ -10487,6 +10531,7 @@ end
         H,frames = MC._cohomology_module_frames(C,-degree)
         heavy = MC.cohomology_module_data(C,-degree)
         actual = DI._cohomology_module_from_lazy(lazy,degree)
+        selected = DI._lazy_encoded_module_from_lazy(lazy,degree)
         @test H.dims == heavy.H.dims == actual.dims
         n = FF.nvertices(P)
         # Vanishing incoming boundaries use kernel shortcuts. Their bases
@@ -10512,6 +10557,7 @@ end
             @test _a72_equal(actual_inverse*actual_changes[v],Matrix{K}(I,H.dims[v],H.dims[v]))
         end
         for (u,v) in FF.cover_edges(P)
+            @test _a72_equal(TOA.structure_map(selected;source=u,target=v),actual.edge_maps[u,v])
             @test _a72_equal(changes[v]*H.edge_maps[u,v],heavy.H.edge_maps[u,v]*changes[u])
             @test _a72_equal(actual_changes[v]*actual.edge_maps[u,v],heavy.H.edge_maps[u,v]*actual_changes[u])
         end

@@ -183,6 +183,7 @@ the first row 1, 2, 3 and the second row 4, 5, 6. Vertex 2 lies below
 
 ```julia
 using TamerOp
+import TamerOp.Advanced as A
 
 chain = read_fringe(IOBuffer("""
 fringe finite
@@ -202,6 +203,9 @@ matrix identity
 @assert rank_map(chain, 3, 3) == 1
 @assert rank_map(chain, 3, 4) == 0
 enc = encode(chain)
+@assert A.dim_at(enc, 3) == A.dim_at(enc, 4) == 1
+@assert A.structure_map(enc, 3, 4) == [0;;]
+@assert !describe(enc).materialized
 @assert all(==(1), dimensions(enc))
 ```
 
@@ -217,9 +221,14 @@ For a chain with an identity or diagonal matrix, `encode` stores one
 interval per nonzero entry. For a nonzero constant matrix with at least
 one column and row, every column is the same. The module has one interval
 from the first column birth through the last grade with a row.
-`dimensions(enc)` and `rank_map(enc, p, q)` use the intervals directly.
-Request `encoding_module(enc)` to construct
-the matrices for consecutive vertices. On other finite orders, `encode`
+`A.dim_at(enc, p)` counts the intervals containing `p`. The sparse matrix
+`A.structure_map(enc, p, q)` has a one for each interval containing both
+endpoints. At each vertex the basis follows the order of the contributing
+entries, including repeated intervals. `rank_map(enc, p, q)` counts the
+continuing intervals directly.
+
+Request `encoding_module(enc)` to construct the matrices for consecutive
+vertices. On other finite orders, `encode`
 constructs the module over the declared poset. For a single query on a
 large poset, `rank_map(doc, p, q)` avoids constructing the module and
 the full order matrix. A full encoding on an arbitrary finite poset can

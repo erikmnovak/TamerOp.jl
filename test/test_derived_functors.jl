@@ -5025,6 +5025,10 @@ end
         @test DF.betti_table(H;vertices=collect(1:9),pad_to=3)==expected
         @test TamerOp.betti_table(H;vertices=[8,1,8],pad_to=3)==expected[:,[8,1,8]]
         localM,ids=DF._query_module(H,[2,5,6,8,9])
+        @test TOA.dim_at(H,5) == TOA.dim_at(M,5)
+        projected = TOA.structure_map(H;source=2,target=9)
+        full = TOA.structure_map(M;source=2,target=9)
+        @test field isa CM.RealField ? isapprox(projected,full;atol=1e-10,rtol=1e-10) : projected==full
         for i in 1:5,j in 1:5
             FF.leq(localM.Q,i,j) || continue
             original=[2,5,6,8,9]

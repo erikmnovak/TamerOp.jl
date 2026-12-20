@@ -120,6 +120,8 @@ has dimension one precisely on `[0, 2)`. To read the same presentation from
 disk, use `read_fringe("interval.fringe")` or `load_data("interval.fringe")`.
 
 Use `rank_map(doc, p, q)` for a single map rank without building the encoding.
+To [save a presentation](FRINGE.md#writing-a-computed-presentation) computed
+with `stage=:fringe` or `stage=:flange`, pass it to `write_fringe(path, H)`.
 The [Fringe guide](FRINGE.md) also covers [integer lattices](FRINGE.md#integer-grades),
 [finite posets](FRINGE.md#finite-grades) and [a chain of 20,000 vertices](FRINGE.md#a-chain-of-20000-vertices).
 

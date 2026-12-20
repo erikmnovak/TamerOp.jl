@@ -2,7 +2,8 @@
 
 `read_fringe(path)` reads a presentation. Use `rank_map(doc, p, q)`
 to compute one map rank or `encode(doc)` to construct a finite encoding.
-Set `q = p` to compute the dimension at `p`.
+Set `q = p` to compute the dimension at `p`. To
+[save a presentation](#writing-a-computed-presentation), use `write_fringe(path, H)`.
 
 | Header | Grade | Region language |
 | --- | --- | --- |
@@ -216,13 +217,53 @@ For a chain with an identity or diagonal matrix, `encode` stores one
 interval per nonzero entry. For a nonzero constant matrix with at least
 one column and row, every column is the same. The module has one interval
 from the first column birth through the last grade with a row.
-`dimensions(enc)` and `rank_map(enc, p, q)` use the intervals directly. Request `encoding_module(enc)` to construct
+`dimensions(enc)` and `rank_map(enc, p, q)` use the intervals directly.
+Request `encoding_module(enc)` to construct
 the matrices for consecutive vertices. On other finite orders, `encode`
 constructs the module over the declared poset. For a single query on a
 large poset, `rank_map(doc, p, q)` avoids constructing the module and
 the full order matrix. A full encoding on an arbitrary finite poset can
 require quadratic storage for its order. The native flange constructor
 stores the coefficient matrix densely.
+
+## Writing a computed presentation
+
+Suppose two points at distance one enter at grade 0. The edge between
+them enters at grade 1, so the two connected components merge. We can
+save the resulting presentation on the two vertices of a finite chain or
+on the integer lattice.
+
+```julia
+using TamerOp
+
+data = PointCloud([[0.0], [1.0]])
+spec = FiltrationSpec(kind=:rips, max_dim=1, axes=([0, 1],), axis_kind=:zn)
+H = encode(data, spec; degree=0, stage=:fringe)
+F = encode(data, spec; degree=0, stage=:flange)
+
+write_fringe("chain.fringe", H)
+write_fringe("lattice.fringe", F)
+
+chain = read_fringe("chain.fringe")
+lattice = read_fringe("lattice.fringe")
+@assert rank_map(chain, 1, 1) == rank_map(lattice, (0,), (0,)) == 2
+@assert rank_map(chain, 1, 2) == rank_map(lattice, (0,), (1,)) == 1
+```
+
+The distinction matters when we ask for a map. A `FringeModule` has
+vertices numbered from 1. Here vertices 1 and 2 correspond to grades
+0 and 1. A `Flange` uses the integer grades themselves. In a flat or
+injective, `*` leaves the corresponding coordinate unrestricted.
+
+To save the correspondence between the original grades and the finite
+vertices, use `save_encoding_json(path, enc)` on a supported encoding.
+To extract just the finite presentation from a saved encoding, use
+`H = load_encoding_json("encoding.json"; output=:fringe)` and then
+`write_fringe("module.fringe", H)`.
+
+A presentation can use rational coefficients or a prime field. The
+writer rejects numerical `RealField` coefficients. The real coordinates
+of a `PLFringe` describe grades, independently of its rational coefficients.
 
 ## Reading, checking and writing files
 
@@ -234,18 +275,30 @@ stores the coefficient matrix densely.
 | Inspect the dimensions and number of nonzeros | `describe(doc)` |
 | Inspect the projected columns | `TamerOp.Advanced.fringe_coefficients(doc; source=p, target=q)` |
 | Check an edited document | `TamerOp.Advanced.check_fringe(doc)` |
-| Write a document or a rational `PLFringe` | `write_fringe(path, doc)` |
+| Write a document | `write_fringe(path, doc)` |
+| Write a `FringeModule`, `Flange` or rational `PLFringe` | `write_fringe(path, H)` |
 | Write every coefficient in row order | `write_fringe(path, doc; storage=:dense)` |
 
-The writer preserves identity, diagonal and constant matrices. It writes
-other matrices as sparse triples by default. To request a particular form,
-set `storage` to `:dense`, `:sparse`, `:identity`, `:diagonal` or `:constant`.
-The chosen form must represent every entry exactly. A dense row needs
-at least one column.
+For finite presentations, the writer keeps the vertex indices. It uses
+`relations chain` or `relations grid` when the numbering agrees, and
+otherwise lists generators of the order. It can group principal regions
+into indexed families. Repeated assignments can share a definition and
+use a multiplicity, as in `columns U1*20000`.
 
-Writing preserves the field, grade labels and order, unused region definitions,
-assignments and matrix entries. Spacing and scalar notation may change.
-Comments are omitted.
+For a `FringeModule` or `Flange`, the writer recognizes identity, diagonal
+and constant matrices. A long diagonal with few nonzeros can be shorter
+as sparse triples. For other matrices the writer uses sparse triples when
+three times the number of nonzeros is at most the number of entries, and
+dense rows otherwise. A `PLFringe` uses sparse triples by default.
+Set `storage` to `:dense`, `:sparse`, `:identity`, `:diagonal` or `:constant`
+to choose a form. The chosen form must represent every entry exactly.
+A dense row needs at least one column.
+
+Writing a `FringeDocument` preserves the field, grade labels and order,
+unused region definitions, assignments and matrix entries. It keeps
+identity, diagonal and constant forms and writes other matrices as sparse
+triples by default. Spacing and scalar notation may change. Comments are
+omitted.
 
 By default, `read_fringe` and `write_fringe` verify the three geometric
 conditions in the [Fringe specification](https://github.com/erikmnovak/fringe-format/blob/main/spec/fringe.md#4-validity-conditions).

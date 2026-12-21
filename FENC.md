@@ -275,9 +275,11 @@ By default a rank query rejects grades outside the grid. With
 `opts = A.InvariantOptions(strict=false)`, `rank_map(restored, x, y; opts)`
 returns zero when either grade lies outside the window. This convention
 also applies to products of intervals after composition and reopening.
-Two grades inside the window must still be ordered. On a lattice,
-`dim_at`, `structure_map` and `rank_map` all require integer coordinates.
-Queries on the document itself always require grades in its source.
+Two grades inside the window must still be ordered. A point query with
+`restricted_hilbert(M, pi, x; opts)` uses the same window convention.
+Coordinates must be finite, and integer axes require integral coordinates
+even with `strict=false`. Queries on the document itself always require
+grades in its source.
 
 `encoding_axes` gives coordinates in increasing index order. For a
 descending axis these are the negatives of the original coordinates.
@@ -299,7 +301,8 @@ On the line `x(t) = x0 + t*d`, each component of `d` must follow the
 order of its axis or be zero. At least one component must be nonzero.
 For example, `d = [1, -1]` is valid when the first axis is ascending and
 the second is descending. The source order still applies when the whole
-line has one label.
+line has one label. Give each direction and offset exactly one component
+per source axis.
 
 Sampling records the space at each requested grade. For the strict cut
 `x > 1/10` on the line `x(t) = t`, the samples `0, 1//10, 1//5, 3//10`
@@ -315,7 +318,9 @@ at `2//5`. Removing consecutive repetitions of a label preserves this
 endpoint. With explicit times, offsets and directions, a slice needs no
 representative grades. To clip the line, supply a box in source coordinates.
 By default, `drop_unknown=true` skips samples outside the window, including
-after coarsening and reopening. Samples on a lattice must still be integral.
+after coarsening and reopening. With `strict=false` and `drop_unknown=false`,
+`slice_chain` records an unknown sample with label zero. A barcode cannot
+use this label because there is no space or map assigned to it.
 
 If the target labels are already known, use `slice_barcode(enc, chain)`.
 The labels must form a nondecreasing chain. Repeated labels keep their
@@ -324,6 +329,8 @@ uses the identity at `u`, then the map from `u` to `v`. A class present
 throughout the chain gives the interval `[0, 9)`. Supply finite values
 in nondecreasing order. If the final endpoint is omitted and one more
 step would overflow a machine integer, the barcode uses `BigInt`.
+The same rule applies to `values` on a sampled line, including when
+`packed=true`.
 
 ### Inspect a selection
 
@@ -332,10 +339,15 @@ pair=(u, v))` or pass `vertex=u`. If the order exceeds the drawing or
 expansion limit, the inspector shows only the selection. The option
 `matrix_limit=(r,c)` displays at most `r` rows and `c` columns. An identity,
 diagonal or constant matrix stored in compact form stays compact in the
-inspection snapshot and its saved data. For a planar
-classifier with region geometry, `A.visual_spec(enc; kind=:rank_query_overlay,
-pair=(x, y))` computes the requested rank directly. Drawing the regions
-can still require a visit to every source cell.
+inspection snapshot and its saved data. A sparse matrix retains all its
+stored entries, including those outside the displayed block. Composing
+two diagonal maps keeps diagonal storage even when the intermediate
+space has smaller dimension.
+
+For a planar classifier with region geometry,
+`A.visual_spec(enc; kind=:rank_query_overlay, pair=(x, y))` computes the
+requested rank directly. Drawing the regions can still require a visit to
+every source cell.
 
 For `kind=:generalized_rank` the selected labels must be connected and
 order-convex. When the whole diagram exceeds the drawing or expansion

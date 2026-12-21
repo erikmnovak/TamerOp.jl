@@ -40,6 +40,11 @@ function EncodingCore._sample_type(pi::_FencMap)
         return AlgebraicReal
     return QQ
 end
+function EncodingCore._rank_grade(pi::_FencMap,x)
+    d = pi.doc
+    d.domain === :product || return x
+    return EncodingCore._check_grade_coordinates(x, (a.integer for a in d.source))
+end
 function EncodingCore._outside_window(pi::_FencMap,x)
     d = pi.doc
     d.domain === :product && x isa Union{AbstractVector,Tuple} &&

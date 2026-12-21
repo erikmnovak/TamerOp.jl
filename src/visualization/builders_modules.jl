@@ -193,7 +193,7 @@ function _inspection_readout(obj, dims, selection, label_relation, matrix_limit)
     end
     # Own the inspection snapshot without building unrelated cover maps.
     arrow = Modules.structure_map(obj; source=u, target=v)
-    A = arrow isa Serialization._FringeMatrix ? deepcopy(arrow) : Matrix(arrow)
+    A = arrow isa Union{Serialization._FringeMatrix,SparseMatrixCSC} ? deepcopy(arrow) : Matrix(arrow)
     r = Serialization._fenc_rank(field, A)
     rows = 1:min(size(A, 1), matrix_limit[1])
     cols = 1:min(size(A, 2), matrix_limit[2])

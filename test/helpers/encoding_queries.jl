@@ -177,6 +177,111 @@
         @test length(S.default_directions(encoding_map(strip);n_dirs=2))==2
         @test slice(strip,[0,0],[1,1],0:2) == Dict((0,1)=>1)
     end
+    @testset "An exact boundary belongs to its closed interval" begin
+        # Rounding 1/3 down misses a birth. Rounding 1/10 up misses a death.
+        for (a,b,t,bar) in (("1/3","1",[0,1//3,1,2],(1//3,2)),
+                            ("0","1/10",[-1,0,1//10,1],(0,1)),
+                            ("1/10","1/10",[0,1//10,1//5],(1//10,1//5)))
+            e = encode(read_fringe(IOBuffer("""
+                fringe
+                field Q
+                parameters x
+                region U = x >= $a
+                region D = x <= $b
+                columns U
+                rows D
+                matrix identity
+                """)))
+            for z in (e,coarsen(e),reopen(e))
+                @test slice(z,[0],[1],t) == Dict(bar=>1)
+                pi = encoding_map(z)
+                labels, times = S.slice_chain(pi,[0],[1],OPT.InvariantOptions(); ts=t, dedup=false)
+                @test times == t
+                @test labels == [EC.locate(pi,(x,)) for x in t]
+            end
+        end
+        face = FZ.Face(2,[false,true])
+        interval(a,b) = FZ.Flange{QQ}(2,[FZ.IndFlat(face,[a,0])],
+            [FZ.IndInj(face,[b,0])],ones(QQ,1,1))
+        k = 2^53
+        lattice = encode(interval(k+1,k+1))
+        for z in (lattice,coarsen(lattice),reopen(lattice))
+            @test slice(z,[k,0],[1,0],0:2) == Dict((1,2)=>1)
+            @test_throws ArgumentError slice(z,[k,0],[1,0],[0,1//4,1])
+        end
+        lo, hi = typemin(Int), typemax(Int)
+        for (a,b) in ((lo,0),(0,hi),(lo,lo),(hi,hi))
+            @test_throws ArgumentError encode(interval(a,b))
+        end
+        wide = encode(interval(lo+1,hi-1))
+        @test rank_map(wide,(lo+1,0),(hi-1,0)) == 1
+        @test TOA.dim_at(wide,(big(hi)+1,big(0))) == 0
+        @test S.window_box(encoding_map(wide);margin=0) == ([lo,-1],[hi,1])
+    end
+
+    @testset "Geometric slices preserve endpoint types and the requested line" begin
+        box(a,b) = encode([PLB.BoxUpset([a])],[PLB.BoxDownset([b])],ones(QQ,1,1),
+                          OPT.EncodingOptions(backend=:pl_backend,field=CM.QQField()))
+        delta = big(1)//(big(2)^60)
+        @test slice(box(1,1),[0],[1],[1-delta,1,1+delta,2]) == Dict((1,1+delta)=>1)
+        e = box(0,2)
+        for z in (e,coarsen(e),reopen(e))
+            for (values,death) in (([1,typemax(Int)],2*big(typemax(Int))-1),
+                                   (Int8[2,3],Int8(4)),([1//10,1//5],3//10))
+                expected = Dict((first(values),death)=>1)
+                bar = slice(z,[0],[1],0:1;dedup=false,values)
+                packed = slice(z,[0],[1],0:1;dedup=false,values,packed=true)
+                @test bar == S._barcode_from_packed(packed) == expected
+                @test last(only(keys(bar))) isa typeof(death)
+                outside = slice(z,[3],[1],0:1;dedup=false,values,packed=true)
+                @test isempty(S._barcode_from_packed(outside))
+            end
+            @test_throws ArgumentError S.slice_chain(encoding_map(z),[0,0],[1],OPT.InvariantOptions();ts=0:1)
+            for (directions,offsets) in (([[0,0]],[[0]]),([[-7,-4]],[[0]]),
+                                         ([[1],[1,0]],[[0]]),([[1]],[[0],[0,0]]))
+                @test_throws ArgumentError slice_barcodes(z;directions,offsets,ts=0:1,threads=false)
+                @test_throws ArgumentError S.compile_slices(encoding_map(z),OPT.InvariantOptions();
+                                                           directions,offsets,ts=0:1,threads=false)
+            end
+        end
+    end
+
+    @testset "Grid order and reversed integer axes" begin
+        for (m,n) in ((2,3),(3,2))
+            e = from_text("""
+                fenc finite
+                field Q
+                vertices 6
+                relations grid $n $m
+                target source
+                classifier identity
+                diagram constant 1
+                """)
+            pi = EC.GridEncodingMap(e.P,([0,1],[0,1,2]))
+            z = RES.EncodingResult(e.P,encoding_module(e),EC.compile_encoding(e.P,pi))
+            @test TOA.check_encoding_map(pi).valid == TOA.check_encoding_result(z).valid == (m==2)
+            if m==3
+                @test_throws ArgumentError TOA.check_encoding_map(pi;throw=true)
+                @test_throws ArgumentError TOA.check_encoding_result(z;throw=true)
+            end
+        end
+        # A total order extends the grid comparisons. An antichain loses them.
+        for total in (false,true)
+            order = FF.FinitePoset(BitMatrix([total ? i<=j : i==j for i in 1:4, j in 1:4]))
+            grid = EC.GridEncodingMap(order,([0,1],[0,1]))
+            @test TOA.check_encoding_map(grid).valid == total
+        end
+        P = FF.ProductOfChainsPoset((2,))
+        for axis in ([-7,-5], UInt[1,3], [typemin(Int),-3])
+            pi = EC.GridEncodingMap(P,(axis,);orientation=(-1,),integer_axes=(true,))
+            expected = -big.(axis)
+            reps = collect(encoding_representatives(pi))
+            @test reps == [(x,) for x in expected]
+            @test EC.locate.(Ref(pi),reps) == [1,2]
+            @test S.window_box(pi;method=:coords,margin=0) == ([minimum(expected)],[maximum(expected)])
+        end
+    end
+
     @testset "Lattice grades and samples at the edge of a window" begin
         face = FZ.Face(2,[false,true])
         lattice = encode(FZ.Flange{QQ}(2,[FZ.IndFlat(face,[0,0])],
@@ -185,6 +290,7 @@
             @test TOA.dim_at(e,(0,0)) == rank_map(e,(0,0),(0,0)) == 1
             for p in ((0.25,0.0),[0.25,0.0])
                 @test_throws ArgumentError TOA.dim_at(e,p)
+                @test_throws ArgumentError restricted_hilbert(encoding_module(e),encoding_map(e),p)
                 @test_throws ArgumentError TOA.structure_map(e,p,p)
                 @test_throws ArgumentError rank_map(e,p,p)
             end
@@ -195,6 +301,18 @@
             loose = OPT.InvariantOptions(strict=false)
             @test slice(e,[0,7],[1,-1],-1:2;opts=loose) == Dict((0,3)=>1)
             @test isempty(slice(e,[0,7],[1,-1],-3:-1;opts=loose))
+            pi, M = encoding_map(e), encoding_module(e)
+            @test restricted_hilbert(M,pi,(-1,7);opts=loose) == 0
+            for invalid in ((0,1//2),(NaN,7),(0,Inf),(-1,1//2))
+                @test_throws ArgumentError restricted_hilbert(M,pi,invalid;opts=loose)
+                @test_throws ArgumentError rank_map(e,invalid,invalid;opts=loose)
+                @test_throws ArgumentError rank_map(e,(-1,7),invalid;opts=loose)
+                @test !TOA.check_rank_query_points(pi,invalid,invalid;opts=loose).valid
+            end
+            chain, _ = S.slice_chain(pi,[0,7],[1,-1],loose;ts=-1:2,drop_unknown=false)
+            @test first(chain) == 0
+            @test_throws ArgumentError slice(e,[0,7],[1,-1],-1:2;opts=loose,drop_unknown=false)
+            @test slice(e,[0,7],[1,-1],0:2;opts=loose,drop_unknown=false) == Dict((0,3)=>1)
             @test_throws ArgumentError slice(e,[0,7],[1,-1],-1:2;drop_unknown=false)
             @test_throws ArgumentError slice(e,[0,7],[1,-1],[0,1//2];opts=loose)
         end
@@ -337,9 +455,26 @@
         V = TamerOp.Visualization
         at_grade(z::RES.EncodingResult;vertex) = TOA.dim_at(z;vertex)
         at_grade(d::Vector{Int}) = sum(d)
+        selected(d::Vector{Int};vertex,extra) = d[vertex]+extra
+        selected(z::RES.EncodingResult;vertex) = TOA.dim_at(z;vertex)
+        scaled(d::Vector{Int};vertex,extra) = d[vertex]+extra
+        scaled(z::RES.EncodingResult;vertex,scale=2) = scale*TOA.dim_at(z;vertex)
+        with_options(d::Vector{Int},opts;vertex,extra) = d[vertex]+extra
+        with_options(z::RES.EncodingResult,opts;vertex) = TOA.dim_at(z;vertex)
+        first_dim(d::Vector{Int};extra) = first(d)+extra
+        first_dim(z::RES.EncodingResult) = TOA.dim_at(z;vertex=1)
+        generic(d;vertex) = d[vertex]
+        broken(z::RES.EncodingResult;vertex,scale=1) = throw(UndefKeywordError(:scale))
+        broken(d::Vector{Int};vertex) = d[vertex]
         for max_regions in (2,10)
             e = fixture("plane/diamond";max_regions)
             @test invariant(e;which=at_grade,vertex=1).value == 1
+            @test invariant(e;which=selected,vertex=1).value == 1
+            @test invariant(e;which=scaled,vertex=1).value == 2
+            @test invariant(e;which=scaled,vertex=1,scale=3).value == 3
+            @test invariant(e;which=with_options,vertex=1).value == 1
+            @test invariant(e;which=first_dim).value == 1
+            @test_throws UndefKeywordError invariant(e;which=broken,vertex=1)
             @test !describe(e).materialized
             panel = TOA.visual_spec(e;kind=:generalized_rank,vertices=[4],max_vertices=1).panels[1]
             @test panel.metadata.selected_only
@@ -351,6 +486,8 @@
             @test !describe(e).materialized
         end
         @test invariant(fixture("plane/diamond");which=at_grade).value == 7
+        @test invariant(fixture("plane/diamond");which=selected,vertex=1,extra=2).value == 3
+        @test invariant(fixture("plane/diamond");which=generic,vertex=1).value == 1
 
         # A chain on the same number of labels is not the diamond. If the
         # order cannot be recognized, respect the reader's expansion limit.
@@ -392,6 +529,63 @@
             @test !describe(e).materialized
         end
     end
+    @testset "A sparse preview owns the entries outside the displayed block" begin
+        e = from_text("""
+            fenc finite
+            field Q
+            vertices 2
+            relations chain
+            target source
+            classifier identity
+            diagram matrices
+            dimensions 64 64
+            maps 1
+            map 1 2
+            matrix sparse 1
+            1 2 1
+            """; max_regions=1)
+        arrow = TOA.structure_map(e;source=1,target=2)
+        info = TOA.visual_spec(e;kind=:module_inspector,pair=(1,2),matrix_limit=(1,1)).metadata.inspection
+        @test info.truncated && info.rank == 1
+        @test info.matrix isa SparseMatrixCSC
+        @test info.matrix == arrow && iszero(info.matrix[1,1])
+        payload = JSON3.read(JSON3.write(SER.visual_data_to_json(info.matrix)),Dict{String,Any})
+        restored = SER.visual_data_from_json(payload)
+        @test restored isa SparseMatrixCSC && restored == arrow
+        info.matrix[1,2] = 2
+        @test arrow[1,2] == restored[1,2] == 1
+        @test !describe(e).materialized
+    end
+
+    @testset "Diagonal composites through a narrower space" begin
+        for field in ("Q","Fp 3"), (m,k,n) in ((4,4,4),(4,2,3),(2,4,3))
+            e = from_text("""
+                fenc finite
+                field $field
+                vertices 3
+                relations chain
+                target source
+                classifier identity
+                diagram matrices
+                dimensions $n $k $m
+                maps 2
+                map 1 2
+                matrix diagonal
+                $(join(fill(2,min(n,k))," "))
+                map 2 3
+                matrix diagonal
+                $(join(fill(2,min(k,m))," "))
+                """; max_regions=1)
+            A = TOA.structure_map(e;source=2,target=3)
+            B = TOA.structure_map(e;source=1,target=2)
+            C = TOA.structure_map(e;source=1,target=3)
+            @test C isa SER._FringeMatrix && C.form === :diagonal
+            @test C == Matrix(A)*Matrix(B)
+            @test rank_map(e;source=1,target=3) == min(m,k,n)
+            @test !describe(e).materialized
+        end
+    end
+
     @testset "Selected queries below the expansion limit" begin
         one_rank(e::RES.EncodingResult) = rank_map(e;source=1,target=2)
         e = fixture("plane/diamond";max_regions=2)

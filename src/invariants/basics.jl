@@ -234,11 +234,12 @@ by first locating its region via `locate(pi, x)`.
 
 If `opts.strict=true` (the effective default) and `locate` returns 0, an
 error is thrown. With `opts.strict=false`, unknown regions return 0.
+Integer axes still require integral grades, even outside the window.
 """
 function restricted_hilbert(M::PModule{K}, pi, x, opts::InvariantOptions)::Int where {K}
     strict0 = opts.strict === nothing ? true : opts.strict
 
-    p = locate(pi, x)
+    p = _rank_label(pi, x, strict0)
     if p == 0
         strict0 && error("restricted_hilbert: locate(pi, x) returned 0 (unknown region)")
         return 0

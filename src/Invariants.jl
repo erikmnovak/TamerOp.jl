@@ -29,7 +29,7 @@ using ..CoreModules: QQ, QQField, PrimeField
 using ..CoreModules: _foreach_workchunk, EncodingCache, AbstractCoeffField, RegionPosetCachePayload,
                      AbstractSlicePlanCache
 using ..Options: InvariantOptions
-using ..EncodingCore: _rank_grade, _outside_window, _grid_classifier, _source_grid, PLikeEncodingMap, CompiledEncoding, GridEncodingMap, encoding_poset,
+using ..EncodingCore: _rank_grade, _rank_label, _outside_window, _grid_classifier, _source_grid, PLikeEncodingMap, CompiledEncoding, GridEncodingMap, encoding_poset,
                        locate, axes_from_encoding, dimension, representatives,
                        check_query_point, _rank_labels, _source_precedes
 using Statistics: mean

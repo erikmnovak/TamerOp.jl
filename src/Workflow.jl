@@ -1002,6 +1002,7 @@ struct _FringeEncodingMap <: AbstractPLikeEncodingMap
 end
 
 dimension(pi::_FringeEncodingMap) = pi.n
+EncodingCore._sample_type(::_FringeEncodingMap) = QQ
 EncodingCore._classifier_size(pi::_FringeEncodingMap) = length(pi.labels)
 
 function Serialization._fenc_other_classifier(io, F, pi::_FiniteFringeMap, pres, order,
@@ -2545,9 +2546,36 @@ Base.@constprop :none Base.@noinline Base.@nospecializeinfer function _try_invar
     return true, f(args...; kwargs...)
 end
 
+# hasmethod checks the supplied names. For omitted names Julia puts a
+# Core.UndefKeywordError in the positional wrapper for each required keyword.
+# Inspect only that wrapper. Running the callback to probe applicability could
+# swallow an error from the body or evaluate a default twice.
+function _missing_invariant_keyword(method, kwargs)
+    all(k -> haskey(kwargs, k) || endswith(String(k), "..."), Base.kwarg_decl(method)) && return false
+    for step in Base.uncompressed_ast(method).code
+        Meta.isexpr(step, :call, 2) && step.args[1] === GlobalRef(Core, :UndefKeywordError) || continue
+        name = step.args[2]
+        name isa QuoteNode && !haskey(kwargs, name.value) && return true
+    end
+    return false
+end
+
+# Leave generic callbacks to the usual dimensions-first dispatch.
+function _direct_invariant_call(f, enc, args...; kwargs...)
+    signature = Tuple{typeof(enc),map(typeof,args)...}
+    hasmethod(f, signature, keys(kwargs)) || return false, nothing
+    method = which(f, signature)
+    generic = Tuple{Any,map(typeof,args)...}
+    hasmethod(f, generic) && which(f, generic) === method && return false, nothing
+    _missing_invariant_keyword(method, kwargs) && return false, nothing
+    return true, f(enc, args...; kwargs...)
+end
+
 function _call_invariant(f, enc::EncodingResult, opts::InvariantOptions; kwargs...)
-    # Keep the dimensions-first convention for generic callbacks. An overload
-    # specific to EncodingResult can issue its own selected queries.
+    ok, v = _direct_invariant_call(f, enc, opts; kwargs...)
+    ok && return v
+    ok, v = _direct_invariant_call(f, enc; kwargs...)
+    ok && return v
     names = keys(kwargs)
     with_map = Tuple{Vector{Int},typeof(enc.pi)}
     if hasmethod(f, with_map, (:opts, names...))
@@ -2685,10 +2713,10 @@ Compute one invariant from the invariant-family owners and wrap it in an
 - a Symbol naming a function in `Invariants` (e.g. `:rank_invariant`)
 - a callable itself
 
-A callable that accepts a vector of dimensions receives those first.
-Use `f(enc::EncodingResult)` to query selected spaces or maps without
-requesting all dimensions. An applicable method that throws propagates
-its exception directly.
+Generic callbacks receive a vector of dimensions first. A method specific
+to the encoding takes precedence when you supply all its required keywords.
+Use `f(enc::EncodingResult; vertex)` to query a selected space without
+requesting all dimensions. Errors inside the chosen method propagate directly.
 
 Cache contract
 - `cache=:auto` is the canonical one-shot path,
@@ -2935,8 +2963,11 @@ function rank_map(enc::EncodingResult, x, y; opts::InvariantOptions=InvariantOpt
     # grid can also return zero for a grade outside its window.
     original = Serialization._original_fenc(enc)
     if original !== nothing
-        if opts.strict === false && (EncodingCore._outside_window(enc.pi,x) || EncodingCore._outside_window(enc.pi,y))
-            return 0
+        if opts.strict === false && original.domain === :product
+            # Validate both grades before either can short-circuit the query.
+            EncodingCore._rank_grade(enc.pi, x)
+            EncodingCore._rank_grade(enc.pi, y)
+            (EncodingCore._outside_window(enc.pi,x) || EncodingCore._outside_window(enc.pi,y)) && return 0
         end
         if opts.strict !== false || _grid_classifier(enc.pi) === nothing
             return rank_map(original, x, y)

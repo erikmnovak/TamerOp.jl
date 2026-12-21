@@ -10,14 +10,20 @@ function _oriented_slice_direction(pi, direction)
 end
 
 # Exact coordinates can also enter through a direction, an offset or a time.
-_has_root(x) = x isa AlgebraicReal
-_has_root(xs::Union{Tuple,AbstractArray}) =
-    eltype(xs) <: AlgebraicReal || (!(isconcretetype(eltype(xs)) && eltype(xs) <: Real) && any(_has_root,xs))
+_has_coordinate(T, x) = x isa T
+function _has_coordinate(T, xs::Union{Tuple,AbstractArray})
+    S = eltype(xs)
+    S <: T && return true
+    isconcretetype(S) && S <: Real && return false
+    return any(x -> _has_coordinate(T, x), xs)
+end
 
 function _slice_scalar(pi, ts, dirs, offs, tmin, tmax)
     T = _sample_type(pi)
     T === AlgebraicReal && return T
-    any(_has_root, (ts, dirs, offs, tmin, tmax)) && return AlgebraicReal
+    inputs = (ts, dirs, offs, tmin, tmax)
+    _has_coordinate(AlgebraicReal, inputs) && return AlgebraicReal
+    T === nothing && _has_coordinate(Union{Rational,BigInt}, inputs) && return Rational{BigInt}
     return T
 end
 
@@ -88,6 +94,7 @@ function _exact_sampled_chain(::Type{T}, pi, x0, dir, opts;
         if rid == 0
             drop_unknown && continue
             strict && throw(ArgumentError("slice sample is outside the represented region"))
+            endpoints && _unknown_barcode_sample()
         end
         repeated = dedup && !isempty(chain) && last(chain) == rid
         _record_time!(tail,t,repeated)

@@ -39,7 +39,7 @@ using ..Results: EncodingResult, EncodedComplexResult, CohomologyDimsResult, Res
                  _encoding_with_session_cache
 import ..Results: provenance, materialize_module, module_dims, _materialize_complex, _coefficient_field,
                   _module_materialized, _complex_materialized, _show_stored_dimensions, _result_payload_poset
-import ..EncodingCore: locate, dimension, representatives, axes_from_encoding, _grid_vertex_count, _grid_directions
+import ..EncodingCore: locate, dimension, representatives, axes_from_encoding, _grid_vertex_count, _grid_directions, _grid_order_matches
 
 using ..SimplicialReduction: _collapse_dominated_edges, _flag_simplices, _flag_grades
 import ..Options: _validate_construction_collapse, _validate_construction_sparsify,
@@ -61,7 +61,7 @@ using ..Modules: CoverEdgeMapStore, _get_cover_cache,
                  PModule, PMorphism, cover_edges, dim_at
 using ..FiniteFringe: AbstractPoset, FinitePoset, GridPoset, ProductOfChainsPoset, FringeModule,
                       Upset, Downset, principal_upset, principal_downset, leq, nvertices,
-                      poset_equal_opposite, _succs, _preds, _pred_slots_of_succ
+                      poset_equal_opposite, _succs, _preds, _pred_slots_of_succ, _check_order_expansion
 using ..DerivedFunctors
 using ..Invariants
 import ..SignedMeasures
@@ -3712,6 +3712,18 @@ function poset_from_axes(axes::NTuple{N,Vector{T}};
 end
 
 _grid_vertex_count(P::AbstractPoset) = nvertices(P)
+
+# Structural targets can have billions of cells. For an explicit order it
+# suffices to check the images of the covers of the source grid.
+_grid_order_matches(P::Union{GridPoset,ProductOfChainsPoset}, sizes, strides) =
+    P.sizes == sizes && P.strides == strides
+function _grid_order_matches(P::AbstractPoset, sizes, strides)
+    _check_order_expansion(P)
+    for (v, cell) in enumerate(CartesianIndices(sizes)), i in eachindex(sizes)
+        cell[i] == sizes[i] || leq(P, v, v + strides[i]) || return false
+    end
+    return true
+end
 
 # Reversing an input coordinate and reversing its chain cancel each other.
 _grid_directions(P::ProductOfChainsPoset, orientation) = map(*, orientation, P.orientation)

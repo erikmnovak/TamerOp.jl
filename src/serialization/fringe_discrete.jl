@@ -66,7 +66,7 @@ function _fringe_summand(T, e, n)
     translation = ntuple(n) do i
         b = e.bounds[i]
         isnothing(b) && return 0
-        typemin(Int) < b < typemax(Int) ||
+        ZnEncoding._native_bound(b) ||
             _fringe_unsupported("lattice bound $b exceeds the native encoding range")
         return Int(b)
     end

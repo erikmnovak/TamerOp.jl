@@ -62,7 +62,7 @@ import ..IndicatorResolutions: pmodule_from_fringe
 import ..ZnEncoding: ZnEncodingMap
 import ..SliceInvariants: collect_slices, CompiledSlicePlan, SliceBarcodesResult, slice_barcode, slice_barcodes,
                           _slice_barcode_packed, _bottleneck_matching_points,
-                          _slice_barcode_packed_with_workspace, _extended_values_view,
+                          _slice_barcode_packed_with_workspace, _slice_endpoints,
                           _persistence_landscape_values!,
                           _clean_tgrid, _plan_idx, compile_slices, default_offsets, uniform2d,
                           encoding_box,
@@ -2460,7 +2460,7 @@ function mp_landscape(
             if isempty(chain) || s == 0 || l == 0
                 continue
             end
-            endpoints = _extended_values_view(@view(plan.vals_pool[s:s + l - 1]))
+            endpoints = _slice_endpoints(chain, @view(plan.vals_pool[s:s + l - 1]))
             bc = _slice_barcode_packed_with_workspace(
                 M,
                 chain,

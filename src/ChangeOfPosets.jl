@@ -58,9 +58,9 @@ import Base.Threads
 import ..FiniteFringe
 using ..FiniteFringe: AbstractPoset, FinitePoset, ProductPoset, cover_edges, leq, leq_matrix, nvertices, poset_equal,
                       downset_indices, upset_indices, _preds, _succs, _pred_slots_of_succ
-using ..Encoding: EncodingMap
+using ..Encoding: EncodingMap, _check_assignment!
 import ..EncodingCore: encoding_map
-import ..Results: provenance
+import ..Results: provenance, _coefficient_field
 using ..CoreModules: AbstractCoeffField, QQ, QQField, RealField, SessionCache, ProductPosetCacheEntry, _SessionProductKey,
                      EncodingCache, GeometryCachePayload, _encoding_cache!
 using ..Options: ResolutionOptions, DerivedFunctorOptions
@@ -98,7 +98,8 @@ const _CHANGE_OF_POSETS_USE_RIGHT_DERIVED_IDENTITY_MAP_FASTPATH = Ref(true)
 end
 
 import ..IndicatorResolutions
-using ..Modules: PModule, PMorphism, CoverEdgeMapStore, MapLeqQueryBatch, id_morphism,
+using ..Modules: _QueryDiagram, _ImplicitDiagram, _query_poset, _restricted_diagram,
+                 PModule, PMorphism, CoverEdgeMapStore, MapLeqQueryBatch, id_morphism,
                  map_leq, map_leq_many, _prepare_map_leq_batch_owned, _get_cover_cache
 import ..AbelianCategories: pullback, _right_inverse_full_row
 
@@ -261,21 +262,7 @@ function check_monotone_map(pi::EncodingMap; throw::Bool=false)
     issues = String[]
     Q = pi.Q
     P = pi.P
-    f = pi.pi_of_q
-
-    length(f) == nvertices(Q) ||
-        push!(issues, "pi_of_q has length $(length(f)); expected $(nvertices(Q)) = nvertices(Q).")
-    for q in 1:min(length(f), nvertices(Q))
-        1 <= f[q] <= nvertices(P) || push!(issues, "pi($q) = $(f[q]) lies outside 1:$(nvertices(P)).")
-    end
-    if length(f) == nvertices(Q)
-        for (u, v) in cover_edges(Q)
-            if !(1 <= f[u] <= nvertices(P) && 1 <= f[v] <= nvertices(P))
-                continue
-            end
-            leq(P, f[u], f[v]) || push!(issues, "cover edge $u <= $v in Q is not order-preserving under pi.")
-        end
-    end
+    _check_assignment!(issues, Q, P, pi.pi_of_q)
 
     report = (;
         kind=:monotone_map,
@@ -1463,13 +1450,14 @@ the result back along `encoding_map(joint)` recovers the original modules
 restricted to the supplied common finite source, including their structure
 maps. No Ext/Tor invariance is asserted by this factorization.
 """
-function encode_pmodules_to_common_poset(M1::PModule{K}, M2::PModule{K},
+function encode_pmodules_to_common_poset(M1::_QueryDiagram, M2::_QueryDiagram,
                                        joint::JointEncodingResult;
                                        check::Bool=true,
-                                       session_cache::Union{Nothing,SessionCache}=nothing) where {K}
+                                       session_cache::Union{Nothing,SessionCache}=nothing)
     check && check_joint_encoding(joint; throw=true)
-    M1.field == M2.field || throw(ArgumentError("encode_pmodules_to_common_poset: coefficient fields must agree."))
-    M1.Q === joint.pi1.P && M2.Q === joint.pi2.P ||
+    _coefficient_field(M1) == _coefficient_field(M2) ||
+        throw(ArgumentError("encode_pmodules_to_common_poset: coefficient fields must agree."))
+    _query_poset(M1) === joint.pi1.P && _query_poset(M2) === joint.pi2.P ||
         throw(ArgumentError("encode_pmodules_to_common_poset: modules must live on the joint classifier targets."))
     M1p = restriction(joint.pi1, M1; check=false, session_cache=session_cache)
     M2p = restriction(joint.pi2, M2; check=false, session_cache=session_cache)
@@ -2344,6 +2332,15 @@ julia> TamerOp.describe(R).vertices
                     check::Bool=true,
                     session_cache::Union{Nothing,SessionCache}=nothing) =
     pullback(pi, N; check=check, session_cache=session_cache)
+function restriction(pi::EncodingMap, N::_ImplicitDiagram;
+                     check::Bool=true, session_cache::Union{Nothing,SessionCache}=nothing)
+    if check
+        FiniteFringe._result_posets_equal(pi.P, _query_poset(N)) ||
+            throw(ArgumentError("the map must take values in the diagram's poset"))
+        check_monotone_map(pi; throw=true)
+    end
+    return _restricted_diagram(N, pi.Q, pi.pi_of_q)
+end
 @inline restriction(pi::EncodingMap, f::PMorphism;
                     check::Bool=true,
                     session_cache::Union{Nothing,SessionCache}=nothing) =

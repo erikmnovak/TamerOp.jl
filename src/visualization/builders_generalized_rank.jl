@@ -2,26 +2,27 @@
 const _RegionRankInput = Union{Modules.PModule,EncodingResult}
 const _REGION_RANK_KEYWORDS = (:vertices,:center,:width,:length,:levels,:lengths,:level,
     :witnesses,:boundary,:occurrence,:bar,:budget,:max_vertices,:matrix_limit)
-_region_module(M::Modules.PModule)=M
-_region_module(enc::EncodingResult)=Results.encoding_module(enc)
 _region_grid(M::Modules.PModule)=nothing
 _region_grid(enc::EncodingResult)=_inspection_classifier(encoding_map(enc))
 
 function _region_options(obj;vertices=nothing,center=nothing,width=0,length=1,
         levels=(1,2,3),lengths=(1,2,3),level=1,witnesses=false,boundary=false,
         occurrence=0,bar=0,budget=Invariants.GeneralizedRankBudget(),max_vertices=120,matrix_limit=(8,8))
-    M=_region_module(obj);grid=_region_grid(obj)
+    M=Modules._query_diagram(obj);grid=_region_grid(obj)
     (vertices===nothing)!=(center===nothing) || throw(ArgumentError("Supply vertices for a finite region or center for a continuous worm."))
     budget isa Invariants.GeneralizedRankBudget || throw(ArgumentError("budget must be a GeneralizedRankBudget."))
     limit=_signed_integer(max_vertices,:max_vertices;lower=1)
-    nvertices(M.Q)<=limit || throw(ArgumentError("The finite drawing exceeds max_vertices."))
-    M.field isa Union{CoreModules.QQField,CoreModules.PrimeField} || throw(ArgumentError("Region ranks require an exact coefficient field."))
+    P=Modules._query_poset(M)
+    selected_only=vertices!==nothing && M isa Modules._ImplicitDiagram && !_can_draw_order(M,P,limit)
+    selected_only || nvertices(P)<=limit || throw(ArgumentError("The finite drawing exceeds max_vertices."))
+    _inspection_field(obj) isa Union{CoreModules.QQField,CoreModules.PrimeField} || throw(ArgumentError("Region ranks require an exact coefficient field."))
     witnesses isa Bool && boundary isa Bool || throw(ArgumentError("witnesses and boundary must be Bool."))
     oc=_signed_integer(occurrence,:occurrence);ba=_signed_integer(bar,:bar)
     matrix_limit isa Tuple && Base.length(matrix_limit)==2 || throw(ArgumentError("matrix_limit must have two positive counts."))
     ml=Tuple(_signed_integer(x,:matrix_limit;lower=1) for x in matrix_limit)
     if vertices!==nothing
         labels=Invariants.check_generalized_rank_region(M;vertices,budget,throw=true).vertices
+        Base.length(labels)<=limit || throw(ArgumentError("The selected region exceeds max_vertices."))
         if boundary
             grid===nothing && throw(ArgumentError("A boundary witness requires a positive 2D grid encoding."))
             Invariants.check_gril_query(M,grid;centers=[],budget,throw=true)
@@ -49,7 +50,7 @@ function _region_options(obj;vertices=nothing,center=nothing,width=0,length=1,
 end
 
 function _region_compute(obj,o;previous=nothing,old=nothing)
-    M=_region_module(obj);grid=_region_grid(obj)
+    M=Modules._query_diagram(obj);grid=_region_grid(obj)
     if o.mode===:finite
         same=old!==nothing && old.vertices==o.vertices
         rankdata=same && (!o.witnesses || previous.witness!==nothing) ? previous : begin
@@ -74,25 +75,26 @@ function _region_compute(obj,o;previous=nothing,old=nothing)
 end
 
 function _region_finite_panel(M,o,data)
-    graph=_hasse_spec(M.Q;dims=M.dims)
+    (;poset,ids,dims,selected_only)=_inspection_order(M,o.vertices,o.max_vertices)
+    graph=_hasse_spec(poset;dims,display_ids=selected_only ? ids : nothing)
     positions=graph.metadata.positions
     layers=AbstractVisualizationLayer[]
     for layer in graph.layers
         if layer isa PointLayer && layer.color isa _VisualRole && layer.color.kind===:categorical
-            selected=layer.color.index in o.vertices
+            selected=ids[layer.color.index] in o.vertices
             push!(layers,PointLayer(layer.points,_VisualRole(selected ? :selected : :muted),selected ? 1.0 : 0.35,selected ? 22.0 : 13.0))
         else
             push!(layers,layer)
         end
     end
-    targets=[(;kind=:vertex,vertex=i,point=p,label="Finite label $i; dimension $(M.dims[i]); $(i in o.vertices ? "selected" : "unselected")") for (i,p) in enumerate(positions)]
+    targets=[(;kind=:vertex,vertex=ids[i],point=p,label="Finite label $(ids[i]); dimension $(dims[i]); $(ids[i] in o.vertices ? "selected" : "unselected")") for (i,p) in enumerate(positions)]
     VisualizationSpec(:generalized_rank_domain;title="Selected finite region: rank $(data.rank)",
-        subtitle="Connected and order-convex; highlighted labels\nSchematic order, not ambient parameter coordinates",
-        layers,axes=graph.axes,metadata=(;pick_targets=targets,exact_vertices=copy(o.vertices)))
+        subtitle=selected_only ? "Order on the selected labels" : "Connected and order-convex; highlighted labels\nSchematic order, not ambient parameter coordinates",
+        layers,axes=graph.axes,metadata=(;pick_targets=targets,exact_vertices=copy(o.vertices),selected_only))
 end
 
 function _region_worm_panel(obj,o,data)
-    M=_region_module(obj);grid=_region_grid(obj);ax=grid.coords;p=o.center;d=o.width;e=o.length
+    dims=_inspection_dimensions(obj);grid=_region_grid(obj);ax=grid.coords;p=o.center;d=o.width;e=o.length
     # Exact Minkowski sum of a square and an antidiagonal segment.
     x,y=p
     polygon=unique([(x-e*d,y+(e-2)*d),(x+(e-2)*d,y-e*d),(x+e*d,y-e*d),
@@ -111,8 +113,8 @@ function _region_worm_panel(obj,o,data)
            [(xlim[1],Float64(b),xlim[2],Float64(b)) for b in ax[2]]]
     push!(layers,SegmentLayer(lines,_VisualRole(:muted),0.35,1.0,:dash))
     length(drawn)>2 && push!(layers,PolygonLayer([drawn],_VisualRole(:selected),_VisualRole(:selected),0.22,2.0))
-    push!(layers,PointLayer(points,Float64.(M.dims),1.0,11.0))
-    push!(layers,TextLayer(["$i: $(M.dims[i])" for i in eachindex(points)],
+    push!(layers,PointLayer(points,Float64.(dims),1.0,11.0))
+    push!(layers,TextLayer(["$i: $(dims[i])" for i in eachindex(points)],
         [(a+0.04padx,b+0.22pady) for (a,b) in points],_VisualRole(:foreground),10.0))
     push!(layers,PointLayer([_drawing_point(p)],_VisualRole(:selected),1.0,19.0))
     VisualizationSpec(:generalized_rank_worm;title="Continuous worm: rank $(data.rank)",
@@ -187,7 +189,8 @@ function _gril_layers_panel(r;center=1,level=first(r.levels),length=first(r.leng
 end
 
 function _region_snapshot(obj,o,data)
-    M=_region_module(obj)
+    M=Modules._query_diagram(obj)
+    field=_inspection_field(obj)
     panels=VisualizationSpec[o.mode===:finite ? _region_finite_panel(M,o,data) : _region_worm_panel(obj,o,data)]
     if o.mode===:worm
         push!(panels,_gril_layers_panel(data.landscape;level=o.level,length=o.length,width=o.width))
@@ -196,7 +199,7 @@ function _region_snapshot(obj,o,data)
     end
     if o.witnesses
         r=data.witness
-        coordinates=["q$v[$j]" for v in o.vertices for j in 1:M.dims[v]]
+        coordinates=["q$v[$j]" for (v,d) in zip(o.vertices,r.dims) for j in 1:d]
         limit=Invariants.limit_basis(r);projection=Invariants.colimit_projection(r)
         comparison=Invariants.comparison_map(r)
         sections=["section $j" for j in axes(limit,2)]
@@ -205,10 +208,10 @@ function _region_snapshot(obj,o,data)
                 (projection,"Colimit projection",classes,coordinates),
                 (comparison,"Limit-to-colimit comparison",classes,sections))
             push!(panels,_presentation_matrix_panel(A,title,rows,cols,o.matrix_limit;
-                subtitle="Exact entries over $(_inspection_field_label(M.field))",metadata=(;field=M.field)))
+                subtitle="Exact entries over $(_inspection_field_label(field))",metadata=(;field=field)))
         end
     end
-    lines=["Exact rank $(data.rank) over $(_inspection_field_label(M.field))."]
+    lines=["Exact rank $(data.rank) over $(_inspection_field_label(field))."]
     if o.mode===:finite
         push!(lines,"Finite labels: $(join(o.vertices, ", ")). Connected and order-convex in the finite base.")
         push!(lines,"This query uses the retained spaces and maps, including their branching compatibility.")
@@ -236,7 +239,7 @@ function _region_snapshot(obj,o,data)
     end
     push!(positions,(nextrow:nextrow,1:6));push!(weights,80+26Base.length(lines))
     VisualizationSpec(:generalized_rank;title="What persists across this region?",panels,
-        metadata=(;selection=o,rank=data.rank,field=M.field,witness=data.witness,boundary=data.boundary,
+        metadata=(;selection=o,rank=data.rank,field=field,witness=data.witness,boundary=data.boundary,
             landscape=data.landscape,panel_columns=6,panel_positions=positions,panel_row_weights=weights,
             figure_size=(1250,sum(weights)+80)))
 end

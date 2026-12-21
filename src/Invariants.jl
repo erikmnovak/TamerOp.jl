@@ -29,7 +29,7 @@ using ..CoreModules: QQ, QQField, PrimeField
 using ..CoreModules: _foreach_workchunk, EncodingCache, AbstractCoeffField, RegionPosetCachePayload,
                      AbstractSlicePlanCache
 using ..Options: InvariantOptions
-using ..EncodingCore: _grid_classifier, _source_grid, PLikeEncodingMap, CompiledEncoding, GridEncodingMap, encoding_poset,
+using ..EncodingCore: _rank_grade, _rank_label, _outside_window, _grid_classifier, _source_grid, PLikeEncodingMap, CompiledEncoding, GridEncodingMap, encoding_poset,
                        locate, axes_from_encoding, dimension, representatives,
                        check_query_point, _rank_labels, _source_precedes
 using Statistics: mean
@@ -67,7 +67,8 @@ using ..InvariantCore: SliceSpec, RankQueryCache,
                        _rank_cache_get!, _resolve_rank_query_cache,
                        _rank_query_point_tuple, _rank_query_locate!
 import ..InvariantCore: rank_map
-import ..FiniteFringe: AbstractPoset, FinitePoset, FringeModule, Upset, Downset, fiber_dimension,
+import ..FiniteFringe: AbstractPoset, FinitePoset, ProductOfChainsPoset, GridPoset,
+                       FringeModule, Upset, Downset, fiber_dimension, _coord_at, _check_order_expansion,
                        leq, leq_matrix, upset_indices, downset_indices, leq_col, nvertices, build_cache!,
                        _preds
 import ..ZnEncoding
@@ -80,7 +81,10 @@ import ..Serialization: save_mpp_decomposition_json, load_mpp_decomposition_json
                         save_mpp_image_json, load_mpp_image_json
 
 # Invariants are field-generic; some workflows are only exact over QQ.
-import ..Modules: PModule, map_leq, CoverCache, _get_cover_cache
+import ..Modules: PModule, map_leq, CoverCache, _get_cover_cache, _ImplicitDiagram, _QueryDiagram, _query_diagram,
+                 _query_poset, dim_at, structure_map
+using ..Results: EncodingResult, _coefficient_field
+using ..CoreModules: coeff_type
 import ..IndicatorResolutions: pmodule_from_fringe
 
 import ..ZnEncoding: ZnEncodingMap

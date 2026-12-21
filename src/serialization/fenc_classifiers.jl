@@ -31,6 +31,26 @@ end
 
 EncodingCore._grade_axes(pi::_FencMap) = pi.doc.domain === :finite ? nothing : Tuple(pi.doc.source)
 EncodingCore._classifier_size(pi::_FencMap) = _fenc_size(pi.doc)
+function EncodingCore._sample_type(pi::_FencMap)
+    d = pi.doc
+    d.domain === :finite && return nothing
+    any(a -> eltype(a.values) !== QQ || a.step isa AlgebraicReal,d.axes) &&
+        return AlgebraicReal
+    any(a -> a.lower isa AlgebraicReal || a.upper isa AlgebraicReal,d.source) &&
+        return AlgebraicReal
+    return QQ
+end
+function EncodingCore._rank_grade(pi::_FencMap,x)
+    d = pi.doc
+    d.domain === :product || return x
+    return EncodingCore._check_grade_coordinates(x, (a.integer for a in d.source))
+end
+function EncodingCore._outside_window(pi::_FencMap,x)
+    d = pi.doc
+    d.domain === :product && x isa Union{AbstractVector,Tuple} &&
+        length(x) == length(d.source) && all(t -> t isa Real && isfinite(t),x) &&
+        any(i -> !_in_axis(d.source[i],x[i]),eachindex(d.source))
+end
 EncodingCore._supports_axes(pi::_FencMap) = !isempty(pi.doc.axes)
 EncodingCore._supports_representatives(pi::_FencMap) = pi.doc.classifier !== :regions
 function EncodingCore._source_precedes(pi::_FencMap,x,y)
@@ -73,6 +93,15 @@ function _fenc_sample(axis, cuts, j)
         hi === nothing ? lo + 1 : (lo + hi)/2
     end
     return _orient(axis.direction,axis.integer ? BigInt(t) : t)
+end
+
+function EncodingCore._sampling_bounds(pi::_FencMap)
+    d = pi.doc
+    isempty(d.axes) && return nothing
+    return ntuple(length(d.axes)) do i
+        axis, cuts = d.source[i], d.axes[i]
+        minmax(_fenc_sample(axis,cuts,1), _fenc_sample(axis,cuts,cuts.size))
+    end
 end
 
 # Take the first preimage of each label. A repeated label contributes just
@@ -129,9 +158,10 @@ end
 
 # Planar box and lattice views need the cuts, not a description of the
 # generators that produced them. A small image can still have a huge grid.
-function _fenc_cut_plane(pi::_FencMap)
+# A few probes do not require drawing or enumerating all source cells.
+function _fenc_cut_plane(pi::_FencMap; draw=true)
     d = pi.doc
     d.domain in (:real,:lattice) && length(d.axes) == 2 || return nothing
-    pi.limit === nothing || prod(a.size for a in d.axes) <= pi.limit || return nothing
+    !draw || pi.limit === nothing || prod(big(a.size) for a in d.axes) <= pi.limit || return nothing
     return d.domain
 end

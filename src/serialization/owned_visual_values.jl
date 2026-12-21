@@ -144,6 +144,9 @@ function _visual_data_encode(x,budget,depth,path)
     elseif x isa LinRange
         return Dict("tag"=>"linear_range","first"=>write(first(x),"$path.first"),
             "last"=>write(last(x),"$path.last"),"length"=>length(x))
+    elseif x isa _FringeMatrix
+        return Dict("tag"=>"fringe_matrix","size"=>collect(size(x)),"form"=>String(x.form),
+                    "values"=>write(x.values,"$path.values"))
     elseif x isa SparseMatrixCSC
         return Dict("tag"=>"sparse_matrix","size"=>collect(size(x)),
             "element_type"=>write(eltype(x),"$path.element_type"),
@@ -311,6 +314,22 @@ function _visual_data_decode(obj,budget,depth,path)
         data=[read(v,"$path[$i]") for (i,v) in enumerate(vs)]
         all(v->v isa T,data) || throw(ArgumentError("$path values disagree with the declared element type"))
         return reshape(T[data...],dims)
+    elseif tag=="fringe_matrix"
+        keys!(("size","form","values"))
+        dims = _visual_data_dimensions(obj["size"],path)
+        length(dims)==2 && widen(dims[1])*dims[2]<=typemax(Int) ||
+            throw(ArgumentError("invalid compact matrix dimensions"))
+        obj["form"] in ("identity","constant","diagonal") ||
+            throw(ArgumentError("invalid compact matrix form"))
+        form = Symbol(obj["form"])
+        form === :identity && dims[1] != dims[2] &&
+            throw(ArgumentError("an identity matrix must be square"))
+        vals = read(obj["values"],"$path.values")
+        vals isa Vector && isconcretetype(eltype(vals)) && eltype(vals) <: Union{QQ,FpElem} ||
+            throw(ArgumentError("invalid compact matrix coefficients"))
+        A = _FringeMatrix(dims, form, vals)
+        _fringe_check_matrix(A)
+        return A
     elseif tag=="sparse_matrix"
         keys!(("size","element_type","index_type","column_pointers","row_indices","values"))
         dims=_visual_data_dimensions(obj["size"],path); length(dims)==2 || throw(ArgumentError("sparse matrix requires two dimensions"))

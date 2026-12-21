@@ -50,7 +50,7 @@ import ..FiniteFringe: FringeModule, nvertices, build_cache!, _preds, leq
 import ..Modules: PModule, map_leq,
                  _get_cover_cache, _chosen_predecessor
 import ..IndicatorResolutions: pmodule_from_fringe
-import ..Serialization: _FringeIntervals
+import ..Serialization: _FringeIntervals, _FencModule, _fenc_target_rank, _fenc_endpoints
 import ..ZnEncoding: ZnEncodingMap
 import ..ChainComplexes: describe
 

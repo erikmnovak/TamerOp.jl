@@ -55,10 +55,10 @@ end
 Base.@constprop :none Base.@noinline Base.@nospecializeinfer function _inspection_slice_classes(Base.@nospecialize(obj),Base.@nospecialize(result),Base.@nospecialize(prepared))
     get(prepared,:slice_classes,false) || return result
     isempty(result.chain) && return merge(result,(;classes=nothing))
-    Z=ZigzagPersistence;M=Results.encoding_module(obj);F=M.field
+    Z=ZigzagPersistence;M=Modules._query_diagram(obj);F=_inspection_field(obj)
     F isa Union{CoreModules.QQField,CoreModules.PrimeField} ||
         throw(ArgumentError("Slice classes require QQ or a prime field."))
-    dims=[M.dims[q] for q in result.chain]
+    dims=[Modules.dim_at(M,q) for q in result.chain]
     budget=prepared.class_budget
     sum(big(d)^2 for d in dims)<=budget.max_representative_entries ||
         throw(ArgumentError("Slice class representatives exceed max_representative_entries."))
@@ -116,12 +116,12 @@ end
 
 function _slice_basis_at(obj,prepared,result,point,label)
     b=prepared.source_basis;b===nothing && return nothing
-    M=Results.encoding_module(obj)
     if result!==nothing && get(result,:classes,nothing)!==nothing && result.classes.bases!==nothing
         match=findfirst(x->x.label==label && x.point==point,result.classes.bases)
         match===nothing || return result.classes.bases[match]
     end
-    DataIngestion._slice_source_basis(b,label,point,M.dims[label],M.field,prepared.class_budget.max_matrix_entries)
+    DataIngestion._slice_source_basis(b,label,point,Modules.dim_at(obj;vertex=label),_inspection_field(obj),
+        prepared.class_budget.max_matrix_entries)
 end
 
 Base.@constprop :none Base.@noinline Base.@nospecializeinfer function _slice_selected_class(Base.@nospecialize(obj),Base.@nospecialize(prepared),Base.@nospecialize(result),Base.@nospecialize(state))
@@ -155,7 +155,7 @@ end
 
 Base.@constprop :none Base.@noinline Base.@nospecializeinfer function _slice_class_correspondence(Base.@nospecialize(obj),Base.@nospecialize(prepared),Base.@nospecialize(result),Base.@nospecialize(anchor),Base.@nospecialize(t))
     (anchor===nothing || result===nothing) && return nothing
-    F=_inspection_field(obj);K=CoreModules.coeff_type(F);M=Results.encoding_module(obj)
+    F=_inspection_field(obj);K=CoreModules.coeff_type(F);M=Modules._query_diagram(obj)
     t=t===nothing ? anchor.parameter : t
     v=_slice_class_vertex(result,t);q=result.chain[v]
     point=ntuple(k->result.line.basepoint[k]+t*result.line.direction[k],2)
@@ -163,12 +163,13 @@ Base.@constprop :none Base.@noinline Base.@nospecializeinfer function _slice_cla
     pi=_inspection_classifier(encoding_map(obj));j=_inspection_slice_locate(pi,joinpoint)
     j>0 || throw(ArgumentError("The common upper parameter is not represented by this encoding."))
     budget=prepared.class_budget.max_matrix_entries
-    big(M.dims[j])*(M.dims[anchor.label]+M.dims[q])+big(M.dims[q])^2<=budget ||
+    d=Modules.dim_at(M,q)
+    big(Modules.dim_at(M,j))*(Modules.dim_at(M,anchor.label)+d)+big(d)^2<=budget ||
         throw(ArgumentError("Slice correspondence exceeds the matrix-entry budget."))
     A=Matrix(Modules.structure_map(M;source=anchor.label,target=j))
     B=Matrix(Modules.structure_map(M;source=q,target=j))
     ids=findall(ab->ab[1]<=v<=ab[2],result.classes.supports)
-    basis=zeros(K,M.dims[q],length(ids))
+    basis=zeros(K,d,length(ids))
     for (column,id) in enumerate(ids)
         basis[:,column]=result.classes.vectors[id][v-result.classes.supports[id][1]+1]
     end

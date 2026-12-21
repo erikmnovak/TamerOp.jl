@@ -68,7 +68,7 @@ function _gr_positive_indices(values, name)
     return result
 end
 
-function _gr_grid(M::PModule, pi, budget)
+function _gr_grid(M::_QueryDiagram, pi, budget)
     _gr_field(M)
     grid = _grid_classifier(pi)
     grid isa GridEncodingMap{2} ||
@@ -82,16 +82,29 @@ function _gr_grid(M::PModule, pi, budget)
     grid.sizes == (nx,ny) && grid.strides == (1,nx) ||
         throw(ArgumentError("grid size/stride metadata must agree with its axes"))
     n = big(nx)*ny
-    n == nvertices(M.Q) == nvertices(grid.P) ||
+    n == nvertices(_query_poset(M)) == nvertices(grid.P) ||
         throw(ArgumentError("grid axes and module poset have incompatible sizes"))
-    _gr_bound(n*n, budget.max_order_checks, "grid order validation")
-    # Check the actual orders, not just equal vertex counts or object identity.
-    for b in 1:Int(n), a in 1:Int(n)
+    P = _query_poset(M)
+    _gr_check_order(P, grid, budget)
+    P === grid.P || _gr_check_order(grid.P, grid, budget)
+    return ax
+end
+
+# Product orders certify the comparisons from their strides and directions.
+# Other posets must agree at every pair of labels, even when sizes match.
+function _gr_check_order(P, grid, budget)
+    nx = first(grid.sizes)
+    if P isa _ProductOrder && P.sizes == grid.sizes && P.strides == grid.strides &&
+            (P isa GridPoset || all(==(1), P.orientation))
+        return
+    end
+    n = nvertices(P)
+    _gr_bound(big(n)*n, budget.max_order_checks, "grid order validation")
+    for b in 1:n, a in 1:n
         expected = (a-1)%nx <= (b-1)%nx && div(a-1,nx) <= div(b-1,nx)
-        (leq(M.Q,a,b) == expected && leq(grid.P,a,b) == expected) ||
+        leq(P,a,b) == expected ||
             throw(ArgumentError("module and encoding must use the grid's product order and column-major labels"))
     end
-    return ax
 end
 
 function _gr_request(M, pi, centers, levels, lengths, budget)
@@ -108,12 +121,16 @@ end
 """
     check_gril_query(M, grid; centers, levels=(1,), lengths=(1,),
                      budget=GeneralizedRankBudget(), throw=false)
+    check_gril_query(enc::EncodingResult; kwargs...)
 
 Check the exact field, positive 2D grid order, coordinates and probe/output
 contract without computing ranks. Data-dependent event/algebra budgets are
 checked during computation. Returns a `GeneralizedRankValidationSummary`.
 """
-function check_gril_query(M::PModule, pi; centers, levels=(1,), lengths=(1,),
+check_gril_query(enc::EncodingResult; kwargs...) =
+    check_gril_query(_query_diagram(enc), enc.pi; kwargs...)
+
+function check_gril_query(M::_QueryDiagram, pi; centers, levels=(1,), lengths=(1,),
         budget::GeneralizedRankBudget=GeneralizedRankBudget(), throw::Bool=false)
     issues = String[]
     try
@@ -184,11 +201,11 @@ function _gr_worm_rank(M, ax, p, delta, ell, budget)
     (p[1]-ell*delta < first(ax[1]) || p[2]-ell*delta < first(ax[2])) && return 0
     if iszero(delta)
         i = searchsortedlast(ax[1],p[1]); j = searchsortedlast(ax[2],p[2])
-        return M.dims[i+(j-1)*length(ax[1])]
+        return dim_at(M,i+(j-1)*length(ax[1]))
     end
     cells = _gr_worm_cells(ax,p,delta,ell,budget)
     labels = [c.label for c in cells]
-    any(v -> iszero(M.dims[v]), labels) && return 0
+    any(v -> iszero(dim_at(M,v)), labels) && return 0
     _gr_bound(big(length(cells))^2, budget.max_order_checks, "worm comparisons")
     edges = Tuple{Int,Int}[]
     for (a,A) in enumerate(cells), (b,B) in enumerate(cells)
@@ -205,13 +222,17 @@ end
 
 """
     worm_rank(M, grid; center, width, length=1, budget=GeneralizedRankBudget())
+    worm_rank(enc::EncodingResult; kwargs...)
 
 Exact generalized rank on a continuous closed GRIL worm in the right-continuous
 grid extension. A length-`ell`, width-`d` worm is the set satisfying
 `abs(x-px) <= ell*d`, `abs(y-py) <= ell*d`, and
 `abs(x+y-px-py) <= 2*d`. Width zero queries the center stalk.
 """
-function worm_rank(M::PModule, pi; center, width, length=1,
+worm_rank(enc::EncodingResult; kwargs...) =
+    worm_rank(_query_diagram(enc), enc.pi; kwargs...)
+
+function worm_rank(M::_QueryDiagram, pi; center, width, length=1,
         budget::GeneralizedRankBudget=GeneralizedRankBudget())
     ax = _gr_grid(M,pi,budget)
     p = _gr_center(center)
@@ -266,7 +287,7 @@ zero below the first grid coordinates and constant in the upper tails. This
 explicit boundary convention gives a finite upper bound for each probe.
 No interval enumeration, training, learned selection, or differentiation occurs.
 """
-function gril(M::PModule, pi; centers, levels=(1,), lengths=(1,),
+function gril(M::_QueryDiagram, pi; centers, levels=(1,), lengths=(1,),
         budget::GeneralizedRankBudget=GeneralizedRankBudget())
     ax, points, ks, ls = _gr_request(M,pi,centers,levels,lengths,budget)
     values = zeros(QQ,length(points),length(ks),length(ls))

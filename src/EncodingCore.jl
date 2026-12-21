@@ -377,7 +377,8 @@ Validate the shape of a batched query matrix against the default public
 
 The canonical public contract expects `X` to be an `AbstractMatrix{<:Real}`
 with one query per column, so `size(X, 1)` must equal
-[`dimension(pi)`](@ref).
+[`dimension(pi)`](@ref). A finite source takes one vertex name or index at a time
+and has no coordinate matrix.
 
 Use this helper when validating user input before calling
 [`locate_many!`](@ref) or [`locate_many`](@ref). Wrap the returned report with
@@ -392,10 +393,10 @@ function check_query_matrix(pi::AbstractPLikeEncodingMap, X; throw::Bool=false)
         push!(issues, "dimension(pi) failed: $(sprint(showerror, err))")
         0
     end
-    dim = dim isa Integer ? Int(dim) : 0
+    dim === nothing && push!(issues, "a finite source takes vertex names or indices.")
     if !(X isa AbstractMatrix{<:Real})
         push!(issues, "query matrix must be an AbstractMatrix{<:Real} with one query per column.")
-    elseif dim > 0 && size(X, 1) != dim
+    elseif dim isa Integer && dim > 0 && size(X, 1) != dim
         push!(issues, "query matrix row count $(size(X, 1)) does not match encoding dimension $dim.")
     end
     valid = isempty(issues)
@@ -623,11 +624,12 @@ end
 Axis-aligned grid encoding map for a product-style grid of coordinates.
 
 `coords[i]` stores the sorted coordinates along axis `i`, and `orientation[i]`
- indicates whether the axis is used directly (`+1`) or with reversed sign
- (`-1`). The first stored coordinate is included and the final cell extends
- indefinitely in the direction of the order. Set `integer_axes[i]` to true
- to restrict coordinate `i` to integers. Integer thresholds alone do not
- restrict the source.
+indicates whether the axis is used directly (`+1`) or with reversed sign
+(`-1`). The first stored coordinate is included. The last cell is unbounded
+toward increasing stored coordinates. Reversing the corresponding chain
+in `P` reverses the source order while preserving cell membership. Set
+`integer_axes[i]` to true to restrict coordinate `i` to integers. Integer
+thresholds alone do not restrict the source.
 
 Contract
 - `P` is the finite region poset indexed by the grid,
@@ -668,6 +670,7 @@ end
 
 # Finite posets supply their vertex count when the poset owner is loaded.
 _grid_vertex_count(P) = nothing
+_grid_order_matches(P, sizes, strides) = false
 
 function GridEncodingMap(P, coords::NTuple{N,AbstractVector};
                          orientation::NTuple{N,Int}=ntuple(_ -> 1, N),
@@ -690,13 +693,43 @@ end
 
 # Derive the domain from the same coordinates used by lookup. No separate
 # window or copy of a grid's cut list has to stay in sync with the classifier.
+_grade_axes(pi) = nothing
+# Coordinate arithmetic required before classifying a sampled grade.
+_sample_type(pi) = nothing
+_sample_type(pi::CompiledEncoding) = _sample_type(pi.pi)
+function _sample_type(pi::GridEncodingMap)
+    any(a -> eltype(a) <: AlgebraicReal, pi.coords) && return AlgebraicReal
+    any(pi.integer_axes) || any(a -> eltype(a) <: Union{Integer,Rational}, pi.coords) ? QQ : nothing
+end
+
+# Infer a finite sampling window from the source, without enumerating the
+# target or choosing one grade from every fiber.
+_sampling_bounds(pi) = nothing
+_sampling_bounds(pi::CompiledEncoding) = _sampling_bounds(pi.pi)
+_sampling_bounds(pi::GridEncodingMap) =
+    map((axis, sign) -> minmax(_orient(sign, first(axis)), _orient(sign, last(axis))), pi.coords, pi.orientation)
+
+_grade_axes(pi::CompiledEncoding) = _grade_axes(pi.pi)
 function _grade_axes(pi::GridEncodingMap)
-    return map(pi.coords, pi.orientation, pi.integer_axes) do coords, direction, integer
+    # Storage order determines the finite endpoint. The chain also determines
+    # the order in which a line traverses the source.
+    return map(pi.coords, pi.orientation, _grid_directions(pi), pi.integer_axes) do coords, sign, direction, integer
         bound = _grade_value(first(coords))
-        direction == 1 ? _GradeAxis(; integer, direction, lower=bound, left_closed=true) :
-                          _GradeAxis(; integer, direction, upper=-bound, right_closed=true)
+        sign == 1 ? _GradeAxis(; integer, direction, lower=bound, left_closed=true) :
+                    _GradeAxis(; integer, direction, upper=-bound, right_closed=true)
     end
 end
+
+function _source_directions(pi)
+    axes = _grade_axes(pi)
+    axes === nothing || return map(a -> a.direction, axes)
+    n = dimension(pi)
+    n === nothing && throw(ArgumentError("lines require a source with coordinates"))
+    return ntuple(_ -> 1, n)
+end
+_source_directions(pi::CompiledEncoding) = _source_directions(pi.pi)
+_source_directions(pi::GridEncodingMap) = _grid_directions(pi)
+
 
 # Coordinates use the product order unless the classifier specifies another
 # order. A comparison of labels alone cannot establish an order on grades.
@@ -717,7 +750,28 @@ function _ordered_labels(pi, x, y, labels=(locate(pi, x), locate(pi, y)))
     _source_precedes(pi, x, y) || throw(ArgumentError("expected ordered source grades"))
     return labels
 end
-function _rank_labels(pi, x, y, strict; labels=(locate(pi, x), locate(pi, y)))
+# Bounds are a separate question. A permissive query may skip a grade
+# outside the window, but cannot turn a malformed coordinate into a zero.
+function _check_grade_coordinates(x, integer_axes)
+    x isa Union{AbstractVector,Tuple} && length(x) == length(integer_axes) ||
+        throw(ArgumentError("expected $(length(integer_axes)) grade coordinates"))
+    for (t, integer) in zip(x, integer_axes)
+        t isa Real && isfinite(t) || throw(ArgumentError("expected finite real coordinates"))
+        integer && !isinteger(t) && throw(ArgumentError("expected an integer on a lattice axis"))
+    end
+    return x
+end
+_rank_grade(pi,x) = x
+_rank_grade(pi::GridEncodingMap,x) = _check_grade_coordinates(x, pi.integer_axes)
+_rank_grade(pi::CompiledEncoding,x) = _rank_grade(pi.pi,x)
+_outside_window(pi, x) = false
+_outside_window(pi::CompiledEncoding, x) = _outside_window(pi.pi, x)
+function _rank_label(pi, x, strict)
+    grade = _rank_grade(pi,x)
+    !strict && _outside_window(pi,grade) && return 0
+    return locate(pi,grade)
+end
+function _rank_labels(pi, x, y, strict; labels=(_rank_label(pi,x,strict), _rank_label(pi,y,strict)))
     ordered = _ordered_labels(pi, x, y, labels)
     strict && ordered === nothing && error("rank_map: one or both grades lie outside the encoding")
     return ordered
@@ -860,16 +914,23 @@ end
 # A product can have many more cells than the sum of its axis lengths.
 # Decode a vertex when requested, in the same order used by _grid_locate.
 struct _GridRepresentatives{N,T,P} <: AbstractVector{NTuple{N,T}}
-    grid::GridEncodingMap{N,T,P}
+    grid::P
 end
 Base.size(points::_GridRepresentatives) = (prod(points.grid.sizes),)
 Base.IndexStyle(::Type{<:_GridRepresentatives}) = IndexLinear()
-function Base.getindex(points::_GridRepresentatives{N}, i::Int) where N
+function Base.getindex(points::_GridRepresentatives{N,T}, i::Int) where {N,T}
     pi = points.grid
     cell = CartesianIndices(pi.sizes)[i]
-    return ntuple(k -> _orient(pi.orientation[k],pi.coords[k][cell[k]]),N)
+    return ntuple(k -> convert(T, _orient(pi.orientation[k],pi.coords[k][cell[k]])), N)
 end
-representatives(pi::GridEncodingMap) = _GridRepresentatives(pi)
+function representatives(pi::GridEncodingMap{N,T}) where {N,T}
+    # The first threshold is the smallest. Only a reversed axis can widen.
+    wide = T <: Base.BitInteger && any(eachindex(pi.coords)) do i
+        pi.orientation[i] == -1 && !isempty(pi.coords[i]) &&
+            (T <: Unsigned || first(pi.coords[i]) == typemin(T))
+    end
+    return _GridRepresentatives{N,wide ? BigInt : T,typeof(pi)}(pi)
+end
 
 """
     check_encoding_map(pi; throw=false) -> NamedTuple
@@ -937,8 +998,17 @@ function check_encoding_map(pi::GridEncodingMap; throw::Bool=false)
     # Representatives are tuples drawn directly from these axes. Checking
     # the factors avoids a traversal of their Cartesian product.
     vertices = _grid_vertex_count(pi.P)
-    vertices === nothing || prod(big.(pi.sizes)) == vertices ||
+    if vertices !== nothing && prod(big.(pi.sizes)) != vertices
         push!(issues, "grid size does not match the vertex count.")
+    elseif isempty(issues)
+        try
+            _grid_order_matches(pi.P, pi.sizes, pi.strides) ||
+                push!(issues, "target order does not match the grid comparisons and numbering.")
+        catch err
+            err isa InterruptException && rethrow()
+            push!(issues, "cannot verify the grid order: $(sprint(showerror, err))")
+        end
+    end
     valid = isempty(issues)
     throw && !valid && _throw_invalid_encoding(:encoding_map, issues)
     return _encoding_issue_report(:encoding_map, valid;

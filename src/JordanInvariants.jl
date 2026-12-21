@@ -14,7 +14,9 @@ using ..FiniteFringe: nvertices, leq, cover_edges, GridPoset
 using ..Modules: PModule, map_leq, check_module, check_module_functoriality
 using ..Interleavings: RectilinearModule, InterleavingBudget, InterleavingCertificate,
     interleaving_problem, interleaving_certificate, check_interleaving, interleaving_maps
-using ..Results: EncodingResult
+using ..Results: EncodingResult, _coefficient_field
+using ..Modules: _QueryDiagram, _query_poset, _query_diagram, dim_at
+using ..InvariantCore: rank_map
 using ..EncodingCore: locate
 import ..Interleavings: ambient_module
 import ..EncodingCore: encoding_axes
@@ -77,7 +79,7 @@ function _report(errors,throw)
 end
 function _query(M,slices,budget)
     errors=String[]
-    M.field isa Union{QQField,PrimeField} || push!(errors,"Jordan type requires QQ or a prime field")
+    _coefficient_field(M) isa Union{QQField,PrimeField} || push!(errors,"Jordan type requires QQ or a prime field")
     slices isa Union{Tuple,AbstractVector} || return vcat(errors,["slices must be a finite ordered tuple or vector"]),Vector{Int}[],Vector{Int}[]
     2<=length(slices)<=budget.max_slices || push!(errors,"slice count must be between 2 and max_slices")
     length(slices)<=budget.max_slices || return errors,Vector{Int}[],Vector{Int}[]
@@ -85,10 +87,10 @@ function _query(M,slices,budget)
     for slice in slices
         slice isa Union{AbstractVector,AbstractSet,Tuple} || return vcat(errors,["each slice must be a finite collection of labels"]),labels,ds
         length(seen)+length(slice)<=budget.max_vertices || return vcat(errors,["selected vertex budget exceeded"]),labels,ds
-        all(v->v isa Integer && !(v isa Bool) && 1<=v<=nvertices(M.Q),slice) || return vcat(errors,["invalid selected vertex"]),labels,ds
+        all(v->v isa Integer && !(v isa Bool) && 1<=v<=nvertices(_query_poset(M)),slice) || return vcat(errors,["invalid selected vertex"]),labels,ds
         ids=sort!(Int[v for v in slice])
         length(unique(ids))==length(ids) && all(v->!(v in seen),ids) || push!(errors,"slices must be pairwise disjoint with no repeated labels")
-        union!(seen,ids);push!(labels,ids);push!(ds,M.dims[ids])
+        union!(seen,ids);push!(labels,ids);push!(ds,[dim_at(M,i) for i in ids])
     end
     dims=[sum(big,d;init=big(0)) for d in ds]
     any(d->any(<(0),d),ds) && push!(errors,"negative stalk dimension")
@@ -101,29 +103,37 @@ function _query(M,slices,budget)
     div(big(n)*(n-1),2)<=budget.max_products || push!(errors,"block product budget exceeded")
     return errors,labels,ds
 end
+function _checked_query(M, slices, budget)
+    if M isa PModule
+        structural = check_module(M)
+        structural.valid || return copy(structural.issues), Vector{Int}[], Vector{Int}[]
+    end
+    return _query(M, slices, budget)
+end
+
 """
     check_jordan_query(M; slices, budget=JordanBudget(), throw=false)
 
 Check exact coefficients, pairwise disjoint finite subsets and work limits.
 Empty subsets are permitted. Subsets need not be antichains or follow an order;
 only strictly comparable pairs from one subset to the next contribute a map.
-This validates the query; `jordan_type` checks module functoriality by default.
+For an explicit module, `jordan_type` also checks functoriality by default.
+Implicit diagrams use the validation performed at construction.
 """
-function check_jordan_query(M::PModule;slices,budget::JordanBudget=JordanBudget(),throw::Bool=false)
-    structural=check_module(M)
-    structural.valid || return _report(copy(structural.issues),throw)
-    errors,_,_=_query(M,slices,budget)
+function check_jordan_query(M::Union{_QueryDiagram,EncodingResult};slices,budget::JordanBudget=JordanBudget(),throw::Bool=false)
+    errors,_,_=_checked_query(_query_diagram(M),slices,budget)
     return _report(errors,throw)
 end
-function _blocks(M::PModule{K},slices,ds) where K
+function _blocks(M,slices,ds)
+    K = coeff_type(_coefficient_field(M))
     n=length(slices);blocks=Matrix{K}[]
     for i in 1:n-1
         a=ds[i];b=ds[i+1];A=zeros(K,sum(b),sum(a));col=0
         for (j,u) in enumerate(slices[i])
             row=0
             for (k,v) in enumerate(slices[i+1])
-                if leq(M.Q,u,v) && a[j]>0 && b[k]>0
-                    A[row+1:row+b[k],col+1:col+a[j]]=map_leq(M,u,v)
+                if leq(_query_poset(M),u,v) && a[j]>0 && b[k]>0
+                    A[row+1:row+b[k],col+1:col+a[j]]=structure_map(M;source=u,target=v)
                 end
                 row+=b[k]
             end
@@ -165,15 +175,17 @@ are supported; characteristic-dependent path cancellations are retained.
 Set `witness=true` to retain the actual consecutive blocks for inspection.
 This finite query does not compute translated Jordan-filtered ranks.
 """
-function jordan_type(M::PModule{K};slices,witness::Bool=false,check::Bool=true,
-        budget::JordanBudget=JordanBudget()) where K
-    check_jordan_query(M;slices,budget,throw=true)
-    _,labels,ds=_query(M,slices,budget)
-    check && _report(check_module_functoriality(M).issues,true)
+function jordan_type(M::_QueryDiagram;slices,witness::Bool=false,check::Bool=true,
+        budget::JordanBudget=JordanBudget())
+    errors,labels,ds=_checked_query(M,slices,budget)
+    _report(errors,true)
+    check && M isa PModule && _report(check_module_functoriality(M).issues,true)
+    F=_coefficient_field(M)
     blocks=_blocks(M,labels,ds)
-    ranks=_power_ranks(M.field,blocks,sum.(ds));counts=_multiplicities(ranks)
+    ranks=_power_ranks(F,blocks,sum.(ds));counts=_multiplicities(ranks)
     all(>=(0),counts) || error("invalid Jordan multiplicities")
-    return JordanTypeResult{K,typeof(M.field)}(M.field,nvertices(M.Q),labels,ds,counts,ranks,witness ? blocks : nothing)
+    return JordanTypeResult{coeff_type(F),typeof(F)}(F,nvertices(_query_poset(M)),
+        labels,ds,counts,ranks,witness ? blocks : nothing)
 end
 """
     multirank(M; sources, targets, check=true, budget=JordanBudget())
@@ -182,8 +194,16 @@ Rank of the block map from the direct sum of the selected source stalks to the
 selected target stalks. The two collections must be disjoint. This is the
 size-two multiplicity of their Jordan type, rather than a sum of pairwise ranks.
 """
-function multirank(M::PModule;sources,targets,check::Bool=true,budget::JordanBudget=JordanBudget())
-    return jordan_type(M;slices=(sources,targets),check,budget).power_ranks[2]
+function multirank(M::_QueryDiagram;sources,targets,check::Bool=true,budget::JordanBudget=JordanBudget())
+    errors,labels,ds = _checked_query(M,(sources,targets),budget)
+    _report(errors,true)
+    check && M isa PModule && _report(check_module_functoriality(M).issues,true)
+    if length(labels[1]) == length(labels[2]) == 1
+        a,b = only.(labels)
+        return leq(_query_poset(M),a,b) ? rank_map(M,a,b) : 0
+    end
+    block = only(_blocks(M,labels,ds))
+    return isempty(block) ? 0 : FieldLinAlg.rank_dim(_coefficient_field(M),block)
 end
 """Return owned block counts, indexed by block size 1 through the number of slices."""
 jordan_multiplicities(r::JordanTypeResult)=copy(r.multiplicities)
@@ -262,19 +282,20 @@ function check_jordan_type(r::JordanTypeResult{K};source=nothing,
         end
     end
     if source!==nothing && isempty(errors)
-        source isa PModule || return _report(["source must be a finite module"],throw)
-        query=check_jordan_query(source;slices=r.slices,budget)
-        append!(errors,query.errors)
+        source isa Union{_QueryDiagram,EncodingResult} || return _report(["source must be a finite module or encoding"],throw)
+        source=_query_diagram(source)
+        issues,_,stalks=_checked_query(source,r.slices,budget)
+        append!(errors,issues)
         if isempty(errors)
-            source.field==r.field && nvertices(source.Q)==r.source_vertices && [source.dims[s] for s in r.slices]==r.stalk_dimensions ||
+            _coefficient_field(source)==r.field && nvertices(_query_poset(source))==r.source_vertices && stalks==r.stalk_dimensions ||
                 push!(errors,"source field, labels or stalk dimensions disagree")
-            if isempty(errors)
+            if isempty(errors) && source isa PModule
                 valid=check_module_functoriality(source);append!(errors,valid.issues)
             end
             if isempty(errors)
                 b=_blocks(source,r.slices,r.stalk_dimensions)
                 r.blocks===nothing || b==r.blocks || push!(errors,"source structure maps disagree with witness")
-                _power_ranks(source.field,b,ds)==r.power_ranks || push!(errors,"source power ranks disagree")
+                _power_ranks(_coefficient_field(source),b,ds)==r.power_ranks || push!(errors,"source power ranks disagree")
             end
         end
     end

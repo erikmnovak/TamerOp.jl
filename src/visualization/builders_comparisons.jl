@@ -37,9 +37,9 @@ function describe(c::ComparisonCase)
     obj=c.object
     native=obj isa EncodingResult ? Results._encoding_context(obj) :
         obj isa OrdinaryPersistence.PersistenceDiagram ? OrdinaryPersistence.provenance(obj) : NamedTuple()
-    orientation=if obj isa EncodingResult && _inspection_has_geometry(obj)
+    orientation=if obj isa EncodingResult && _inspection_can_probe(obj)
         pi=_inspection_classifier(encoding_map(obj))
-        _inspection_parameter_orientation(pi)
+        _source_directions(pi)
     elseif obj isa OrdinaryPersistence.PersistenceDiagram
         obj.order===:sublevel ? (1,) : (-1,)
     else;nothing;end
@@ -93,8 +93,8 @@ ambient field. Units must agree for shared coordinates and barcodes.
 
 Dimensions are prepared without structure maps. Rank views request only the
 selected source-to-probe row; unrepresented and unordered queries are masked,
-not set to zero. For a lazy encoding, the first nontrivial map materializes its
-finite module through `encoding_module`; no all-pairs rank table is built.
+not set to zero. Exact ranks use individual rank queries. Matrix inspection
+and numerical sensitivity use the maps between the selected probes.
 Differences subtract the selected baseline's integer
 observable, never coefficient matrices or matched bars. Barcode colors and
 member IDs are local to each case; no class matching is inferred.
@@ -149,18 +149,18 @@ function compare_visuals(cases::NamedTuple;vertices=nothing,points=nothing,param
             return (;dims,labels=nothing,payload)
         end
         obj isa Union{Modules.PModule,EncodingResult} || throw(ArgumentError("Module probes require modules or encodings in every case."))
-        ds=_inspection_dimensions(obj)
+        M=Modules._query_diagram(obj)
         labels=if domain===:finite
-            all(q->q isa Int && 1<=q<=length(ds),qs) || throw(ArgumentError("Finite probes must be valid Int vertex labels."))
+            all(q->q isa Int && 1<=q<=nvertices(_inspection_poset(obj)),qs) || throw(ArgumentError("Finite probes must be valid Int vertex labels."))
             copy(qs)
         else
-            obj isa EncodingResult && _inspection_has_geometry(obj) || throw(ArgumentError("Point probes require a supported planar encoding."))
+            obj isa EncodingResult && _inspection_can_probe(obj) || throw(ArgumentError("Point probes require a supported planar encoding."))
             all(q->(q isa Tuple || q isa AbstractVector) && length(q)==2 && all(_comparison_scalar,q),qs) ||
                 throw(ArgumentError("Point probes must have two finite real coordinates."))
             pi=_inspection_classifier(encoding_map(obj))
             Int[_visual_locate(pi,_visual_point(q)) for q in qs]
         end
-        dims=Union{Nothing,Int}[q==0 ? nothing : ds[q] for q in labels]
+        dims=Union{Nothing,Int}[q==0 ? nothing : Modules.dim_at(M,q) for q in labels]
         (;dims,labels,payload=nothing)
     end
     if domain===:ordinary && window===nothing
@@ -221,7 +221,7 @@ Base.show(io::IO,c::VisualComparison)=print(io,"VisualComparison(",join(keys(c.c
 available_visuals(::VisualComparison)=(:comparison,)
 _visual_request_keywords(::VisualComparison,::Symbol)=(:view,:source,:probe,:baseline,:matrix,:matrix_limit)
 _visual_request_cost(::VisualComparison,::Symbol)=(;default=:prepared_dimensions,rank=:one_anchor_row_per_case,
-    all_pairs=false,lazy_module_materialization=:on_first_nontrivial_map,
+    all_pairs=false,lazy_module_materialization=:selected_queries,
     matrices=:selected_pair_opt_in,timing=:not_measured)
 function _comparison_options(c;view=:hilbert,source=1,probe=1,baseline=first(keys(c.cases)),matrix=false,matrix_limit=(8,8))
     view in (:hilbert,:rank,:barcode) || throw(ArgumentError("view must be :hilbert, :rank or :barcode."))
@@ -265,7 +265,10 @@ function _comparison_rank(c::ComparisonCase,prepared,probes,domain,i,j;retain=fa
     if !retain && (a==b || prepared.dims[i]==0 || prepared.dims[j]==0)
         return (;value=a==b ? prepared.dims[i] : 0,status=:defined,matrix=nothing,sensitivity=nothing)
     end
-    M=obj isa EncodingResult ? Results.encoding_module(obj) : obj
+    M=Modules._query_diagram(obj)
+    if !retain && !(field isa CoreModules.RealField)
+        return (;value=InvariantCore.rank_map(M,a,b),status=:defined,matrix=nothing,sensitivity=nothing)
+    end
     A=Modules.structure_map(M;source=a,target=b)
     # Retaining the identity's matrix must not change the structural rank
     # already reported by the dimension-only path.

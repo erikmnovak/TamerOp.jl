@@ -5,7 +5,7 @@ using SparseArrays
 using Random
 using Base.Threads
 
-using ..CoreModules: AbstractCoeffField, coeff_type, eye, SessionCache, _field_cache_key,
+using ..CoreModules: QQ, AbstractCoeffField, coeff_type, eye, SessionCache, _field_cache_key,
                      _session_get_zn_encoding_artifact, _session_set_zn_encoding_artifact!,
                      _session_get_zn_pushforward_plan, _session_set_zn_pushforward_plan!,
                      _session_get_zn_pushforward_fringe, _session_set_zn_pushforward_fringe!
@@ -14,7 +14,9 @@ using ..Options: EncodingOptions
 using ..EncodingCore: AbstractPLikeEncodingMap, CompiledEncoding
 using ..Stats: _wilson_interval
 
-import ..EncodingCore: locate, locate_many!, locate_many, dimension, representatives, axes_from_encoding, _classifier_size
+import ..EncodingCore: _GradeAxis, _grade_axes, _sample_type, _sampling_bounds, _rank_grade,
+                       locate, locate_many!, locate_many, dimension, representatives,
+                       axes_from_encoding, _classifier_size
 import ..RegionGeometry: region_weights, region_adjacency
 import ..FieldLinAlg
 import ..FiniteFringe
@@ -1919,6 +1921,22 @@ end
 
 dimension(pi::ZnEncodingMap) = pi.n
 _classifier_size(pi::ZnEncodingMap) = length(pi.sig_y)
+_sample_type(::ZnEncodingMap) = QQ
+_grade_axes(pi::ZnEncodingMap) = ntuple(_ -> _GradeAxis(integer=true), pi.n)
+function _sampling_bounds(pi::ZnEncodingMap)
+    return map(pi.coords) do cuts
+        isempty(cuts) ? (0,0) : (big(first(cuts))-1, last(cuts))
+    end
+end
+
+# Geometric picking may use nearest lattice points. Module queries require grades.
+function _rank_grade(pi::ZnEncodingMap, x)
+    x isa Union{AbstractVector,Tuple} && length(x) == pi.n ||
+        throw(ArgumentError("expected $(pi.n) lattice coordinates"))
+    all(t -> t isa Integer && !(t isa Bool), x) ||
+        throw(ArgumentError("lattice grades require integer coordinates"))
+    return x
+end
 representatives(pi::ZnEncodingMap) = pi.reps
 
 """
@@ -3019,6 +3037,14 @@ end
 end
 
 
+# A constrained coordinate needs room for the slab below the first cut
+# and the cut just beyond an inclusive upper bound.
+_native_bound(b) = typemin(Int) < b < typemax(Int)
+function _checked_bound(b)
+    _native_bound(b) || throw(ArgumentError("lattice bound $b exceeds the native encoding range"))
+    return Int(b)
+end
+
 "Collect the per-axis critical coordinates needed to make all signatures constant."
 function _critical_coords(flats::Vector{IndFlat{N}}, injectives::Vector{IndInj{N}}) where {N}
     n = isempty(flats) ? (isempty(injectives) ? 0 : length(injectives[1].b)) : length(flats[1].b)
@@ -3028,7 +3054,7 @@ function _critical_coords(flats::Vector{IndFlat{N}}, injectives::Vector{IndInj{N
     for F in flats
         @inbounds for i in 1:n
             F.tau.coords[i] && continue
-            push!(coords[i], F.b[i])
+            push!(coords[i], _checked_bound(F.b[i]))
         end
     end
 
@@ -3037,7 +3063,7 @@ function _critical_coords(flats::Vector{IndFlat{N}}, injectives::Vector{IndInj{N
     for E in injectives
         @inbounds for i in 1:n
             E.tau.coords[i] && continue
-            push!(coords[i], E.b[i] + 1)
+            push!(coords[i], _checked_bound(E.b[i]) + 1)
         end
     end
 
@@ -3369,7 +3395,7 @@ Implementation note:
 These methods must be base cases. They must not call `locate` again on an integer vector/tuple,
 otherwise it is easy to introduce infinite mutual recursion and a StackOverflowError.
 """
-@inline function _cell_linear_index(pi::ZnEncodingMap{N}, g::NTuple{N,Int}) where {N}
+@inline function _cell_linear_index(pi::ZnEncodingMap{N}, g::NTuple{N,<:Integer}) where {N}
     idx = 1
     @inbounds for i in 1:N
         s = searchsortedlast(pi.coords[i], g[i]) # 0-based slab index
@@ -3381,7 +3407,7 @@ end
 @inline function _cell_linear_index(pi::ZnEncodingMap, g::AbstractVector{<:Integer})
     idx = 1
     @inbounds for i in 1:pi.n
-        s = searchsortedlast(pi.coords[i], Int(g[i])) # 0-based slab index
+        s = searchsortedlast(pi.coords[i], g[i]) # 0-based slab index
         idx += s * pi.cell_strides[i]
     end
     return idx
@@ -3399,8 +3425,7 @@ end
 function locate(pi::ZnEncodingMap{N,MY,MZ}, g::NTuple{N,<:Integer}) where {N,MY,MZ}
     N == pi.n || error("locate: expected a tuple of length $(pi.n), got $(N)")
     if pi.cell_to_region !== nothing
-        gi = ntuple(i -> Int(g[i]), N)
-        idx = _cell_linear_index(pi, gi)
+        idx = _cell_linear_index(pi, g)
         return @inbounds pi.cell_to_region[idx]
     end
     return get(pi.sig_to_region, _sigkey_at(g, pi.flats, pi.injectives, Val(MY), Val(MZ)), 0)
@@ -3426,12 +3451,12 @@ locate(cache::ZnEncodingCache, g) = locate(cache.pi, g)
     if pi.cell_to_region !== nothing
         idx = 1
         @inbounds for i in 1:N
-            s = searchsortedlast(pi.coords[i], Int(X[i, col]))
+            s = searchsortedlast(pi.coords[i], X[i, col])
             idx += s * pi.cell_strides[i]
         end
         return @inbounds pi.cell_to_region[idx]
     end
-    g = ntuple(i -> Int(@inbounds X[i, col]), N)
+    g = ntuple(i -> @inbounds(X[i, col]), N)
     return get(pi.sig_to_region, _sigkey_at(g, pi.flats, pi.injectives, Val(MY), Val(MZ)), 0)
 end
 

@@ -1209,6 +1209,11 @@ end
     Menc = IR.pmodule_from_fringe(Henc)
     bM = TO.slice_barcode(Menc, chain)
     @test bM == Dict((2, 3) => 1)
+    for classifier in (pi,EC.compile_encoding(Penc,pi))
+        bars = TamerOp.SliceInvariants.slice_barcodes(Henc,classifier,opts;
+            directions=[[1]],offsets=[[-2]],ts=0:9,threads=false)
+        @test only(bars.barcodes) == Dict((2,8)=>1)
+    end
 end
 
 
@@ -5753,6 +5758,7 @@ end
         @test TO.EncodingCore.locate(pi,x) == TO.EncodingCore.locate(pi,y)
         @test Inv.rank_query(M,pi,x,x,opts;rq_cache=cache) == 1
         @test_throws ArgumentError Inv.rank_query(M,pi,x,y,opts;rq_cache=cache)
+        @test_throws ArgumentError Inv.rank_query(M,pi,(0.5,0.5),y,opts;rq_cache=cache)
         @test_throws ArgumentError Inv.rank_query(M,pi,x,y,opts)
         @test IC.check_rank_query_cache(cache).valid
         IC._clear_rank_query_cache!(cache)
@@ -5992,8 +5998,11 @@ end
         ts,normalize_dirs=:none,threads=false,cache=plan_cache) === plan
     specs = SI.collect_slices(plan)
     @test only(specs).chain == sampled_chain
-    @test only(specs).values == sampled_values
-    @test SI.slice_spec(plan, 1).values == sampled_values
+    # Plans carry the endpoint after the last sample, even when that
+    # sample had the same label as the preceding grade.
+    endpoints = [sampled_values; ts[end] + (ts[end] - ts[end-1])]
+    @test only(specs).values == endpoints
+    @test SI.slice_spec(plan, 1).values == endpoints
     @test SI.slice_chain(pi, (A(0), A(0)), (A(1), A(1)), opts;
                          ts, check_chain=true) == (sampled_chain, sampled_values)
     # Both the typed and notebook-oriented collection boundaries retain the
@@ -6248,7 +6257,7 @@ end
     cache = SI.SlicePlanCache()
     first_plan = SI.compile_slices(pi,opts;directions,offsets,ts=A[0,1,2,3,4,5],cache)
     @test SI.slice_spec(first_plan,1).chain == [1,2,3]
-    @test SI.slice_spec(first_plan,1).values == A[0,2,4]
+    @test SI.slice_spec(first_plan,1).values == A[0,2,4,6]
     @test only(SI.slice_barcodes(SI.slice_barcodes(M,first_plan;threads=false))) == Dict((A(2),A(4))=>1)
     offsets[1][1] = large
     @test hash(offsets) == original_offsets_hash
@@ -6256,7 +6265,7 @@ end
     uncached = SI.compile_slices(pi,opts;directions,offsets,ts=A[0,1,2,3,4,5])
     @test second_plan !== first_plan
     @test SI.slice_spec(second_plan,1).chain == SI.slice_spec(uncached,1).chain == [2,3]
-    @test SI.slice_spec(second_plan,1).values == SI.slice_spec(uncached,1).values == A[0,1]
+    @test SI.slice_spec(second_plan,1).values == SI.slice_spec(uncached,1).values == A[0,1,3]
     @test only(SI.slice_barcodes(SI.slice_barcodes(M,second_plan;threads=false))) == Dict((A(0),A(1))=>1)
     @test SI.plan_offsets(first_plan) == [A[small]]
     offsets[1][1] = small
@@ -6294,7 +6303,7 @@ end
     wide = SI.compile_slices(pi,box_opts;directions,offsets=[A[0]],ts=A[0,1,2,3,4],cache=box_cache)
     @test wide !== narrow
     @test SI.slice_spec(wide,1).chain == [1,2]
-    @test SI.slice_spec(wide,1).values == A[0,2]
+    @test SI.slice_spec(wide,1).values == A[0,2,4]
     box_end[1] = small
     @test SI.compile_slices(pi,box_opts;directions,offsets=[A[0]],ts=A[0,1,2,3,4],cache=box_cache) === narrow
 

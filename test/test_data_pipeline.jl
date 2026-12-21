@@ -15,6 +15,10 @@ const MD = TamerOp.Modules
 const Inv = TamerOp.Invariants
 const AC = TamerOp.AbelianCategories
 
+@testset "Selected encoding queries" begin
+    include("helpers/encoding_queries.jl")
+end
+
 @testset "Fenc files and encodings" begin
     include("helpers/fenc.jl")
     include("helpers/fenc_export.jl")
@@ -4190,7 +4194,8 @@ with_fields(FIELDS_FULL) do field
 
         deduplicated = TamerOp.slice_barcodes(enc; opts=opts,
             directions=[[1.0]], offsets=[[0.0]], ts=samples, dedup=true)
-        @test deduplicated.barcodes[1, 1] == Dict((0.0, 1.5) => 1, (0.0, 3.0) => 1)
+        # Removing the sample at 0.5 cannot change the last step from 1 to 1.5.
+        @test deduplicated.barcodes[1, 1] == expected
         continuous = TamerOp.slice_barcodes(enc; opts=opts,
             directions=[[1.0]], offsets=[[0.0]])
         @test continuous.barcodes[1, 1] == Dict((0.0, 1.0) => 1, (0.0, Inf) => 1)
@@ -4203,6 +4208,8 @@ with_fields(FIELDS_FULL) do field
         coarse_spec = OPT.FiltrationSpec(kind=:graded, axes=([0.0, 2.0],))
         coarse = TamerOp.encode(G, coarse_spec; degree=0, field=field, stage=:encoding_result)
         @test TamerOp.slice_barcodes(coarse; opts=opts, query...).barcodes[1, 1] == Dict((0.0, 2.5) => 1)
+        @test TamerOp.slice_barcodes(coarse; opts=opts, directions=[[1.0]], offsets=[[0.0]],
+                                    ts=samples).barcodes[1, 1] == Dict((0.0, 2.5) => 1)
         @test coarse.M.cached_module === nothing
         empty_sample = TamerOp.slice_barcodes(enc; opts=opts,
             directions=[[1.0]], offsets=[[0.0]], ts=[-2.0, -1.0])
@@ -6146,15 +6153,13 @@ end
     @test ri[(1, 1)] >= 0
 
     opts = OPT.InvariantOptions(axes_policy=:encoding, strict=false, box=:auto)
-    chain, _ = Inv.slice_chain(enc.pi, [-1.0, 0.0], [1.0, 1.0], opts; nsteps=25, check_chain=true)
-    @test length(chain) > 0
-    ri_chain = Inv.rank_invariant(_enc_module(enc), OPT.InvariantOptions(); store_zeros=true)
-    for a in 1:length(chain)
-        for b in a:length(chain)
-            qa = chain[a]
-            qb = chain[b]
-            @test get(ri_chain, (qa, qb), 0) >= 0
-        end
+    @test_throws ArgumentError Inv.slice_chain(enc.pi, [-1.0, 0.0], [1.0, 1.0], opts; nsteps=25, check_chain=true)
+    chain, _ = Inv.slice_chain(enc.pi, [0.0, 0.0], [-1.0, 1.0], opts; nsteps=25, check_chain=true)
+    @test length(unique(chain)) > 1
+    for a in eachindex(chain), b in a:length(chain)
+        qa, qb = chain[a], chain[b]
+        @test FF.leq(enc.P, qa, qb)
+        @test ri[(qa,qb)] == rank_map(enc; source=qa, target=qb)
     end
 end
 

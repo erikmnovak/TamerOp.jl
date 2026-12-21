@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `write_fenc` preserves the order and boundary points of a grid with
+  reversed chains, including after coarsening. Finite assignments can serve
+  directly as classifiers. Validation checks their orders and targets.
+- [Sampled slices](FENC.md#sample-a-line) respect the original coordinate
+  directions, exact thresholds and integer axes. Removing repeated labels
+  preserves the final barcode endpoint.
+- Restriction to a finite source or a realized joint image preserves the
+  original maps, including composites through omitted vertices. Jordan
+  type, generalized rank, interval summaries, multirank, barcodes and
+  [selected inspections](FENC.md#inspect-a-selection) can query an
+  implicit diagram without constructing the full module.
+- Saved views of exact encodings retain the finite Fringe presentation
+  when available, so a live inspector can reopen its selected supports.
+
 - `coarsen` accepts classifiers with unused labels or without representative
   grades. [Save the result](FENC.md#save-a-coarsened-encoding) with
   `write_fenc` to keep the original source and the new diagram.

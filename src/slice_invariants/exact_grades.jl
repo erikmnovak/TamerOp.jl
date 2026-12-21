@@ -1,25 +1,54 @@
 # Sampling remains sampling, but evaluating the declared sample points must not
 # round exact coordinates or merge distinct parameter values.
-function _oriented_algebraic_direction(pi, direction)
-    length(direction) == dimension(pi) || throw(ArgumentError("slice direction dimension mismatch"))
-    orientation = hasproperty(pi, :orientation) ? pi.orientation : ntuple(_ -> 1, length(direction))
+function _oriented_slice_direction(pi, direction)
+    orientation = _source_directions(pi)
+    length(direction) == length(orientation) || throw(ArgumentError("slice direction dimension mismatch"))
     oriented = [orientation[i]*direction[i] for i in eachindex(direction)]
-    all(>=(0), oriented) && any(>(0), oriented) || throw(ArgumentError(
+    all(isfinite, oriented) && all(>=(0), oriented) && any(>(0), oriented) || throw(ArgumentError(
         "slice direction must be nonzero and monotone in the encoding's coordinate orientation"))
     return oriented
 end
 
-function _algebraic_sampled_chain(pi, x0, dir, opts;
+# Exact coordinates can also enter through a direction, an offset or a time.
+_has_coordinate(T, x) = x isa T
+function _has_coordinate(T, xs::Union{Tuple,AbstractArray})
+    S = eltype(xs)
+    S <: T && return true
+    isconcretetype(S) && S <: Real && return false
+    return any(x -> _has_coordinate(T, x), xs)
+end
+
+function _slice_scalar(pi, ts, dirs, offs, tmin, tmax)
+    T = _sample_type(pi)
+    T === AlgebraicReal && return T
+    inputs = (ts, dirs, offs, tmin, tmax)
+    _has_coordinate(AlgebraicReal, inputs) && return AlgebraicReal
+    T === nothing && _has_coordinate(Union{Rational,BigInt}, inputs) && return Rational{BigInt}
+    return T
+end
+
+function _sample_grade(axes,x)
+    axes === nothing && return x
+    any(a -> a.integer,axes) || return x
+    return ntuple(length(x)) do i
+        axes[i].integer || return x[i]
+        isinteger(x[i]) || throw(ArgumentError("sample is not an integer on lattice axis $i"))
+        BigInt(x[i])
+    end
+end
+
+function _exact_sampled_chain(::Type{T}, pi, x0, dir, opts;
         ts=nothing, tmin=nothing, tmax=nothing, nsteps::Int=1001,
         box2=nothing, drop_unknown::Bool=true, dedup::Bool=true,
-        check_chain::Bool=false)
-    x, d = AlgebraicReal.(collect(x0)), AlgebraicReal.(collect(dir))
+        check_chain::Bool=false, endpoints=false) where T
+    x, d = T.(collect(x0)), T.(collect(dir))
+    axes = _grade_axes(pi)
     n = dimension(pi)
     length(x) == length(d) == n || throw(ArgumentError("slice coordinate dimension mismatch"))
-    _oriented_algebraic_direction(pi, d)
+    _oriented_slice_direction(pi, d)
     nsteps > 0 || throw(ArgumentError("nsteps must be positive"))
-    lower = tmin === nothing ? nothing : AlgebraicReal(tmin)
-    upper = tmax === nothing ? nothing : AlgebraicReal(tmax)
+    lower = tmin === nothing ? nothing : T(tmin)
+    upper = tmax === nothing ? nothing : T(tmax)
     boxes = (opts.box, box2)
     for raw in boxes
         raw === nothing && continue
@@ -27,9 +56,9 @@ function _algebraic_sampled_chain(pi, x0, dir, opts;
         length(box[1]) == length(box[2]) == n || throw(ArgumentError("slice window dimension mismatch"))
         all(box[1] .<= box[2]) || throw(ArgumentError("slice window endpoints must be ordered"))
         for i in 1:n
-            a, b = AlgebraicReal(box[1][i]), AlgebraicReal(box[2][i])
+            a, b = T(box[1][i]), T(box[2][i])
             if iszero(d[i])
-                a <= x[i] <= b || return Int[], AlgebraicReal[]
+                a <= x[i] <= b || return Int[], T[]
             else
                 u,v = minmax((a-x[i])/d[i], (b-x[i])/d[i])
                 lower = lower === nothing ? u : max(lower,u)
@@ -37,55 +66,70 @@ function _algebraic_sampled_chain(pi, x0, dir, opts;
             end
         end
     end
-    lower !== nothing && upper !== nothing && lower > upper && return Int[], AlgebraicReal[]
+    lower !== nothing && upper !== nothing && lower > upper && return Int[], T[]
     times = if ts === nothing
         lower !== nothing && upper !== nothing || throw(ArgumentError("slice_chain needs finite tmin/tmax or a clipping box"))
-        nsteps == 1 ? [lower] : [lower+(upper-lower)*((i-1)//(nsteps-1)) for i in 1:nsteps]
+        if axes !== nothing && any(a -> a.integer,axes)
+            # Integer directions and offsets give a lattice line at integer times.
+            start, stop = ceil(BigInt, lower), floor(BigInt, upper)
+            start > stop && return Int[], T[]
+            count = Int(min(nsteps, stop-start+1))
+            count == 1 ? T[start] : T[start+div((stop-start)*i,count-1) for i in 0:count-1]
+        else
+            nsteps == 1 ? [lower] : [lower+(upper-lower)*((i-1)//(nsteps-1)) for i in 1:nsteps]
+        end
     else
-        AlgebraicReal.(collect(ts))
+        T.(collect(ts))
     end
-    chain = Int[]; values = AlgebraicReal[]
+    issorted(times) || throw(ArgumentError("sample times must be nondecreasing"))
+    chain = Int[]; values = T[]
+    tail = _SampleTail(T)
     strict = opts.strict === nothing ? true : opts.strict
     for t in times
         lower !== nothing && t < lower && continue
         upper !== nothing && t > upper && continue
         p = x .+ t .* d
-        rid = locate(pi,p)
+        grade = _sample_grade(axes,p)
+        rid = _outside_window(pi,grade) ? 0 : locate(pi,grade)
         if rid == 0
-            strict && throw(ArgumentError("slice sample is outside the represented region"))
             drop_unknown && continue
+            strict && throw(ArgumentError("slice sample is outside the represented region"))
+            endpoints && _unknown_barcode_sample()
         end
-        dedup && !isempty(chain) && last(chain) == rid && continue
+        repeated = dedup && !isempty(chain) && last(chain) == rid
+        _record_time!(tail,t,repeated)
+        repeated && continue
         push!(chain,rid); push!(values,t)
     end
     check_chain && !isempty(chain) && _check_chain_monotone(pi,x,d,chain,values;strict=strict)
+    endpoints && tail.removed && push!(values,_sample_endpoint(tail))
     return chain,values
 end
 
-function _compile_algebraic_slices(pi, dirs, offs, opts, normalize_dirs,
-        direction_weight, offset_weights, normalize_weights, drop_unknown, filtered)
+function _compile_exact_slices(::Type{T}, pi, dirs, offs, opts, normalize_dirs,
+        direction_weight, offset_weights, normalize_weights, drop_unknown, filtered) where T
     directions = map(collect(dirs)) do raw
-        d = AlgebraicReal.(collect(raw))
-        _oriented_algebraic_direction(pi, d)
-        scale = normalize_dirs === :none ? one(AlgebraicReal) :
+        d = T.(collect(raw))
+        _oriented_slice_direction(pi, d)
+        scale = normalize_dirs === :none ? one(T) :
             normalize_dirs === :L1 ? sum(abs,d) :
             normalize_dirs === :Linf ? maximum(abs,d) :
             throw(ArgumentError("normalize_dirs must be :none, :L1, or :Linf"))
         iszero(scale) && throw(ArgumentError("zero slice direction"))
         d ./ scale
     end
-    offsets = [AlgebraicReal.(collect(x)) for x in offs]
+    offsets = [T.(collect(x)) for x in offs]
     nd,no = length(directions),length(offsets)
     nd > 0 && no > 0 || throw(ArgumentError("directions and offsets must be nonempty"))
-    weights = [SliceInvariants.direction_weight(_oriented_algebraic_direction(pi,d),direction_weight) for d in directions] *
+    weights = Float64[SliceInvariants.direction_weight(_oriented_slice_direction(pi,d),direction_weight) for d in directions] *
         _offset_sample_weights(offsets,offset_weights)'
     if normalize_weights
         sum(weights) > 0 || throw(ArgumentError("total slice weight must be positive"))
         weights ./= sum(weights)
     end
-    chains = Vector{Int}[]; values = Vector{AlgebraicReal}[]
+    chains = Vector{Int}[]; values = Vector{T}[]
     for d in directions, x in offsets
-        chain, vals = _algebraic_sampled_chain(pi,x,d,opts;drop_unknown=drop_unknown,filtered...)
+        chain, vals = _exact_sampled_chain(T,pi,x,d,opts;endpoints=true,drop_unknown=drop_unknown,filtered...)
         push!(chains,chain); push!(values,vals)
     end
     return _compiled_slice_plan_from_vectors(directions,offsets,weights,chains,values,nd,no)

@@ -256,6 +256,14 @@ function _fenc_product(A,B)
        (B isa _FringeMatrix && B.form===:constant && iszero(only(B.values)))
         return _FringeMatrix((m,n),:constant,[zero(eltype(A))])
     end
+    if A isa _FringeMatrix && B isa _FringeMatrix && A.form === B.form === :diagonal
+        # A narrow intermediate space can truncate the diagonal of the composite.
+        entries = zeros(eltype(A), min(m,n))
+        for i in 1:min(length(entries),size(A,2))
+            entries[i] = A.values[i] * B.values[i]
+        end
+        return _FringeMatrix((m,n), :diagonal, entries)
+    end
     if A isa _FringeMatrix && B isa _FringeMatrix && A.form===B.form===:constant
         return _FringeMatrix((m,n),:constant,[size(A,2)*only(A.values)*only(B.values)])
     end

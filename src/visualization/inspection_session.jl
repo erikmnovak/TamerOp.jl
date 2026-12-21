@@ -220,7 +220,7 @@ to `slice_scope=:global` to enumerate the complete line through a globally
 represented classifier. Its outer constant strata certify infinite endpoints;
 the viewport then clips only the drawing. An uncovered stratum rejects a
 global request rather than being inferred zero or essential. Unrepresented labels are
-rejected. Slice work may materialize the module. `slice_limit` bounds event
+rejected. The barcode uses ranks along this chain. `slice_limit` bounds event
 strata before the quadratic barcode rank calculation. Reopen with a larger
 limit or a smaller box if that budget is exceeded.
 Opt in with `slice_classes=true` to retain exact interval bases over QQ or a

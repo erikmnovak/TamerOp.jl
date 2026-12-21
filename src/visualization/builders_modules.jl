@@ -18,6 +18,12 @@ function _inspection_has_geometry(enc::EncodingResult)
     return pi isa _GeometricEncoding2D && :regions in available_visuals(pi)
 end
 
+function _inspection_can_probe(enc::EncodingResult)
+    pi = _inspection_classifier(encoding_map(enc))
+    pi isa Serialization._FencMap && return Serialization._fenc_cut_plane(pi;draw=false) !== nothing
+    return _inspection_has_geometry(enc)
+end
+
 function _inspection_field_label(field)
     field isa CoreModules.QQField && return "QQ"
     field isa CoreModules.PrimeField && return "F$(field.p)"
@@ -215,14 +221,29 @@ function _inspection_region_panel(enc, selection; box=nothing, prepared=nothing)
     subtitle = "Solid/dashed: included/excluded; dotted: window cut\nColors and IDs match the finite-poset panel"
     _lattice_tiles(pi) && (subtitle *= "\nInteger fibers: nearest-lattice tiles; ties round-to-even")
     isempty(region.metadata.warnings) || (subtitle *= "\nDrawing precision warning: inspect exact query/geometry metadata.")
+    # A box classifier is stored as cuts in Fenc. Identify the shared
+    # geometry consistently when comparing a snapshot with its live replay.
+    object = pi isa PLEncodingMapBoxes ? :cut_classifier : region.metadata.object
     return VisualizationSpec(region.kind; title="Parameter regions", subtitle,
         layers=region.layers, axes=region.axes, interaction=region.interaction,
-        metadata=merge(region.metadata, (; legend_position=:none)))
+        metadata=merge(region.metadata, (; object, legend_position=:none)))
 end
 
 _can_draw_order(M,P) = nvertices(P) <= 10_000
 _can_draw_order(M::Serialization._FencModule,P) =
     nvertices(P) <= 10_000 && (M.limit === nothing || nvertices(P) <= M.limit)
+
+# Use the induced order when a full drawing would cross the reader's
+# expansion limit. Keep original labels separate from local layout indices.
+function _inspection_order(M, labels)
+    P = Modules._query_poset(M)
+    if M isa Modules._ImplicitDiagram && !_can_draw_order(M,P)
+        ids = sort!(unique(Int[q for q in labels if q != 0]))
+        return (; poset=Modules._query_subposet(P,ids), ids,
+                dims=[Modules.dim_at(M,v) for v in ids], selected_only=true)
+    end
+    return (; poset=P, ids=1:nvertices(P), dims=Results.module_dims(M), selected_only=false)
+end
 
 # When the ambient order is too large to draw, answer a selection directly.
 # A comparable pair need not be a cover, so do not infer a Hasse edge here.

@@ -6153,15 +6153,13 @@ end
     @test ri[(1, 1)] >= 0
 
     opts = OPT.InvariantOptions(axes_policy=:encoding, strict=false, box=:auto)
-    chain, _ = Inv.slice_chain(enc.pi, [-1.0, 0.0], [1.0, 1.0], opts; nsteps=25, check_chain=true)
-    @test length(chain) > 0
-    ri_chain = Inv.rank_invariant(_enc_module(enc), OPT.InvariantOptions(); store_zeros=true)
-    for a in 1:length(chain)
-        for b in a:length(chain)
-            qa = chain[a]
-            qb = chain[b]
-            @test get(ri_chain, (qa, qb), 0) >= 0
-        end
+    @test_throws ArgumentError Inv.slice_chain(enc.pi, [-1.0, 0.0], [1.0, 1.0], opts; nsteps=25, check_chain=true)
+    chain, _ = Inv.slice_chain(enc.pi, [0.0, 0.0], [-1.0, 1.0], opts; nsteps=25, check_chain=true)
+    @test length(unique(chain)) > 1
+    for a in eachindex(chain), b in a:length(chain)
+        qa, qb = chain[a], chain[b]
+        @test FF.leq(enc.P, qa, qb)
+        @test ri[(qa,qb)] == rank_map(enc; source=qa, target=qb)
     end
 end
 

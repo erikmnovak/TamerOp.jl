@@ -177,6 +177,110 @@
         @test length(S.default_directions(encoding_map(strip);n_dirs=2))==2
         @test slice(strip,[0,0],[1,1],0:2) == Dict((0,1)=>1)
     end
+    @testset "Selected computations agree with the explicit diagram" begin
+        W = TamerOp.Workflow
+        J = TamerOp.JordanInvariants
+        C = TamerOp.ChangeOfPosets
+        V = TamerOp.Visualization
+        e = fixture("plane/diamond";max_regions=2)
+        full = fixture("plane/diamond")
+        M = encoding_module(full)
+        probe = fixture("plane/diamond")
+        for threads in (false,true), store_zeros in (false,true)
+            opts = OPT.InvariantOptions(;threads)
+            @test Dict(W.rank_invariant(probe;opts,store_zeros)) == Dict(W.rank_invariant(M;opts,store_zeros))
+        end
+        @test !describe(probe).materialized
+        @test_throws TOA.UnsupportedFenc W.rank_invariant(e)
+        # The joint image retains two occurrences of the same left label and a
+        # non-cover comparison. Its two projections use different target objects.
+        Q = FF.ProductOfChainsPoset((3,))
+        left = EN.EncodingMap(Q,e.P,[1,1,4])
+        right = EN.EncodingMap(Q,full.P,[1,2,4])
+        joint = C.joint_encoding(left,right)
+        for other in (full, RES.EncodingResult(full.P,M,full.pi))
+            pair = C.translated_modules(W.common_refinement(e,other,joint))
+            @test MD.structure_map(pair.left;source=1,target=2)==[1;;]
+            @test MD.structure_map(pair.left;source=2,target=3)==[1;1;;]
+            @test MD.structure_map(pair.right;source=1,target=2)==[1;1;;]
+            @test MD.structure_map(pair.right;source=1,target=3)==[1;1;;]
+        end
+        comparison = V.visual_spec(joint;sources=(e,full),pair=(2,3))
+        @test V.check_visual_spec(comparison).valid
+        @test first(comparison.metadata.selected_maps).matrix == [1;1;;]
+        @test [t.label for t in comparison.panels[2].metadata.pick_targets] == [1,4]
+        @test_throws ArgumentError W.common_refinement(e,e,joint)
+        @test_throws ArgumentError restriction(EN.EncodingMap(Q,e.P,[1,4,2]),e)
+
+        slices = ([1],[3,2],[4])
+        @test J.check_jordan_query(e;slices).valid
+        @test !J.check_jordan_query(e;slices=([1],[1])).valid
+        j = W.jordan_type(e;slices,witness=true)
+        reference = W.jordan_type(M;slices,witness=true)
+        @test j.blocks == reference.blocks
+        @test j.slices == [[1],[2,3],[4]]
+        @test j.power_ranks == reference.power_ranks
+        @test J.check_jordan_type(j;source=e).valid
+        @test invariant(e;which=:jordan_type,slices).value.power_ranks == j.power_ranks
+        @test multirank(e;sources=[3],targets=[2])==0
+        @test_throws ArgumentError W.jordan_type(e;slices,budget=J.JordanBudget(max_vertices=3))
+
+        family = [[1],[1,2],[2,3,4],1:4]
+        summary = invariant(e;which=:interval_rank_summary,family).value
+        expected = W.interval_rank_summary(M;family)
+        @test Inv.source_poset(summary) === e.P
+        @test summary.ranks == expected.ranks
+        @test Inv.interval_coefficients(summary) == Inv.interval_coefficients(expected)
+        @test_throws ArgumentError W.interval_rank_summary(e;family=[[1,4]])
+        chain = [1,1,4]
+        values = [0,2,5,9]
+        @test W.slice_barcode(e,chain;values) == W.slice_barcode(M,chain;values)
+        @test invariant(e;which=:slice_barcode,chain).value == W.slice_barcode(M,chain)
+        @test W.slice_barcode(e;offsets=[[-1,-1]],directions=[[1,1]],ts=[0,2]) ==
+            Dict((0,4)=>1,(2,4)=>1)
+        @test_throws ErrorException W.slice_barcode(e,[2,3])
+
+        view = V.visual_spec(e;kind=:generalized_rank,vertices=[2,4],witnesses=true)
+        @test V.check_visual_spec(view).valid
+        @test view.metadata.rank == 1
+        @test first(view.panels).metadata.selected_only
+        @test [t.vertex for t in first(view.panels).metadata.pick_targets] == [2,4]
+        @test_throws ArgumentError V.visual_spec(e;kind=:generalized_rank,vertices=[2,4],max_vertices=1)
+        atlas = V.parameter_atlas(e;parameters=[(-1,-1),(1,1)],witnesses=true)
+        @test V.check_parameter_atlas(atlas).valid
+        @test V.atlas_transition(atlas;source=1,target=2).matrix == [1;1;;]
+        @test getproperty.(V.atlas_states(atlas),:label) == [1,4]
+        @test first(atlas.states).view.metadata.display_ids == [1,4]
+        @test V.check_visual_spec(V.visual_spec(atlas)).valid
+        cmp = V.compare_visuals((first=e,second=full);vertices=(first=[1,4],second=[1,4]),
+            correspondence="The same labels on the diamond")
+        @test V.check_visual_spec(V.visual_spec(cmp;view=:rank,source=1,probe=2,matrix=true)).valid
+        probes = V.compare_visuals((first=e,second=full);points=[(-1,-1),(1,1)],
+            correspondence="Identical coordinates")
+        @test V.check_visual_spec(V.visual_spec(probes;view=:rank,source=1,probe=2)).valid
+        @test !V._inspection_has_geometry(e)
+        @test !describe(e).materialized
+        @test_throws TOA.UnsupportedFenc encoding_module(e)
+    end
+
+    @testset "Grid ranks keep the original labels under the expansion limit" begin
+        grid = replace(square,"y integer (-inf,7] descending"=>"y real [0,inf)", "axis y <= 5"=>"axis y >= 1")
+        e = from_text(grid;max_regions=2)
+        @test Inv.check_gril_query(e;centers=[(1,1)]).valid
+        @test Inv.worm_rank(e;center=(1,1),width=0)==1
+        @test Inv.worm_rank(e;center=(1,1),width=1//2)==1
+        @test Inv.worm_rank(e;center=(1,1),width=2)==0
+        @test only(Inv.gril_values(invariant(e;which=:gril,centers=[(1,1)]).value))==1
+        @test Inv.check_generalized_rank_region(e;vertices=[2,3,4]).valid
+        cap = Inv.boundary_zigzag(e;vertices=[2,3,4])
+        @test Inv.generalized_rank(cap)==1
+        @test Inv.boundary_path(cap).vertices==[2,4,3,4]
+        @test Inv.boundary_bars(cap)==[(1,4,1)]
+        @test TamerOp.Workflow.jordan_type(e;slices=([1],[4]),witness=true).blocks==[[6;;]]
+        @test !describe(e).materialized
+        @test_throws TOA.UnsupportedFenc encoding_module(e)
+    end
+
     @testset "Selected queries below the expansion limit" begin
         one_rank(e::RES.EncodingResult) = rank_map(e;source=1,target=2)
         e = fixture("plane/diamond";max_regions=2)
@@ -225,6 +329,17 @@
         reversed = FF.ProductOfChainsPoset(big.P.sizes; orientation=(-1,1))
         @test !TOA.check_encoding_result(RES.EncodingResult(reversed,big.M,big.pi)).valid
         @test generalized_rank(big; vertices=[1,2]) == 1
+        last = FF.nvertices(big.P)
+        @test last == 200_000_000_000
+        @test_throws TOA.UnsupportedFenc TamerOp.Workflow.rank_invariant(big)
+        j = TamerOp.Workflow.jordan_type(big;slices=([1],[last]),witness=true)
+        @test j.source_vertices == last && only(j.blocks)==[1;;]
+        @test TamerOp.JordanInvariants.check_jordan_type(j;source=big).valid
+        s = TamerOp.Workflow.interval_rank_summary(big;family=[[last],[last-1,last]])
+        @test Inv.interval_coefficients(s) == [0,1]
+        @test TamerOp.Workflow.slice_barcode(big,[1,last,last]) == Dict((1,4)=>1)
+        panel = TOA.visual_spec(big;kind=:generalized_rank,vertices=[last]).panels[1]
+        @test only(panel.metadata.pick_targets).vertex == last
         @test_throws ArgumentError generalized_rank(big; vertices=[1,3])
         @test slice(big,[0,0],[1,1],[0,1,2]) == Dict((0,3)=>1)
         @test !describe(big).materialized

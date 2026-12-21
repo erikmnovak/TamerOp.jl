@@ -236,7 +236,12 @@ end
     @test V.check_visual_spec(V.visual_spec(c)).valid
     @test !RES.result_summary(enc).materialized
     @test _a94_values(V.visual_spec(c;view=:rank),:first)==[1,1]
-    @test RES.result_summary(enc).materialized
+    @test !RES.result_summary(enc).materialized
+    @test enc.M.dims === nothing
+    matrix=V.visual_spec(c;view=:rank,source=1,probe=2,matrix=true)
+    @test V.check_visual_spec(matrix).valid
+    @test TamerOp.slice_barcode(enc,[2,5])==Dict((1,3)=>1)
+    @test enc.M.dims === nothing && enc.M.cached_module === nothing
     @test V.ComparisonCase(enc).degree === nothing
     @test V.ComparisonCase(enc;degree=1).degree == 1
 end

@@ -75,7 +75,7 @@ import Base.Threads
 import ..Serialization: save_mpp_decomposition_json, load_mpp_decomposition_json,
                         save_mpp_image_json, load_mpp_image_json
 import ..Serialization
-import ..Modules: PModule, map_leq, CoverCache, _get_cover_cache, _ImplicitDiagram
+import ..Modules: PModule, map_leq, CoverCache, _get_cover_cache, _ImplicitDiagram, _QueryDiagram, _query_poset
 import ..IndicatorResolutions: pmodule_from_fringe
 import ..ZnEncoding: ZnEncodingMap
 
@@ -766,22 +766,22 @@ along the chain:
   mult(b,d) = r[b, d-1] - r[b-1, d-1] - r[b, d] + r[b-1, d]
 where r[i,j] = rank(M(q_i -> q_j)) and out-of-range r is treated as 0.
 """
-function slice_barcode(M::PModule{K}, chain::AbstractVector{Int};
+function slice_barcode(M::_QueryDiagram, chain::AbstractVector{Int};
     values=nothing,
     check_chain::Bool=true
-) where {K}
+)
     return _barcode_from_packed(
         _slice_barcode_packed(M, chain; values=values, check_chain=check_chain)
     )
 end
 
 function _slice_barcode_packed(
-    M::PModule{K},
+    M::_QueryDiagram,
     chain::AbstractVector{Int};
     values=nothing,
     check_chain::Bool=true
-) where {K}
-    check_chain && _assert_chain(M.Q, chain)
+)
+    check_chain && _assert_chain(_query_poset(M), chain)
     m = length(chain)
 
     endpoints = if values === nothing
@@ -789,9 +789,22 @@ function _slice_barcode_packed(
     else
         length(values) == m || length(values) == m + 1 ||
             error("slice_barcode: values must have length m or m+1")
-        length(values) == m ? _extended_values_view(values) : values
+        _slice_endpoints(chain, values)
     end
+    return _chain_barcode(M, chain, endpoints)
+end
 
+function _chain_barcode(M::_ImplicitDiagram, chain, endpoints)
+    m = length(chain)
+    R = zeros(Int,m,m)
+    for j in 1:m, i in 1:j
+        R[i,j] = rank_map(M,chain[i],chain[j])
+    end
+    return _packed_barcode_from_rank(R,endpoints)
+end
+
+function _chain_barcode(M::PModule{K}, chain, endpoints) where {K}
+    m = length(chain)
     cc = _get_cover_cache(M.Q)
     nQ = nvertices(M.Q)
     memo = _use_array_memo(nQ) ? _new_array_memo(K, nQ) : Dict{Tuple{Int,Int}, AbstractMatrix{K}}()
@@ -825,8 +838,8 @@ end
 end
 
 # Convenience wrapper: build the chain from a slice in the original domain first.
-function slice_barcode(M::PModule{K}, pi, x0::AbstractVector, dir::AbstractVector,
-                       opts::InvariantOptions=InvariantOptions(); kwargs...) where {K}
+function slice_barcode(M::_QueryDiagram, pi, x0::AbstractVector, dir::AbstractVector,
+                       opts::InvariantOptions=InvariantOptions(); kwargs...)
     chain, tvals = _sampled_chain(pi, x0, dir, opts, true; kwargs...)
     return slice_barcode(M, chain; values=tvals)
 end
@@ -5973,11 +5986,7 @@ function _diagram_slice_barcodes(M::_ImplicitDiagram, pi, opts;
             end
             times = values === nothing ? _plan_vals(plan,row) : values
             length(times) in (m,m+1) || throw(ArgumentError("expected one time per label and an optional endpoint"))
-            R = zeros(Int,m,m)
-            for j in 1:m, i in 1:j
-                R[i,j] = rank_map(M,chain[i],chain[j])
-            end
-            bars[idx] = _packed_barcode_from_rank(R,_slice_endpoints(chain,times))
+            bars[idx] = _chain_barcode(M,chain,_slice_endpoints(chain,times))
         end
     end
     return _slice_barcodes_plan_result_from_packed(bars,plan;packed)

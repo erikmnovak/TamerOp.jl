@@ -53,6 +53,11 @@ end
         live=V.inspection_session(saved;state=:inside)
         @test V.inspection_selection(live).query_points == (x,y)
         @test live.cache_hits == 0
+        @test V.inspection_selection(live).upset == 1
+        @test V.inspection_selection(live).downset == 1
+        @test TamerOp.Results.encoding_presentation(live.object).P === live.object.P
+        @test S.visual_source_identity(live.object) == S.visual_source_identity(enc)
+        @test !TamerOp.describe(live.object).materialized
         @test isempty(live.listeners)
         @test V.check_inspection_session(live).valid
         V.select_inspection!(live;point=(1//3,1//3))
@@ -81,6 +86,31 @@ end
         write(simple,JSON3.write(raw)); @test_throws ArgumentError V.load_visual_session(simple)
         write(simple,"{}"); @test_throws ArgumentError V.load_visual_session(simple)
     end
+end
+
+@testset "A100 retained supports must use the saved field and labelled order" begin
+    S=TamerOp.Serialization
+    F=TamerOp.FiniteFringe
+    enc=_a100_square()
+    raw=JSON3.read(S.visual_source_to_json(enc),Dict{String,Any})
+    payload=raw["payload"]
+    fringe=pop!(payload,"fringe")
+    # Existing diagram-only sources remain valid without any guessed supports.
+    plain=S.visual_source_from_json(JSON3.write(raw))
+    @test TamerOp.Results.encoding_presentation(plain)===nothing
+    @test TamerOp.rank_map(plain,(1,1),(2,2))==1
+    payload["fringe"]=replace(fringe,"field Q"=>"field Fp 3")
+    @test_throws ArgumentError S.visual_source_from_json(JSON3.write(raw))
+
+    # An antichain on the same number of labels has a different order.
+    n=F.nvertices(enc.P)
+    P=F.FinitePoset([i==j for i in 1:n,j in 1:n])
+    H=F.one_by_one_fringe(P,F.principal_upset(P,1),F.principal_downset(P,1),
+        TamerOp.QQ(1);field=TamerOp.CoreModules.QQField())
+    io=IOBuffer()
+    S.write_fringe(io,H)
+    payload["fringe"]=String(take!(io))
+    @test_throws ArgumentError S.visual_source_from_json(JSON3.write(raw))
 end
 
 @testset "A100 portable relative sources and changed objects" begin

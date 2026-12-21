@@ -15,7 +15,8 @@ using ..Modules: PModule, map_leq, check_module, check_module_functoriality
 using ..Interleavings: RectilinearModule, InterleavingBudget, InterleavingCertificate,
     interleaving_problem, interleaving_certificate, check_interleaving, interleaving_maps
 using ..Results: EncodingResult, _coefficient_field
-using ..Modules: _ImplicitDiagram, _query_poset, dim_at
+using ..Modules: _QueryDiagram, _query_poset, _query_diagram, dim_at
+using ..InvariantCore: rank_map
 using ..EncodingCore: locate
 import ..Interleavings: ambient_module
 import ..EncodingCore: encoding_axes
@@ -102,18 +103,25 @@ function _query(M,slices,budget)
     div(big(n)*(n-1),2)<=budget.max_products || push!(errors,"block product budget exceeded")
     return errors,labels,ds
 end
+function _checked_query(M, slices, budget)
+    if M isa PModule
+        structural = check_module(M)
+        structural.valid || return copy(structural.issues), Vector{Int}[], Vector{Int}[]
+    end
+    return _query(M, slices, budget)
+end
+
 """
     check_jordan_query(M; slices, budget=JordanBudget(), throw=false)
 
 Check exact coefficients, pairwise disjoint finite subsets and work limits.
 Empty subsets are permitted. Subsets need not be antichains or follow an order;
 only strictly comparable pairs from one subset to the next contribute a map.
-This validates the query; `jordan_type` checks module functoriality by default.
+For an explicit module, `jordan_type` also checks functoriality by default.
+Implicit diagrams use the validation performed at construction.
 """
-function check_jordan_query(M::PModule;slices,budget::JordanBudget=JordanBudget(),throw::Bool=false)
-    structural=check_module(M)
-    structural.valid || return _report(copy(structural.issues),throw)
-    errors,_,_=_query(M,slices,budget)
+function check_jordan_query(M::Union{_QueryDiagram,EncodingResult};slices,budget::JordanBudget=JordanBudget(),throw::Bool=false)
+    errors,_,_=_checked_query(_query_diagram(M),slices,budget)
     return _report(errors,throw)
 end
 function _blocks(M,slices,ds)
@@ -167,15 +175,17 @@ are supported; characteristic-dependent path cancellations are retained.
 Set `witness=true` to retain the actual consecutive blocks for inspection.
 This finite query does not compute translated Jordan-filtered ranks.
 """
-function jordan_type(M::PModule{K};slices,witness::Bool=false,check::Bool=true,
-        budget::JordanBudget=JordanBudget()) where K
-    check_jordan_query(M;slices,budget,throw=true)
-    _,labels,ds=_query(M,slices,budget)
-    check && _report(check_module_functoriality(M).issues,true)
+function jordan_type(M::_QueryDiagram;slices,witness::Bool=false,check::Bool=true,
+        budget::JordanBudget=JordanBudget())
+    errors,labels,ds=_checked_query(M,slices,budget)
+    _report(errors,true)
+    check && M isa PModule && _report(check_module_functoriality(M).issues,true)
+    F=_coefficient_field(M)
     blocks=_blocks(M,labels,ds)
-    ranks=_power_ranks(M.field,blocks,sum.(ds));counts=_multiplicities(ranks)
+    ranks=_power_ranks(F,blocks,sum.(ds));counts=_multiplicities(ranks)
     all(>=(0),counts) || error("invalid Jordan multiplicities")
-    return JordanTypeResult{K,typeof(M.field)}(M.field,nvertices(M.Q),labels,ds,counts,ranks,witness ? blocks : nothing)
+    return JordanTypeResult{coeff_type(F),typeof(F)}(F,nvertices(_query_poset(M)),
+        labels,ds,counts,ranks,witness ? blocks : nothing)
 end
 """
     multirank(M; sources, targets, check=true, budget=JordanBudget())
@@ -184,14 +194,14 @@ Rank of the block map from the direct sum of the selected source stalks to the
 selected target stalks. The two collections must be disjoint. This is the
 size-two multiplicity of their Jordan type, rather than a sum of pairwise ranks.
 """
-function multirank(M::PModule;sources,targets,check::Bool=true,budget::JordanBudget=JordanBudget())
-    return jordan_type(M;slices=(sources,targets),check,budget).power_ranks[2]
-end
-# An implicit diagram comes from a validated construction. Check the selection
-# and assemble only its block, without enumerating unrelated cover maps.
-function multirank(M::_ImplicitDiagram;sources,targets,check::Bool=true,budget::JordanBudget=JordanBudget())
-    errors,labels,ds = _query(M,(sources,targets),budget)
+function multirank(M::_QueryDiagram;sources,targets,check::Bool=true,budget::JordanBudget=JordanBudget())
+    errors,labels,ds = _checked_query(M,(sources,targets),budget)
     _report(errors,true)
+    check && M isa PModule && _report(check_module_functoriality(M).issues,true)
+    if length(labels[1]) == length(labels[2]) == 1
+        a,b = only.(labels)
+        return leq(_query_poset(M),a,b) ? rank_map(M,a,b) : 0
+    end
     block = only(_blocks(M,labels,ds))
     return isempty(block) ? 0 : FieldLinAlg.rank_dim(_coefficient_field(M),block)
 end
@@ -272,19 +282,20 @@ function check_jordan_type(r::JordanTypeResult{K};source=nothing,
         end
     end
     if source!==nothing && isempty(errors)
-        source isa PModule || return _report(["source must be a finite module"],throw)
-        query=check_jordan_query(source;slices=r.slices,budget)
-        append!(errors,query.errors)
+        source isa Union{_QueryDiagram,EncodingResult} || return _report(["source must be a finite module or encoding"],throw)
+        source=_query_diagram(source)
+        issues,_,stalks=_checked_query(source,r.slices,budget)
+        append!(errors,issues)
         if isempty(errors)
-            source.field==r.field && nvertices(source.Q)==r.source_vertices && [source.dims[s] for s in r.slices]==r.stalk_dimensions ||
+            _coefficient_field(source)==r.field && nvertices(_query_poset(source))==r.source_vertices && stalks==r.stalk_dimensions ||
                 push!(errors,"source field, labels or stalk dimensions disagree")
-            if isempty(errors)
+            if isempty(errors) && source isa PModule
                 valid=check_module_functoriality(source);append!(errors,valid.issues)
             end
             if isempty(errors)
                 b=_blocks(source,r.slices,r.stalk_dimensions)
                 r.blocks===nothing || b==r.blocks || push!(errors,"source structure maps disagree with witness")
-                _power_ranks(source.field,b,ds)==r.power_ranks || push!(errors,"source power ranks disagree")
+                _power_ranks(_coefficient_field(source),b,ds)==r.power_ranks || push!(errors,"source power ranks disagree")
             end
         end
     end

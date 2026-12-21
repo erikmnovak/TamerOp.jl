@@ -51,8 +51,7 @@ function _append_visual_request_issues!(issues::Vector{String},x::_TransportObje
     return issues
 end
 
-_transport_module(x::Modules.PModule)=x
-_transport_module(x::EncodingResult)=Results.encoding_module(x)
+_transport_module(x::Union{Modules.PModule,EncodingResult})=Modules._query_diagram(x)
 _transport_module(::Nothing)=nothing
 function _transport_module_equal(A,B)
     A.Q === B.Q && A.field==B.field && A.dims==B.dims || return false
@@ -61,8 +60,16 @@ function _transport_module_equal(A,B)
 end
 function _transport_validate_module(M,P)
     M===nothing && return
-    M.Q === P || throw(ArgumentError("Module and displayed poset must be identical; labels or dimensions alone are insufficient."))
+    Modules._query_poset(M) === P || throw(ArgumentError("Module and displayed poset must be identical; labels or dimensions alone are insufficient."))
+    M isa Modules._ImplicitDiagram && return
     Modules.check_module(M).valid || throw(ArgumentError("The supplied module violates its finite-poset relations."))
+end
+
+function _transport_drawing(M,P,projection)
+    order = M === nothing ? (;poset=P, ids=1:nvertices(P), dims=nothing, selected_only=false) :
+        _inspection_order(M, projection)
+    local_ids = order.selected_only ? [searchsortedfirst(order.ids,v) for v in projection] : projection
+    return (;order..., local_ids, prepared=_prepare_hasse(order.poset))
 end
 
 # The preparation boundary checks each cover once. Session navigation reuses it.
@@ -101,12 +108,16 @@ function _prepare_transport(x; sources=nothing,joint=nothing,comparison=nothing,
         end
     end
     posets=(target_poset(maps[1]),target_poset(maps[2]))
-    all(P->nvertices(P)<=max_vertices,(base,posets...)) || throw(ArgumentError("A displayed poset exceeds max_vertices=$max_vertices; increase the explicit budget."))
+    originals=map(_transport_module,objects)
+    nvertices(base)<=max_vertices || throw(ArgumentError("The common poset exceeds max_vertices=$max_vertices."))
+    for (P,M) in zip(posets,originals)
+        M isa Modules._ImplicitDiagram && !_can_draw_order(M,P) && continue
+        nvertices(P)<=max_vertices || throw(ArgumentError("A displayed poset exceeds max_vertices=$max_vertices."))
+    end
     for pi in maps
         source_poset(pi)===base || throw(ArgumentError("Projection sources must be the actual common poset."))
         ChangeOfPosets.check_monotone_map(pi;throw=true)
     end
-    originals=map(_transport_module,objects)
     for i in 1:2
         _transport_validate_module(originals[i],posets[i]);_transport_validate_module(mods[i],base)
     end
@@ -156,15 +167,16 @@ function _prepare_transport(x; sources=nothing,joint=nothing,comparison=nothing,
         o isa EncodingResult && _inspection_has_geometry(o) ?
             _region_geometry_2d(_inspection_classifier(encoding_map(o));box) : nothing
     end
+    hasse=map(_transport_drawing, (pullbacks[1],originals...), (base,posets...),
+        (1:nvertices(base),region_map(maps[1]),region_map(maps[2])))
     return (;base,maps,posets,objects,originals,pullbacks=Tuple(pullbacks),pairs,refinement,
-        joint,realized,comparison=f,direction,validation,box,geometry,max_pairs,
-        hasse=map(_prepare_hasse,(base,posets...)))
+        joint,realized,comparison=f,direction,validation,box,geometry,max_pairs,hasse)
 end
 
 function _transport_selection(c;vertex=nothing,pair=nothing,point=nothing,side=:base,label=nothing,kwargs...)
     candidates=Int[];query_labels=nothing
     if point!==nothing
-        all(o->o isa EncodingResult && _inspection_has_geometry(o),c.objects) ||
+        all(o->o isa EncodingResult && _inspection_can_probe(o),c.objects) ||
             throw(ArgumentError("A parameter point requires two retained planar encoding classifiers."))
         query_labels=map(o->_visual_locate(_inspection_classifier(encoding_map(o)),Tuple(point)),c.objects)
         candidates=findall(==(query_labels),c.pairs)
@@ -182,27 +194,29 @@ function _transport_selection(c;vertex=nothing,pair=nothing,point=nothing,side=:
 end
 
 function _transport_hasse(c,i,s)
-    P=i==0 ? c.base : c.posets[i]
-    ids=i==0 ? collect(1:nvertices(P)) : region_map(c.maps[i])
+    drawing=c.hasse[i+1]
+    P=drawing.poset
+    ids=drawing.local_ids
     M=i==0 ? c.pullbacks[1] : c.originals[i]
     vertex=s.vertex===nothing ? nothing : ids[s.vertex]
     pair=s.pair===nothing ? nothing : (ids[s.pair[1]],ids[s.pair[2]])
-    spec=_hasse_spec(P;vertex,pair,dims=M===nothing ? nothing : M.dims,prepared=c.hasse[i+1],
-        field_label=M===nothing ? nothing : _inspection_field_label(M.field))
+    spec=_hasse_spec(P;vertex,pair,dims=drawing.dims,prepared=drawing.prepared,
+        display_ids=drawing.selected_only ? drawing.ids : nothing,
+        field_label=M===nothing ? nothing : _inspection_field_label(Results._coefficient_field(M)))
     selected=unique(ids[s.candidates])
     labeled=nvertices(P)<=20 ? collect(1:nvertices(P)) :
         sort!(unique(vcat(selected,pair===nothing ? Int[] : collect(pair))))
     layers=AbstractVisualizationLayer[
         l isa TextLayer && length(l.labels)==nvertices(P) ?
             TextLayer(l.labels[labeled],l.positions[labeled],l.color,l.textsize) : l for l in spec.layers]
-    subtitle=spec.subtitle
+    subtitle=drawing.selected_only ? "Order on projected labels" : spec.subtitle
     nvertices(P)>20 && (subtitle*="\nLabels on selection only; all vertices retained for hover")
     isempty(selected) || push!(layers,PointLayer(spec.metadata.positions[selected],_VisualRole(:selected),0.8,16.0))
     side=i==0 ? :base : i==1 ? :left : :right
-    targets=[(;point=spec.metadata.positions[q],side,label=q) for q in 1:nvertices(P)]
+    targets=[(;point=spec.metadata.positions[q],side,label=drawing.ids[q]) for q in 1:nvertices(P)]
     return VisualizationSpec(:transport_hasse;title=i==0 ? (M===nothing ? "Common comparison base" : "Common base (left stalk dimensions)") : i==1 ? "Left finite poset" : "Right finite poset",
         subtitle,layers,axes=spec.axes,legend=spec.legend,
-        metadata=merge(spec.metadata,(;side,pick_targets=targets,selected_ids=selected,labeled_vertices=labeled)))
+        metadata=merge(spec.metadata,(;side,pick_targets=targets,selected_ids=drawing.ids[selected],labeled_vertices=drawing.ids[labeled])))
 end
 
 function _transport_pair_panel(c,s)

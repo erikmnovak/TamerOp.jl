@@ -315,6 +315,12 @@ at `2//5`. Removing consecutive repetitions of a label preserves this
 endpoint. With explicit times, offsets and directions, a slice needs no
 representative grades. To clip the line, supply a box in source coordinates.
 
+If the target labels are already known, use `slice_barcode(enc, chain)`.
+The labels must form a nondecreasing chain. Repeated labels keep their
+positions. For example, `slice_barcode(enc, [u, u, v]; values=[0, 2, 5, 9])`
+uses the identity at `u`, then the map from `u` to `v`. A class present
+throughout the chain gives the interval `[0, 9)`.
+
 ### Inspect a selection
 
 For one space or map use `A.visual_spec(enc; kind=:module_inspector,
@@ -324,6 +330,13 @@ classifier with region geometry, `A.visual_spec(enc; kind=:rank_query_overlay,
 pair=(x, y))` computes the requested rank directly. Drawing the regions
 can still require a visit to every source cell.
 
+For `kind=:generalized_rank` the selected labels must be connected and
+order-convex. When the whole diagram exceeds the drawing or expansion
+limit, the panel shows the order on those labels. A parameter atlas
+can also draw just its sampled labels. An edge there can represent a
+composite map through omitted labels. The numbers in the drawing refer
+to the original target.
+
 A saved view can embed a Fenc document or refer to a `.fenc` file.
 For box and lattice classifiers in two dimensions, the inspector uses
 the cuts to recover the regions, including those that consist of a
@@ -331,6 +344,9 @@ single edge or point. Drawing these regions visits the source cells.
 The default limit is 10,000 cells for a classifier read from these cuts.
 
 The view preserves the bases in which selected vectors were given.
+When the exact encoding retains a finite Fringe presentation, the
+embedded source stores it separately so that the same rows and columns
+can be selected again. The Fenc diagram alone does not specify them.
 For numerical coefficients, it stores the classifier separately from
 the matrices. A standalone Fenc file requires rational coefficients or
 a prime field.
@@ -421,15 +437,26 @@ requirement. Reaching a limit does not establish that the file is invalid.
   starting with generators absent at the source. Computing the matrix can
   also require finding a path and composing the maps along it.
 - `restriction` along a finite map builds the diagram on the supplied
-  source. `generalized_rank` uses the selected spaces and maps. It also
-  checks that the selection is connected and contains each interval
+  source. For a realized joint image, `common_refinement(A, B, joint)`
+  restricts both diagrams along their projections. Each new cover carries
+  the original map between its endpoints, including composites and
+  identities at repeated labels.
+- `generalized_rank` uses the selected spaces and maps. It checks
+  that the selection is connected and contains each interval
   between its vertices. A product of chains gives the size of an interval
   from its side lengths. Other orders can require checks against all
   ambient vertices, subject to the order budget.
-- `multirank` computes the rank of the block matrix of the requested maps.
-  Sampled barcodes use ranks between the sampled labels. A callback
-  `f(enc::EncodingResult)` passed to `invariant` can ask for just one map
-  or rank. A callback taking a module can require full expansion.
+  `interval_rank_summary` runs these checks on each region in the
+  supplied family. The signed coefficients refer to that family.
+- `jordan_type(enc; slices, witness=true)` retains the block matrices
+  between consecutive disjoint subsets in the original stalk bases.
+  `multirank` computes the rank of one such block. A single source and
+  target require just one rank query if they are ordered.
+- Sampled barcodes use ranks between the sampled labels. The complete
+  `rank_invariant` visits every comparable pair and respects the expansion
+  limit even when no module is built. Its output can have quadratic size.
+- A callback `f(enc::EncodingResult)` passed to `invariant` can ask for
+  just one map or rank. A callback taking a module can require full expansion.
 - The Euler signed measure can use dimensions alone. Computing the whole
   dimension vector still visits the target vertices.
 - On a product of chains, `betti_table(enc; vertices=...)` can compute each

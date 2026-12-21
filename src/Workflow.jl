@@ -219,7 +219,7 @@ using ..PLBackend: BoxUpset, BoxDownset, encode_fringe_boxes
 using ..Encoding: build_uptight_encoding_from_fringe,
                  pushforward_fringe_along_encoding,
                  PostcomposedEncodingMap, EncodingMap
-using ..Modules: PModule, PMorphism, cover_edges, dim_at
+using ..Modules: PModule, PMorphism, cover_edges, dim_at, _query_diagram
 using ..FiniteFringe: AbstractPoset, FinitePoset, GridPoset, ProductOfChainsPoset, FringeModule,
                      Upset, Downset, principal_upset, principal_downset, leq, nvertices,
                      poset_equal_opposite
@@ -951,9 +951,6 @@ function rank_map(d::Serialization.FencDocument;source,target)
     return Serialization._fenc_call(() -> Serialization._fenc_target_rank(
         Serialization._fenc_ready(d), Serialization._fenc_label(d,source), Serialization._fenc_label(d,target)))
 end
-function Invariants.rank_map(M::Serialization._FencModule,a::Int,b::Int;kwargs...)
-    return Serialization._fenc_target_rank(M.doc, Serialization._fenc_endpoints(M,a,b)...)
-end
 
 struct _FiniteFringeMap
     order::Serialization._FiniteGrades
@@ -1430,7 +1427,7 @@ function common_refinement(A::EncodingResult, B::EncodingResult,
                            cache=:auto, check::Bool=true)
     session_cache = _resolve_workflow_session_cache(cache)
     return ChangeOfPosets.encode_pmodules_to_common_poset(
-        pmodule(A), pmodule(B), joint; session_cache=session_cache, check=check)
+        _query_diagram(A), _query_diagram(B), joint; session_cache=session_cache, check=check)
 end
 
 # Workflow owns these root bindings. Preserve the owner-native module and
@@ -1463,9 +1460,8 @@ derived_pushforward_right(pi::EncodingMap, object::Union{PModule,PMorphism}; kwa
 
 Canonical workflow wrapper for change-of-poset restriction on an encoded module.
 
-This delegates to `ChangeOfPosets.restriction(pi, pmodule(enc); ...)`, wraps the
-translated module in a typed workflow result, and retains the input through
-[`source_result`](@ref).
+For a finite map, restriction requests only the spaces and maps on its image.
+The result retains the input through [`source_result`](@ref).
 
 Because restriction along `pi : Q -> P` does not generally determine an ambient
 classifier into `Q`, the returned [`ModuleTranslationResult`](@ref) typically
@@ -1473,26 +1469,14 @@ has no ambient encoding map.
 
 Cache contract
 - `cache=:auto` is the canonical one-shot path,
-- `cache=sc::SessionCache` reuses translation plans across repeated calls.
+- `cache=sc::SessionCache` can reuse translation plans for explicit modules.
 """
 function restriction(pi, enc::EncodingResult; cache=:auto, kwargs...)
     session_cache = _resolve_workflow_session_cache(cache)
-    M = if enc.M isa Modules._ImplicitDiagram && pi isa EncodingMap
-        _restrict_diagram(pi, enc; kwargs...)
-    else
-        ChangeOfPosets.restriction(pi, pmodule(enc); session_cache=session_cache, kwargs...)
-    end
+    diagram = pi isa EncodingMap ? _query_diagram(enc) : pmodule(enc)
+    M = ChangeOfPosets.restriction(pi, diagram; session_cache=session_cache, kwargs...)
     meta = _workflow_translation_meta(enc, :restriction)
     return _workflow_translation_result(:restriction, M, pi, enc; classifier=nothing, meta=meta)
-end
-
-function _restrict_diagram(pi, enc; check::Bool=true)
-    if check
-        FiniteFringe._result_posets_equal(pi.P,enc.P) ||
-            throw(ArgumentError("the map must take values in the diagram's poset"))
-        ChangeOfPosets.check_monotone_map(pi; throw=true)
-    end
-    return Modules._restricted_diagram(enc.M, pi.Q, pi.pi_of_q)
 end
 
 """
@@ -2553,8 +2537,6 @@ Base.@constprop :none Base.@noinline Base.@nospecializeinfer function _try_invar
     return true, f(args...; kwargs...)
 end
 
-_query_diagram(enc) = enc.M isa Modules._ImplicitDiagram ? enc.M : pmodule(enc)
-
 function _call_invariant(f, enc::EncodingResult, opts::InvariantOptions; kwargs...)
     # Keep the dimensions-first convention for generic callbacks. An overload
     # specific to EncodingResult can issue its own selected queries.
@@ -2656,7 +2638,9 @@ end
                                            opts::InvariantOptions,
                                            session_cache,
                                            kwargs...)
-    if which === :euler_signed_measure
+    if which === :rank_invariant
+        return true, Invariants.rank_invariant(_query_diagram(enc), opts; kwargs...)
+    elseif which === :euler_signed_measure
         return true, euler_signed_measure(enc; opts=opts, cache=session_cache, kwargs...)
     elseif which === :point_signed_measure
         return true, point_signed_measure(enc; opts=opts, cache=session_cache, kwargs...)
@@ -2664,12 +2648,20 @@ end
         return true, restricted_hilbert(enc; opts=opts, cache=session_cache, kwargs...)
     elseif which === :rank_signed_measure
         return true, rank_signed_measure(enc; opts=opts, cache=session_cache, kwargs...)
+    elseif which === :slice_barcode
+        return true, slice_barcode(enc; opts, cache=session_cache, kwargs...)
     elseif which === :slice_barcodes
         return true, slice_barcodes(enc; opts=opts, cache=session_cache, kwargs...)
     elseif which === :mp_landscape
         return true, mp_landscape(enc; opts=opts, cache=session_cache, kwargs...)
     elseif which === :generalized_rank
         return true, generalized_rank(enc; cache=session_cache, kwargs...)
+    elseif which === :jordan_type
+        return true, jordan_type(enc; cache=session_cache, kwargs...)
+    elseif which === :interval_rank_summary
+        return true, interval_rank_summary(enc; cache=session_cache, kwargs...)
+    elseif which === :gril
+        return true, gril(enc; cache=session_cache, kwargs...)
     elseif which === :multirank
         return true, multirank(enc; cache=session_cache, kwargs...)
     elseif which === :jordan_filtered_rank
@@ -3186,11 +3178,13 @@ euler_surface(C::ModuleCochainComplex{K}, pi; opts::InvariantOptions=InvariantOp
 
 @doc raw"""
     slice_barcode(M::PModule, chain; opts=InvariantOptions(), kwargs...)
+    slice_barcode(enc::EncodingResult, chain; values=nothing, check_chain=true)
     slice_barcode(enc::EncodingResult; opts=InvariantOptions(), kwargs...)
 
 Workflow convenience wrapper returning one slice-barcode value directly.
 
-- On `EncodingResult`, this unwraps `invariant(...; which=:slice_barcode).value`.
+- On an encoding, supply finite labels in `chain` or one direction and one
+  offset in `directions` and `offsets`. Repeated labels retain their positions.
 - For an explicit chain, sampling options do not change the supplied vertices;
   use `values` for endpoints and `check_chain` for chain validation.
 - Use `slice_barcodes(...)` when you want a family of slices or cached plan
@@ -3329,7 +3323,7 @@ Encoding input retains the same finite-poset interpretation as module input.
 jordan_type(M::PModule;kwargs...) = JordanInvariants.jordan_type(M;kwargs...)
 function jordan_type(enc::EncodingResult;cache=:auto,kwargs...)
     enc2=_encoding_with_session_cache(enc,_resolve_workflow_session_cache(cache))
-    return JordanInvariants.jordan_type(pmodule(enc2);kwargs...)
+    return JordanInvariants.jordan_type(_query_diagram(enc2);kwargs...)
 end
 """Build the translated Jordan image family from an exact ambient module or
 an encoding with explicit continuation. Slices contain geometric points.
@@ -3437,7 +3431,7 @@ compression contract. See `Invariants.interval_rank_summary`.
 interval_rank_summary(M::PModule; kwargs...) = Invariants.interval_rank_summary(M; kwargs...)
 function interval_rank_summary(enc::EncodingResult; cache=:auto, kwargs...)
     enc2 = _encoding_with_session_cache(enc, _resolve_workflow_session_cache(cache))
-    return Invariants.interval_rank_summary(pmodule(enc2); kwargs...)
+    return Invariants.interval_rank_summary(_query_diagram(enc2); kwargs...)
 end
 
 """
@@ -3451,7 +3445,7 @@ below the first axes, and constant in the upper tails. See `Invariants.gril`.
 gril(M::PModule, pi; kwargs...) = Invariants.gril(M, pi; kwargs...)
 function gril(enc::EncodingResult; cache=:auto, kwargs...)
     enc2 = _encoding_with_session_cache(enc, _resolve_workflow_session_cache(cache))
-    return Invariants.gril(pmodule(enc2), enc2.pi; kwargs...)
+    return Invariants.gril(_query_diagram(enc2), enc2.pi; kwargs...)
 end
 
 rank_invariant(enc::EncodingResult; opts::InvariantOptions=InvariantOptions(), kwargs...) =
@@ -3481,17 +3475,22 @@ euler_surface(enc::EncodedComplexResult; opts::InvariantOptions=InvariantOptions
 euler_surface(enc::CohomologyDimsResult; opts::InvariantOptions=InvariantOptions(), kwargs...) =
     invariant(enc; which=:euler_surface, opts=opts, kwargs...).value
 
-function slice_barcode(enc::EncodingResult; opts::InvariantOptions=InvariantOptions(), kwargs...)
-    kwargs_nt = NamedTuple(kwargs)
-    directions = get(kwargs_nt, :directions, nothing)
-    offsets = get(kwargs_nt, :offsets, nothing)
-    if directions !== nothing && offsets !== nothing &&
-       directions isa AbstractVector && offsets isa AbstractVector &&
-       length(directions) == 1 && length(offsets) == 1
-        res = slice_barcodes(enc; opts=opts, kwargs...)
-        return res.barcodes[1, 1]
+slice_barcode(enc::EncodingResult, chain::AbstractVector{Int};
+              opts::InvariantOptions=InvariantOptions(), kwargs...) =
+    Invariants.slice_barcode(_query_diagram(enc), chain; kwargs...)
+
+function slice_barcode(enc::EncodingResult; opts::InvariantOptions=InvariantOptions(),
+                       cache=:auto, chain=nothing, kwargs...)
+    if chain !== nothing
+        sc = _resolve_workflow_session_cache(cache)
+        return slice_barcode(_encoding_with_session_cache(enc, sc), chain; opts, kwargs...)
     end
-    return invariant(enc; which=:slice_barcode, opts=opts, kwargs...).value
+    directions = get(kwargs, :directions, nothing)
+    offsets = get(kwargs, :offsets, nothing)
+    directions isa AbstractVector && offsets isa AbstractVector &&
+        length(directions) == length(offsets) == 1 ||
+        throw(ArgumentError("supply a finite chain or exactly one direction and one offset"))
+    return only(slice_barcodes(enc; opts, cache, kwargs...).barcodes)
 end
 
 """

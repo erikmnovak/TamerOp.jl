@@ -550,13 +550,22 @@ function Base.show(io::IO, ::MIME"text/plain", pi::PostcomposedEncodingMap)
     print(io,   "  representatives_cached: ", pi.reps_cache[] !== nothing)
 end
 
-# All other comparisons follow by transitivity. Never index a malformed table.
+# Covers suffice by transitivity. A custom poset may provide only scalar
+# comparisons, in which case the generic cover routine would demand a matrix.
+function _assignment_checks(Q::AbstractPoset)
+    FiniteFringe._check_order_expansion(Q)
+    return ((i,j) for i in 1:nvertices(Q) for j in upset_indices(Q,i) if i != j)
+end
+_assignment_checks(Q::Union{FiniteFringe.FinitePoset,RegionsPoset,
+                            FiniteFringe.ProductOfChainsPoset,FiniteFringe.GridPoset}) =
+    FiniteFringe.cover_edges(Q)
+
 function _check_assignment!(issues, Q, P, labels)
     length(labels) == nvertices(Q) || return push!(issues, "expected one label per source vertex")
     for (q,p) in enumerate(labels)
         1 <= p <= nvertices(P) || return push!(issues, "pi_of_q[$q]=$p must lie in 1:$(nvertices(P))")
     end
-    for (i,j) in FiniteFringe.cover_edges(Q)
+    for (i,j) in _assignment_checks(Q)
         leq(P, labels[i], labels[j]) || return push!(issues, "assignment reverses or loses the comparison $i <= $j")
     end
     return issues
@@ -571,7 +580,7 @@ The returned report checks:
 
 - `length(region_map(pi)) == nvertices(source_poset(pi))`,
 - every image label lies in `1:nvertices(target_poset(pi))`,
-- each source cover maps to an ordered pair, allowing equal labels.
+- each source comparison maps to an ordered pair, allowing equal labels.
 
 Set `throw=true` to raise an `ArgumentError` instead of returning an invalid
 report.

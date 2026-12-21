@@ -68,7 +68,7 @@ using ..InvariantCore: SliceSpec, RankQueryCache,
                        _rank_query_point_tuple, _rank_query_locate!
 import ..InvariantCore: rank_map
 import ..FiniteFringe: AbstractPoset, FinitePoset, ProductOfChainsPoset, GridPoset,
-                       FringeModule, Upset, Downset, fiber_dimension, _coord_at,
+                       FringeModule, Upset, Downset, fiber_dimension, _coord_at, _check_order_expansion,
                        leq, leq_matrix, upset_indices, downset_indices, leq_col, nvertices, build_cache!,
                        _preds
 import ..ZnEncoding
@@ -81,9 +81,9 @@ import ..Serialization: save_mpp_decomposition_json, load_mpp_decomposition_json
                         save_mpp_image_json, load_mpp_image_json
 
 # Invariants are field-generic; some workflows are only exact over QQ.
-import ..Modules: PModule, map_leq, CoverCache, _get_cover_cache, _ImplicitDiagram,
+import ..Modules: PModule, map_leq, CoverCache, _get_cover_cache, _ImplicitDiagram, _QueryDiagram, _query_diagram,
                  _query_poset, dim_at, structure_map
-using ..Results: _coefficient_field
+using ..Results: EncodingResult, _coefficient_field
 using ..CoreModules: coeff_type
 import ..IndicatorResolutions: pmodule_from_fringe
 

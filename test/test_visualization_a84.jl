@@ -378,7 +378,7 @@ end
         V.select_inspection!(s;pair=(2,5))
         snap=V.inspection_snapshot(s)
         @test !snap.metadata.module_materialized_before
-        @test snap.metadata.module_materialized_after
+        @test !snap.metadata.module_materialized_after
         @test snap.metadata.inspection.rank==1
         @test snap.metadata.inspection.source_dimension==1
         @test snap.metadata.inspection.target_dimension==1

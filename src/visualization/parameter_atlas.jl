@@ -100,7 +100,7 @@ function _atlas_relation(x,p,q)
         xy=leq(x.Q,p,q);yx=leq(x.Q,q,p)
     else
         orientation=x isa DataIngestion.FilteredComplex ? x.orientation :
-            _inspection_parameter_orientation(_inspection_classifier(encoding_map(x)))
+            _source_directions(_inspection_classifier(encoding_map(x)))
         xy=all(i->orientation[i]==1 ? p[i]<=q[i] : p[i]>=q[i],eachindex(p))
         yx=all(i->orientation[i]==1 ? q[i]<=p[i] : q[i]>=p[i],eachindex(p))
     end
@@ -171,6 +171,8 @@ Restrict a retained `FilteredComplex`, planar `EncodingResult`, or finite
 `degree` homology over `field=QQField()`; a module keeps its stored field and
 stalks (omit `degree` and `field`). For a finite module, parameters are vertex
 IDs. Grid coordinates are exact query coordinates, not pixels.
+When the target exceeds the drawing or expansion limit, the panels show the
+induced order on the sampled labels. Its edges can represent composite maps.
 
 All ordered endpoint maps are computed, including nonadjacent pairs and
 identities. Incomparable parameters have no map even if their encoding labels
@@ -204,7 +206,7 @@ function parameter_atlas(x::Union{DataIngestion.FilteredComplex,EncodingResult,M
         degree===nothing && field===nothing || throw(ArgumentError("A module atlas uses its stored stalks and field; omit degree and field."))
         field=_inspection_field(x)
         view_dims===nothing || throw(ArgumentError("view_dims applies to source geometry only."))
-        x isa EncodingResult && !_inspection_has_geometry(x) &&
+        x isa EncodingResult && !_inspection_can_probe(x) &&
             throw(ArgumentError("Coordinate atlases support the planar classifiers used by module inspection. Use encoding_module with finite vertex IDs otherwise."))
     end
     field isa Union{CoreModules.QQField,CoreModules.PrimeField} || throw(ArgumentError("Parameter atlases require an exact rational or prime field."))
@@ -220,29 +222,33 @@ function parameter_atlas(x::Union{DataIngestion.FilteredComplex,EncodingResult,M
     shape===nothing && all(i->_atlas_relation(x,points[i],points[i+1]) in (:equal,:comparable),1:length(points)-1) && (sampling=:sampled_path)
     relations=[_atlas_relation(x,p,q) for p in points,q in points]
     count(r->r in (:equal,:comparable),relations)<=max_transitions || throw(ArgumentError("Ordered pairs exceed max_transitions=$max_transitions."))
-    size_bound=source ? sum(DataTypes.cell_counts(x.complex)) : nvertices(_inspection_poset(x))
-    size_bound<=max_cells || throw(ArgumentError("Input has $size_bound cells/vertices, exceeding max_cells=$max_cells."))
-    dims=source ? nothing : _inspection_dimensions(x)
     labels=source ? fill(nothing,length(points)) : x isa Modules.PModule ? points :
         [_visual_locate(_inspection_classifier(encoding_map(x)),p) for p in points]
-    maxdim=source ? size_bound : maximum(dims;init=0)
+    M=source ? nothing : Modules._query_diagram(x)
+    size_bound=if source
+        sum(DataTypes.cell_counts(x.complex))
+    elseif M isa Modules._ImplicitDiagram && !_can_draw_order(M,_inspection_poset(x))
+        length(unique(filter(!iszero,labels)))
+    else
+        nvertices(_inspection_poset(x))
+    end
+    size_bound<=max_cells || throw(ArgumentError("Input has $size_bound cells/vertices, exceeding max_cells=$max_cells."))
+    drawing=source ? nothing : _inspection_order(M,labels)
+    indices=source ? nothing : [q==0 ? nothing : searchsortedfirst(drawing.ids,q) for q in labels]
+    maxdim=source ? size_bound : maximum((drawing.dims[i] for i in indices if i!==nothing);init=0)
     estimate=source ? Int128(6)*length(points)*Int128(size_bound)^2 : Int128(0)
     estimate+=Int128(maxdim)^2*count(r->r in (:equal,:comparable),relations)*(witnesses ? 5 : 1)
-    # A lazy encoding may materialize maps outside the selected restriction.
-    # Include its complete possible block storage in the preflight estimate.
-    if x isa EncodingResult && !Results.result_summary(x).materialized
-        estimate+=sum(Int128(d) for d in dims)^2
-    end
     estimate<=max_matrix_entries || throw(ArgumentError("Conservative algebra estimate $estimate exceeds max_matrix_entries=$max_matrix_entries; reduce states/input or raise the explicit budget."))
-    prepared=source ? nothing : _prepare_hasse(_inspection_poset(x))
+    prepared=source ? nothing : _prepare_hasse(drawing.poset)
     models=source ? [_atlas_source_model(x,p,degree,field) for p in points] : nothing
     states=map(eachindex(points)) do i
         p=points[i];label=labels[i]
-        dimension=source ? dimensions(models[i].H).homology : label==0 ? nothing : dims[label]
+        dimension=source ? dimensions(models[i].H).homology : label==0 ? nothing : drawing.dims[indices[i]]
         active=source ? models[i].global_ids : Int[]
         counts=source ? length.(models[i].active) : Int[]
         view=source ? first(visual_spec(x;parameter=p,view_dims,max_cells).panels) :
-            _hasse_spec(_inspection_poset(x);dims,vertex=label==0 ? nothing : label,prepared,field_label=_inspection_field_label(field))
+            _hasse_spec(drawing.poset;dims=drawing.dims,vertex=indices[i],prepared,
+                display_ids=drawing.selected_only ? drawing.ids : nothing,field_label=_inspection_field_label(field))
         (;index=i,parameter=p,label,dimension,active,counts,view)
     end
     transitions=Dict{Tuple{Int,Int},NamedTuple}();K=CoreModules.coeff_type(field)
@@ -261,7 +267,6 @@ function parameter_atlas(x::Union{DataIngestion.FilteredComplex,EncodingResult,M
             inc=_atlas_inclusion(models[i],models[j],K)
             ChainComplexes.induced_map_on_homology(models[i].H,models[j].H,inc)
         else
-            M=x isa EncodingResult ? Results.encoding_module(x) : x
             copy(Modules.structure_map(M;source=labels[i],target=labels[j]))
         end
         r=defined ? FieldLinAlg.rank(field,A) : nothing
@@ -273,7 +278,7 @@ function parameter_atlas(x::Union{DataIngestion.FilteredComplex,EncodingResult,M
             kernel_dimension=defined ? size(A,2)-r : nothing,cokernel_dimension=defined ? size(A,1)-r : nothing,
             entries,kernel,cokernel,chains...)
     end
-    orientation=source ? x.orientation : x isa Modules.PModule ? nothing : _inspection_parameter_orientation(_inspection_classifier(encoding_map(x)))
+    orientation=source ? x.orientation : x isa Modules.PModule ? nothing : _source_directions(_inspection_classifier(encoding_map(x)))
     options=(;degree,witnesses,view_dims,sampling,grid_shape=shape,orientation,
         budgets=(;max_states,max_transitions,max_cells,max_matrix_entries),workspace_estimate=estimate)
     ParameterAtlas(x,field,states,transitions,options)

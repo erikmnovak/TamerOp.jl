@@ -60,7 +60,7 @@ function _rank_section_row(obj, dims, anchor::Int, from::Bool)
             elseif dims[u] == 0 || dims[v] == 0
                 0
             else
-                M === nothing && (M = obj isa EncodingResult ? Results.encoding_module(obj) : obj)
+                M === nothing && (M = Modules._query_diagram(obj))
                 queries += 1
                 InvariantCore.rank_map(M, u, v)
             end
@@ -86,7 +86,7 @@ function _rank_section_geometry(pi, geometry, anchor, from)
     # their exact represented values for clipping, just as static requests do.
     anchor = _visual_point(anchor)
     section = _RankSectionClassifier(pi, anchor, from)
-    orientation = _inspection_parameter_orientation(pi)
+    orientation = _source_directions(pi)
     # The comparable orthant is the intersection a_i*x <= b_i.
     normals = ntuple(i -> ntuple(j -> i == j ? (from ? -orientation[i] : orientation[i]) : 0, 2), 2)
     bounds = ntuple(i -> normals[i][i] * anchor[i], 2)
@@ -232,7 +232,7 @@ function _rank_section_panel(obj, prepared, anchor, domain, row, selection, maxi
     end
     fixed_coordinates = row.from ? (:p1,:p2) : (:q1,:q2)
     varying_coordinates = row.from ? (:q1,:q2) : (:p1,:p2)
-    orientation = _inspection_parameter_orientation(pi)
+    orientation = _source_directions(pi)
     axes = merge(geometry.axes, (; xlabel="$(varying_coordinates[1]) ($(orientation[1] == 1 ? "increasing" : "decreasing") order)",
         ylabel="$(varying_coordinates[2]) ($(orientation[2] == 1 ? "increasing" : "decreasing") order)"))
     subtitle *= "\n$(join(fixed_coordinates, ", ")) fixed; labels: rank / dim\nSolid/dashed = included/excluded; dotted = window cut"
@@ -320,8 +320,8 @@ exact boundaries are retained; floating conversion is only for drawing.
 
 Each distinct anchor label computes one rank row/column, reusing it across
 small multiples with different exact anchors. No all-pairs table is made and
-no row matrices are retained. Rank queries may materialize a lazy module;
-only the selected map is copied into the readout. `matrix_limit` limits shown
+no row matrices are retained. The row uses individual rank queries.
+Only the selected map is copied into the readout. `matrix_limit` limits shown
 entries, not matrix construction. Finite viewing `box` bounds the drawing,
 not the mathematical rank. Numerical fields use their rank tolerances.
 

@@ -109,7 +109,7 @@ function _prepare_hasse(P::AbstractPoset)
 end
 
 function _hasse_spec(P::AbstractPoset; dims=nothing, vertex=nothing, pair=nothing,
-                     field_label=nothing, prepared=nothing)
+                     field_label=nothing, prepared=nothing, display_ids=nothing)
     n = nvertices(P)
     vertex === nothing || (vertex isa Integer && !(vertex isa Bool) && 1 <= vertex <= n) ||
         throw(ArgumentError("vertex must be a poset vertex identifier in 1:$n"))
@@ -141,7 +141,8 @@ function _hasse_spec(P::AbstractPoset; dims=nothing, vertex=nothing, pair=nothin
         SegmentLayer(segments, _VisualRole(:edge), 1.0, 1.4),
         PolygonLayer(heads, _VisualRole(:edge), _VisualRole(:edge), 1.0, 0.0),
     ]
-    legend_entries = [(; label="cover relation (upward)", color=_VisualRole(:edge), style=:line, linestyle=:solid)]
+    cover_label = display_ids === nothing ? "cover relation (upward)" : "cover among displayed labels"
+    legend_entries = [(; label=cover_label, color=_VisualRole(:edge), style=:line, linestyle=:solid)]
     if relation in (:cover, :comparable)
         u, v = selected_pair
         selected_segments = NTuple{4,Float64}[]
@@ -177,7 +178,7 @@ function _hasse_spec(P::AbstractPoset; dims=nothing, vertex=nothing, pair=nothin
     label_positions = NTuple{2,Float64}[]
     for v in 1:n
         push!(layers, PointLayer([positions[v]], _VisualRole(:categorical, v), 1.0, 17.0))
-        label = string(v)
+        label = string(display_ids === nothing ? v : display_ids[v])
         dimensions === nothing || (label *= "\ndim = $(dimensions[v])")
         v == selected_vertex && (label *= "\nselected")
         if selected_pair !== nothing
@@ -209,6 +210,7 @@ function _hasse_spec(P::AbstractPoset; dims=nothing, vertex=nothing, pair=nothin
         interaction=_default_interaction(; labels=true),
         metadata=(; object=:finite_poset, layout=:schematic, hide_decorations=true,
                     vertex_ids=collect(1:n), positions, cover_edges=edges, dimensions,
+                    (display_ids === nothing ? (;) : (;display_ids=collect(display_ids)))...,
                     selected_vertex, selected_pair, relation, field_label,
                     ranks=layout.ranks, components=layout.components,
                     figure_size=(760, 560), legend_position=:bottom))

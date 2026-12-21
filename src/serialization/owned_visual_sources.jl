@@ -143,7 +143,47 @@ function _visual_encoding_source(enc,max_vertices)
         buf = IOBuffer()
         write_fenc(buf,EncodingResult(enc.P,M,enc.pi;presentation=enc.presentation,opts=enc.opts))
     end
-    return Dict("source_kind"=>"encoding","fenc"=>String(take!(buf)))
+    payload = Dict("source_kind"=>"encoding","fenc"=>String(take!(buf)))
+    # Fenc records the diagram in its chosen bases. Support IDs belong to
+    # the retained presentation, which cannot be inferred from those maps.
+    H = encoding_presentation(enc)
+    if H !== nothing
+        fringe = IOBuffer()
+        write_fringe(fringe,H)
+        payload["fringe"] = String(take!(fringe))
+    end
+    return payload
+end
+
+function _visual_exact_encoding(p,max_vertices)
+    has_fringe = haskey(p,"fringe")
+    keys = has_fringe ? ("source_kind","fenc","fringe") : ("source_kind","fenc")
+    _visual_data_keys(p,keys,"encoding source payload")
+    d = read_fenc(IOBuffer(p["fenc"]))
+    _visual_source_vertex_budget(_fenc_size(d),max_vertices)
+    enc = _fenc_result(d;max_regions=max_vertices)
+    has_fringe || return enc
+    f = read_fringe(IOBuffer(p["fringe"]);validation=:syntax)
+    f.domain === :finite && f.field == d.field ||
+        throw(ArgumentError("a retained presentation requires the diagram's field and finite order"))
+    _visual_source_vertex_budget(_fringe_nvertices(f.order),max_vertices)
+    spec = _fringe_checked(f)
+    FiniteFringe._result_posets_equal(enc.P,_fringe_poset(spec.order)) ||
+        throw(ArgumentError("the retained presentation and diagram have different labelled orders"))
+    # Different bases can describe the same spaces. Check necessary
+    # invariants without populating the diagram's module cache.
+    data = (; doc=f, spec)
+    for v in 1:nvertices(enc.P)
+        _fenc_fringe_rank(data,v,v) == Modules.dim_at(enc.M,v) ||
+            throw(ArgumentError("retained presentation disagrees with the dimension at vertex $v"))
+    end
+    for (u,v) in FiniteFringe.cover_edges(enc.P)
+        a,b = _fenc_endpoints(enc.M,u,v)
+        _fenc_fringe_rank(data,u,v) == _fenc_target_rank(d,a,b) ||
+            throw(ArgumentError("retained presentation disagrees with the rank on cover $u to $v"))
+    end
+    H = _fringe_native(f,spec,enc.P)
+    return EncodingResult(enc.P,enc.M,enc.pi;H,presentation=d,opts=enc.opts)
 end
 
 function _visual_numeric_encoding(p,max_vertices)
@@ -170,7 +210,8 @@ end
 
 Save a supported source as canonical owned JSON text, independently of a view.
 Finite modules retain their labelled poset, coefficient field and every cover
-matrix in the original stalk bases. Exact encodings store a Fenc document.
+matrix in the original stalk bases. Exact encodings store a Fenc document
+and, when present, a separate finite Fringe presentation for support selection.
 Numerical encodings store the classifier and the coordinate module.
 Ordinary diagrams reuse their full owned result format. Runtime
 caches, callbacks and construction workspaces are excluded.
@@ -213,10 +254,7 @@ function visual_source_from_json(text::AbstractString;max_vertices=10_000)
             _visual_data_keys(p,("source_kind","module"),"module source payload")
             return _visual_module_source_from_obj(p["module"];max_vertices)
         elseif p["source_kind"]=="encoding"
-            _visual_data_keys(p,("source_kind","fenc"),"encoding source payload")
-            d = read_fenc(IOBuffer(p["fenc"]))
-            _visual_source_vertex_budget(_fenc_size(d),max_vertices)
-            return _fenc_result(d;max_regions=max_vertices)
+            return _visual_exact_encoding(p,max_vertices)
         elseif p["source_kind"]=="numerical_encoding"
             return _visual_numeric_encoding(p,max_vertices)
         elseif p["source_kind"]=="persistence_diagram"

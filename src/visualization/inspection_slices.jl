@@ -5,7 +5,7 @@
 function _inspection_slice_capability(obj, geometry_available)
     geometry_available || return (false, "A slice requires a supported planar encoding.")
     pi = _inspection_classifier(encoding_map(obj))
-    if pi isa GridEncodingMap && any(!=(1), _inspection_parameter_orientation(pi))
+    if pi isa GridEncodingMap && any(!=(1), _source_directions(pi))
         return (false, "Linked slices currently require positively oriented grid axes.")
     end
     return (true, "")
@@ -201,10 +201,9 @@ function _inspection_slice_result(obj, prepared, line, limit; scope=:window)
             "viewing box; missing labels are not interpreted as zero spaces."))
         push!(chain, label)
     end
-    # Materialization is explicit slice work, never hover or interval selection.
     # Integer barcode endpoints index the alternating point/open strata. Only
     # proved-constant complete-line tails justify infinite real endpoints.
-    M = Results.encoding_module(obj)
+    M = Modules._query_diagram(obj)
     bars = slice_barcode(M, chain; values=nothing, check_chain=true)
     records = NamedTuple[]
     for ((first_index, after_index), multiplicity) in bars

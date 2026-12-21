@@ -40,6 +40,11 @@ function EncodingCore._sample_type(pi::_FencMap)
         return AlgebraicReal
     return QQ
 end
+function EncodingCore._rank_grade(pi::_FencMap,x)
+    d = pi.doc
+    d.domain === :product || return x
+    return EncodingCore._check_grade_coordinates(x, (a.integer for a in d.source))
+end
 function EncodingCore._outside_window(pi::_FencMap,x)
     d = pi.doc
     d.domain === :product && x isa Union{AbstractVector,Tuple} &&
@@ -153,9 +158,10 @@ end
 
 # Planar box and lattice views need the cuts, not a description of the
 # generators that produced them. A small image can still have a huge grid.
-function _fenc_cut_plane(pi::_FencMap)
+# A few probes do not require drawing or enumerating all source cells.
+function _fenc_cut_plane(pi::_FencMap; draw=true)
     d = pi.doc
     d.domain in (:real,:lattice) && length(d.axes) == 2 || return nothing
-    pi.limit === nothing || prod(a.size for a in d.axes) <= pi.limit || return nothing
+    !draw || pi.limit === nothing || prod(big(a.size) for a in d.axes) <= pi.limit || return nothing
     return d.domain
 end

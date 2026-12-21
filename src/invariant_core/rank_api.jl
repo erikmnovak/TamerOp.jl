@@ -98,6 +98,11 @@ function rank_map(M::Union{PModule{K},FringeModule{K}}, pi, x, y, opts::Invarian
     return rank_map(M, labels...; cache, memo)
 end
 
+# Quotients can compute a rank by elimination without choosing a basis.
+function rank_map(M::_FencModule, a::Int, b::Int; cache=nothing, memo=nothing)
+    return _fenc_target_rank(M.doc, _fenc_endpoints(M,a,b)...)
+end
+
 # For p <= q, an interval contributes exactly when it contains both grades.
 function rank_map(M::_FringeIntervals, p::Int, q::Int; cache=nothing, memo=nothing)
     1 <= p <= q <= length(M.dims) || throw(ArgumentError("expected 1 <= source <= target <= n"))

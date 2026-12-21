@@ -39,9 +39,7 @@ describe(r::GeneralizedRankValidationSummary) = r.report
     return nothing
 end
 
-const _RankDiagram = Union{PModule,_ImplicitDiagram}
-
-function _gr_field(M::_RankDiagram)
+function _gr_field(M::_QueryDiagram)
     field = _coefficient_field(M)
     field isa Union{QQField,PrimeField} ||
         throw(ArgumentError("generalized rank requires an exact QQField or PrimeField; RealField is not supported"))
@@ -79,12 +77,16 @@ end
 
 """
     check_generalized_rank_region(M; vertices, budget=GeneralizedRankBudget(), throw=false)
+    check_generalized_rank_region(enc::EncodingResult; vertices, kwargs...)
 
 Validate a nonempty, connected, order-convex selection of finite-poset labels.
 This checks the query domain, not functoriality of a hand-built module. Labels
 refer to the ambient order; they are not samples of an unspecified ambient region.
 """
-function check_generalized_rank_region(M::_RankDiagram; vertices,
+check_generalized_rank_region(enc::EncodingResult; kwargs...) =
+    check_generalized_rank_region(_query_diagram(enc); kwargs...)
+
+function check_generalized_rank_region(M::_QueryDiagram; vertices,
         budget::GeneralizedRankBudget=GeneralizedRankBudget(), throw::Bool=false)
     issues = String[]
     labels = Int[]
@@ -175,15 +177,35 @@ Base.show(io::IO, r::GeneralizedRankResult) =
 
 # The same presentation applies to a finite poset and to the finite diagram
 # obtained by contracting connected constant fibers of a continuous worm.
-function _gr_presentations(M::_RankDiagram, labels, edges, budget)
-    K = coeff_type(_coefficient_field(M))
+function _gr_diagram(M::_QueryDiagram, labels, edges, budget; witnesses=false)
     dims = [dim_at(M,v) for v in labels]
+    # A zero stalk kills the comparison on a connected diagram.
+    !witnesses && any(iszero,dims) && return 0
     d = sum(big, dims)
     _gr_bound(d, budget.max_dimension, "stalk dimension")
     nr = sum((big(dims[b]) for (a,b) in edges); init=big(0))
     nc = sum((big(dims[a]) for (a,b) in edges); init=big(0))
     # Includes bases/projection/comparison upper bounds, even for sparse inputs.
     _gr_bound(d * (nr + nc) + 3*d*d, budget.max_matrix_entries, "matrix entries")
+    # Keep the same budget checks for the direct dimension and arrow queries.
+    !witnesses && length(labels) == 1 && return only(dims)
+    if !witnesses && length(labels) == 2 && length(edges) == 1
+        a,b = only(edges)
+        return rank_map(M, labels[a], labels[b])
+    end
+    C, R, offsets = _gr_presentations(M, labels, edges, dims, nr, nc, d)
+    L = Matrix(FieldLinAlg.nullspace(_coefficient_field(M), C))
+    Q = Matrix(transpose(FieldLinAlg.nullspace(_coefficient_field(M), transpose(R))))
+    # Use one anchor. A sum over vertices can vanish in finite characteristic.
+    anchor = offsets[1]+1:offsets[2]
+    comparison = Q[:,anchor] * L[anchor,:]
+    rank = FieldLinAlg.rank_dim(_coefficient_field(M), comparison)
+    witnesses || return rank
+    return GeneralizedRankResult(_query_poset(M), _coefficient_field(M), copy(labels), dims, rank, L, Q, comparison)
+end
+
+function _gr_presentations(M, labels, edges, dims, nr, nc, d)
+    K = coeff_type(_coefficient_field(M))
     offsets = cumsum([0; dims])
     ci = Int[]; cj = Int[]; cv = K[]
     ri = Int[]; rj = Int[]; rv = K[]
@@ -207,20 +229,6 @@ function _gr_presentations(M::_RankDiagram, labels, edges, budget)
     return sparse(ci,cj,cv,Int(nr),Int(d)), sparse(ri,rj,rv,Int(d),Int(nc)), offsets
 end
 
-function _gr_diagram(M::_RankDiagram, labels, edges, budget; witnesses=false)
-    # A zero stalk forces the canonical comparison to be zero on a connected diagram.
-    !witnesses && any(v -> iszero(dim_at(M,v)), labels) && return 0
-    C, R, offsets = _gr_presentations(M, labels, edges, budget)
-    L = Matrix(FieldLinAlg.nullspace(_coefficient_field(M), C))
-    Q = Matrix(transpose(FieldLinAlg.nullspace(_coefficient_field(M), transpose(R))))
-    # ONE anchor, never the sum over vertices (that sum fails in finite characteristic).
-    anchor = offsets[1]+1:offsets[2]
-    comparison = Q[:,anchor] * L[anchor,:]
-    rank = FieldLinAlg.rank_dim(_coefficient_field(M), comparison)
-    witnesses || return rank
-    return GeneralizedRankResult(_query_poset(M), _coefficient_field(M), copy(labels), diff(offsets), rank, L, Q, comparison)
-end
-
 """
     generalized_rank(M; vertices, witnesses=false, budget=GeneralizedRankBudget())
 
@@ -232,10 +240,14 @@ can distinguish modules with the same stalk dimensions and pairwise ranks.
 No enumeration of all intervals is performed. An encoding wrapper uses its
 finite labels; ambient geometric queries require a separate justified restriction.
 """
-function generalized_rank(M::_RankDiagram; vertices, witnesses::Bool=false,
+function generalized_rank(M::_QueryDiagram; vertices, witnesses::Bool=false,
         budget::GeneralizedRankBudget=GeneralizedRankBudget())
     _gr_field(M)
     labels = check_generalized_rank_region(M; vertices=vertices, budget=budget, throw=true).vertices
+    return _gr_region_rank(M, labels, budget; witnesses)
+end
+
+function _gr_region_rank(M, labels, budget; witnesses=false)
     k = length(labels)
     P = _query_poset(M)
     order = [leq(P,a,b) for a in labels, b in labels]
@@ -285,7 +297,7 @@ interval family. No exhaustive family is generated. `:total` retains every map
 needed by the restricted diagram; other compression systems need separate
 theorems and are rejected. Coefficients use `BigInt` to avoid Mobius overflow.
 """
-function interval_rank_summary(M::PModule; family, compression::Symbol=:total,
+function interval_rank_summary(M::_QueryDiagram; family, compression::Symbol=:total,
         budget::GeneralizedRankBudget=GeneralizedRankBudget())
     _gr_field(M)
     compression === :total || throw(ArgumentError("only the :total diagram compression is supported"))
@@ -294,7 +306,7 @@ function interval_rank_summary(M::PModule; family, compression::Symbol=:total,
     _gr_bound(big(length(family))^2, budget.max_order_checks, "family comparisons")
     regions = Vector{Int}[check_generalized_rank_region(M; vertices=I, budget=budget, throw=true).vertices for I in family]
     length(unique(regions)) == length(regions) || throw(ArgumentError("interval family must not contain duplicate regions"))
-    ranks = Int[generalized_rank(M; vertices=I, budget=budget) for I in regions]
+    ranks = Int[_gr_region_rank(M, I, budget) for I in regions]
     weights = BigInt.(ranks)
     order = sortperm(length.(regions); rev=true)
     for (position,i) in enumerate(order)
@@ -302,7 +314,7 @@ function interval_rank_summary(M::PModule; family, compression::Symbol=:total,
             issubset(regions[i],regions[j]) && (weights[i] -= weights[j])
         end
     end
-    return IntervalRankSummary(M.Q, regions, ranks, weights)
+    return IntervalRankSummary(_query_poset(M), regions, ranks, weights)
 end
 
 """

@@ -105,7 +105,7 @@ _visual_locate(pi::GridEncodingMap{2}, p) = locate(pi, collect(_visual_point(p))
 _visual_locate(pi::ZnEncodingMap, p) = locate(pi, (round(Int, p[1]), round(Int, p[2])))
 
 _lattice_tiles(pi) = pi isa ZnEncodingMap
-_lattice_tiles(pi::Serialization._FencMap) = Serialization._fenc_cut_plane(pi) === :lattice
+_lattice_tiles(pi::Serialization._FencMap) = Serialization._fenc_cut_plane(pi;draw=false) === :lattice
 function _visual_locate(pi::Serialization._FencMap,p)
     return locate(pi,_lattice_tiles(pi) ? round.(BigInt,Tuple(p)) : p)
 end

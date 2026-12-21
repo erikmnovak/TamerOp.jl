@@ -847,7 +847,13 @@ end
 abstract type _ImplicitDiagram end
 function _restricted_diagram end
 
-_query_poset(M::Union{PModule,_ImplicitDiagram}) = _result_payload_poset(M)
+# Preserve the owner's selected queries. Other payloads retain the ordinary
+# conversion contract of encoding_module.
+const _QueryDiagram = Union{PModule,_ImplicitDiagram}
+_query_diagram(M::_QueryDiagram) = M
+_query_diagram(enc::Results.EncodingResult) =
+    enc.M isa _QueryDiagram ? enc.M : Results.encoding_module(enc)
+_query_poset(M::_QueryDiagram) = _result_payload_poset(M)
 _query_poset(H::FiniteFringe.FringeModule) = H.P
 _query_module(M::PModule, labels::Vector{Int}) = (M, labels)
 

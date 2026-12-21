@@ -472,6 +472,8 @@ end
     # reject dense order materialization.
     scalar = A79ScalarOrderPoset(4)
     @test FF.check_poset(scalar; throw=true).valid
+    @test TO.Encoding.check_encoding_map(TO.Encoding.EncodingMap(scalar,scalar,[1,1,2,3])).valid
+    @test !TO.Encoding.check_encoding_map(TO.Encoding.EncodingMap(scalar,scalar,[1,3,2,4])).valid
     scalar_regions = FF.RegionsPoset(scalar, [[1], [2, 3], [4]])
     @test FF.leq_matrix(scalar_regions) == expected
     @test FF.check_poset(scalar_regions; throw=true).valid

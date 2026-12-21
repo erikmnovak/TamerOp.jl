@@ -132,7 +132,12 @@ _result_payload_poset(::Any) = nothing
 
 function _check_result_base!(issues, P, Q, label)
     Q === nothing && return push!(issues, "$label has no inspectable finite base poset.")
-    _result_posets_equal(P, Q) || push!(issues, "$label base poset disagrees with the result poset.")
+    try
+        _result_posets_equal(P, Q) || push!(issues, "$label base poset disagrees with the result poset.")
+    catch err
+        err isa InterruptException && rethrow()
+        push!(issues, "$label base comparison failed: $(sprint(showerror,err))")
+    end
     return nothing
 end
 

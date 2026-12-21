@@ -20,6 +20,15 @@ end
 
 # ----- Rank invariant ----------------------------------------------------------
 
+# Prepare shared caches before starting workers. Each explicit module needs
+# its own memo per worker. Implicit owners supply their own rank algorithms.
+function _rank_table_cache(M::PModule)
+    build_cache!(M.Q; cover=true, updown=true)
+    return _get_cover_cache(M.Q)
+end
+_rank_table_cache(::_ImplicitDiagram) = nothing
+_rank_table_memo(::PModule{K}, n) where K = _RankRowMemo(K, n)
+_rank_table_memo(::_ImplicitDiagram, n) = nothing
 
 """
     rank_invariant(M::PModule{K}; opts=InvariantOptions(), store_zeros=false) -> RankInvariantResult
@@ -46,20 +55,20 @@ quadratic when the requested invariant itself has that many entries. For a few
 selected pairs, use `rank_map` instead of constructing the full invariant.
 """
 function rank_invariant(
-    M::PModule{K},
+    M::_QueryDiagram,
     opts::InvariantOptions;
     store_zeros::Bool = false
-) where {K}
+)
     threads = _default_threads(opts.threads)
-    Q = M.Q
-    # Two-phase threading: build caches once, then threaded loops read-only.
-    build_cache!(Q; cover=true, updown=true)
-    cc = _get_cover_cache(Q)
+    Q = _query_poset(M)
+    # The output can visit the entire order even without a dense module.
+    _check_order_expansion(Q)
+    cc = _rank_table_cache(M)
     n = nvertices(Q)
     if threads && Threads.nthreads() > 1
         chunks = Vector{Vector{Pair{Tuple{Int,Int},Int}}}(undef, min(n, Threads.nthreads()))
         _foreach_workchunk(n; threads=true) do vertices, slot
-            local memo = _RankRowMemo(K, n)
+            local memo = _rank_table_memo(M, n)
             local entries = Pair{Tuple{Int,Int},Int}[]
             local r
             for a in vertices, b in upset_indices(Q, a)
@@ -80,7 +89,7 @@ function rank_invariant(
 
     ranks = Dict{Tuple{Int,Int},Int}()
     sizehint!(ranks, n)
-    memo = _RankRowMemo(K, n)
+    memo = _rank_table_memo(M, n)
     for a in 1:nvertices(Q)
         for b in upset_indices(Q, a)
             r = rank_map(M, a, b; cache = cc, memo = memo)
@@ -225,11 +234,12 @@ by first locating its region via `locate(pi, x)`.
 
 If `opts.strict=true` (the effective default) and `locate` returns 0, an
 error is thrown. With `opts.strict=false`, unknown regions return 0.
+Integer axes still require integral grades, even outside the window.
 """
 function restricted_hilbert(M::PModule{K}, pi, x, opts::InvariantOptions)::Int where {K}
     strict0 = opts.strict === nothing ? true : opts.strict
 
-    p = locate(pi, x)
+    p = _rank_label(pi, x, strict0)
     if p == 0
         strict0 && error("restricted_hilbert: locate(pi, x) returned 0 (unknown region)")
         return 0

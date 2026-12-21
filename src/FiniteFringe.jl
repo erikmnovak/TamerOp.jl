@@ -95,7 +95,9 @@ function _result_posets_equal(P::AbstractPoset, Q::AbstractPoset)
     P === Q && return true
     n = nvertices(P)
     n == nvertices(Q) || return false
-    # Validate label-preserving order equality without constructing dense order matrices.
+    # Even without a dense matrix this fallback visits the whole order.
+    _check_order_expansion(P)
+    _check_order_expansion(Q)
     for j in 1:n, i in 1:n
         leq(P, i, j) == leq(Q, i, j) || return false
     end

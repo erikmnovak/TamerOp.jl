@@ -19,7 +19,7 @@ using JSON3
 using ..CoreModules: _foreach_workchunk, EncodingCache, AbstractCoeffField, RegionPosetCachePayload,
                      AbstractSlicePlanCache, _StructuralCacheKey, _structural_cache_key
 using ..Options: InvariantOptions
-using ..EncodingCore: _source_directions, _sample_type, _sampling_bounds, _grade_axes
+using ..EncodingCore: _source_directions, _sample_type, _sampling_bounds, _grade_axes, _outside_window
 using ..EncodingCore: PLikeEncodingMap, CompiledEncoding, GridEncodingMap, locate, locate_many!, axes_from_encoding, dimension, representatives
 using Statistics: mean
 using ..Stats: _wilson_interval
@@ -47,11 +47,10 @@ using ..InvariantCore: SliceSpec, RankQueryCache,
                        _eye, rank_map,
                        FloatBarcode, IndexBarcode,
                        EndpointPair, PackedBarcode, PackedBarcodeGrid, PackedIndexBarcode, PackedFloatBarcode,
-                       _empty_index_barcode, _empty_float_barcode,
+                       _empty_index_barcode,
                        _empty_packed_index_barcode, _empty_packed_float_barcode,
                        _packed_grid_undef, _packed_grid_from_matrix,
                        _packed_total_multiplicity,
-                       _to_float_barcode,
                        _packed_barcode_from_rank,
                        _barcode_from_packed, _pack_float_barcode,
                        _float_dict_matrix_from_packed_grid,
@@ -75,7 +74,7 @@ import Base.Threads
 import ..Serialization: save_mpp_decomposition_json, load_mpp_decomposition_json,
                         save_mpp_image_json, load_mpp_image_json
 import ..Serialization
-import ..Modules: PModule, map_leq, CoverCache, _get_cover_cache, _ImplicitDiagram
+import ..Modules: PModule, map_leq, CoverCache, _get_cover_cache, _ImplicitDiagram, _QueryDiagram, _query_poset
 import ..IndicatorResolutions: pmodule_from_fringe
 import ..ZnEncoding: ZnEncodingMap
 
@@ -128,14 +127,6 @@ function _normalize_axis_aligned_box(box)
 end
 
 @inline _resolve_box(pi, box) = (box === :auto ? (pi isa PLikeEncodingMap ? window_box(pi) : nothing) : box)
-
-@inline function _values_are_float_vector(v)
-    v isa AbstractVector || return false
-    @inbounds for x in v
-        x isa AbstractFloat || return false
-    end
-    return true
-end
 
 @inline function _values_are_int_vector(v)
     v isa AbstractVector || return false
@@ -251,7 +242,8 @@ If the intersection is empty, both returned vectors are empty.
 
 `drop_unknown=true` omits samples with classifier label zero. To keep
 them, set `drop_unknown=false` and `opts.strict=false`. Retaining zero
-labels in strict mode raises an error.
+labels in strict mode raises an error. A barcode requires a space at
+every retained sample and rejects chains containing label zero.
 `check_chain=true` also checks the resulting labels against the target order
 when it is available.
 
@@ -310,10 +302,13 @@ _SampleTail(::Type{T}) where T = _SampleTail(zero(T),zero(T),false,false)
     tail.started = true
     tail.removed |= removed
 end
-function _sample_endpoint(tail)
-    step = tail.last - tail.previous
-    return tail.last + (iszero(step) ? one(step) : step)
+function _next_sample(a, b)
+    step = b - a
+    t = b + (iszero(step) ? one(step) : step)
+    isfinite(t) && t > b || throw(ArgumentError("supply a finite final endpoint after the last sample"))
+    return t
 end
+_sample_endpoint(tail) = _next_sample(tail.previous, tail.last)
 _slice_endpoints(chain, values) = length(values) == length(chain) ? _extended_values_view(values) : values
 
 function _slice_chain_collect(
@@ -356,6 +351,7 @@ function _slice_chain_collect(
         locate_ws=locate_ws,
     )
     isempty(tvals) && return chain, tvals
+    endpoints && !drop_unknown && 0 in chain && _unknown_barcode_sample()
     if check_chain
         _check_chain_monotone(pi, x0f, dirf, chain, tvals; strict=(opts.strict === nothing ? true : opts.strict))
     end
@@ -478,6 +474,7 @@ end
 
 function _slice_chain_visit(pi, x, dir, opts, emit; kwargs...)
     _oriented_slice_direction(pi,dir)
+    length(x) == length(dir) || throw(ArgumentError("slice offset dimension mismatch"))
     tail = _SampleTail(Float64)
     _visit_slice_samples(pi,x,dir,opts,(; emit, tail); kwargs...)
     return tail
@@ -623,11 +620,16 @@ function _sampled_chain(pi::Union{ZnEncodingMap,CompiledEncoding{<:ZnEncodingMap
                   _unwrap_compiled(pi), x0, dir, opts, endpoints; ts, kwargs...)
 end
 
+# A raw chain can report an unclassified sample. No stalk is defined there.
+_unknown_barcode_sample() = throw(ArgumentError(
+    "a barcode requires a label at every retained sample. Set drop_unknown=true to skip unknown samples."))
+
 # Helper: assert that `chain` is a chain in the poset Q (consecutive comparability suffices).
 function _assert_chain(Q, chain::AbstractVector{Int})
     m = length(chain)
     m >= 1 || error("expected a nonempty chain")
     for q in chain
+        q == 0 && _unknown_barcode_sample()
         (1 <= q <= nvertices(Q)) || error("chain vertex out of range: $q")
     end
     for i in 1:m-1
@@ -666,17 +668,19 @@ end
 
 # Extend a length-m vector of parameter values to length m+1 by adding one extra endpoint.
 # This lets us encode half-open intervals [birth, death) with death == m+1.
-function _extend_values(values::AbstractVector)
-    m = length(values)
-    m >= 1 || error("values must be nonempty")
-    if m == 1
-        step = one(values[1])
-    else
-        step = values[end] - values[end-1]
-        step == zero(step) && (step = one(step))
+function _checked_slice_values(values; extend=true)
+    values isa AbstractVector{<:Real} && all(isfinite, values) && issorted(values) ||
+        throw(ArgumentError("slice values must be a nondecreasing vector of finite real numbers"))
+    # Widen before both the subtraction and the addition. Keep the
+    # original type if it can represent the result.
+    if extend && !isempty(values) && eltype(values) <: Base.BitInteger
+        b = widen(values[end])
+        a = length(values) == 1 ? b : widen(values[end-1])
+        _next_sample(a,b) > typemax(eltype(values)) && return big.(values)
     end
-    return vcat(values, values[end] + step)
+    return values
 end
+_extend_values(values::AbstractVector) = collect(_extended_values_view(_checked_slice_values(values)))
 
 struct _ExtendedValueView{T,V<:AbstractVector{T}} <: AbstractVector{T}
     values::V
@@ -694,13 +698,10 @@ end
 @inline function _extended_values_view(values::AbstractVector{T}) where {T}
     m = length(values)
     m >= 1 || error("values must be nonempty")
-    step = if m == 1
-        one(values[1])
-    else
-        s = values[end] - values[end - 1]
-        iszero(s) ? one(s) : s
-    end
-    return _ExtendedValueView{T,typeof(values)}(values, values[end] + step)
+    b = values[end]
+    a = m == 1 ? b : values[end-1]
+    tail = T <: Base.BitInteger ? _next_sample(widen(a),widen(b)) : _next_sample(a,b)
+    return _ExtendedValueView{T,typeof(values)}(values, tail)
 end
 
 """
@@ -755,7 +756,8 @@ Conventions:
 - Deaths are indexed by 2..m+1, where death == m+1 means "persists to the end".
 - Intervals are half-open: [birth, death).
 
-If `values` is provided, endpoints are taken from `values` instead of integer positions.
+When supplied, `values` must contain finite real endpoints in nondecreasing order.
+Integer endpoints use arbitrary precision when the extra step would overflow.
 Acceptable lengths:
 - length(values) == m: we extend by one extra endpoint to represent death == m+1.
 - length(values) == m+1: used as-is.
@@ -766,22 +768,22 @@ along the chain:
   mult(b,d) = r[b, d-1] - r[b-1, d-1] - r[b, d] + r[b-1, d]
 where r[i,j] = rank(M(q_i -> q_j)) and out-of-range r is treated as 0.
 """
-function slice_barcode(M::PModule{K}, chain::AbstractVector{Int};
+function slice_barcode(M::_QueryDiagram, chain::AbstractVector{Int};
     values=nothing,
     check_chain::Bool=true
-) where {K}
+)
     return _barcode_from_packed(
         _slice_barcode_packed(M, chain; values=values, check_chain=check_chain)
     )
 end
 
 function _slice_barcode_packed(
-    M::PModule{K},
+    M::_QueryDiagram,
     chain::AbstractVector{Int};
     values=nothing,
     check_chain::Bool=true
-) where {K}
-    check_chain && _assert_chain(M.Q, chain)
+)
+    check_chain && _assert_chain(_query_poset(M), chain)
     m = length(chain)
 
     endpoints = if values === nothing
@@ -789,9 +791,22 @@ function _slice_barcode_packed(
     else
         length(values) == m || length(values) == m + 1 ||
             error("slice_barcode: values must have length m or m+1")
-        length(values) == m ? _extended_values_view(values) : values
+        _slice_endpoints(chain, _checked_slice_values(values; extend=length(values)==m))
     end
+    return _chain_barcode(M, chain, endpoints)
+end
 
+function _chain_barcode(M::_ImplicitDiagram, chain, endpoints)
+    m = length(chain)
+    R = zeros(Int,m,m)
+    for j in 1:m, i in 1:j
+        R[i,j] = rank_map(M,chain[i],chain[j])
+    end
+    return _packed_barcode_from_rank(R,endpoints)
+end
+
+function _chain_barcode(M::PModule{K}, chain, endpoints) where {K}
+    m = length(chain)
     cc = _get_cover_cache(M.Q)
     nQ = nvertices(M.Q)
     memo = _use_array_memo(nQ) ? _new_array_memo(K, nQ) : Dict{Tuple{Int,Int}, AbstractMatrix{K}}()
@@ -825,8 +840,8 @@ end
 end
 
 # Convenience wrapper: build the chain from a slice in the original domain first.
-function slice_barcode(M::PModule{K}, pi, x0::AbstractVector, dir::AbstractVector,
-                       opts::InvariantOptions=InvariantOptions(); kwargs...) where {K}
+function slice_barcode(M::_QueryDiagram, pi, x0::AbstractVector, dir::AbstractVector,
+                       opts::InvariantOptions=InvariantOptions(); kwargs...)
     chain, tvals = _sampled_chain(pi, x0, dir, opts, true; kwargs...)
     return slice_barcode(M, chain; values=tvals)
 end
@@ -2406,9 +2421,8 @@ Return an axis-aligned bounding box for an encoding.
 
 Opt override rules:
 
-- If `opts.box` is a concrete box `(lo, hi)`, it is returned with algebraic
-  coordinates preserved (otherwise normalized to Float64)
-  and `margin` is ignored (exactly as the old `box=...` override behavior).
+- If `opts.box` is a concrete box `(lo, hi)`, exact endpoints stay exact.
+  The supplied box already includes any desired margin.
 - If `opts.box === :auto`, we use `window_box(pi)` as the base box and then expand
   it by `margin`.
 - If `opts.box === nothing`, we infer the box from representative points (and for
@@ -2494,7 +2508,7 @@ function _normalize_box(box)
     lo, hi = box
     T = if any(x -> x isa AlgebraicReal, lo) || any(x -> x isa AlgebraicReal, hi)
         AlgebraicReal
-    elseif eltype(lo) <: Rational && eltype(hi) <: Rational
+    elseif eltype(lo) <: Union{Rational,Integer} && eltype(hi) <: Union{Rational,Integer}
         Rational{BigInt}
     else
         Float64
@@ -2607,9 +2621,9 @@ function window_box(pi::PLikeEncodingMap; padding=0.0, margin=0.05, integerize=:
 
     @inbounds for i in 1:length(ell)
         w = u[i] - ell[i]
-        m = w * float(margin)
-        ell[i] -= m + float(padding)
-        u[i] += m + float(padding)
+        delta = w * convert(eltype(ell), margin) + convert(eltype(ell), padding)
+        ell[i] -= delta
+        u[i] += delta
     end
 
     do_int = if integerize === :always
@@ -2622,7 +2636,13 @@ function window_box(pi::PLikeEncodingMap; padding=0.0, margin=0.05, integerize=:
         error("window_box: integerize must be :auto, :always, or :never")
     end
 
-    return do_int ? (floor.(Int, ell), ceil.(Int, u)) : (ell, u)
+    do_int || return ell, u
+    # Reversing typemin(Int), or adding a margin, can exceed machine range.
+    lo, hi = floor.(BigInt, ell), ceil.(BigInt, u)
+    if all(>=(typemin(Int)), lo) && all(<=(typemax(Int)), hi)
+        return Int.(lo), Int.(hi)
+    end
+    return lo, hi
 end
 
 # Decide whether to default to integer directions/offsets (lattice-style slicing).
@@ -5669,6 +5689,13 @@ end
 
 include("slice_invariants/exact_grades.jl")
 
+function _check_slice_coordinates(pi, directions, offsets)
+    n = dimension(pi)
+    all(d -> length(d) == n, directions) || throw(ArgumentError("slice direction dimension mismatch"))
+    all(x -> length(x) == n, offsets) || throw(ArgumentError("slice offset dimension mismatch"))
+    return nothing
+end
+
 """
     compile_slice_plan(pi::PLikeEncodingMap; ...) -> CompiledSlicePlan
 
@@ -5744,6 +5771,7 @@ function compile_slice_plan(
         offs0 = default_offsets(pi, opts_offsets; n_offsets = n_offsets, margin = offset_margin)
     end
 
+    _check_slice_coordinates(pi, dirs0, offs0)
     if !isempty(offs0) && length(offs0[1]) == 0
         empty_plan = _compiled_slice_plan(
             Vector{Vector{Float64}}(),
@@ -5788,14 +5816,6 @@ function compile_slice_plan(
         else
             throw(ArgumentError("compile_slice_plan: expected offset basepoints as vectors/tuples, got $(typeof(x0))."))
         end
-    end
-
-    if !isempty(dirs0) && !isempty(offs_vec) && length(dirs0[1]) != length(offs_vec[1])
-        dirs0 = default_directions(length(offs_vec[1]);
-                                   n_dirs = n_dirs,
-                                   max_den = max_den,
-                                   include_axes = include_axes,
-                                   normalize = (normalize_dirs == :none ? :none : normalize_dirs))
     end
 
     dirs_in = [_normalize_dir(dir, normalize_dirs) for dir in dirs0]
@@ -5886,6 +5906,7 @@ function compile_slice_plan(
         end
     end
 
+    !drop_unknown && 0 in chain_pool && _unknown_barcode_sample()
     plan = _compiled_slice_plan(
         dirs_vec,
         offs_vec,
@@ -5958,8 +5979,13 @@ function _diagram_slice_barcodes(M::_ImplicitDiagram, pi, opts;
         cache=nothing, packed::Bool=false, values=nothing,
         threads::Bool=_default_threads(opts.threads), kwargs...)
     plan = compile_slices(pi, opts; cache, threads, kwargs...)
-    values === nothing || values isa AbstractVector{<:Real} ||
-        throw(ArgumentError("values must be a real endpoint vector"))
+    return _barcodes_on_plan(M, plan, values; packed, threads)
+end
+
+# Choose the endpoint type after extending the times, independently of the
+# coordinate type used to locate the sampled grades.
+function _barcodes_on_plan(M::_QueryDiagram, plan, values; packed, threads)
+    values === nothing || (values = _checked_slice_values(values))
     T = values === nothing ? eltype(plan.vals_pool) : eltype(values)
     bars = _packed_grid_undef(PackedBarcode{T}, plan.nd, plan.no)
     _foreach_workchunk(plan.nd * plan.no; threads) do work, _
@@ -5973,11 +5999,7 @@ function _diagram_slice_barcodes(M::_ImplicitDiagram, pi, opts;
             end
             times = values === nothing ? _plan_vals(plan,row) : values
             length(times) in (m,m+1) || throw(ArgumentError("expected one time per label and an optional endpoint"))
-            R = zeros(Int,m,m)
-            for j in 1:m, i in 1:j
-                R[i,j] = rank_map(M,chain[i],chain[j])
-            end
-            bars[idx] = _packed_barcode_from_rank(R,_slice_endpoints(chain,times))
+            bars[idx] = _chain_barcode(M,chain,_slice_endpoints(chain,times))
         end
     end
     return _slice_barcodes_plan_result_from_packed(bars,plan;packed)
@@ -6817,171 +6839,22 @@ function slice_barcodes(
         W ./= s
     end
 
-    if packed
-        if values === nothing || _values_are_float_vector(values)
-            bcs = Matrix{PackedFloatBarcode}(undef, nd, no)
-            if threads && Threads.nthreads() > 1
-                Threads.@threads for k in 1:(nd * no)
-                    local i, j, chain, tvals, vals_use
-                    i = div((k - 1), no) + 1
-                    j = (k - 1) % no + 1
-                    chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                    if isempty(chain) || isempty(tvals)
-                        bcs[i, j] = _empty_packed_float_barcode()
-                        continue
-                    end
-                    vals_use = values === nothing ? tvals : values
-                    bcs[i, j] = _slice_barcode_packed(M, chain; values = vals_use, check_chain = false)::PackedFloatBarcode
-                end
-            else
-                for i in 1:nd, j in 1:no
-                    chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                    if isempty(chain) || isempty(tvals)
-                        bcs[i, j] = _empty_packed_float_barcode()
-                        continue
-                    end
-                    vals_use = values === nothing ? tvals : values
-                    bcs[i, j] = _slice_barcode_packed(M, chain; values = vals_use, check_chain = false)::PackedFloatBarcode
-                end
-            end
-            return _slice_barcodes_result(_packed_grid_from_matrix(bcs), W, dirs_in, offs0)
-        elseif _values_are_int_vector(values)
-            bcs = Matrix{PackedIndexBarcode}(undef, nd, no)
-            if threads && Threads.nthreads() > 1
-                Threads.@threads for k in 1:(nd * no)
-                    local i, j, chain, tvals
-                    i = div((k - 1), no) + 1
-                    j = (k - 1) % no + 1
-                    chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                    if isempty(chain) || isempty(tvals)
-                        bcs[i, j] = _empty_packed_index_barcode()
-                        continue
-                    end
-                    bcs[i, j] = _slice_barcode_packed(M, chain; values = values, check_chain = false)::PackedIndexBarcode
-                end
-            else
-                for i in 1:nd, j in 1:no
-                    chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                    if isempty(chain) || isempty(tvals)
-                        bcs[i, j] = _empty_packed_index_barcode()
-                        continue
-                    end
-                    bcs[i, j] = _slice_barcode_packed(M, chain; values = values, check_chain = false)::PackedIndexBarcode
-                end
-            end
-            return _slice_barcodes_result(_packed_grid_from_matrix(bcs), W, dirs_in, offs0)
-        else
-            bcs = Matrix{PackedFloatBarcode}(undef, nd, no)
-            if threads && Threads.nthreads() > 1
-                Threads.@threads for k in 1:(nd * no)
-                    local i, j, chain, tvals, vals_use, pb
-                    i = div((k - 1), no) + 1
-                    j = (k - 1) % no + 1
-                    chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                    if isempty(chain) || isempty(tvals)
-                        bcs[i, j] = _empty_packed_float_barcode()
-                        continue
-                    end
-                    vals_use = values === nothing ? tvals : values
-                    pb = _slice_barcode_packed(M, chain; values = vals_use, check_chain = false)
-                    bcs[i, j] = pb isa PackedFloatBarcode ? pb : _pack_float_barcode(_barcode_from_packed(pb))
-                end
-            else
-                for i in 1:nd, j in 1:no
-                    chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                    if isempty(chain) || isempty(tvals)
-                        bcs[i, j] = _empty_packed_float_barcode()
-                        continue
-                    end
-                    vals_use = values === nothing ? tvals : values
-                    pb = _slice_barcode_packed(M, chain; values = vals_use, check_chain = false)
-                    bcs[i, j] = pb isa PackedFloatBarcode ? pb : _pack_float_barcode(_barcode_from_packed(pb))
-                end
-            end
-            return _slice_barcodes_result(_packed_grid_from_matrix(bcs), W, dirs_in, offs0)
+    values === nothing || (values = _checked_slice_values(values))
+    scalar = _slice_scalar(pi, get(filtered,:ts,nothing), directions, offsets,
+                           get(filtered,:tmin,nothing), get(filtered,:tmax,nothing))
+    T = values === nothing ? something(scalar, Float64) : eltype(values)
+    bars = _packed_grid_undef(PackedBarcode{T}, nd, no)
+    _foreach_workchunk(nd * no; threads) do work, _
+        for idx in work
+            i, j = mod1(idx,nd), div(idx-1,nd)+1
+            chain, times = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown, filtered...)
+            !drop_unknown && 0 in chain && _unknown_barcode_sample()
+            endpoints = values === nothing ? convert(AbstractVector{T}, times) : values
+            bars[idx] = isempty(chain) ? PackedBarcode{T}(EndpointPair{T}[],Int[]) :
+                _slice_barcode_packed(M,chain; values=endpoints, check_chain=false)
         end
     end
-
-    if values === nothing || _values_are_float_vector(values)
-        bcs = Matrix{FloatBarcode}(undef, nd, no)
-        if threads && Threads.nthreads() > 1
-            Threads.@threads for k in 1:(nd * no)
-                local i, j, chain, tvals, vals_use
-                i = div((k - 1), no) + 1
-                j = (k - 1) % no + 1
-                chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                if isempty(chain) || isempty(tvals)
-                    bcs[i, j] = _empty_float_barcode()
-                    continue
-                end
-                vals_use = values === nothing ? tvals : values
-                bcs[i, j] = slice_barcode(M, chain; values = vals_use, check_chain = false)
-            end
-        else
-            for i in 1:nd, j in 1:no
-                chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                if isempty(chain) || isempty(tvals)
-                    bcs[i, j] = _empty_float_barcode()
-                    continue
-                end
-                vals_use = values === nothing ? tvals : values
-                bcs[i, j] = slice_barcode(M, chain; values = vals_use, check_chain = false)
-            end
-        end
-        return _slice_barcodes_result(bcs, W, dirs_in, offs0)
-    elseif _values_are_int_vector(values)
-        bcs = Matrix{IndexBarcode}(undef, nd, no)
-        if threads && Threads.nthreads() > 1
-            Threads.@threads for k in 1:(nd * no)
-                local i, j, chain, tvals
-                i = div((k - 1), no) + 1
-                j = (k - 1) % no + 1
-                chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                if isempty(chain) || isempty(tvals)
-                    bcs[i, j] = _empty_index_barcode()
-                    continue
-                end
-                bcs[i, j] = slice_barcode(M, chain; values = values, check_chain = false)
-            end
-        else
-            for i in 1:nd, j in 1:no
-                chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                if isempty(chain) || isempty(tvals)
-                    bcs[i, j] = _empty_index_barcode()
-                    continue
-                end
-                bcs[i, j] = slice_barcode(M, chain; values = values, check_chain = false)
-            end
-        end
-        return _slice_barcodes_result(bcs, W, dirs_in, offs0)
-    else
-        bcs = Matrix{FloatBarcode}(undef, nd, no)
-        if threads && Threads.nthreads() > 1
-            Threads.@threads for k in 1:(nd * no)
-                local i, j, chain, tvals, vals_use
-                i = div((k - 1), no) + 1
-                j = (k - 1) % no + 1
-                chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                if isempty(chain) || isempty(tvals)
-                    bcs[i, j] = _empty_float_barcode()
-                    continue
-                end
-                vals_use = values === nothing ? tvals : values
-                bcs[i, j] = _to_float_barcode(slice_barcode(M, chain; values = vals_use, check_chain = false))
-            end
-        else
-            for i in 1:nd, j in 1:no
-                chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                if isempty(chain) || isempty(tvals)
-                    bcs[i, j] = _empty_float_barcode()
-                    continue
-                end
-                vals_use = values === nothing ? tvals : values
-                bcs[i, j] = _to_float_barcode(slice_barcode(M, chain; values = vals_use, check_chain = false))
-            end
-        end
-        return _slice_barcodes_result(bcs, W, dirs_in, offs0)
-    end
+    return _slice_barcodes_result_from_packed(bars, W, dirs_in, offs0; packed)
 end
 
 function _prepare_geometric_slice_query(
@@ -7051,18 +6924,9 @@ function _prepare_geometric_slice_query(
         offs0 = default_offsets(pi, opts_offsets; n_offsets = n_offsets, margin = offset_margin)
     end
 
+    _check_slice_coordinates(pi, dirs0, offs0)
     if !isempty(offs0) && length(offs0[1]) == 0
         return (; dirs_in = Vector{Vector{Float64}}(), offs = offs0, weights = zeros(Float64, 0, 0), opts_chain, filtered)
-    end
-
-    if !isempty(dirs0) && !isempty(offs0) && length(dirs0[1]) != length(offs0[1])
-        dirs0 = default_directions(
-            length(offs0[1]);
-            n_dirs = n_dirs,
-            max_den = max_den,
-            include_axes = include_axes,
-            normalize = (normalize_dirs == :none ? :none : normalize_dirs),
-        )
     end
 
     dirs_in = [_normalize_dir(dir, normalize_dirs) for dir in dirs0]
@@ -7368,23 +7232,17 @@ function slice_barcodes(
     slice_kwargs...
 ) where {K}
     pi0 = _unwrap_compiled(pi)
-    if _slice_scalar(pi0, get(slice_kwargs,:ts,nothing), directions, offsets, get(slice_kwargs,:tmin,nothing), get(slice_kwargs,:tmax,nothing)) !== nothing
+    T = _slice_scalar(pi0, get(slice_kwargs,:ts,nothing), directions, offsets,
+                      get(slice_kwargs,:tmin,nothing), get(slice_kwargs,:tmax,nothing))
+    if values !== nothing || T !== nothing || cache !== nothing
         plan = compile_slices(pi0, opts; directions=directions, offsets=offsets,
             n_dirs=n_dirs, n_offsets=n_offsets, max_den=max_den, include_axes=include_axes,
             normalize_dirs=normalize_dirs, direction_weight=direction_weight,
             offset_weights=offset_weights, normalize_weights=normalize_weights,
             offset_margin=offset_margin, drop_unknown=drop_unknown, threads=threads,
             cache=cache, slice_kwargs...)
-        values === nothing && return slice_barcodes(M, plan; packed=packed, threads=threads)
-        values isa AbstractVector{<:Real} || throw(ArgumentError("values must be a real endpoint vector"))
-        T = eltype(values)
-        bars = _packed_grid_undef(PackedBarcode{T}, plan.nd, plan.no)
-        for i in 1:plan.nd, j in 1:plan.no
-            chain = _plan_chain(plan, _plan_idx(plan.no, i, j))
-            bars[i,j] = isempty(chain) ? PackedBarcode{T}(EndpointPair{T}[],Int[]) :
-                _slice_barcode_packed(M, chain; values=values)
-        end
-        return _slice_barcodes_plan_result_from_packed(bars, plan; packed=packed)
+        values === nothing && return slice_barcodes(M, plan; packed, threads)
+        return _barcodes_on_plan(M, plan, values; packed, threads)
     end
     prep = _prepare_geometric_slice_query(
         pi,
@@ -7408,279 +7266,9 @@ function slice_barcodes(
         return _slice_barcodes_result(bars0, prep.weights, prep.dirs_in, prep.offs)
     end
 
-    if values === nothing
-        if cache === nothing
-            bars = _slice_barcodes_geometric_packed(
-                M,
-                prep.dirs_in,
-                prep.offs,
-                pi,
-                prep.opts_chain,
-                prep.filtered;
-                drop_unknown = drop_unknown,
-                threads = threads,
-            )
-            return _slice_barcodes_result_from_packed(bars, prep.weights, prep.dirs_in, prep.offs; packed=packed)
-        end
-        plan = compile_slices(
-            pi,
-            opts;
-            directions = directions,
-            offsets = offsets,
-            n_dirs = n_dirs,
-            n_offsets = n_offsets,
-            max_den = max_den,
-            include_axes = include_axes,
-            normalize_dirs = normalize_dirs,
-            direction_weight = direction_weight,
-            offset_weights = offset_weights,
-            normalize_weights = normalize_weights,
-            offset_margin = offset_margin,
-            drop_unknown = drop_unknown,
-            threads = threads,
-            cache = cache,
-            slice_kwargs...,
-        )
-        return run_invariants(plan, module_cache(M), SliceBarcodesTask(; packed = packed, threads = threads))
-    end
-
-    opts_compile = prep.opts_chain
-    slice_kwargs0 = prep.filtered
-    # Determine default directions/offsets if requested.
-    dirs0 = directions
-    offs0 = offsets
-
-    if dirs0 === :auto || dirs0 === nothing
-        dirs0 = default_directions(pi;
-                                  n_dirs = n_dirs,
-                                  max_den = max_den,
-                                  include_axes = include_axes,
-                                  normalize = (normalize_dirs == :none ? :none : normalize_dirs))
-    end
-
-    opts_offsets = InvariantOptions(box = opts_compile.box, pl_mode = opts_compile.pl_mode)
-    opts_chain   = opts_compile
-    tmin0 = get(slice_kwargs0, :tmin, nothing)
-    tmax0 = get(slice_kwargs0, :tmax, nothing)
-    if opts_chain.box === nothing && get(slice_kwargs0,:ts,nothing) === nothing && tmin0 === nothing && tmax0 === nothing
-        opts_offsets = InvariantOptions(box = :auto, pl_mode = opts_compile.pl_mode)
-        opts_chain   = InvariantOptions(box = :auto, strict = opts_compile.strict,
-                                        threads = opts.threads, axes = opts.axes,
-                                        axes_policy = opts.axes_policy, max_axis_len = opts.max_axis_len,
-                                        pl_mode = opts_compile.pl_mode)
-    end
-
-    filtered = (;
-        (k => v for (k, v) in pairs(slice_kwargs0)
-            if k != :default_weight && k != :kmin && k != :kmax_param && k != :lengthscale)...)
-
-    if offs0 === :auto || offs0 === nothing
-        offs0 = default_offsets(pi, opts_offsets; n_offsets = n_offsets, margin = offset_margin)
-    end
-
-    # Degenerate case: empty-dimensional offsets (e.g., missing witnesses).
-    if !isempty(offs0) && length(offs0[1]) == 0
-        dirT = eltype(dirs0)
-        bars0 = packed ? _packed_grid_undef(PackedFloatBarcode, 0, 0) : Matrix{FloatBarcode}(undef, 0, 0)
-        return _slice_barcodes_result(bars0, zeros(Float64, 0, 0), Vector{dirT}(undef, 0), offs0)
-    end
-
-    if !isempty(dirs0) && !isempty(offs0) && length(dirs0[1]) != length(offs0[1])
-        dirs0 = default_directions(length(offs0[1]);
-                                  n_dirs = n_dirs,
-                                  max_den = max_den,
-                                  include_axes = include_axes,
-                                  normalize = (normalize_dirs == :none ? :none : normalize_dirs))
-    end
-
-    # Normalize directions (e.g. L1) if requested.
-    dirs_in = [_normalize_dir(dir, normalize_dirs) for dir in dirs0]
-
-    nd = length(dirs_in)
-    no = length(offs0)
-    nd > 0 || error("slice_barcodes: directions is empty")
-    no > 0 || error("slice_barcodes: offsets is empty")
-
-    # Slice weights (outer product of per-direction and per-offset weights).
-    wdir = Vector{Float64}(undef, nd)
-    for i in 1:nd
-        wdir[i] = _encoding_direction_weight(pi, dirs_in[i], direction_weight)
-    end
-    woff = _offset_sample_weights(offs0, offset_weights)
-
-    W = wdir * woff'
-    if normalize_weights
-        s = sum(W)
-        if s > 0
-            W ./= s
-        end
-    end
-
-    if packed
-        if values === nothing || _values_are_float_vector(values)
-            bcs = Matrix{PackedFloatBarcode}(undef, nd, no)
-            if threads && Threads.nthreads() > 1
-                Threads.@threads for k in 1:(nd * no)
-                    local i, j, chain, tvals, vals_use
-                    i = div((k - 1), no) + 1
-                    j = (k - 1) % no + 1
-                    chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                    if isempty(chain) || isempty(tvals)
-                        bcs[i, j] = _empty_packed_float_barcode()
-                        continue
-                    end
-                    vals_use = values === nothing ? tvals : values
-                    bcs[i, j] = _slice_barcode_packed(M, chain; values = vals_use, check_chain = false)::PackedFloatBarcode
-                end
-            else
-                for i in 1:nd, j in 1:no
-                    chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                    if isempty(chain) || isempty(tvals)
-                        bcs[i, j] = _empty_packed_float_barcode()
-                        continue
-                    end
-                    vals_use = values === nothing ? tvals : values
-                    bcs[i, j] = _slice_barcode_packed(M, chain; values = vals_use, check_chain = false)::PackedFloatBarcode
-                end
-            end
-            return _slice_barcodes_result(_packed_grid_from_matrix(bcs), W, dirs_in, offs0)
-        elseif _values_are_int_vector(values)
-            bcs = Matrix{PackedIndexBarcode}(undef, nd, no)
-            if threads && Threads.nthreads() > 1
-                Threads.@threads for k in 1:(nd * no)
-                    local i, j, chain, tvals
-                    i = div((k - 1), no) + 1
-                    j = (k - 1) % no + 1
-                    chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                    if isempty(chain) || isempty(tvals)
-                        bcs[i, j] = _empty_packed_index_barcode()
-                        continue
-                    end
-                    bcs[i, j] = _slice_barcode_packed(M, chain; values = values, check_chain = false)::PackedIndexBarcode
-                end
-            else
-                for i in 1:nd, j in 1:no
-                    chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                    if isempty(chain) || isempty(tvals)
-                        bcs[i, j] = _empty_packed_index_barcode()
-                        continue
-                    end
-                    bcs[i, j] = _slice_barcode_packed(M, chain; values = values, check_chain = false)::PackedIndexBarcode
-                end
-            end
-            return _slice_barcodes_result(_packed_grid_from_matrix(bcs), W, dirs_in, offs0)
-        else
-            bcs = Matrix{PackedFloatBarcode}(undef, nd, no)
-            if threads && Threads.nthreads() > 1
-                Threads.@threads for k in 1:(nd * no)
-                    local i, j, chain, tvals, vals_use, pb
-                    i = div((k - 1), no) + 1
-                    j = (k - 1) % no + 1
-                    chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                    if isempty(chain) || isempty(tvals)
-                        bcs[i, j] = _empty_packed_float_barcode()
-                        continue
-                    end
-                    vals_use = values === nothing ? tvals : values
-                    pb = _slice_barcode_packed(M, chain; values = vals_use, check_chain = false)
-                    bcs[i, j] = pb isa PackedFloatBarcode ? pb : _pack_float_barcode(_barcode_from_packed(pb))
-                end
-            else
-                for i in 1:nd, j in 1:no
-                    chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                    if isempty(chain) || isempty(tvals)
-                        bcs[i, j] = _empty_packed_float_barcode()
-                        continue
-                    end
-                    vals_use = values === nothing ? tvals : values
-                    pb = _slice_barcode_packed(M, chain; values = vals_use, check_chain = false)
-                    bcs[i, j] = pb isa PackedFloatBarcode ? pb : _pack_float_barcode(_barcode_from_packed(pb))
-                end
-            end
-            return _slice_barcodes_result(_packed_grid_from_matrix(bcs), W, dirs_in, offs0)
-        end
-    end
-
-    if values === nothing || _values_are_float_vector(values)
-        bcs = Matrix{FloatBarcode}(undef, nd, no)
-        if threads && Threads.nthreads() > 1
-            Threads.@threads for k in 1:(nd * no)
-                local i, j, chain, tvals, vals_use
-                i = div((k - 1), no) + 1
-                j = (k - 1) % no + 1
-                chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                if isempty(chain) || isempty(tvals)
-                    bcs[i, j] = _empty_float_barcode()
-                    continue
-                end
-                vals_use = values === nothing ? tvals : values
-                bcs[i, j] = slice_barcode(M, chain; values = vals_use, check_chain = false)
-            end
-        else
-            for i in 1:nd, j in 1:no
-                chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                if isempty(chain) || isempty(tvals)
-                    bcs[i, j] = _empty_float_barcode()
-                    continue
-                end
-                vals_use = values === nothing ? tvals : values
-                bcs[i, j] = slice_barcode(M, chain; values = vals_use, check_chain = false)
-            end
-        end
-        return _slice_barcodes_result(bcs, W, dirs_in, offs0)
-    elseif _values_are_int_vector(values)
-        bcs = Matrix{IndexBarcode}(undef, nd, no)
-        if threads && Threads.nthreads() > 1
-            Threads.@threads for k in 1:(nd * no)
-                local i, j, chain, tvals
-                i = div((k - 1), no) + 1
-                j = (k - 1) % no + 1
-                chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                if isempty(chain) || isempty(tvals)
-                    bcs[i, j] = _empty_index_barcode()
-                    continue
-                end
-                bcs[i, j] = slice_barcode(M, chain; values = values, check_chain = false)
-            end
-        else
-            for i in 1:nd, j in 1:no
-                chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                if isempty(chain) || isempty(tvals)
-                    bcs[i, j] = _empty_index_barcode()
-                    continue
-                end
-                bcs[i, j] = slice_barcode(M, chain; values = values, check_chain = false)
-            end
-        end
-        return _slice_barcodes_result(bcs, W, dirs_in, offs0)
-    else
-        bcs = Matrix{FloatBarcode}(undef, nd, no)
-        if threads && Threads.nthreads() > 1
-            Threads.@threads for k in 1:(nd * no)
-                local i, j, chain, tvals, vals_use
-                i = div((k - 1), no) + 1
-                j = (k - 1) % no + 1
-                chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                if isempty(chain) || isempty(tvals)
-                    bcs[i, j] = _empty_float_barcode()
-                    continue
-                end
-                vals_use = values === nothing ? tvals : values
-                bcs[i, j] = _to_float_barcode(slice_barcode(M, chain; values = vals_use, check_chain = false))
-            end
-        else
-            for i in 1:nd, j in 1:no
-                chain, tvals = slice_chain(pi, offs0[j], dirs_in[i], opts_chain; drop_unknown=drop_unknown, filtered...)
-                if isempty(chain) || isempty(tvals)
-                    bcs[i, j] = _empty_float_barcode()
-                    continue
-                end
-                vals_use = values === nothing ? tvals : values
-                bcs[i, j] = _to_float_barcode(slice_barcode(M, chain; values = vals_use, check_chain = false))
-            end
-        end
-        return _slice_barcodes_result(bcs, W, dirs_in, offs0)
-    end
+    bars = _slice_barcodes_geometric_packed(
+        M, prep.dirs_in, prep.offs, pi, prep.opts_chain, prep.filtered; drop_unknown, threads)
+    return _slice_barcodes_result_from_packed(bars, prep.weights, prep.dirs_in, prep.offs; packed)
 end
 
 # -----------------------------------------------------------------------------

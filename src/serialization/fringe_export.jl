@@ -15,7 +15,10 @@ function _fringe_export_matrix(A::AbstractMatrix{K}, storage) where K
         count_nz = count(!iszero, values)
     else
         _fringe_check_matrix(A)
-        values = A isa SparseMatrixCSC ? nonzeros(A) : A
+        # An identity already has its canonical form. For a constant
+        # matrix one stored coefficient suffices to check equality.
+        A isa _FringeMatrix && A.form === :identity && d > 0 && return A, storage
+        values = A isa SparseMatrixCSC ? nonzeros(A) : A isa _FringeMatrix ? A.values : A
         count_nz = _fringe_nnz(A)
     end
     if count_nz == 0

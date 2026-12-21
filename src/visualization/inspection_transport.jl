@@ -25,8 +25,9 @@ end
     inspection_session(result; sources=nothing, joint=nothing, comparison=nothing, kwargs...)
 
 Explore a finite order map, joint encoding, common refinement or module
-translation. Preparation validates actual modules and cover equations and may
-materialize supplied lazy sources. Selection reuses that preparation. Inputs
+translation. Preparation validates the pullbacks and cover equations. If an
+implicit target exceeds the drawing or expansion limit, its panel shows the
+induced order on the projected labels. Selection reuses that preparation. Inputs
 must remain read-only. Closing releases them and preserves the last snapshot.
 See `visual_spec` and the change-of-poset reference for selection and budgets.
 """

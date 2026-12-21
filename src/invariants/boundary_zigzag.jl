@@ -62,6 +62,7 @@ end
 
 """
     boundary_zigzag(M, grid; vertices, budget=GeneralizedRankBudget())
+    boundary_zigzag(enc::EncodingResult; vertices, kwargs...)
 
 Compute the boundary-cap barcode of a connected convex interval in the positive
 2D grid's **index lattice**. Reverse the lower fence, join it to the upper fence,
@@ -75,12 +76,15 @@ This is a bounded reference algorithm, not a specialized fast zigzag reduction.
 Nonuniform axis spacing is permitted: the domain is finite labels, not all
 continuous points between those coordinates. QQ and prime fields are supported.
 """
-function boundary_zigzag(M::PModule,pi;vertices,budget::GeneralizedRankBudget=GeneralizedRankBudget())
+boundary_zigzag(enc::EncodingResult; kwargs...) =
+    boundary_zigzag(_query_diagram(enc), enc.pi; kwargs...)
+
+function boundary_zigzag(M::_QueryDiagram,pi;vertices,budget::GeneralizedRankBudget=GeneralizedRankBudget())
     ax=_gr_grid(M,pi,budget)
     labels=check_generalized_rank_region(M;vertices,budget,throw=true).vertices
     nx=length(ax[1]); xy(v)=((v-1)%nx+1,div(v-1,nx)+1)
-    minima=sort!([v for v in labels if !any(w->w!=v && leq(M.Q,w,v),labels)];by=v->xy(v)[1])
-    maxima=sort!([v for v in labels if !any(w->w!=v && leq(M.Q,v,w),labels)];by=v->xy(v)[1])
+    minima=sort!([v for v in labels if !any(w->w!=v && leq(_query_poset(M),w,v),labels)];by=v->xy(v)[1])
+    maxima=sort!([v for v in labels if !any(w->w!=v && leq(_query_poset(M),v,w),labels)];by=v->xy(v)[1])
     label(p)=p[1]+(p[2]-1)*nx
     lower=Int[first(minima)];upper=Int[first(maxima)]
     for i in 2:length(minima)
@@ -95,7 +99,7 @@ function boundary_zigzag(M::PModule,pi;vertices,budget::GeneralizedRankBudget=Ge
     queries=div(big(n)*(n+1),2)+1
     _gr_bound(queries,budget.max_queries,"boundary rank queries")
     _gr_bound(big(n+2)^2,budget.max_matrix_entries,"boundary rank table")
-    arrows=[leq(M.Q,path[i],path[i+1]) ? 1 : -1 for i in 1:n-1]
+    arrows=[leq(_query_poset(M),path[i],path[i+1]) ? 1 : -1 for i in 1:n-1]
     ranks=zeros(Int,n+2,n+2)
     for a in 1:n,b in a:n
         # Only adjacent arrows, never the induced grid order on path labels.
@@ -110,7 +114,7 @@ function boundary_zigzag(M::PModule,pi;vertices,budget::GeneralizedRankBudget=Ge
     end
     rank=generalized_rank(M;vertices=labels,budget)
     rank==ranks[2,n+1] || error("Boundary full-bar rank disagrees with the selected finite interval")
-    result=BoundaryZigzagResult(M.Q,M.field,labels,path,xy.(path),arrows,M.dims[path],bars,rank,Int(queries))
+    result=BoundaryZigzagResult(_query_poset(M),_coefficient_field(M),labels,path,xy.(path),arrows,[dim_at(M,v) for v in path],bars,rank,Int(queries))
     check_boundary_zigzag(result;throw=true)
     result
 end

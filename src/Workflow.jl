@@ -219,7 +219,7 @@ using ..PLBackend: BoxUpset, BoxDownset, encode_fringe_boxes
 using ..Encoding: build_uptight_encoding_from_fringe,
                  pushforward_fringe_along_encoding,
                  PostcomposedEncodingMap, EncodingMap
-using ..Modules: PModule, PMorphism, cover_edges, dim_at
+using ..Modules: PModule, PMorphism, cover_edges, dim_at, _query_diagram
 using ..FiniteFringe: AbstractPoset, FinitePoset, GridPoset, ProductOfChainsPoset, FringeModule,
                      Upset, Downset, principal_upset, principal_downset, leq, nvertices,
                      poset_equal_opposite
@@ -951,9 +951,6 @@ function rank_map(d::Serialization.FencDocument;source,target)
     return Serialization._fenc_call(() -> Serialization._fenc_target_rank(
         Serialization._fenc_ready(d), Serialization._fenc_label(d,source), Serialization._fenc_label(d,target)))
 end
-function Invariants.rank_map(M::Serialization._FencModule,a::Int,b::Int;kwargs...)
-    return Serialization._fenc_target_rank(M.doc, Serialization._fenc_endpoints(M,a,b)...)
-end
 
 struct _FiniteFringeMap
     order::Serialization._FiniteGrades
@@ -1005,6 +1002,7 @@ struct _FringeEncodingMap <: AbstractPLikeEncodingMap
 end
 
 dimension(pi::_FringeEncodingMap) = pi.n
+EncodingCore._sample_type(::_FringeEncodingMap) = QQ
 EncodingCore._classifier_size(pi::_FringeEncodingMap) = length(pi.labels)
 
 function Serialization._fenc_other_classifier(io, F, pi::_FiniteFringeMap, pres, order,
@@ -1266,7 +1264,8 @@ function coarsen(enc::EncodingResult;
     session_cache = _resolve_workflow_session_cache(cache)
     method === :uptight || error("coarsen: unsupported method=$method. Currently only :uptight is supported.")
     M0 = materialize_module(enc.M)
-    H = enc.H === nothing ? fringe_presentation(M0) : enc.H
+    H = _workflow_computational_fringe(enc)
+    H === nothing && (H = fringe_presentation(M0))
 
     # 1) Compute coarsening map pi : (old P) -> (new P2)
     upt = build_uptight_encoding_from_fringe(H)
@@ -1430,7 +1429,7 @@ function common_refinement(A::EncodingResult, B::EncodingResult,
                            cache=:auto, check::Bool=true)
     session_cache = _resolve_workflow_session_cache(cache)
     return ChangeOfPosets.encode_pmodules_to_common_poset(
-        pmodule(A), pmodule(B), joint; session_cache=session_cache, check=check)
+        _query_diagram(A), _query_diagram(B), joint; session_cache=session_cache, check=check)
 end
 
 # Workflow owns these root bindings. Preserve the owner-native module and
@@ -1463,9 +1462,8 @@ derived_pushforward_right(pi::EncodingMap, object::Union{PModule,PMorphism}; kwa
 
 Canonical workflow wrapper for change-of-poset restriction on an encoded module.
 
-This delegates to `ChangeOfPosets.restriction(pi, pmodule(enc); ...)`, wraps the
-translated module in a typed workflow result, and retains the input through
-[`source_result`](@ref).
+For a finite map, restriction requests only the spaces and maps on its image.
+The result retains the input through [`source_result`](@ref).
 
 Because restriction along `pi : Q -> P` does not generally determine an ambient
 classifier into `Q`, the returned [`ModuleTranslationResult`](@ref) typically
@@ -1473,26 +1471,14 @@ has no ambient encoding map.
 
 Cache contract
 - `cache=:auto` is the canonical one-shot path,
-- `cache=sc::SessionCache` reuses translation plans across repeated calls.
+- `cache=sc::SessionCache` can reuse translation plans for explicit modules.
 """
 function restriction(pi, enc::EncodingResult; cache=:auto, kwargs...)
     session_cache = _resolve_workflow_session_cache(cache)
-    M = if enc.M isa Modules._ImplicitDiagram && pi isa EncodingMap
-        _restrict_diagram(pi, enc; kwargs...)
-    else
-        ChangeOfPosets.restriction(pi, pmodule(enc); session_cache=session_cache, kwargs...)
-    end
+    diagram = pi isa EncodingMap ? _query_diagram(enc) : pmodule(enc)
+    M = ChangeOfPosets.restriction(pi, diagram; session_cache=session_cache, kwargs...)
     meta = _workflow_translation_meta(enc, :restriction)
     return _workflow_translation_result(:restriction, M, pi, enc; classifier=nothing, meta=meta)
-end
-
-function _restrict_diagram(pi, enc; check::Bool=true)
-    if check
-        FiniteFringe._result_posets_equal(pi.P,enc.P) ||
-            throw(ArgumentError("the map must take values in the diagram's poset"))
-        ChangeOfPosets.check_monotone_map(pi; throw=true)
-    end
-    return Modules._restricted_diagram(enc.M, pi.Q, pi.pi_of_q)
 end
 
 """
@@ -1889,6 +1875,11 @@ function _workflow_fibered2d_barcode_cache(M, arr, cache::Union{Nothing,Encoding
     return _workflow_geometry_set!(cache, key, result)
 end
 
+# A saved view may retain independent rows and columns for inspection.
+# Equal dimensions and cover ranks do not certify a module isomorphism.
+# Use the Fenc diagram for computations even if those tests agree.
+_workflow_computational_fringe(enc) = enc.M isa Serialization._FencModule ? nothing : enc.H
+
 @inline function _workflow_fringe_cache_key(enc::EncodingResult)
     return (
         :workflow_fringe_from_encoding,
@@ -1899,7 +1890,7 @@ end
 
 @inline function _workflow_fringe_for_hom_dimension(enc::EncodingResult,
                                                     cache::Union{Nothing,EncodingCache})
-    H = enc.H
+    H = _workflow_computational_fringe(enc)
     H === nothing || return H
 
     key = _workflow_fringe_cache_key(enc)
@@ -1927,8 +1918,10 @@ end
 Return the dimension of `Hom(A,B)` using the cheapest workflow path.
 
 This is a dimension-only workflow fast path:
-- If `A.H` / `B.H` are present, they are used directly.
-- Otherwise fringe presentations are materialized once and reused via workflow cache.
+- Native presentations are used directly.
+- For Fenc diagrams, a presentation is computed from the diagram and can be
+  reused through the workflow cache. A saved view may retain independent
+  supports for inspection.
 
 Contract
 - with `transport=:shared` (the default), `A` and `B` must be encoded on the
@@ -2553,26 +2546,50 @@ Base.@constprop :none Base.@noinline Base.@nospecializeinfer function _try_invar
     return true, f(args...; kwargs...)
 end
 
-_query_diagram(enc) = enc.M isa Modules._ImplicitDiagram ? enc.M : pmodule(enc)
+# hasmethod checks the supplied names. For omitted names Julia puts a
+# Core.UndefKeywordError in the positional wrapper for each required keyword.
+# Inspect only that wrapper. Running the callback to probe applicability could
+# swallow an error from the body or evaluate a default twice.
+function _missing_invariant_keyword(method, kwargs)
+    all(k -> haskey(kwargs, k) || endswith(String(k), "..."), Base.kwarg_decl(method)) && return false
+    for step in Base.uncompressed_ast(method).code
+        Meta.isexpr(step, :call, 2) && step.args[1] === GlobalRef(Core, :UndefKeywordError) || continue
+        name = step.args[2]
+        name isa QuoteNode && !haskey(kwargs, name.value) && return true
+    end
+    return false
+end
+
+# Leave generic callbacks to the usual dimensions-first dispatch.
+function _direct_invariant_call(f, enc, args...; kwargs...)
+    signature = Tuple{typeof(enc),map(typeof,args)...}
+    hasmethod(f, signature, keys(kwargs)) || return false, nothing
+    method = which(f, signature)
+    generic = Tuple{Any,map(typeof,args)...}
+    hasmethod(f, generic) && which(f, generic) === method && return false, nothing
+    _missing_invariant_keyword(method, kwargs) && return false, nothing
+    return true, f(enc, args...; kwargs...)
+end
 
 function _call_invariant(f, enc::EncodingResult, opts::InvariantOptions; kwargs...)
-    # Keep the dimensions-first convention for generic callbacks. An overload
-    # specific to EncodingResult can issue its own selected queries.
-    if !hasmethod(f, Tuple{Vector{Int},typeof(opts)}) &&
-       !hasmethod(f, Tuple{Vector{Int},typeof(enc.pi)}) && !hasmethod(f, Tuple{Vector{Int}})
-        ok, v = _try_invariant_call(f, enc, opts; kwargs...)
-        ok && return v
-        ok, v = _try_invariant_call(f, enc; kwargs...)
-        ok && return v
+    ok, v = _direct_invariant_call(f, enc, opts; kwargs...)
+    ok && return v
+    ok, v = _direct_invariant_call(f, enc; kwargs...)
+    ok && return v
+    names = keys(kwargs)
+    with_map = Tuple{Vector{Int},typeof(enc.pi)}
+    if hasmethod(f, with_map, (:opts, names...))
+        return f(module_dims(enc.M), enc.pi; opts, kwargs...)
+    elseif hasmethod(f, with_map, names)
+        return f(module_dims(enc.M), enc.pi; kwargs...)
+    elseif hasmethod(f, Tuple{Vector{Int},typeof(opts)}, names)
+        return f(module_dims(enc.M), opts; kwargs...)
+    elseif hasmethod(f, Tuple{Vector{Int}}, names)
+        return f(module_dims(enc.M); kwargs...)
     end
-    dims = module_dims(enc.M)
-    ok, v = _try_invariant_call(f, dims, enc.pi; opts=opts, kwargs...)
+    ok, v = _try_invariant_call(f, enc, opts; kwargs...)
     ok && return v
-    ok, v = _try_invariant_call(f, dims, enc.pi; kwargs...)
-    ok && return v
-    ok, v = _try_invariant_call(f, dims, opts; kwargs...)
-    ok && return v
-    ok, v = _try_invariant_call(f, dims; kwargs...)
+    ok, v = _try_invariant_call(f, enc; kwargs...)
     ok && return v
 
     return _run_workflow_operation(_call_module_invariant, f, enc, opts; kwargs...)
@@ -2589,10 +2606,6 @@ function _call_module_invariant(f, enc::EncodingResult, opts::InvariantOptions; 
     ok, v = _try_invariant_call(f, M, opts; kwargs...)
     ok && return v
     ok, v = _try_invariant_call(f, M; kwargs...)
-    ok && return v
-    ok, v = _try_invariant_call(f, enc, opts; kwargs...)
-    ok && return v
-    ok, v = _try_invariant_call(f, enc; kwargs...)
     ok && return v
     error("invariant: no method found for invariant function $(f). Expected f(M), f(M,pi), f(M,opts), or f(M,pi; opts=...).")
 end
@@ -2656,7 +2669,9 @@ end
                                            opts::InvariantOptions,
                                            session_cache,
                                            kwargs...)
-    if which === :euler_signed_measure
+    if which === :rank_invariant
+        return true, Invariants.rank_invariant(_query_diagram(enc), opts; kwargs...)
+    elseif which === :euler_signed_measure
         return true, euler_signed_measure(enc; opts=opts, cache=session_cache, kwargs...)
     elseif which === :point_signed_measure
         return true, point_signed_measure(enc; opts=opts, cache=session_cache, kwargs...)
@@ -2664,12 +2679,20 @@ end
         return true, restricted_hilbert(enc; opts=opts, cache=session_cache, kwargs...)
     elseif which === :rank_signed_measure
         return true, rank_signed_measure(enc; opts=opts, cache=session_cache, kwargs...)
+    elseif which === :slice_barcode
+        return true, slice_barcode(enc; opts, cache=session_cache, kwargs...)
     elseif which === :slice_barcodes
         return true, slice_barcodes(enc; opts=opts, cache=session_cache, kwargs...)
     elseif which === :mp_landscape
         return true, mp_landscape(enc; opts=opts, cache=session_cache, kwargs...)
     elseif which === :generalized_rank
         return true, generalized_rank(enc; cache=session_cache, kwargs...)
+    elseif which === :jordan_type
+        return true, jordan_type(enc; cache=session_cache, kwargs...)
+    elseif which === :interval_rank_summary
+        return true, interval_rank_summary(enc; cache=session_cache, kwargs...)
+    elseif which === :gril
+        return true, gril(enc; cache=session_cache, kwargs...)
     elseif which === :multirank
         return true, multirank(enc; cache=session_cache, kwargs...)
     elseif which === :jordan_filtered_rank
@@ -2690,10 +2713,10 @@ Compute one invariant from the invariant-family owners and wrap it in an
 - a Symbol naming a function in `Invariants` (e.g. `:rank_invariant`)
 - a callable itself
 
-A callable that accepts a vector of dimensions receives those first.
-Use `f(enc::EncodingResult)` to query selected spaces or maps without
-requesting all dimensions. An applicable method that throws propagates
-its exception directly.
+Generic callbacks receive a vector of dimensions first. A method specific
+to the encoding takes precedence when you supply all its required keywords.
+Use `f(enc::EncodingResult; vertex)` to query a selected space without
+requesting all dimensions. Errors inside the chosen method propagate directly.
 
 Cache contract
 - `cache=:auto` is the canonical one-shot path,
@@ -2874,7 +2897,7 @@ function _encoding_grade(enc, x)
     if d isa Serialization.FringeDocument && d.domain !== :finite
         return Serialization._fringe_coordinates(length(d.parameters), x, d.domain === :lattice)
     end
-    return x
+    return EncodingCore._rank_grade(enc.pi, x)
 end
 
 """
@@ -2940,8 +2963,11 @@ function rank_map(enc::EncodingResult, x, y; opts::InvariantOptions=InvariantOpt
     # grid can also return zero for a grade outside its window.
     original = Serialization._original_fenc(enc)
     if original !== nothing
-        if opts.strict === false && (EncodingCore._outside_window(enc.pi,x) || EncodingCore._outside_window(enc.pi,y))
-            return 0
+        if opts.strict === false && original.domain === :product
+            # Validate both grades before either can short-circuit the query.
+            EncodingCore._rank_grade(enc.pi, x)
+            EncodingCore._rank_grade(enc.pi, y)
+            (EncodingCore._outside_window(enc.pi,x) || EncodingCore._outside_window(enc.pi,y)) && return 0
         end
         if opts.strict !== false || _grid_classifier(enc.pi) === nothing
             return rank_map(original, x, y)
@@ -3186,11 +3212,13 @@ euler_surface(C::ModuleCochainComplex{K}, pi; opts::InvariantOptions=InvariantOp
 
 @doc raw"""
     slice_barcode(M::PModule, chain; opts=InvariantOptions(), kwargs...)
+    slice_barcode(enc::EncodingResult, chain; values=nothing, check_chain=true)
     slice_barcode(enc::EncodingResult; opts=InvariantOptions(), kwargs...)
 
 Workflow convenience wrapper returning one slice-barcode value directly.
 
-- On `EncodingResult`, this unwraps `invariant(...; which=:slice_barcode).value`.
+- On an encoding, supply finite labels in `chain` or one direction and one
+  offset in `directions` and `offsets`. Repeated labels retain their positions.
 - For an explicit chain, sampling options do not change the supplied vertices;
   use `values` for endpoints and `check_chain` for chain validation.
 - Use `slice_barcodes(...)` when you want a family of slices or cached plan
@@ -3329,7 +3357,7 @@ Encoding input retains the same finite-poset interpretation as module input.
 jordan_type(M::PModule;kwargs...) = JordanInvariants.jordan_type(M;kwargs...)
 function jordan_type(enc::EncodingResult;cache=:auto,kwargs...)
     enc2=_encoding_with_session_cache(enc,_resolve_workflow_session_cache(cache))
-    return JordanInvariants.jordan_type(pmodule(enc2);kwargs...)
+    return JordanInvariants.jordan_type(_query_diagram(enc2);kwargs...)
 end
 """Build the translated Jordan image family from an exact ambient module or
 an encoding with explicit continuation. Slices contain geometric points.
@@ -3437,7 +3465,7 @@ compression contract. See `Invariants.interval_rank_summary`.
 interval_rank_summary(M::PModule; kwargs...) = Invariants.interval_rank_summary(M; kwargs...)
 function interval_rank_summary(enc::EncodingResult; cache=:auto, kwargs...)
     enc2 = _encoding_with_session_cache(enc, _resolve_workflow_session_cache(cache))
-    return Invariants.interval_rank_summary(pmodule(enc2); kwargs...)
+    return Invariants.interval_rank_summary(_query_diagram(enc2); kwargs...)
 end
 
 """
@@ -3451,7 +3479,7 @@ below the first axes, and constant in the upper tails. See `Invariants.gril`.
 gril(M::PModule, pi; kwargs...) = Invariants.gril(M, pi; kwargs...)
 function gril(enc::EncodingResult; cache=:auto, kwargs...)
     enc2 = _encoding_with_session_cache(enc, _resolve_workflow_session_cache(cache))
-    return Invariants.gril(pmodule(enc2), enc2.pi; kwargs...)
+    return Invariants.gril(_query_diagram(enc2), enc2.pi; kwargs...)
 end
 
 rank_invariant(enc::EncodingResult; opts::InvariantOptions=InvariantOptions(), kwargs...) =
@@ -3481,17 +3509,24 @@ euler_surface(enc::EncodedComplexResult; opts::InvariantOptions=InvariantOptions
 euler_surface(enc::CohomologyDimsResult; opts::InvariantOptions=InvariantOptions(), kwargs...) =
     invariant(enc; which=:euler_surface, opts=opts, kwargs...).value
 
-function slice_barcode(enc::EncodingResult; opts::InvariantOptions=InvariantOptions(), kwargs...)
-    kwargs_nt = NamedTuple(kwargs)
-    directions = get(kwargs_nt, :directions, nothing)
-    offsets = get(kwargs_nt, :offsets, nothing)
-    if directions !== nothing && offsets !== nothing &&
-       directions isa AbstractVector && offsets isa AbstractVector &&
-       length(directions) == 1 && length(offsets) == 1
-        res = slice_barcodes(enc; opts=opts, kwargs...)
-        return res.barcodes[1, 1]
+function slice_barcode(enc::EncodingResult, chain::AbstractVector{Int};
+                       opts::InvariantOptions=InvariantOptions(), cache=:auto, kwargs...)
+    sc = _resolve_workflow_session_cache(cache)
+    source = _encoding_with_session_cache(enc, sc)
+    return Invariants.slice_barcode(_query_diagram(source), chain; kwargs...)
+end
+
+function slice_barcode(enc::EncodingResult; opts::InvariantOptions=InvariantOptions(),
+                       cache=:auto, chain=nothing, kwargs...)
+    if chain !== nothing
+        return slice_barcode(enc, chain; opts, cache, kwargs...)
     end
-    return invariant(enc; which=:slice_barcode, opts=opts, kwargs...).value
+    directions = get(kwargs, :directions, nothing)
+    offsets = get(kwargs, :offsets, nothing)
+    directions isa AbstractVector && offsets isa AbstractVector &&
+        length(directions) == length(offsets) == 1 ||
+        throw(ArgumentError("supply a finite chain or exactly one direction and one offset"))
+    return only(slice_barcodes(enc; opts, cache, kwargs...).barcodes)
 end
 
 """

@@ -68,7 +68,7 @@ using ..EncodingCore: GridEncodingMap, CompiledEncoding
 using ..EncodingCore: _GradeAxis, _GradeValue, _grade_value, _orient, _axis_precedes,
                       _in_axis, _oriented_bounds, _axis_description
 using ..Results: EncodingResult
-import ..Results: materialize_module, _result_payload_poset, _module_materialized
+import ..Results: materialize_module, _result_payload_poset, _module_materialized, encoding_presentation
 import ..ChainComplexes: describe
 import ..ZnEncoding
 import ..PLPolyhedra

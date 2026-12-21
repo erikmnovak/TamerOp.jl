@@ -98,6 +98,7 @@ using SparseArrays
 import ..FiniteFringe
 import ..FiniteFringe: AbstractPoset, FringeModule, RegionsPoset, nvertices, leq, upset_indices, downset_indices
 import ..FiniteFringe: ambient_poset
+import ..Results: _check_result_base!
 import ..EncodingCore: encoding_map, check_encoding_map
 
 # This module defines methods on EncodingCore.AbstractPLikeEncodingMap and
@@ -717,8 +718,7 @@ function check_postcomposed_encoding(pi::PostcomposedEncodingMap; throw::Bool=fa
     upstream.valid || append!(issues, String.(upstream.issues))
     if applicable(EncodingCore.encoding_poset, pi.pi0)
         Q = EncodingCore.encoding_poset(pi.pi0)
-        FiniteFringe._result_posets_equal(Q, pi.Q) ||
-            push!(issues, "the assignment starts on a different intermediate order")
+        _check_result_base!(issues, Q, pi.Q, "intermediate assignment")
     end
     _check_assignment!(issues, pi.Q, pi.P, pi.pi_of_q)
     cached = pi.reps_cache[]

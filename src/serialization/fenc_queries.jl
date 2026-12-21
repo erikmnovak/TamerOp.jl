@@ -266,8 +266,20 @@ struct _FencPoset{D} <: AbstractPoset
     limit::Union{Int,Nothing}
 end
 nvertices(P::_FencPoset)=_fenc_size(P.doc)
+
+# Independent reads need not share objects. The following data determine
+# both the representatives in numerical order and their comparisons.
+# Different descriptions may still define the same order.
+_fenc_order_key(I::_MatchedGrid) = (:collapse, I.m, I.n, I.h.cuts, I.v.cuts)
+_fenc_order_key(I::_JoinIndex) = (:joins, I.x.coords, I.x.minima, I.y.coords, I.y.minima)
+_fenc_order_key(I::_ComponentGrid) = (:components, I.labels, I.ids, I.graph.succ)
+_fenc_order_key(P::_FiniteGrades) = (:finite, P.sizes, P.succ)
+_fenc_order_key(P::_FencPoset) = _fenc_order_key(something(P.doc.index, P.doc.order))
+
 function FiniteFringe._result_posets_equal(P::_FencPoset, Q::_FencPoset)
     P.doc === Q.doc && return true
+    nvertices(P) == nvertices(Q) || return false
+    _fenc_order_key(P) == _fenc_order_key(Q) && return true
     return invoke(FiniteFringe._result_posets_equal, Tuple{AbstractPoset,AbstractPoset}, P, Q)
 end
 function FiniteFringe.leq(P::_FencPoset,i::Int,j::Int)

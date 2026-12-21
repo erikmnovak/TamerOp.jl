@@ -363,6 +363,10 @@ function _session_comparison_value(x)
             if k !== :revision && k !== :module_materialized_before && k !== :module_materialized_after)...)
     elseif x isa Tuple
         return map(_session_comparison_value,x)
+    elseif x isa AbstractMatrix{<:Union{CoreModules.QQ,CoreModules.FpElem}}
+        # A native matrix can reopen as a compact Fenc map. Compare every
+        # coefficient in the same form, including entries outside the preview.
+        return first(Serialization._fringe_export_matrix(x,:auto))
     elseif x isa AbstractArray && eltype(x) <: NamedTuple
         return reshape(Any[_session_comparison_value(v) for v in x],size(x))
     end

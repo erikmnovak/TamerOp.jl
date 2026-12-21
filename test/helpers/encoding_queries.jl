@@ -177,6 +177,58 @@
         @test length(S.default_directions(encoding_map(strip);n_dirs=2))==2
         @test slice(strip,[0,0],[1,1],0:2) == Dict((0,1)=>1)
     end
+    @testset "Lattice grades and samples at the edge of a window" begin
+        face = FZ.Face(2,[false,true])
+        lattice = encode(FZ.Flange{QQ}(2,[FZ.IndFlat(face,[0,0])],
+                         [FZ.IndInj(face,[0,0])],ones(QQ,1,1)))
+        for e in (lattice,coarsen(lattice),reopen(lattice))
+            @test TOA.dim_at(e,(0,0)) == rank_map(e,(0,0),(0,0)) == 1
+            for p in ((0.25,0.0),[0.25,0.0])
+                @test_throws ArgumentError TOA.dim_at(e,p)
+                @test_throws ArgumentError TOA.structure_map(e,p,p)
+                @test_throws ArgumentError rank_map(e,p,p)
+            end
+        end
+        grid = from_text(square)
+        coarse = coarsen(grid)
+        for e in (grid,coarse,reopen(coarse))
+            loose = OPT.InvariantOptions(strict=false)
+            @test slice(e,[0,7],[1,-1],-1:2;opts=loose) == Dict((0,3)=>1)
+            @test isempty(slice(e,[0,7],[1,-1],-3:-1;opts=loose))
+            @test_throws ArgumentError slice(e,[0,7],[1,-1],-1:2;drop_unknown=false)
+            @test_throws ArgumentError slice(e,[0,7],[1,-1],[0,1//2];opts=loose)
+        end
+    end
+
+    @testset "Finite chain endpoints and workflow cache" begin
+        W = TamerOp.Workflow
+        e = from_text("""
+            fenc finite
+            field Q
+            vertices 2
+            relations chain
+            target source
+            classifier identity
+            diagram constant 1
+            """)
+        chain = [1,2]
+        for cache in (:auto,SessionCache())
+            @test W.slice_barcode(e,chain;cache) == W.slice_barcode(e;chain,cache) == Dict((1,3)=>1)
+        end
+        @test_throws ArgumentError W.slice_barcode(e,chain;cache=:invalid)
+        for m in (e,encoding_module(e))
+            for values in ([2,1],[1,3,0],[0.0,NaN],[0.0,1.0,Inf])
+                @test_throws ArgumentError W.slice_barcode(m,chain;values)
+            end
+            @test W.slice_barcode(m,chain;values=[0,0]) == Dict((0,1)=>1)
+            @test W.slice_barcode(m,chain;values=[1,typemax(Int)]) ==
+                Dict((1,2*big(typemax(Int))-1)=>1)
+            @test W.slice_barcode(m,chain;values=[typemin(Int),-1]) ==
+                Dict((typemin(Int),typemax(Int)-1)=>1)
+            @test W.slice_barcode(m,chain;values=UInt8[1,250]) == Dict((1,499)=>1)
+            @test W.slice_barcode(m,chain;values=[-1,2,3]) == Dict((-1,3)=>1)
+        end
+    end
     @testset "Selected computations agree with the explicit diagram" begin
         W = TamerOp.Workflow
         J = TamerOp.JordanInvariants
@@ -281,6 +333,65 @@
         @test_throws TOA.UnsupportedFenc encoding_module(e)
     end
 
+    @testset "Selected computations respect the request before expansion" begin
+        V = TamerOp.Visualization
+        at_grade(z::RES.EncodingResult;vertex) = TOA.dim_at(z;vertex)
+        at_grade(d::Vector{Int}) = sum(d)
+        for max_regions in (2,10)
+            e = fixture("plane/diamond";max_regions)
+            @test invariant(e;which=at_grade,vertex=1).value == 1
+            @test !describe(e).materialized
+            panel = TOA.visual_spec(e;kind=:generalized_rank,vertices=[4],max_vertices=1).panels[1]
+            @test panel.metadata.selected_only
+            @test only(panel.metadata.pick_targets).vertex == 4
+            params = [(-1,-1),(1,1)]
+            @test length(V.parameter_atlas(e;parameters=params,max_cells=2).states) == 2
+            @test_throws ArgumentError V.parameter_atlas(e;parameters=params,max_cells=1)
+            @test_throws ArgumentError TOA.visual_spec(e;kind=:generalized_rank,vertices=[1,2],max_vertices=1)
+            @test !describe(e).materialized
+        end
+        @test invariant(fixture("plane/diamond");which=at_grade).value == 7
+
+        # A chain on the same number of labels is not the diamond. If the
+        # order cannot be recognized, respect the reader's expansion limit.
+        capped = fixture("plane/diamond";max_regions=2)
+        chain = FF.ProductOfChainsPoset((4,))
+        point = EN.EncodingMap(FF.ProductOfChainsPoset((1,)),chain,[1])
+        @test_throws TOA.UnsupportedFenc restriction(point,capped)
+        mismatched = RES.EncodingResult(chain,capped.M,encoding_map(capped))
+        @test !TOA.check_encoding_result(mismatched).valid
+        @test_throws ArgumentError restriction(point,fixture("plane/diamond"))
+    end
+
+    @testset "An inspector retains a compact map and exact rank" begin
+        for field in ("Q","Fp 3")
+            e = from_text("""
+                fenc finite
+                field $field
+                vertices 2
+                relations chain
+                target source
+                classifier identity
+                diagram constant 100000
+                """)
+            spec = TOA.visual_spec(e;kind=:module_inspector,pair=(1,2),matrix_limit=(1,1))
+            info = spec.metadata.inspection
+            @test info.rank == 100000 && info.truncated
+            @test info.matrix isa SER._FringeMatrix
+            @test size(info.matrix) == (100000,100000)
+            @test info.displayed_rows == info.displayed_columns == 1:1
+            stored = JSON3.write(SER.visual_data_to_json(info.matrix))
+            @test sizeof(stored) < 2048
+            payload = JSON3.read(stored,Dict{String,Any})
+            matrix = SER.visual_data_from_json(payload)
+            payload["size"] = [2,3]
+            @test_throws ArgumentError SER.visual_data_from_json(payload)
+            @test matrix isa SER._FringeMatrix
+            @test size(matrix) == size(info.matrix)
+            @test isone(matrix[100000,100000]) && iszero(matrix[1,2])
+            @test !describe(e).materialized
+        end
+    end
     @testset "Selected queries below the expansion limit" begin
         one_rank(e::RES.EncodingResult) = rank_map(e;source=1,target=2)
         e = fixture("plane/diamond";max_regions=2)
@@ -318,7 +429,10 @@
         for name in ("large/grid","large/merge")
             doc = read_fenc(IOBuffer(files[name*".fenc"]))
             big = encode(doc; max_regions=2)
-            other = encode(doc; max_regions=3)
+            # Separate parses share neither a document nor a poset cache.
+            other = fixture(name;max_regions=3)
+            g = EN.EncodingMap(FF.ProductOfChainsPoset((1,)),other.P,[1])
+            @test translated_module(restriction(g,big)).dims == [1]
             @test TOA.check_encoding_result(RES.EncodingResult(big.P,big.M,encoding_map(other))).valid
             @test generalized_rank(big;vertices=[1])==1
             @test multirank(big;sources=[1],targets=[2])==rank_map(big;source=1,target=2)

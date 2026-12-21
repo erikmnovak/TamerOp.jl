@@ -170,6 +170,18 @@ function _visual_exact_encoding(p,max_vertices)
     spec = _fringe_checked(f)
     FiniteFringe._result_posets_equal(enc.P,_fringe_poset(spec.order)) ||
         throw(ArgumentError("the retained presentation and diagram have different labelled orders"))
+    # Different bases can describe the same spaces. Check necessary
+    # invariants without populating the diagram's module cache.
+    data = (; doc=f, spec)
+    for v in 1:nvertices(enc.P)
+        _fenc_fringe_rank(data,v,v) == Modules.dim_at(enc.M,v) ||
+            throw(ArgumentError("retained presentation disagrees with the dimension at vertex $v"))
+    end
+    for (u,v) in FiniteFringe.cover_edges(enc.P)
+        a,b = _fenc_endpoints(enc.M,u,v)
+        _fenc_fringe_rank(data,u,v) == _fenc_target_rank(d,a,b) ||
+            throw(ArgumentError("retained presentation disagrees with the rank on cover $u to $v"))
+    end
     H = _fringe_native(f,spec,enc.P)
     return EncodingResult(enc.P,enc.M,enc.pi;H,presentation=d,opts=enc.opts)
 end

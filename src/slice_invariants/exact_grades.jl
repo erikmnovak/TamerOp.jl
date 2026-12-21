@@ -83,7 +83,8 @@ function _exact_sampled_chain(::Type{T}, pi, x0, dir, opts;
         lower !== nothing && t < lower && continue
         upper !== nothing && t > upper && continue
         p = x .+ t .* d
-        rid = locate(pi,_sample_grade(axes,p))
+        grade = _sample_grade(axes,p)
+        rid = _outside_window(pi,grade) ? 0 : locate(pi,grade)
         if rid == 0
             drop_unknown && continue
             strict && throw(ArgumentError("slice sample is outside the represented region"))

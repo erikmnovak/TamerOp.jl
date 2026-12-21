@@ -227,13 +227,13 @@ function parameter_atlas(x::Union{DataIngestion.FilteredComplex,EncodingResult,M
     M=source ? nothing : Modules._query_diagram(x)
     size_bound=if source
         sum(DataTypes.cell_counts(x.complex))
-    elseif M isa Modules._ImplicitDiagram && !_can_draw_order(M,_inspection_poset(x))
+    elseif M isa Modules._ImplicitDiagram && !_can_draw_order(M,_inspection_poset(x),max_cells)
         length(unique(filter(!iszero,labels)))
     else
         nvertices(_inspection_poset(x))
     end
     size_bound<=max_cells || throw(ArgumentError("Input has $size_bound cells/vertices, exceeding max_cells=$max_cells."))
-    drawing=source ? nothing : _inspection_order(M,labels)
+    drawing=source ? nothing : _inspection_order(M,labels,max_cells)
     indices=source ? nothing : [q==0 ? nothing : searchsortedfirst(drawing.ids,q) for q in labels]
     maxdim=source ? size_bound : maximum((drawing.dims[i] for i in indices if i!==nothing);init=0)
     estimate=source ? Int128(6)*length(points)*Int128(size_bound)^2 : Int128(0)

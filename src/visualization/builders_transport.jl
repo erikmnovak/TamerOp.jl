@@ -65,9 +65,9 @@ function _transport_validate_module(M,P)
     Modules.check_module(M).valid || throw(ArgumentError("The supplied module violates its finite-poset relations."))
 end
 
-function _transport_drawing(M,P,projection)
+function _transport_drawing(M,P,projection,max_vertices)
     order = M === nothing ? (;poset=P, ids=1:nvertices(P), dims=nothing, selected_only=false) :
-        _inspection_order(M, projection)
+        _inspection_order(M, projection, max_vertices)
     local_ids = order.selected_only ? [searchsortedfirst(order.ids,v) for v in projection] : projection
     return (;order..., local_ids, prepared=_prepare_hasse(order.poset))
 end
@@ -111,7 +111,7 @@ function _prepare_transport(x; sources=nothing,joint=nothing,comparison=nothing,
     originals=map(_transport_module,objects)
     nvertices(base)<=max_vertices || throw(ArgumentError("The common poset exceeds max_vertices=$max_vertices."))
     for (P,M) in zip(posets,originals)
-        M isa Modules._ImplicitDiagram && !_can_draw_order(M,P) && continue
+        M isa Modules._ImplicitDiagram && !_can_draw_order(M,P,max_vertices) && continue
         nvertices(P)<=max_vertices || throw(ArgumentError("A displayed poset exceeds max_vertices=$max_vertices."))
     end
     for pi in maps
@@ -167,8 +167,10 @@ function _prepare_transport(x; sources=nothing,joint=nothing,comparison=nothing,
         o isa EncodingResult && _inspection_has_geometry(o) ?
             _region_geometry_2d(_inspection_classifier(encoding_map(o));box) : nothing
     end
-    hasse=map(_transport_drawing, (pullbacks[1],originals...), (base,posets...),
-        (1:nvertices(base),region_map(maps[1]),region_map(maps[2])))
+    hasse=map((pullbacks[1],originals...), (base,posets...),
+              (1:nvertices(base),region_map(maps[1]),region_map(maps[2]))) do M,P,projection
+        _transport_drawing(M,P,projection,max_vertices)
+    end
     return (;base,maps,posets,objects,originals,pullbacks=Tuple(pullbacks),pairs,refinement,
         joint,realized,comparison=f,direction,validation,box,geometry,max_pairs,hasse)
 end

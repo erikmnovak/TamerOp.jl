@@ -13,7 +13,7 @@ function _region_options(obj;vertices=nothing,center=nothing,width=0,length=1,
     budget isa Invariants.GeneralizedRankBudget || throw(ArgumentError("budget must be a GeneralizedRankBudget."))
     limit=_signed_integer(max_vertices,:max_vertices;lower=1)
     P=Modules._query_poset(M)
-    selected_only=vertices!==nothing && M isa Modules._ImplicitDiagram && !_can_draw_order(M,P)
+    selected_only=vertices!==nothing && M isa Modules._ImplicitDiagram && !_can_draw_order(M,P,limit)
     selected_only || nvertices(P)<=limit || throw(ArgumentError("The finite drawing exceeds max_vertices."))
     _inspection_field(obj) isa Union{CoreModules.QQField,CoreModules.PrimeField} || throw(ArgumentError("Region ranks require an exact coefficient field."))
     witnesses isa Bool && boundary isa Bool || throw(ArgumentError("witnesses and boundary must be Bool."))
@@ -75,7 +75,7 @@ function _region_compute(obj,o;previous=nothing,old=nothing)
 end
 
 function _region_finite_panel(M,o,data)
-    (;poset,ids,dims,selected_only)=_inspection_order(M,o.vertices)
+    (;poset,ids,dims,selected_only)=_inspection_order(M,o.vertices,o.max_vertices)
     graph=_hasse_spec(poset;dims,display_ids=selected_only ? ids : nothing)
     positions=graph.metadata.positions
     layers=AbstractVisualizationLayer[]

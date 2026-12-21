@@ -1919,10 +1919,10 @@ end
 
 dimension(pi::ZnEncodingMap) = pi.n
 _classifier_size(pi::ZnEncodingMap) = length(pi.sig_y)
-# Geometric sampling may use nearest lattice points. Rank endpoints are grades.
+# Geometric sampling may use nearest lattice points. Module queries require grades.
 function _rank_grade(::ZnEncodingMap, x)
     all(t -> t isa Integer && !(t isa Bool), x) ||
-        throw(ArgumentError("lattice rank queries require integer coordinates"))
+        throw(ArgumentError("lattice grades require integer coordinates"))
     return x
 end
 representatives(pi::ZnEncodingMap) = pi.reps

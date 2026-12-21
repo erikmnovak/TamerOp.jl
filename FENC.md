@@ -275,9 +275,9 @@ By default a rank query rejects grades outside the grid. With
 `opts = A.InvariantOptions(strict=false)`, `rank_map(restored, x, y; opts)`
 returns zero when either grade lies outside the window. This convention
 also applies to products of intervals after composition and reopening.
-Two grades inside the window must still be ordered. A rank query on
-a lattice requires integer coordinates. Queries on the document itself
-always require grades in its source.
+Two grades inside the window must still be ordered. On a lattice,
+`dim_at`, `structure_map` and `rank_map` all require integer coordinates.
+Queries on the document itself always require grades in its source.
 
 `encoding_axes` gives coordinates in increasing index order. For a
 descending axis these are the negatives of the original coordinates.
@@ -314,18 +314,25 @@ single sample or a final step of zero. The example above therefore ends
 at `2//5`. Removing consecutive repetitions of a label preserves this
 endpoint. With explicit times, offsets and directions, a slice needs no
 representative grades. To clip the line, supply a box in source coordinates.
+By default, `drop_unknown=true` skips samples outside the window, including
+after coarsening and reopening. Samples on a lattice must still be integral.
 
 If the target labels are already known, use `slice_barcode(enc, chain)`.
 The labels must form a nondecreasing chain. Repeated labels keep their
 positions. For example, `slice_barcode(enc, [u, u, v]; values=[0, 2, 5, 9])`
 uses the identity at `u`, then the map from `u` to `v`. A class present
-throughout the chain gives the interval `[0, 9)`.
+throughout the chain gives the interval `[0, 9)`. Supply finite values
+in nondecreasing order. If the final endpoint is omitted and one more
+step would overflow a machine integer, the barcode uses `BigInt`.
 
 ### Inspect a selection
 
 For one space or map use `A.visual_spec(enc; kind=:module_inspector,
 pair=(u, v))` or pass `vertex=u`. If the order exceeds the drawing or
-expansion limit, the inspector shows only the selection. For a planar
+expansion limit, the inspector shows only the selection. The option
+`matrix_limit=(r,c)` displays at most `r` rows and `c` columns. An identity,
+diagonal or constant matrix stored in compact form stays compact in the
+inspection snapshot and its saved data. For a planar
 classifier with region geometry, `A.visual_spec(enc; kind=:rank_query_overlay,
 pair=(x, y))` computes the requested rank directly. Drawing the regions
 can still require a visit to every source cell.
@@ -346,8 +353,14 @@ The default limit is 10,000 cells for a classifier read from these cuts.
 The view preserves the bases in which selected vectors were given.
 When the exact encoding retains a finite Fringe presentation, the
 embedded source stores it separately so that the same rows and columns
-can be selected again. The Fenc diagram alone does not specify them.
-For numerical coefficients, it stores the classifier separately from
+can be selected again. The reader checks the field, labelled order,
+dimensions and ranks on covers. These checks alone cannot establish
+an isomorphism. For example, two maps of rank one through a plane can
+have a composite of rank zero or one. Coarsening and Hom computations
+therefore use the saved diagram. The separate presentation supplies
+the supports for inspection.
+
+For numerical coefficients, the view stores the classifier separately from
 the matrices. A standalone Fenc file requires rational coefficients or
 a prime field.
 
@@ -440,7 +453,11 @@ requirement. Reaching a limit does not establish that the file is invalid.
   source. For a realized joint image, `common_refinement(A, B, joint)`
   restricts both diagrams along their projections. Each new cover carries
   the original map between its endpoints, including composites and
-  identities at repeated labels.
+  identities at repeated labels. When the same implicit target is read
+  twice, the order can be recognized from the data defining its labels
+  and comparisons. If comparison requires visiting the whole order,
+  the expansion limit applies. Reusing `encoding_poset(enc)` as the
+  target of the map avoids this comparison.
 - `generalized_rank` uses the selected spaces and maps. It checks
   that the selection is connected and contains each interval
   between its vertices. A product of chains gives the size of an interval

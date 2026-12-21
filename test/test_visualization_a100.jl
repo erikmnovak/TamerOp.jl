@@ -99,6 +99,8 @@ end
     plain=S.visual_source_from_json(JSON3.write(raw))
     @test TamerOp.Results.encoding_presentation(plain)===nothing
     @test TamerOp.rank_map(plain,(1,1),(2,2))==1
+    payload["fringe"]=replace(fringe,"matrix identity"=>"matrix constant 0")
+    @test_throws ArgumentError S.visual_source_from_json(JSON3.write(raw))
     payload["fringe"]=replace(fringe,"field Q"=>"field Fp 3")
     @test_throws ArgumentError S.visual_source_from_json(JSON3.write(raw))
 
@@ -111,6 +113,66 @@ end
     S.write_fringe(io,H)
     payload["fringe"]=String(take!(io))
     @test_throws ArgumentError S.visual_source_from_json(JSON3.write(raw))
+end
+
+@testset "A100 saved diagrams remain authoritative across changes of basis" begin
+    S = TamerOp.Serialization
+    W = TamerOp.Workflow
+    function saved_chain(diagram, fringe)
+        doc = TamerOp.read_fenc(IOBuffer("fenc finite\nfield Q\n" * diagram))
+        raw = JSON3.read(S.visual_source_to_json(TamerOp.encode(doc)),Dict{String,Any})
+        raw["payload"]["fringe"] = "fringe finite\nfield Q\n" * fringe
+        return S.visual_source_from_json(JSON3.write(raw))
+    end
+    chain = """
+        vertices 2
+        relations chain
+        target source
+        classifier identity
+        diagram constant 1
+        """
+    supports = """
+        vertices 2
+        relations chain
+        region U1 = up(1)
+        region U2 = up(2)
+        region D1 = down(1)
+        region D2 = down(2)
+        columns U1 U2
+        rows D1 D2
+        matrix identity
+        """
+    # The two singleton intervals agree in dimension but have a zero arrow.
+    @test_throws ArgumentError saved_chain(chain,supports)
+    scaled = replace(chain, "diagram constant 1" =>
+        "diagram matrices\ndimensions 1 1\nmaps 1\nmap 1 2\nmatrix constant 2")
+    full = replace(supports,"columns U1 U2"=>"columns U1","rows D1 D2"=>"rows D2")
+    z = saved_chain(scaled,full)
+    @test !TamerOp.describe(z).materialized
+    @test TamerOp.Advanced.structure_map(z,1,2) == [2;;]
+    @test TamerOp.rank_map(TamerOp.coarsen(z),1,2) == 1
+
+    # Equal cover ranks do not determine the composite through a plane.
+    # The diagram gives [1,2] + [2,3], the supports give [1,3] + [2,2].
+    three = """
+        vertices 3
+        relations chain
+        target source
+        classifier identity
+        diagram matrices
+        dimensions 1 2 1
+        maps 2
+        map 1 2
+        matrix dense
+        1
+        0
+        map 2 3
+        matrix dense
+        0 1
+        """
+    z = saved_chain(three,replace(supports,"vertices 2"=>"vertices 3","down(1)"=>"down(3)"))
+    @test TamerOp.rank_map(z,1,3) == TamerOp.rank_map(TamerOp.coarsen(z),1,3) == 0
+    @test W.hom_dimension(z,z) == 3
 end
 
 @testset "A100 portable relative sources and changed objects" begin

@@ -192,8 +192,9 @@ function _inspection_readout(obj, dims, selection, label_relation, matrix_limit)
         return _inspection_text_panel("No map: $u -> $v", lines; subtitle=field_label), info
     end
     # Own the inspection snapshot without building unrelated cover maps.
-    A = Matrix(Modules.structure_map(obj; source=u, target=v))
-    r = isempty(A) ? 0 : FieldLinAlg.rank(field, A)
+    arrow = Modules.structure_map(obj; source=u, target=v)
+    A = arrow isa Serialization._FringeMatrix ? deepcopy(arrow) : Matrix(arrow)
+    r = Serialization._fenc_rank(field, A)
     rows = 1:min(size(A, 1), matrix_limit[1])
     cols = 1:min(size(A, 2), matrix_limit[2])
     entries = [_matrix_coefficient_text(A[i, j]) for i in rows, j in cols]
@@ -229,15 +230,15 @@ function _inspection_region_panel(enc, selection; box=nothing, prepared=nothing)
         metadata=merge(region.metadata, (; object, legend_position=:none)))
 end
 
-_can_draw_order(M,P) = nvertices(P) <= 10_000
-_can_draw_order(M::Serialization._FencModule,P) =
-    nvertices(P) <= 10_000 && (M.limit === nothing || nvertices(P) <= M.limit)
+_can_draw_order(M,P,limit=10_000) = nvertices(P) <= min(limit,10_000)
+_can_draw_order(M::Serialization._FencModule,P,limit=10_000) =
+    nvertices(P) <= min(limit,10_000,something(M.limit,10_000))
 
-# Use the induced order when a full drawing would cross the reader's
-# expansion limit. Keep original labels separate from local layout indices.
-function _inspection_order(M, labels)
+# The view and the reader can each limit the drawing. Keep the original
+# labels separate from the indices for the induced order.
+function _inspection_order(M, labels, limit=10_000)
     P = Modules._query_poset(M)
-    if M isa Modules._ImplicitDiagram && !_can_draw_order(M,P)
+    if M isa Modules._ImplicitDiagram && !_can_draw_order(M,P,limit)
         ids = sort!(unique(Int[q for q in labels if q != 0]))
         return (; poset=Modules._query_subposet(P,ids), ids,
                 dims=[Modules.dim_at(M,v) for v in ids], selected_only=true)

@@ -19,7 +19,7 @@ using JSON3
 using ..CoreModules: _foreach_workchunk, EncodingCache, AbstractCoeffField, RegionPosetCachePayload,
                      AbstractSlicePlanCache, _StructuralCacheKey, _structural_cache_key
 using ..Options: InvariantOptions
-using ..EncodingCore: _source_directions, _sample_type, _sampling_bounds, _grade_axes
+using ..EncodingCore: _source_directions, _sample_type, _sampling_bounds, _grade_axes, _outside_window
 using ..EncodingCore: PLikeEncodingMap, CompiledEncoding, GridEncodingMap, locate, locate_many!, axes_from_encoding, dimension, representatives
 using Statistics: mean
 using ..Stats: _wilson_interval
@@ -310,10 +310,13 @@ _SampleTail(::Type{T}) where T = _SampleTail(zero(T),zero(T),false,false)
     tail.started = true
     tail.removed |= removed
 end
-function _sample_endpoint(tail)
-    step = tail.last - tail.previous
-    return tail.last + (iszero(step) ? one(step) : step)
+function _next_sample(a, b)
+    step = b - a
+    t = b + (iszero(step) ? one(step) : step)
+    isfinite(t) && t > b || throw(ArgumentError("supply a finite final endpoint after the last sample"))
+    return t
 end
+_sample_endpoint(tail) = _next_sample(tail.previous, tail.last)
 _slice_endpoints(chain, values) = length(values) == length(chain) ? _extended_values_view(values) : values
 
 function _slice_chain_collect(
@@ -666,17 +669,19 @@ end
 
 # Extend a length-m vector of parameter values to length m+1 by adding one extra endpoint.
 # This lets us encode half-open intervals [birth, death) with death == m+1.
-function _extend_values(values::AbstractVector)
-    m = length(values)
-    m >= 1 || error("values must be nonempty")
-    if m == 1
-        step = one(values[1])
-    else
-        step = values[end] - values[end-1]
-        step == zero(step) && (step = one(step))
+function _checked_slice_values(values; extend=true)
+    values isa AbstractVector{<:Real} && all(isfinite, values) && issorted(values) ||
+        throw(ArgumentError("slice values must be a nondecreasing vector of finite real numbers"))
+    # Widen before both the subtraction and the addition. Keep the
+    # original type if it can represent the result.
+    if extend && !isempty(values) && eltype(values) <: Base.BitInteger
+        b = widen(values[end])
+        a = length(values) == 1 ? b : widen(values[end-1])
+        _next_sample(a,b) > typemax(eltype(values)) && return big.(values)
     end
-    return vcat(values, values[end] + step)
+    return values
 end
+_extend_values(values::AbstractVector) = collect(_extended_values_view(_checked_slice_values(values)))
 
 struct _ExtendedValueView{T,V<:AbstractVector{T}} <: AbstractVector{T}
     values::V
@@ -694,13 +699,10 @@ end
 @inline function _extended_values_view(values::AbstractVector{T}) where {T}
     m = length(values)
     m >= 1 || error("values must be nonempty")
-    step = if m == 1
-        one(values[1])
-    else
-        s = values[end] - values[end - 1]
-        iszero(s) ? one(s) : s
-    end
-    return _ExtendedValueView{T,typeof(values)}(values, values[end] + step)
+    b = values[end]
+    a = m == 1 ? b : values[end-1]
+    tail = T <: Base.BitInteger ? _next_sample(widen(a),widen(b)) : _next_sample(a,b)
+    return _ExtendedValueView{T,typeof(values)}(values, tail)
 end
 
 """
@@ -755,7 +757,8 @@ Conventions:
 - Deaths are indexed by 2..m+1, where death == m+1 means "persists to the end".
 - Intervals are half-open: [birth, death).
 
-If `values` is provided, endpoints are taken from `values` instead of integer positions.
+When supplied, `values` must contain finite real endpoints in nondecreasing order.
+Integer endpoints use arbitrary precision when the extra step would overflow.
 Acceptable lengths:
 - length(values) == m: we extend by one extra endpoint to represent death == m+1.
 - length(values) == m+1: used as-is.
@@ -789,7 +792,7 @@ function _slice_barcode_packed(
     else
         length(values) == m || length(values) == m + 1 ||
             error("slice_barcode: values must have length m or m+1")
-        _slice_endpoints(chain, values)
+        _slice_endpoints(chain, _checked_slice_values(values; extend=length(values)==m))
     end
     return _chain_barcode(M, chain, endpoints)
 end
@@ -5971,8 +5974,7 @@ function _diagram_slice_barcodes(M::_ImplicitDiagram, pi, opts;
         cache=nothing, packed::Bool=false, values=nothing,
         threads::Bool=_default_threads(opts.threads), kwargs...)
     plan = compile_slices(pi, opts; cache, threads, kwargs...)
-    values === nothing || values isa AbstractVector{<:Real} ||
-        throw(ArgumentError("values must be a real endpoint vector"))
+    values === nothing || (values = _checked_slice_values(values))
     T = values === nothing ? eltype(plan.vals_pool) : eltype(values)
     bars = _packed_grid_undef(PackedBarcode{T}, plan.nd, plan.no)
     _foreach_workchunk(plan.nd * plan.no; threads) do work, _
@@ -7385,7 +7387,7 @@ function slice_barcodes(
             offset_margin=offset_margin, drop_unknown=drop_unknown, threads=threads,
             cache=cache, slice_kwargs...)
         values === nothing && return slice_barcodes(M, plan; packed=packed, threads=threads)
-        values isa AbstractVector{<:Real} || throw(ArgumentError("values must be a real endpoint vector"))
+        values = _checked_slice_values(values)
         T = eltype(values)
         bars = _packed_grid_undef(PackedBarcode{T}, plan.nd, plan.no)
         for i in 1:plan.nd, j in 1:plan.no

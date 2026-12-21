@@ -1263,7 +1263,8 @@ function coarsen(enc::EncodingResult;
     session_cache = _resolve_workflow_session_cache(cache)
     method === :uptight || error("coarsen: unsupported method=$method. Currently only :uptight is supported.")
     M0 = materialize_module(enc.M)
-    H = enc.H === nothing ? fringe_presentation(M0) : enc.H
+    H = _workflow_computational_fringe(enc)
+    H === nothing && (H = fringe_presentation(M0))
 
     # 1) Compute coarsening map pi : (old P) -> (new P2)
     upt = build_uptight_encoding_from_fringe(H)
@@ -1873,6 +1874,11 @@ function _workflow_fibered2d_barcode_cache(M, arr, cache::Union{Nothing,Encoding
     return _workflow_geometry_set!(cache, key, result)
 end
 
+# A saved view may retain independent rows and columns for inspection.
+# Equal dimensions and cover ranks do not certify a module isomorphism.
+# Use the Fenc diagram for computations even if those tests agree.
+_workflow_computational_fringe(enc) = enc.M isa Serialization._FencModule ? nothing : enc.H
+
 @inline function _workflow_fringe_cache_key(enc::EncodingResult)
     return (
         :workflow_fringe_from_encoding,
@@ -1883,7 +1889,7 @@ end
 
 @inline function _workflow_fringe_for_hom_dimension(enc::EncodingResult,
                                                     cache::Union{Nothing,EncodingCache})
-    H = enc.H
+    H = _workflow_computational_fringe(enc)
     H === nothing || return H
 
     key = _workflow_fringe_cache_key(enc)
@@ -1911,8 +1917,10 @@ end
 Return the dimension of `Hom(A,B)` using the cheapest workflow path.
 
 This is a dimension-only workflow fast path:
-- If `A.H` / `B.H` are present, they are used directly.
-- Otherwise fringe presentations are materialized once and reused via workflow cache.
+- Native presentations are used directly.
+- For Fenc diagrams, a presentation is computed from the diagram and can be
+  reused through the workflow cache. A saved view may retain independent
+  supports for inspection.
 
 Contract
 - with `transport=:shared` (the default), `A` and `B` must be encoded on the
@@ -2540,21 +2548,20 @@ end
 function _call_invariant(f, enc::EncodingResult, opts::InvariantOptions; kwargs...)
     # Keep the dimensions-first convention for generic callbacks. An overload
     # specific to EncodingResult can issue its own selected queries.
-    if !hasmethod(f, Tuple{Vector{Int},typeof(opts)}) &&
-       !hasmethod(f, Tuple{Vector{Int},typeof(enc.pi)}) && !hasmethod(f, Tuple{Vector{Int}})
-        ok, v = _try_invariant_call(f, enc, opts; kwargs...)
-        ok && return v
-        ok, v = _try_invariant_call(f, enc; kwargs...)
-        ok && return v
+    names = keys(kwargs)
+    with_map = Tuple{Vector{Int},typeof(enc.pi)}
+    if hasmethod(f, with_map, (:opts, names...))
+        return f(module_dims(enc.M), enc.pi; opts, kwargs...)
+    elseif hasmethod(f, with_map, names)
+        return f(module_dims(enc.M), enc.pi; kwargs...)
+    elseif hasmethod(f, Tuple{Vector{Int},typeof(opts)}, names)
+        return f(module_dims(enc.M), opts; kwargs...)
+    elseif hasmethod(f, Tuple{Vector{Int}}, names)
+        return f(module_dims(enc.M); kwargs...)
     end
-    dims = module_dims(enc.M)
-    ok, v = _try_invariant_call(f, dims, enc.pi; opts=opts, kwargs...)
+    ok, v = _try_invariant_call(f, enc, opts; kwargs...)
     ok && return v
-    ok, v = _try_invariant_call(f, dims, enc.pi; kwargs...)
-    ok && return v
-    ok, v = _try_invariant_call(f, dims, opts; kwargs...)
-    ok && return v
-    ok, v = _try_invariant_call(f, dims; kwargs...)
+    ok, v = _try_invariant_call(f, enc; kwargs...)
     ok && return v
 
     return _run_workflow_operation(_call_module_invariant, f, enc, opts; kwargs...)
@@ -2571,10 +2578,6 @@ function _call_module_invariant(f, enc::EncodingResult, opts::InvariantOptions; 
     ok, v = _try_invariant_call(f, M, opts; kwargs...)
     ok && return v
     ok, v = _try_invariant_call(f, M; kwargs...)
-    ok && return v
-    ok, v = _try_invariant_call(f, enc, opts; kwargs...)
-    ok && return v
-    ok, v = _try_invariant_call(f, enc; kwargs...)
     ok && return v
     error("invariant: no method found for invariant function $(f). Expected f(M), f(M,pi), f(M,opts), or f(M,pi; opts=...).")
 end
@@ -2866,7 +2869,7 @@ function _encoding_grade(enc, x)
     if d isa Serialization.FringeDocument && d.domain !== :finite
         return Serialization._fringe_coordinates(length(d.parameters), x, d.domain === :lattice)
     end
-    return x
+    return EncodingCore._rank_grade(enc.pi, x)
 end
 
 """
@@ -3475,15 +3478,17 @@ euler_surface(enc::EncodedComplexResult; opts::InvariantOptions=InvariantOptions
 euler_surface(enc::CohomologyDimsResult; opts::InvariantOptions=InvariantOptions(), kwargs...) =
     invariant(enc; which=:euler_surface, opts=opts, kwargs...).value
 
-slice_barcode(enc::EncodingResult, chain::AbstractVector{Int};
-              opts::InvariantOptions=InvariantOptions(), kwargs...) =
-    Invariants.slice_barcode(_query_diagram(enc), chain; kwargs...)
+function slice_barcode(enc::EncodingResult, chain::AbstractVector{Int};
+                       opts::InvariantOptions=InvariantOptions(), cache=:auto, kwargs...)
+    sc = _resolve_workflow_session_cache(cache)
+    source = _encoding_with_session_cache(enc, sc)
+    return Invariants.slice_barcode(_query_diagram(source), chain; kwargs...)
+end
 
 function slice_barcode(enc::EncodingResult; opts::InvariantOptions=InvariantOptions(),
                        cache=:auto, chain=nothing, kwargs...)
     if chain !== nothing
-        sc = _resolve_workflow_session_cache(cache)
-        return slice_barcode(_encoding_with_session_cache(enc, sc), chain; opts, kwargs...)
+        return slice_barcode(enc, chain; opts, cache, kwargs...)
     end
     directions = get(kwargs, :directions, nothing)
     offsets = get(kwargs, :offsets, nothing)

@@ -308,8 +308,15 @@ Sampling records the space at each requested grade. For the strict cut
 `x > 1/10` on the line `x(t) = t`, the samples `0, 1//10, 1//5, 3//10`
 first enter the new cell at `1//5`. Use rational or algebraic values to
 test exact boundaries. A floating point input already represents a
-rounded number. On an integer axis every sampled coordinate must be
-integral.
+rounded number. A cached slice plan distinguishes exact parameter times
+from floating point times even when their numeric values agree. For example,
+`1 + 2.0^(-55)` rounds to `1.0`, while `1 + 1//(2^55)` is strictly greater
+than one.
+
+On an integer axis every sampled coordinate must be integral. For a lattice
+line, `slice_barcodes` accepts `kmin=a, kmax_param=b` as shorthand for
+`ts=a:b`. Choose one way to specify the times. The lattice bounds cannot
+be combined with `ts`, `tmin` or `tmax`.
 
 A bar that survives the last sample ends one sampling step later. The
 step is the difference between the last two sample times, or one for a
@@ -317,6 +324,10 @@ single sample or a final step of zero. The example above therefore ends
 at `2//5`. Removing consecutive repetitions of a label preserves this
 endpoint. With explicit times, offsets and directions, a slice needs no
 representative grades. To clip the line, supply a box in source coordinates.
+An explicit `box=:auto` in `InvariantOptions` clips to `window_box(pi)`.
+With no times or box, the slice compiler uses the source bounds on exact
+grids.
+
 By default, `drop_unknown=true` skips samples outside the window, including
 after coarsening and reopening. With `strict=false` and `drop_unknown=false`,
 `slice_chain` records an unknown sample with label zero. A barcode cannot

@@ -224,8 +224,15 @@ _visual_rank_query_points(pi, x, y; throw::Bool=true) =
     check_rank_query_points(pi, collect(x), collect(y); throw=throw)
 _visual_rank_query_points(pi::CompiledEncoding, x, y; kwargs...) =
     _visual_rank_query_points(encoding_map(pi), x, y; kwargs...)
-_visual_rank_query_points(pi::GridEncodingMap, x, y; throw::Bool=true) =
-    check_rank_query_points(pi, x, y; throw)
+function _visual_rank_query_points(pi::GridEncodingMap{2}, x, y; throw::Bool=true)
+    if _lattice_tiles(pi)
+        orientation = _source_directions(pi)
+        all(i -> orientation[i] == 1 ? x[i] <= y[i] : x[i] >= y[i], 1:2) ||
+            Base.throw(ArgumentError("rank_query_overlay requires ordered grades before lattice rounding"))
+        x, y = _visual_grid_grade(pi,x), _visual_grid_grade(pi,y)
+    end
+    return check_rank_query_points(pi, x, y; throw)
+end
 function _visual_rank_query_points(pi::Union{ZnEncodingMap,Serialization._FencMap}, x, y; throw::Bool=true)
     _lattice_tiles(pi) || return check_rank_query_points(pi,x,y;throw)
     all(x[i] <= y[i] for i in eachindex(x)) ||

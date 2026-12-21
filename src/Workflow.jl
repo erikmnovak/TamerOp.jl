@@ -2542,7 +2542,7 @@ Base.@constprop :none Base.@noinline Base.@nospecializeinfer function _try_invar
     # Inspect the callable's outer signature before invoking it. A MethodError
     # from inside an applicable invariant is a user computation failure, not a
     # request to try another signature and possibly produce a different value.
-    hasmethod(f, Tuple{map(typeof, args)...}, keys(kwargs)) || return false, nothing
+    _accepts_invariant_call(f, Tuple{map(typeof, args)...}, kwargs) || return false, nothing
     return true, f(args...; kwargs...)
 end
 
@@ -2558,6 +2558,11 @@ function _missing_invariant_keyword(method, kwargs)
         name isa QuoteNode && !haskey(kwargs, name.value) && return true
     end
     return false
+end
+
+function _accepts_invariant_call(f, signature, kwargs)
+    hasmethod(f, signature, keys(kwargs)) || return false
+    return !_missing_invariant_keyword(which(f, signature), kwargs)
 end
 
 # Leave generic callbacks to the usual dimensions-first dispatch.
@@ -2576,15 +2581,14 @@ function _call_invariant(f, enc::EncodingResult, opts::InvariantOptions; kwargs.
     ok && return v
     ok, v = _direct_invariant_call(f, enc; kwargs...)
     ok && return v
-    names = keys(kwargs)
     with_map = Tuple{Vector{Int},typeof(enc.pi)}
-    if hasmethod(f, with_map, (:opts, names...))
+    if _accepts_invariant_call(f, with_map, (; opts, kwargs...))
         return f(module_dims(enc.M), enc.pi; opts, kwargs...)
-    elseif hasmethod(f, with_map, names)
+    elseif _accepts_invariant_call(f, with_map, kwargs)
         return f(module_dims(enc.M), enc.pi; kwargs...)
-    elseif hasmethod(f, Tuple{Vector{Int},typeof(opts)}, names)
+    elseif _accepts_invariant_call(f, Tuple{Vector{Int},typeof(opts)}, kwargs)
         return f(module_dims(enc.M), opts; kwargs...)
-    elseif hasmethod(f, Tuple{Vector{Int}}, names)
+    elseif _accepts_invariant_call(f, Tuple{Vector{Int}}, kwargs)
         return f(module_dims(enc.M); kwargs...)
     end
     ok, v = _try_invariant_call(f, enc, opts; kwargs...)
@@ -3618,7 +3622,7 @@ function mp_landscape(enc::EncodingResult;
         cache=session_cache,
         directions=req.directions,
         offsets=req.offsets,
-        normalize_dirs=:none,
+        normalize_dirs=:L1,
         direction_weight=req.direction_weight,
         offset_weights=nothing,
         normalize_weights=req.normalize_weights,

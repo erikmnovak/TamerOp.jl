@@ -18,7 +18,7 @@ using ..CoreModules: _foreach_workchunk, EncodingCache, AbstractCoeffField, Regi
                      AbstractSlicePlanCache
 using ..Options: InvariantOptions
 import ..DataTypes: bounding_box
-using ..EncodingCore: PLikeEncodingMap, CompiledEncoding, locate, axes_from_encoding, dimension, representatives
+using ..EncodingCore: PLikeEncodingMap, CompiledEncoding, locate, axes_from_encoding, dimension, representatives, _source_directions
 using Statistics: mean
 using ..Stats: _wilson_interval
 using ..Encoding: EncodingMap
@@ -38,7 +38,7 @@ using ..FieldLinAlg
 using ..InvariantCore: SliceSpec, RankQueryCache,
                        _unwrap_compiled,
                        _default_strict, _default_threads, _drop_keys,
-                       orthant_directions, _normalize_dir,
+                       _normalize_dir,
                        _selection_kwargs_from_opts, _axes_kwargs_from_opts,
                        _eye, rank_map,
                        RANK_INVARIANT_MEMO_THRESHOLD, RECTANGLE_LOC_LINEAR_CACHE_THRESHOLD,
@@ -2024,8 +2024,8 @@ function _mp_landscape_slice_request(
 
     forward = _drop_keys(kwargs_nt, (:ts,))
 
-    d = dimension(pi)
-    dirs_in = directions === nothing ? orthant_directions(d) : orthant_directions(d, directions)
+    # Normalize in the slice compiler so a descending component keeps its sign.
+    dirs_in = directions === nothing ? [_source_directions(pi)] : directions
 
     if tmin === nothing || tmax === nothing || offsets === nothing
         lo, hi = encoding_box(pi, opts_chain)
@@ -2143,7 +2143,7 @@ function mp_landscape(
         req.opts_chain;
         directions = req.directions,
         offsets = req.offsets,
-        normalize_dirs = :none,
+        normalize_dirs = :L1,
         direction_weight = req.direction_weight,
         offset_weights = nothing,
         normalize_weights = req.normalize_weights,

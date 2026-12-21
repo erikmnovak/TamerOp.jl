@@ -18,14 +18,57 @@ function _has_coordinate(T, xs::Union{Tuple,AbstractArray})
     return any(x -> _has_coordinate(T, x), xs)
 end
 
-function _slice_scalar(pi, ts, dirs, offs, tmin, tmax)
+function _slice_scalar(pi, ts, dirs, offs, tmin, tmax, box, box2)
     T = _sample_type(pi)
     T === AlgebraicReal && return T
-    inputs = (ts, dirs, offs, tmin, tmax)
+    inputs = (ts, dirs, offs, tmin, tmax, box, box2)
     _has_coordinate(AlgebraicReal, inputs) && return AlgebraicReal
-    T === nothing && _has_coordinate(Union{Rational,BigInt}, inputs) && return Rational{BigInt}
+    T !== nothing && return T
+    _has_coordinate(Union{Rational,BigInt}, inputs) && return Rational{BigInt}
+    # Retain integer sample times and large offsets even on a floating grid.
+    _has_coordinate(Integer, ts) && return Rational{BigInt}
+    any(_wide_slice_integer, inputs) && return Rational{BigInt}
+    return nothing
+end
+
+_wide_slice_integer(x) = x isa Integer && (x <= -(Int64(1) << 53) || x >= (Int64(1) << 53))
+_wide_slice_integer(x::Union{Tuple,AbstractArray}) = !(eltype(x) <: AbstractFloat) && any(_wide_slice_integer,x)
+
+function _exact_box_scalar(box)
+    _has_coordinate(AlgebraicReal, box) && return AlgebraicReal
+    if all(a -> eltype(a) <: Union{Integer,Rational}, box) ||
+       _has_coordinate(Union{Rational,BigInt}, box) || _wide_slice_integer(box)
+        return Rational{BigInt}
+    end
+    return nothing
+end
+
+function _slice_arithmetic(pi, dirs, offs, box, kw)
+    T = _slice_scalar(pi, get(kw,:ts,nothing), dirs, offs, get(kw,:tmin,nothing),
+                      get(kw,:tmax,nothing), box, get(kw,:box2,nothing))
+    # Interpolating integer corners can introduce rationals such as 1/3.
+    # Account for them before choosing the direct or compiled calculation.
+    if T === nothing && (offs === :auto || offs === nothing) && box isa Tuple
+        return _exact_box_scalar(box)
+    end
     return T
 end
+
+# Resolve lattice bounds before deciding whether a window has to be inferred.
+function _slice_parameters(kw)
+    lower, upper = get(kw,:kmin,nothing), get(kw,:kmax_param,nothing)
+    params = Base.structdiff(NamedTuple(kw), (; kmin=nothing, kmax_param=nothing,
+                                           default_weight=nothing, lengthscale=nothing))
+    lower === nothing && upper === nothing && return params
+    any(k -> get(params,k,nothing) !== nothing, (:ts,:tmin,:tmax)) &&
+        throw(ArgumentError("use either lattice bounds or ts/tmin/tmax"))
+    a, b = something(lower,0), something(upper,100)
+    a isa Integer && b isa Integer && a <= b ||
+        throw(ArgumentError("expected ordered integer lattice bounds"))
+    return (; params..., ts=a:b)
+end
+
+_needs_slice_window(kw) = all(k -> get(kw,k,nothing) === nothing, (:ts,:tmin,:tmax))
 
 function _sample_grade(axes,x)
     axes === nothing && return x
@@ -41,7 +84,7 @@ function _exact_sampled_chain(::Type{T}, pi, x0, dir, opts;
         ts=nothing, tmin=nothing, tmax=nothing, nsteps::Int=1001,
         box2=nothing, drop_unknown::Bool=true, dedup::Bool=true,
         check_chain::Bool=false, endpoints=false) where T
-    x, d = T.(collect(x0)), T.(collect(dir))
+    x, d = T[x0...], T[dir...]
     axes = _grade_axes(pi)
     n = dimension(pi)
     length(x) == length(d) == n || throw(ArgumentError("slice coordinate dimension mismatch"))
@@ -52,7 +95,7 @@ function _exact_sampled_chain(::Type{T}, pi, x0, dir, opts;
     boxes = (opts.box, box2)
     for raw in boxes
         raw === nothing && continue
-        box = raw === :auto ? encoding_box(pi, InvariantOptions(); margin=0) : raw
+        box = _resolve_box(pi, raw)
         length(box[1]) == length(box[2]) == n || throw(ArgumentError("slice window dimension mismatch"))
         all(box[1] .<= box[2]) || throw(ArgumentError("slice window endpoints must be ordered"))
         for i in 1:n
@@ -79,9 +122,9 @@ function _exact_sampled_chain(::Type{T}, pi, x0, dir, opts;
             nsteps == 1 ? [lower] : [lower+(upper-lower)*((i-1)//(nsteps-1)) for i in 1:nsteps]
         end
     else
-        T.(collect(ts))
+        T[t for t in ts]
     end
-    issorted(times) || throw(ArgumentError("sample times must be nondecreasing"))
+    all(isfinite, times) && issorted(times) || throw(ArgumentError("sample times must be finite and nondecreasing"))
     chain = Int[]; values = T[]
     tail = _SampleTail(T)
     strict = opts.strict === nothing ? true : opts.strict
@@ -109,7 +152,7 @@ end
 function _compile_exact_slices(::Type{T}, pi, dirs, offs, opts, normalize_dirs,
         direction_weight, offset_weights, normalize_weights, drop_unknown, filtered) where T
     directions = map(collect(dirs)) do raw
-        d = T.(collect(raw))
+        d = T[raw...]
         _oriented_slice_direction(pi, d)
         scale = normalize_dirs === :none ? one(T) :
             normalize_dirs === :L1 ? sum(abs,d) :
@@ -118,7 +161,7 @@ function _compile_exact_slices(::Type{T}, pi, dirs, offs, opts, normalize_dirs,
         iszero(scale) && throw(ArgumentError("zero slice direction"))
         d ./ scale
     end
-    offsets = [T.(collect(x)) for x in offs]
+    offsets = [T[x...] for x in offs]
     nd,no = length(directions),length(offsets)
     nd > 0 && no > 0 || throw(ArgumentError("directions and offsets must be nonempty"))
     weights = Float64[SliceInvariants.direction_weight(_oriented_slice_direction(pi,d),direction_weight) for d in directions] *

@@ -19,6 +19,10 @@ const AC = TamerOp.AbelianCategories
     include("helpers/encoding_queries.jl")
 end
 
+@testset "Slice grades and distances" begin
+    include("helpers/slice_grades.jl")
+end
+
 @testset "Fenc files and encodings" begin
     include("helpers/fenc.jl")
     include("helpers/fenc_export.jl")
@@ -4199,6 +4203,10 @@ with_fields(FIELDS_FULL) do field
         continuous = TamerOp.slice_barcodes(enc; opts=opts,
             directions=[[1.0]], offsets=[[0.0]])
         @test continuous.barcodes[1, 1] == Dict((0.0, 1.0) => 1, (0.0, Inf) => 1)
+        continuous_packed = TamerOp.slice_barcodes(enc; opts=opts,
+            directions=[[1.0]], offsets=[[0.0]], packed=true)
+        @test Dict(only(continuous_packed.barcodes)) == only(continuous.barcodes)
+        @test enc.M.cached_module === nothing
         normalized = TamerOp.slice_barcodes(enc; opts=opts,
             directions=[[2.0]], offsets=[[0.0]], normalize_dirs=:L1,
             ts=samples, dedup=false)
@@ -8181,6 +8189,11 @@ end
                                                cache=nothing)
                 @test only(slices.barcodes) == expected_bars
                 @test length(only(slices.barcodes)) == 3
+                packed = TamerOp.slice_barcodes(enc; directions=[[1],[2]], offsets=[[0]],
+                                                packed=true, threads, cache=nothing)
+                @test Dict(packed.barcodes[1,1]) == expected_bars
+                @test Dict(packed.barcodes[2,1]) ==
+                    Dict((AR(0), a/2) => 1, (AR(0), b/2) => 1, (AR(0), Inf) => 1)
             end
             @test enc.M.cached_module === nothing
             measure = TamerOp.rank_signed_measure(enc; cache=nothing)

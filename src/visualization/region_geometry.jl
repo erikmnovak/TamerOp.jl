@@ -99,12 +99,17 @@ end
 _visual_locate(pi, p) = locate(pi, collect(p))
 # Reversed axes negate coordinates in the grid classifier. Widen before that
 # operation so typemin(Int) and unsigned coordinates retain their exact order.
-_visual_locate(pi::GridEncodingMap{2}, p) = locate(pi, collect(_visual_point(p)))
+function _visual_grid_grade(pi::GridEncodingMap{2}, p)
+    x = _visual_point(p)
+    return ntuple(i -> pi.integer_axes[i] ? round(BigInt,x[i]) : x[i], 2)
+end
+_visual_locate(pi::GridEncodingMap{2}, p) = locate(pi, _visual_grid_grade(pi,p))
 # Zn's real convenience classifier rounds to the nearest lattice point. Match
 # that rule exactly, without an intermediate floating conversion.
 _visual_locate(pi::ZnEncodingMap, p) = locate(pi, (round(Int, p[1]), round(Int, p[2])))
 
 _lattice_tiles(pi) = pi isa ZnEncodingMap
+_lattice_tiles(pi::GridEncodingMap) = any(pi.integer_axes)
 _lattice_tiles(pi::Serialization._FencMap) = Serialization._fenc_cut_plane(pi;draw=false) === :lattice
 function _visual_locate(pi::Serialization._FencMap,p)
     return locate(pi,_lattice_tiles(pi) ? round.(BigInt,Tuple(p)) : p)
@@ -173,19 +178,23 @@ function _rectangular_geometry_2d(pi, splits; box=nothing, geometry_kind=:classi
     return _geometry_result(components, view; geometry_kind)
 end
 
-function _region_geometry_2d(pi::GridEncodingMap{2}; box=nothing)
-    splits = ntuple(i -> sort!([pi.orientation[i] * _visual_exact_coordinate(x) for x in pi.coords[i]]), 2)
-    return _rectangular_geometry_2d(pi, splits; box)
+# Rounding changes an integer threshold c into a tile boundary at c-1/2
+# in storage coordinates. Convert to physical coordinates after this shift.
+function _visual_splits(pi::GridEncodingMap{2})
+    return ntuple(2) do i
+        shift = pi.integer_axes[i] ? 1//2 : 0
+        sort!([pi.orientation[i] * (_visual_exact_coordinate(x) - shift) for x in pi.coords[i]])
+    end
 end
 
 # Use the same exact boundaries for filled regions and for line slices.
 function _visual_splits(pi)
-    coords = pi isa GridEncodingMap ? encoding_axes(pi) : critical_coordinates(pi)
+    coords = critical_coordinates(pi)
     _lattice_tiles(pi) || return coords
     return ntuple(i -> [_visual_exact_coordinate(c) - 1//2 for c in coords[i]],2)
 end
 
-function _region_geometry_2d(pi::Union{PLEncodingMapBoxes{2},ZnEncodingMap{2},Serialization._FencMap}; box=nothing)
+function _region_geometry_2d(pi::Union{GridEncodingMap{2},PLEncodingMapBoxes{2},ZnEncodingMap{2},Serialization._FencMap}; box=nothing)
     kind = _lattice_tiles(pi) ? :nearest_lattice_tiles : :classifier_fibers
     return _rectangular_geometry_2d(pi,_visual_splits(pi);box,geometry_kind=kind)
 end

@@ -196,14 +196,12 @@ end
     return out
 end
 
-function _pack_index_barcode(bc::IndexBarcode)::PackedIndexBarcode
+function PackedBarcode{T}(bc) where {T<:Real}
     n = length(bc)
-    pairs = Vector{EndpointPair{Int}}(undef, n)
+    pairs = Vector{EndpointPair{T}}(undef, n)
     mults = Vector{Int}(undef, n)
-    i = 0
-    for ((b, d), m) in bc
-        i += 1
-        pairs[i] = EndpointPair{Int}(b, d)
+    for (i, ((b, d), m)) in enumerate(bc)
+        pairs[i] = EndpointPair{T}(b, d)
         mults[i] = Int(m)
     end
     if n > 1
@@ -211,26 +209,11 @@ function _pack_index_barcode(bc::IndexBarcode)::PackedIndexBarcode
         pairs = pairs[ord]
         mults = mults[ord]
     end
-    return PackedIndexBarcode(pairs, mults)
+    return PackedBarcode{T}(pairs, mults)
 end
 
-function _pack_float_barcode(bc)::PackedFloatBarcode
-    n = length(bc)
-    pairs = Vector{EndpointPair{Float64}}(undef, n)
-    mults = Vector{Int}(undef, n)
-    i = 0
-    for ((b, d), m) in bc
-        i += 1
-        pairs[i] = EndpointPair{Float64}(float(b), float(d))
-        mults[i] = Int(m)
-    end
-    if n > 1
-        ord = sortperm(pairs; by = p -> (p.b, p.d))
-        pairs = pairs[ord]
-        mults = mults[ord]
-    end
-    return PackedFloatBarcode(pairs, mults)
-end
+_pack_index_barcode(bc::IndexBarcode) = PackedIndexBarcode(bc)
+_pack_float_barcode(bc) = PackedFloatBarcode(bc)
 
 @inline function _points_from_packed!(out::Vector{Tuple{Float64,Float64}}, pb::PackedFloatBarcode)
     empty!(out)

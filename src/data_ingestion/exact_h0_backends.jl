@@ -99,12 +99,10 @@ function _supports_exact_slice_barcodes(enc::EncodingResult{PType,MType};
                                         offsets=:auto,
                                         normalize_dirs::Symbol=:none,
                                         values=nothing,
-                                        packed::Bool=false,
                                         kwargs...) where {PType,MType<:_LazyEncodedModule}
     isempty(kwargs) || return false
     directions === :auto && return false
     offsets === :auto && return false
-    packed && return false
     values === nothing || return false
     normalize_dirs === :none || return false
     opts.box === nothing || opts.box === :auto || return false
@@ -184,7 +182,6 @@ function _exact_slice_barcodes(enc::EncodingResult{PType,MType};
         offsets=offsets,
         normalize_dirs=normalize_dirs,
         values=values,
-        packed=packed,
         kwargs...) || return nothing
 
     pi0 = enc.pi isa CompiledEncoding ? enc.pi.pi : enc.pi
@@ -199,7 +196,11 @@ function _exact_slice_barcodes(enc::EncodingResult{PType,MType};
     ndirs = length(dirs)
     noffs = length(offs)
     E = T === AlgebraicReal ? Union{AlgebraicReal,Float64} : Float64
-    bars = Matrix{Dict{Tuple{E,E},Int}}(undef, ndirs, noffs)
+    # Choose the storage after computing each continuous barcode. In particular,
+    # an essential component keeps its infinite endpoint in either format.
+    B = SliceInvariants.PackedBarcode{E}
+    bars = packed ? SliceInvariants._packed_grid_undef(B, ndirs, noffs) :
+                    Matrix{Dict{Tuple{E,E},Int}}(undef, ndirs, noffs)
 
     if threads && Threads.nthreads() > 1 && (ndirs * noffs) > 1
         Threads.@threads for k in 1:(ndirs * noffs)
@@ -208,13 +209,13 @@ function _exact_slice_barcodes(enc::EncodingResult{PType,MType};
             j = mod(k - 1, noffs) + 1
             bc = _lazy_h0_line_barcode(L, offs[j], dirs[i])
             bc === nothing && error("slice_barcodes exact line path failed to build a barcode.")
-            bars[i, j] = bc
+            bars[i, j] = packed ? B(bc) : bc
         end
     else
         for i in 1:ndirs, j in 1:noffs
             bc = _lazy_h0_line_barcode(L, offs[j], dirs[i])
             bc === nothing && return nothing
-            bars[i, j] = bc
+            bars[i, j] = packed ? B(bc) : bc
         end
     end
 

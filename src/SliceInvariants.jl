@@ -15,6 +15,7 @@ compiled slice plans, slice vectorizations, and related sliced invariant APIs.
 """
 
 using LinearAlgebra
+using Random: Xoshiro
 using JSON3
 using ..CoreModules: _foreach_workchunk, EncodingCache, AbstractCoeffField, RegionPosetCachePayload,
                      AbstractSlicePlanCache, _StructuralCacheKey, _structural_cache_key
@@ -263,7 +264,7 @@ function _sampled_chain(pi, x0, dir, opts, endpoints;
     drop_unknown::Bool = true,
     dedup::Bool = true,
     check_chain::Bool = false)
-    T = _slice_scalar(pi, ts, x0, dir, tmin, tmax)
+    T = _slice_scalar(pi, ts, x0, dir, tmin, tmax, opts.box, box2)
     if T !== nothing
         return _exact_sampled_chain(T, pi, x0, dir, opts;
             ts=ts, tmin=tmin, tmax=tmax, nsteps=nsteps, box2=box2,
@@ -615,9 +616,13 @@ end
 
 function _sampled_chain(pi::Union{ZnEncodingMap,CompiledEncoding{<:ZnEncodingMap}},
         x0::AbstractVector{<:Integer}, dir::AbstractVector{<:Integer}, opts, endpoints;
-        kmin::Int=0, kmax::Int=100, ts=kmin:kmax, kwargs...)
+        kmin=nothing, kmax=nothing, kwargs...)
+    default_range = _needs_slice_window(kwargs) && opts.box === nothing &&
+                    get(kwargs,:box2,nothing) === nothing
+    params = _slice_parameters((; kwargs..., kmin=default_range ? something(kmin,0) : kmin,
+                                kmax_param=kmax))
     return invoke(_sampled_chain, Tuple{Any,Any,Any,Any,Any},
-                  _unwrap_compiled(pi), x0, dir, opts, endpoints; ts, kwargs...)
+                  _unwrap_compiled(pi), x0, dir, opts, endpoints; params...)
 end
 
 # A raw chain can report an unclassified sample. No stalk is defined there.
@@ -866,25 +871,11 @@ end
     return _points_from_packed!(out, bar)
 end
 
-@inline function _barcode_points(bar::PackedIndexBarcode)::Vector{Tuple{Float64,Float64}}
-    out = Tuple{Float64,Float64}[]
-    sizehint!(out, _packed_total_multiplicity(bar))
-    @inbounds for i in eachindex(bar.pairs)
-        p = bar.pairs[i]
-        m = bar.mults[i]
-        b = float(p.b)
-        d = float(p.d)
-        for _ in 1:m
-            push!(out, (b, d))
-        end
-    end
-    return out
-end
-
 # Packed exact intervals retain their coordinate type until costs are formed.
 # In particular, distinct algebraic endpoints can round to the same Float64.
 function _barcode_points(bar::PackedBarcode{T}) where {T<:Real}
-    out = Tuple{T,T}[]
+    E = T <: Union{Integer,Rational} ? Rational{BigInt} : T
+    out = Tuple{E,E}[]
     sizehint!(out, _packed_total_multiplicity(bar))
     @inbounds for i in eachindex(bar.pairs)
         pair = bar.pairs[i]
@@ -914,8 +905,8 @@ end
 function _barcode_points(bar)
     intervals = bar isa AbstractDict ? keys(bar) : bar
     if (bar isa AbstractDict || bar isa AbstractVector) &&
-       !(bar isa AbstractDict{Tuple{Float64,Float64}} || bar isa AbstractDict{Tuple{Int,Int}}) &&
-       any(interval -> any(x -> x isa Union{AlgebraicReal,Rational}, interval), intervals)
+       !(bar isa AbstractDict{Tuple{Float64,Float64}}) &&
+       any(interval -> any(x -> x isa Union{AlgebraicReal,Rational,Integer}, interval), intervals)
         E = any(interval -> any(x -> x isa AlgebraicReal, interval), intervals) ?
             AlgebraicReal : Rational{BigInt}
         all_finite = all(interval -> all(isfinite, interval), intervals)
@@ -1248,7 +1239,8 @@ Compute the p-Wasserstein distance between two 1-parameter barcodes (persistence
 - `:auction`  : use auction algorithm with epsilon-scaling, to relative
   powered-cost tolerance 1e-12; nonconvergence raises an error.
 
-Essential intervals must have finite births and death `Inf`. Equal essential
+Dictionary multiplicities must be nonnegative integers. Essential intervals
+must have finite births and death `Inf`. Equal essential
 counts are matched by sorted births; unequal counts give `Inf`. `p=Inf`
 selects bottleneck and requires `q=Inf`. Finite powered costs that overflow or
 underflow Float64 are rejected rather than mistaken for infinite/zero costs.
@@ -1322,8 +1314,8 @@ function _wasserstein_distance_points(
 end
 
 function wasserstein_distance(bar1, bar2; p::Real=2, q::Real=Inf, backend::Symbol=:auto)
-    P = _barcode_points(bar1)
-    Q = _barcode_points(bar2)
+    P = _metric_barcode_points(bar1)
+    Q = _metric_barcode_points(bar2)
     return _wasserstein_distance_points(P, Q; p=p, q=q, backend=backend)
 end
 
@@ -1646,21 +1638,14 @@ function _slice_based_barcode_distance(
         agg_norm = float(agg_norm),
         threads = threads,
     )
-    pi0 = _unwrap_compiled(pi)
-    exact_grades = hasproperty(pi0, :coords) && any(a -> eltype(a) <: AlgebraicReal, pi0.coords)
-    if cache === nothing && !exact_grades
-        box0 = get(slice_kwargs, :box, nothing)
-        strict0 = get(slice_kwargs, :strict, nothing)
-        slice_kwargs0 = (; (k => v for (k, v) in pairs(slice_kwargs) if k != :box && k != :strict)...)
-        tmin0 = get(slice_kwargs0, :tmin, nothing)
-        tmax0 = get(slice_kwargs0, :tmax, nothing)
-        if box0 === nothing && tmin0 === nothing && tmax0 === nothing
-            box0 = :auto
-        end
-        opts_direct = InvariantOptions(box = box0, strict = strict0, threads = threads)
+    box0 = get(slice_kwargs, :box, nothing)
+    strict0 = get(slice_kwargs, :strict, nothing)
+    slice_kwargs0 = _slice_parameters(Base.structdiff(NamedTuple(slice_kwargs), (;box=nothing, strict=nothing)))
+    opts_compile = InvariantOptions(box = box0, strict = strict0, threads = threads)
+    if cache === nothing && _slice_arithmetic(pi, dirs, offs, box0, slice_kwargs0) === nothing
         prep = _prepare_geometric_slice_query(
             pi,
-            opts_direct;
+            opts_compile;
             directions = dirs,
             offsets = offs,
             n_dirs = ndirs,
@@ -1671,7 +1656,7 @@ function _slice_based_barcode_distance(
             direction_weight = weight,
             offset_weights = offset_weights,
             normalize_weights = normalize_weights,
-            slice_kwargs...,
+            slice_kwargs0...,
         )
         isempty(prep.dirs_in) && return 0.0
         return _slice_pair_distance_geometric(
@@ -1687,15 +1672,6 @@ function _slice_based_barcode_distance(
             drop_unknown = get(slice_kwargs, :drop_unknown, true),
         )
     end
-    box0 = get(slice_kwargs, :box, nothing)
-    strict0 = get(slice_kwargs, :strict, nothing)
-    slice_kwargs0 = (; (k => v for (k, v) in pairs(slice_kwargs) if k != :box && k != :strict)...)
-    tmin0 = get(slice_kwargs0, :tmin, nothing)
-    tmax0 = get(slice_kwargs0, :tmax, nothing)
-    if box0 === nothing && tmin0 === nothing && tmax0 === nothing
-        box0 = :auto
-    end
-    opts_compile = InvariantOptions(box = box0, strict = strict0, threads = threads)
     plan = compile_slices(
         pi,
         opts_compile;
@@ -1928,46 +1904,46 @@ end
 @inline _bottleneck_cost_endpoint(::Type{Union{Rational{BigInt},Float64}}, x::Real) =
     isfinite(x) ? Rational{BigInt}(x) : Float64(x)
 
-@inline function _check_bottleneck_interval(interval)
+@inline function _check_metric_interval(interval)
     ((interval isa Tuple || interval isa AbstractVector) && length(interval) == 2) ||
-        throw(ArgumentError("bottleneck: each interval must contain exactly two real endpoints"))
+        throw(ArgumentError("barcode: each interval must contain exactly two real endpoints"))
     b, d = interval
     (b isa Real && d isa Real) ||
-        throw(ArgumentError("bottleneck: interval endpoints must be real"))
+        throw(ArgumentError("barcode: interval endpoints must be real"))
     (!isnan(b) && !isnan(d) && b <= d) ||
-        throw(ArgumentError("bottleneck: interval endpoints must satisfy birth <= death and cannot be NaN"))
+        throw(ArgumentError("barcode: interval endpoints must satisfy birth <= death and cannot be NaN"))
     (b == d && !isfinite(b)) &&
-        throw(ArgumentError("bottleneck: a zero-length interval must have finite endpoints"))
+        throw(ArgumentError("barcode: a zero-length interval must have finite endpoints"))
     return nothing
 end
 
 # Validate before expanding multiplicities: invalid zero-multiplicity entries
 # must not disappear, and negative/nonintegral multiplicities are never ignored.
-function _bottleneck_barcode_points(bar)
+function _metric_barcode_points(bar)
     # The shared engine validates these already-expanded hot-path inputs.
     if bar isa Vector{Tuple{Float64,Float64}}
         return bar
     elseif bar isa AbstractVector
         for interval in bar
-            _check_bottleneck_interval(interval)
+            _check_metric_interval(interval)
         end
     elseif bar isa AbstractDict
         for (interval, multiplicity) in bar
-            _check_bottleneck_interval(interval)
+            _check_metric_interval(interval)
             (multiplicity isa Integer && 0 <= multiplicity <= typemax(Int)) ||
-                throw(ArgumentError("bottleneck: multiplicities must be nonnegative integers representable as Int"))
+                throw(ArgumentError("barcode: multiplicities must be nonnegative integers representable as Int"))
         end
     elseif bar isa PackedBarcode
         length(bar.pairs) == length(bar.mults) ||
-            throw(ArgumentError("bottleneck: packed intervals and multiplicities must have equal lengths"))
+            throw(ArgumentError("barcode: packed intervals and multiplicities must have equal lengths"))
         for i in eachindex(bar.pairs)
             p = bar.pairs[i]
-            _check_bottleneck_interval((p.b, p.d))
+            _check_metric_interval((p.b, p.d))
             bar.mults[i] >= 0 ||
-                throw(ArgumentError("bottleneck: multiplicities must be nonnegative integers"))
+                throw(ArgumentError("barcode: multiplicities must be nonnegative integers"))
         end
     else
-        throw(ArgumentError("bottleneck: expected a vector of intervals or a barcode dictionary"))
+        throw(ArgumentError("barcode: expected a vector of intervals or a barcode dictionary"))
     end
     return _barcode_points(bar)
 end
@@ -2068,10 +2044,10 @@ function _bottleneck_points(A::AbstractVector{Tuple{T,T}},
         throw(ArgumentError("bottleneck: unknown backend=$backend; expected :auto or :hk"))
     Base.require_one_based_indexing(A, B)
     for p in A
-        _check_bottleneck_interval(p)
+        _check_metric_interval(p)
     end
     for p in B
-        _check_bottleneck_interval(p)
+        _check_metric_interval(p)
     end
     algebraic = T <: AlgebraicReal || S <: AlgebraicReal ||
                 T === Union{AlgebraicReal,Float64} || S === Union{AlgebraicReal,Float64}
@@ -2156,14 +2132,14 @@ at finite cost. Unmatched essential bars can therefore give distance `Inf`.
 
 Endpoints must be real, non-NaN, and satisfy `birth <= death`; equal infinite
 endpoints are invalid. Finite zero-length intervals are allowed and have zero
-diagonal cost. Rational and algebraic endpoints retain exact cost comparisons; ordinary
+diagonal cost. Integer, rational and algebraic endpoints retain exact cost comparisons. Ordinary
 floating endpoints use floating-point arithmetic. The reported distance is
 converted to `Float64` only after optimization. Use
 [`bottleneck_matching`](@ref) when the optimal correspondence is also needed.
 """
 function bottleneck_distance(barA, barB; backend::Symbol=:auto)::Float64
-    A = _bottleneck_barcode_points(barA)
-    B = _bottleneck_barcode_points(barB)
+    A = _metric_barcode_points(barA)
+    B = _metric_barcode_points(barB)
     return _bottleneck_distance_points(A, B; backend=backend)
 end
 
@@ -2186,8 +2162,8 @@ distance is infinite, the correspondence is an extended-cost witness, not a
 finite-cost matching.
 """
 function bottleneck_matching(barA, barB; backend::Symbol=:auto)
-    A = _bottleneck_barcode_points(barA)
-    B = _bottleneck_barcode_points(barB)
+    A = _metric_barcode_points(barA)
+    B = _metric_barcode_points(barB)
     A === barA && (A = copy(A))
     B === barB && (B = copy(B))
     barA isa AbstractDict && sort!(A)
@@ -2506,13 +2482,7 @@ end
 
 function _normalize_box(box)
     lo, hi = box
-    T = if any(x -> x isa AlgebraicReal, lo) || any(x -> x isa AlgebraicReal, hi)
-        AlgebraicReal
-    elseif eltype(lo) <: Union{Rational,Integer} && eltype(hi) <: Union{Rational,Integer}
-        Rational{BigInt}
-    else
-        Float64
-    end
+    T = something(_exact_box_scalar(box), Float64)
     lo_v = T[x for x in lo]
     hi_v = T[x for x in hi]
     length(lo_v) == length(hi_v) || error("encoding_box: box endpoints must have same dimension")
@@ -2609,13 +2579,8 @@ function window_box(pi::PLikeEncodingMap; padding=0.0, margin=0.05, integerize=:
         width = u[i] - ell[i]
         if width isa Union{AlgebraicReal,Rational} ? iszero(width) : abs(width) < 1e-12
             # Avoid degenerate axes in inferred windows (e.g., free lattice directions).
-            if is_lattice
-                ell[i] -= 1
-                u[i] += 1
-            else
-                ell[i] -= 1.0
-                u[i] += 1.0
-            end
+            ell[i] -= one(width)
+            u[i] += one(width)
         end
     end
 
@@ -2703,8 +2668,11 @@ Return a deterministic list of slice directions suitable for `pi`.
 
 - For 2-parameter encodings, directions are generated from primitive integer
   pairs `(a,b)` with `1 <= a,b <= max_den` (and optionally axis directions).
-- For higher dimension, a small collection of primitive integer vectors with
-  entries in `1:max_den` is used.
+- In higher dimensions, small grids are enumerated in full. For a grid
+  of more than `max(4096, 4*n_dirs)` candidates, a local generator with
+  a fixed seed selects distinct primitive directions within the same bounds.
+  This keeps storage proportional to the request and leaves the caller's
+  random stream unchanged.
 
 If the encoding points of `pi` are integer-valued (lattice encodings), the
 returned directions are integer tuples. Otherwise, directions are returned as
@@ -2751,20 +2719,37 @@ function default_directions(d::Integer; n_dirs::Integer=16, max_den::Integer=8,
 
     lo = include_axes ? 0 : 1
     dirs_int = Vector{NTuple{d,Int}}()
-    ranges = ntuple(_ -> lo:max_den, d)
-    for tup in Iterators.product(ranges...)
-        all(x -> x == 0, tup) && continue
-        g = 0
-        for x in tup
-            g = gcd(g, x)
+    side = big(max_den) - lo + 1
+    if side^d <= max(4096, 4*big(n_dirs))
+        ranges = ntuple(_ -> lo:max_den, d)
+        for tup in Iterators.product(ranges...)
+            foldl(gcd,tup) == 1 && push!(dirs_int, tup)
         end
-        g == 1 || continue
-        push!(dirs_int, ntuple(i -> Int(tup[i]), d))
+    else
+        # Keep a bounded candidate bank. In particular, never allocate a
+        # Cartesian product just to select a handful of lines.
+        rng = Xoshiro(0)
+        seen = Set{NTuple{d,Int}}()
+        if include_axes
+            for j in 1:min(d,n_dirs)
+                push!(dirs_int, ntuple(i -> Int(i == j), d))
+            end
+        else
+            push!(dirs_int, ntuple(_ -> 1, d))
+        end
+        union!(seen, dirs_int)
+        for _ in 1:Base.checked_mul(8, Int(n_dirs))
+            length(dirs_int) >= n_dirs && break
+            v = ntuple(_ -> rand(rng, lo:max_den), d)
+            foldl(gcd,v) == 1 && !(v in seen) || continue
+            push!(seen, v)
+            push!(dirs_int, v)
+        end
     end
 
     sort!(dirs_int; by=v -> begin
-        s = sum(v)
-        return Tuple(float(x) / float(s) for x in v)
+        s = sum(Float64,v)
+        return Tuple(float(x) / s for x in v)
     end)
 
     dirs_int = _subsample_evenly(dirs_int, n_dirs)
@@ -2773,7 +2758,7 @@ function default_directions(d::Integer; n_dirs::Integer=16, max_den::Integer=8,
         return dirs_int
     elseif normalize == :L1
         return [begin
-            s = float(sum(v))
+            s = sum(Float64,v)
             ntuple(i -> float(v[i]) / s, d)
         end for v in dirs_int]
     elseif normalize == :Linf
@@ -2836,6 +2821,7 @@ In two dimensions the normal is `(-dir[2], dir[1])`. In higher dimensions this
 samples one deterministic transverse line, obtained by projecting the least
 aligned coordinate vector orthogonally to `dir`; it does not cover the entire
 transverse hyperplane. In one dimension the sole offset is the box center.
+Integer axes use the nearest integer, with ties rounded to even.
 
 The working box is derived from `opts.box` (see the 1-argument method).
 """
@@ -2846,12 +2832,20 @@ function _default_offsets_dir(pi::PLikeEncodingMap, dir::NTuple{N,<:Real}, opts:
     n_offsets >= 1 || throw(ArgumentError("default_offsets: n_offsets must be positive"))
     lo, hi = encoding_box(pi, opts; margin=margin)
     N == length(lo) || throw(ArgumentError("default_offsets: direction dimension must match the encoding"))
-    T = eltype(lo) <: AlgebraicReal || any(x -> x isa AlgebraicReal, dir) ? AlgebraicReal : Float64
+    axes = _grade_axes(pi)
+    T = if eltype(lo) <: AlgebraicReal || any(x -> x isa AlgebraicReal, dir)
+        AlgebraicReal
+    elseif eltype(lo) <: Rational || any(x -> x isa Rational, dir)
+        Rational{BigInt}
+    else
+        Float64
+    end
+    offset(x) = ntuple(i -> axes !== nothing && axes[i].integer ? round(BigInt,x[i]) : x[i], N)
     d = T[dir...]
     squared_norm = sum(abs2, d)
     iszero(squared_norm) && throw(ArgumentError("default_offsets: dir must be nonzero"))
     ctr = ntuple(i -> (T(lo[i]) + T(hi[i])) / 2, N)
-    N == 1 && return [ctr]
+    N == 1 && return [offset(ctr)]
 
     normal = if N == 2
         T[-d[2], d[1]]
@@ -2861,13 +2855,14 @@ function _default_offsets_dir(pi::PLikeEncodingMap, dir::NTuple{N,<:Real}, opts:
         v[axis] += one(T)
         v
     end
-    normal ./= sqrt(sum(abs2, normal))
+    # Project with an unnormalized normal so rational coordinates stay rational.
+    norm2 = sum(abs2, normal)
     # Extremal projections of a box are coordinatewise; no corner enumeration.
-    smin = sum(normal[i] * (normal[i] >= 0 ? lo[i] : hi[i]) for i in 1:N)
-    smax = sum(normal[i] * (normal[i] >= 0 ? hi[i] : lo[i]) for i in 1:N)
+    smin = sum(normal[i] * T(normal[i] >= 0 ? lo[i] : hi[i]) for i in 1:N)
+    smax = sum(normal[i] * T(normal[i] >= 0 ? hi[i] : lo[i]) for i in 1:N)
     cproj = sum(normal[i]*ctr[i] for i in 1:N)
     fractions = n_offsets == 1 ? (1//2,) : ((i-1)//(n_offsets-1) for i in 1:n_offsets)
-    return [ntuple(i -> ctr[i] + (smin+(smax-smin)*t-cproj)*normal[i], N) for t in fractions]
+    return [offset(ntuple(i -> ctr[i] + (smin+(smax-smin)*t-cproj)*normal[i]/norm2, N)) for t in fractions]
 end
 
 function default_offsets(pi::PLikeEncodingMap, dir::AbstractVector{<:Real}, opts::InvariantOptions;
@@ -5667,10 +5662,12 @@ function _plan_cache_key(
     offset_weights,
     normalize_weights::Bool,
     filtered::NamedTuple,
+    arithmetic,
 )
     strict_code = strict_kw === nothing ? Int8(-1) : (Bool(strict_kw) ? Int8(1) : Int8(0))
     return _structural_cache_key((
         UInt(objectid(pi)),
+        arithmetic,
         normalize_dirs,
         Int(n_dirs),
         Int(n_offsets),
@@ -5740,21 +5737,14 @@ function compile_slice_plan(
     box_kw = opts.box
     strict_kw = opts.strict
 
-    opts_offsets = InvariantOptions(box = box_kw, pl_mode = opts.pl_mode)
-    opts_chain   = InvariantOptions(box = box_kw, strict = strict_kw, pl_mode = opts.pl_mode)
-    if opts_chain.box === nothing && get(slice_kwargs,:ts,nothing) === nothing && !haskey(slice_kwargs, :tmin) && !haskey(slice_kwargs, :tmax)
-        opts_offsets = InvariantOptions(box = :auto, pl_mode = opts.pl_mode)
-        opts_chain   = InvariantOptions(box = :auto, strict = strict_kw, pl_mode = opts.pl_mode)
-    end
-
-    filtered = (;
-        (k => v for (k, v) in pairs(slice_kwargs)
-            if k != :default_weight && k != :kmin && k != :kmax_param && k != :lengthscale)...)
+    filtered = _slice_parameters(slice_kwargs)
+    infer_window = box_kw === nothing && _needs_slice_window(filtered)
+    T = _slice_arithmetic(pi, dirs0, offs0, box_kw, filtered)
 
     key = cache === nothing ? nothing : _plan_cache_key(
         pi, directions, offsets, normalize_dirs, n_dirs, n_offsets, max_den,
         include_axes, offset_margin, drop_unknown, strict_kw, box_kw,
-        direction_weight, offset_weights, normalize_weights, filtered,
+        direction_weight, offset_weights, normalize_weights, filtered, T,
     )
 
     if cache !== nothing
@@ -5768,9 +5758,13 @@ function compile_slice_plan(
     end
 
     if offs0 === :auto || offs0 === nothing
+        opts_offsets = InvariantOptions(box = infer_window ? :auto : box_kw, pl_mode = opts.pl_mode)
         offs0 = default_offsets(pi, opts_offsets; n_offsets = n_offsets, margin = offset_margin)
     end
-
+    # With no requested window, exact sampling starts and ends on the
+    # source bounds. An explicit :auto requests the padded window_box.
+    box = infer_window ? (T === nothing ? :auto : encoding_box(pi, opts; margin=0)) : box_kw
+    opts_chain = InvariantOptions(box=box, strict=strict_kw, pl_mode=opts.pl_mode)
     _check_slice_coordinates(pi, dirs0, offs0)
     if !isempty(offs0) && length(offs0[1]) == 0
         empty_plan = _compiled_slice_plan(
@@ -5797,7 +5791,6 @@ function compile_slice_plan(
         return empty_plan
     end
 
-    T = _slice_scalar(pi, get(filtered,:ts,nothing), dirs0, offs0, get(filtered,:tmin,nothing), get(filtered,:tmax,nothing))
     if T !== nothing
         plan = _compile_exact_slices(T, pi, dirs0, offs0, opts_chain, normalize_dirs,
             direction_weight, offset_weights, normalize_weights, drop_unknown, filtered)
@@ -6805,18 +6798,14 @@ function slice_barcodes(
         strict = strict0,
         pl_mode = opts.pl_mode,
     )
-    tmin0 = get(slice_kwargs0, :tmin, nothing)
-    tmax0 = get(slice_kwargs0, :tmax, nothing)
-    if opts_chain.box === nothing && get(slice_kwargs0,:ts,nothing) === nothing && tmin0 === nothing && tmax0 === nothing
+    filtered = _slice_parameters(slice_kwargs0)
+    if opts_chain.box === nothing && _needs_slice_window(filtered)
         opts_chain = InvariantOptions(box = :auto, strict = opts_chain.strict,
                                       threads = opts.threads, axes = opts.axes,
                                       axes_policy = opts.axes_policy, max_axis_len = opts.max_axis_len,
                                       pl_mode = opts.pl_mode)
     end
 
-    filtered = (;
-        (k => v for (k, v) in pairs(slice_kwargs0)
-            if k != :kmin && k != :kmax_param && k != :default_weight && k != :lengthscale)...)
 
     dirs_in = [_normalize_dir(dir, normalize_dirs) for dir in directions]
     offs0 = offsets
@@ -6840,8 +6829,7 @@ function slice_barcodes(
     end
 
     values === nothing || (values = _checked_slice_values(values))
-    scalar = _slice_scalar(pi, get(filtered,:ts,nothing), directions, offsets,
-                           get(filtered,:tmin,nothing), get(filtered,:tmax,nothing))
+    scalar = _slice_arithmetic(pi, directions, offsets, box0, filtered)
     T = values === nothing ? something(scalar, Float64) : eltype(values)
     bars = _packed_grid_undef(PackedBarcode{T}, nd, no)
     _foreach_workchunk(nd * no; threads) do work, _
@@ -6901,9 +6889,8 @@ function _prepare_geometric_slice_query(
 
     opts_offsets = InvariantOptions(box = opts_compile.box, pl_mode = opts_compile.pl_mode)
     opts_chain = opts_compile
-    tmin0 = get(slice_kwargs0, :tmin, nothing)
-    tmax0 = get(slice_kwargs0, :tmax, nothing)
-    if opts_chain.box === nothing && get(slice_kwargs0,:ts,nothing) === nothing && tmin0 === nothing && tmax0 === nothing
+    filtered = _slice_parameters(slice_kwargs0)
+    if opts_chain.box === nothing && _needs_slice_window(filtered)
         opts_offsets = InvariantOptions(box = :auto, pl_mode = opts_compile.pl_mode)
         opts_chain = InvariantOptions(
             box = :auto,
@@ -6916,9 +6903,6 @@ function _prepare_geometric_slice_query(
         )
     end
 
-    filtered = (;
-        (k => v for (k, v) in pairs(slice_kwargs0)
-            if k != :default_weight && k != :kmin && k != :kmax_param && k != :lengthscale)...)
 
     if offs0 === :auto || offs0 === nothing
         offs0 = default_offsets(pi, opts_offsets; n_offsets = n_offsets, margin = offset_margin)
@@ -7232,8 +7216,7 @@ function slice_barcodes(
     slice_kwargs...
 ) where {K}
     pi0 = _unwrap_compiled(pi)
-    T = _slice_scalar(pi0, get(slice_kwargs,:ts,nothing), directions, offsets,
-                      get(slice_kwargs,:tmin,nothing), get(slice_kwargs,:tmax,nothing))
+    T = _slice_arithmetic(pi0, directions, offsets, opts.box, _slice_parameters(slice_kwargs))
     if values !== nothing || T !== nothing || cache !== nothing
         plan = compile_slices(pi0, opts; directions=directions, offsets=offsets,
             n_dirs=n_dirs, n_offsets=n_offsets, max_den=max_den, include_axes=include_axes,

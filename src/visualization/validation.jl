@@ -589,7 +589,7 @@ function _check_rank_overlay!(issues, obj, params)
     for (x, y) in query_pairs
         _drawing_point(x)
         _drawing_point(y)
-        report = _visual_rank_query_points(encoding_map(obj), collect(x), collect(y); throw=false)
+        report = _visual_rank_query_points(encoding_map(obj), x, y; throw=false)
         report.valid || append!(issues, String.(report.issues))
     end
     return issues

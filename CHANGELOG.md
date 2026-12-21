@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- [Sampled barcodes and distances](FENC.md#sample-a-line) use the same
+  arithmetic with and without a cache. Slice plans distinguish exact times
+  from floating point times, honor lattice bounds and clip to the requested
+  window. Packing a continuous H₀ barcode preserves infinite endpoints.
+- Mixed grids retain rational and integer cuts. Reversed axes keep their
+  signs in representatives and landscapes. Plots of integer grids place
+  boundaries halfway between neighboring grades.
+- Bottleneck and Wasserstein distances preserve differences between large
+  integer endpoints. Both reject negative multiplicities. Dimension and
+  rank queries reject nonfinite grades on polyhedral encodings.
+- `mma_decomposition` accepts slice overrides for `strict` and `box`.
+  Invariant callbacks skip signatures with missing required keywords.
+- In three or more dimensions, automatic slice directions use a fixed
+  seed to sample large grids of candidates without enumerating them.
+  Supply explicit directions to reproduce an earlier selection.
+
 - `write_fenc` preserves the order and boundary points of a grid with
   reversed chains, including after coarsening. Finite assignments can serve
   directly as classifiers. Validation checks their orders and targets.

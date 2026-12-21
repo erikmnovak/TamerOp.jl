@@ -677,6 +677,11 @@ function GridEncodingMap(P, coords::NTuple{N,AbstractVector};
                          integer_axes::NTuple{N,Bool}=ntuple(_ -> false, N)) where {N}
     N > 0 || throw(ArgumentError("GridEncodingMap: expected at least one axis."))
     T = promote_type(map(eltype, coords)...)
+    # A floating axis must not move a cut supplied on an exact axis. QQ
+    # also represents the actual binary value of a finite floating cut.
+    if T <: AbstractFloat && any(a -> eltype(a) <: Union{Integer,Rational}, coords)
+        T = QQ
+    end
     coords = map(a -> a isa Vector{T} ? a : collect(T, a), coords)
     sizes = map(length, coords)
     total = foldl(Base.checked_mul, sizes; init=1)
@@ -929,7 +934,12 @@ function representatives(pi::GridEncodingMap{N,T}) where {N,T}
         pi.orientation[i] == -1 && !isempty(pi.coords[i]) &&
             (T <: Unsigned || first(pi.coords[i]) == typemin(T))
     end
-    return _GridRepresentatives{N,wide ? BigInt : T,typeof(pi)}(pi)
+    R = if T <: Rational && -1 in pi.orientation
+        QQ
+    else
+        wide ? BigInt : T
+    end
+    return _GridRepresentatives{N,R,typeof(pi)}(pi)
 end
 
 """

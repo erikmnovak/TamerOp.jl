@@ -3820,7 +3820,7 @@ Methods
 Keyword argument routing
 
 - `rect_kwargs` is forwarded to `rectangle_signed_barcode(M, pi; ...)`.
-- `slice_kwargs` is forwarded to `slice_barcodes(M, pi; ...)`.
+- `slice_kwargs` supplies the slice request. Its `box` and `strict` settings override those in `opts` for the slices only.
 - `mpp_kwargs` is forwarded to `mpp_image(M, pi; ...)` (only used for `method=:mpp_image`).
 
 Euler-related keywords
@@ -3870,7 +3870,12 @@ function mma_decomposition(M::PModule, pi::ZnEncodingMap, opts::InvariantOptions
     end
 
     if method == :slices || method == :both || method == :all
-        slices = _slice_invariants_module().slice_barcodes(M, pi, opts; slice_kwargs...)
+        # Resolve slice overrides here, without changing the rectangle or Euler queries.
+        slice_opts = InvariantOptions(; axes=opts.axes, axes_policy=opts.axes_policy,
+            max_axis_len=opts.max_axis_len, box=get(slice_kwargs, :box, opts.box),
+            threads=opts.threads, strict=get(slice_kwargs, :strict, opts.strict), pl_mode=opts.pl_mode)
+        request = Base.structdiff(slice_kwargs, (; box=nothing, strict=nothing))
+        slices = _slice_invariants_module().slice_barcodes(M, pi, slice_opts; request...)
     end
 
     if method == :euler || method == :all

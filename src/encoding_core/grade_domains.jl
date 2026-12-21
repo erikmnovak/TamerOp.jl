@@ -33,6 +33,7 @@ end
 _grade_value(x::AlgebraicReal) = x
 _grade_value(x::Real) = QQ(x)
 _orient(direction, x) = direction == 1 ? x : -x
+_orient(direction, x::Rational{<:Base.BitInteger}) = direction == 1 ? x : -QQ(x)
 function _orient(direction, x::Base.BitInteger)
     direction == 1 && return x
     # The opposite of typemin(Int) or an unsigned value may need more bits.

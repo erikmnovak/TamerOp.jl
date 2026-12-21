@@ -304,6 +304,10 @@ the second is descending. The source order still applies when the whole
 line has one label. Give each direction and offset exactly one component
 per source axis.
 
+Supply finite sample times in nondecreasing order. For a uniform sample,
+`nsteps` must be positive. With two or more samples on a real axis the
+first and last times are the specified bounds after clipping.
+
 Sampling records the space at each requested grade. For the strict cut
 `x > 1/10` on the line `x(t) = t`, the samples `0, 1//10, 1//5, 3//10`
 first enter the new cell at `1//5`. Use rational or algebraic values to
@@ -339,9 +343,17 @@ positions. For example, `slice_barcode(enc, [u, u, v]; values=[0, 2, 5, 9])`
 uses the identity at `u`, then the map from `u` to `v`. A class present
 throughout the chain gives the interval `[0, 9)`. Supply finite values
 in nondecreasing order. If the final endpoint is omitted and one more
-step would overflow a machine integer, the barcode uses `BigInt`.
-The same rule applies to `values` on a sampled line, including when
-`packed=true`.
+step would overflow a machine integer, the barcode uses `BigInt`. For
+rational times the step is computed with arbitrary precision even when
+the final endpoint fits in the original type. The same rules apply to
+`values` on a sampled line, including when `packed=true`.
+
+For `mp_landscape`, use `ts` for the sample times along a line and
+`tgrid` for the times at which to evaluate the landscape. On a lattice,
+`directions=[[1,1]]` advances both coordinates by one at each integer
+step. The landscape can still be evaluated between those steps. Supply
+at least two distinct finite evaluation times. Use the same evaluation
+grid for both landscapes when computing a distance or inner product.
 
 ### Inspect a selection
 

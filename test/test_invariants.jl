@@ -1528,6 +1528,40 @@ end
     @test any(d -> d == (1, 1), dirsZ)
 end
 
+@testset "Landscape knots and comparison grids" begin
+    bar = Dict((0,4)=>1)
+    pl = SI.persistence_landscape(bar; kmax=1, tgrid=[3.,1.,2.,1.])
+    @test pl.tgrid == [1.,2.,3.]
+    @test [SI.landscape_value(pl,1,t) for t in 0:4] == [0.,1.,2.,1.,0.]
+    @test SI.landscape_value(pl,1,0; extrapolate=true) == 1.
+    @test_throws ArgumentError SI.landscape_value(pl,1,NaN)
+    for tg in ([3.], [3.,3.], [2.,NaN], [0.,Inf], Float64[])
+        @test_throws ArgumentError SI.persistence_landscape(bar; tgrid=tg)
+    end
+    bad_bar = Dict((0,4)=>-1)
+    @test_throws ArgumentError SI.persistence_landscape(bad_bar; tgrid=[0,1])
+    @test_throws ArgumentError SI.persistence_silhouette(bad_bar; tgrid=[0,1])
+    @test_throws ArgumentError SI.barcode_entropy(bad_bar)
+    @test_throws ArgumentError SI.barcode_summary(bad_bar)
+
+    # These grids differ by less than 1e-12 but one has four times the width.
+    h = 2.0^-48
+    landscape(g,v) = TO.MPLandscape(1,g,reshape(v,1,1,1,:),ones(1,1),[[1.]],[[0.]])
+    l = landscape([1-h,1+h],fill(1-h,2))
+    r = landscape([1-4h,1+4h],fill(4h,2))
+    @test TO.check_mp_landscape(l).valid && TO.check_mp_landscape(r).valid
+    for f in (Inv.mp_landscape_distance, Inv.mp_landscape_inner_product)
+        @test_throws ArgumentError f(l,r)
+        @test_throws ArgumentError f(r,l)
+    end
+    for bad in (landscape([0.,1.,2.],[1.,1.]), landscape([0.,Inf],[1.,1.]),
+                landscape([0.,1.],[-1.,0.]),
+                TO.MPLandscape(2,[0.,1.],reshape([0.,1.,1.,1.],1,1,2,2),ones(1,1),[[1.]],[[0.]]))
+        @test !TO.check_mp_landscape(bad).valid
+        @test_throws ArgumentError TO.check_mp_landscape(bad; throw=true)
+    end
+end
+
 @testset "Multiparameter persistence landscapes" begin
     P = chain_poset(3)
 
@@ -3722,6 +3756,21 @@ end
     out_report = SM.check_signed_measure_decomposition(out; throw=false)
     @test out_report.valid
     @test TO.describe(out).kind == :signed_measure_decomposition
+end
+
+@testset "Persistence image arithmetic and input checks" begin
+    bar = Dict((0,1)=>1)
+    grids = (; xgrid=[0,Int64(1)<<32], ygrid=[1,65])
+    for differentiable in (true,false), threads in (true,false)
+        # Squaring 2^32 in Int64 would wrap and create a second peak.
+        kwargs = (; grids..., sigma=1.0, differentiable, threads)
+        @test SI.persistence_image(bar; kwargs...).values == [1. 0.; 0. 0.]
+        @test SI.persistence_image(empty(bar); kwargs...).values == zeros(2,2)
+        @test_throws ArgumentError SI.persistence_image(Dict((0,1)=>-1); kwargs...)
+    end
+    for sigma in (0.0,-1.0,Inf,NaN)
+        @test_throws ArgumentError SI.persistence_image(bar; grids..., sigma)
+    end
 end
 
 @testset "Projected distances and differentiable feature maps" begin

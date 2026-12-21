@@ -3553,7 +3553,9 @@ Encoding-first exact path
   computed directly from the encoded filtration events instead of first
   materializing a `PModule`.
 - This exact line-persistence route preserves zero-length bars when the query
-  is given by explicit `directions` and basepoint `offsets`.
+  is given by explicit `directions` and basepoint `offsets`. Direction normalization
+  rescales the line parameter before computing events. Strictness alone does
+  not request a sampled barcode.
 - Explicit `ts` (or `tmin`/`tmax`/`nsteps`) instead requests sampled persistence
   on the encoded grid. Lazy H0 queries retain the ordinary sampled endpoint
   and deduplication conventions without materializing the full module.
@@ -3598,6 +3600,9 @@ end
     mp_landscape(enc::EncodingResult; opts=InvariantOptions(), cache=:auto, kwargs...)
 
 Compute the multiparameter landscape of an [`EncodingResult`](@ref).
+Use `ts` for persistence samples and `tgrid` for evaluating the landscape.
+An explicit `opts.box` clips the samples. Directions on integer axes retain
+their supplied step. Directions on a real domain have unit L1 norm.
 
 Cache contract
 - `cache=:auto` uses a one-shot slice-plan cache,
@@ -3622,7 +3627,7 @@ function mp_landscape(enc::EncodingResult;
         cache=session_cache,
         directions=req.directions,
         offsets=req.offsets,
-        normalize_dirs=:L1,
+        normalize_dirs=req.normalize_dirs,
         direction_weight=req.direction_weight,
         offset_weights=nothing,
         normalize_weights=req.normalize_weights,

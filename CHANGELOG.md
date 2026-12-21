@@ -5,13 +5,22 @@
 - [Sampled barcodes and distances](FENC.md#sample-a-line) use the same
   arithmetic with and without a cache. Slice plans distinguish exact times
   from floating point times, honor lattice bounds and clip to the requested
-  window. Packing a continuous H₀ barcode preserves infinite endpoints.
+  window. Uniform sampling evaluates the specified endpoints. Continuous
+  H₀ preserves integer grades and essential bars when packing the
+  result, normalizing the direction or checking strictness.
 - Mixed grids retain rational and integer cuts. Reversed axes keep their
   signs in representatives and landscapes. Plots of integer grids place
   boundaries halfway between neighboring grades.
 - Bottleneck and Wasserstein distances preserve differences between large
-  integer endpoints. Both reject negative multiplicities. Dimension and
-  rank queries reject nonfinite grades on polyhedral encodings.
+  integer endpoints and between rational and floating point endpoints.
+  Barcode distances and features reject negative multiplicities.
+- Landscapes preserve the supplied lattice step and use explicit samples
+  without inferring an extra clipping box. Interpolation includes both ends
+  of the evaluation grid. Direct comparisons require identical grids.
+- Persistence images use a finite positive bandwidth and avoid overflow
+  when squaring integer distances. An empty barcode gives a zero image
+  with either differentiation setting.
+- Dimension and rank queries reject nonfinite grades on polyhedral encodings.
 - `mma_decomposition` accepts slice overrides for `strict` and `box`.
   Invariant callbacks skip signatures with missing required keywords.
 - In three or more dimensions, automatic slice directions use a fixed

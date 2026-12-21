@@ -104,9 +104,8 @@ function _supports_exact_slice_barcodes(enc::EncodingResult{PType,MType};
     directions === :auto && return false
     offsets === :auto && return false
     values === nothing || return false
-    normalize_dirs === :none || return false
+    normalize_dirs in (:none, :L1, :Linf) || return false
     opts.box === nothing || opts.box === :auto || return false
-    opts.strict === nothing || opts.strict === false || return false
 
     pi0 = enc.pi isa CompiledEncoding ? enc.pi.pi : enc.pi
     pi0 isa GridEncodingMap || return false
@@ -122,10 +121,13 @@ function _supports_exact_slice_barcodes(enc::EncodingResult{PType,MType};
     isempty(offs) && return false
 
     for dir in dirs
-        _normalize_line_direction(dir, nd) === nothing && return false
+        (dir isa AbstractVector || dir isa Tuple) && length(dir) == nd || return false
+        all(v -> v isa Real && isfinite(v) && v >= 0, dir) && any(>(0), dir) || return false
     end
     for x0 in offs
-        _normalize_line_basepoint(x0, nd) === nothing && return false
+        raw = nd == 1 && x0 isa Real ? (x0,) : x0
+        (raw isa AbstractVector || raw isa Tuple) && length(raw) == nd || return false
+        all(v -> v isa Real && isfinite(v), raw) || return false
     end
     L = enc.M.lazy
     enc.M.degree == 0 || return false
@@ -184,15 +186,14 @@ function _exact_slice_barcodes(enc::EncodingResult{PType,MType};
         values=values,
         kwargs...) || return nothing
 
-    pi0 = enc.pi isa CompiledEncoding ? enc.pi.pi : enc.pi
-    nd = length(pi0.coords)
     L = enc.M.lazy
-    scalar_type = _h0_line_scalar_type(L)
-    dirs0 = [_normalize_line_direction(dir, nd; scalar_type=scalar_type) for dir in directions]
-    offs0 = [_normalize_line_basepoint(x0, nd; scalar_type=scalar_type) for x0 in offsets]
-    T = promote_type(scalar_type, map(eltype, dirs0)..., map(eltype, offs0)...)
-    dirs = [T.(dir) for dir in dirs0]
-    offs = [T.(x0) for x0 in offs0]
+    # Choose the common type before converting any offset or normalizing a direction.
+    coords = (directions, offsets)
+    exact = SliceInvariants._has_coordinate(Union{AlgebraicReal,Rational,BigFloat}, coords) ||
+            SliceInvariants._wide_slice_integer(coords)
+    T = exact ? AlgebraicReal : _h0_line_scalar_type(L)
+    dirs = [SliceInvariants._normalize_slice_direction(T[d...], normalize_dirs) for d in directions]
+    offs = [x isa Real ? T[x] : T[x...] for x in offsets]
     ndirs = length(dirs)
     noffs = length(offs)
     E = T === AlgebraicReal ? Union{AlgebraicReal,Float64} : Float64

@@ -24,7 +24,7 @@ function _slice_scalar(pi, ts, dirs, offs, tmin, tmax, box, box2)
     inputs = (ts, dirs, offs, tmin, tmax, box, box2)
     _has_coordinate(AlgebraicReal, inputs) && return AlgebraicReal
     T !== nothing && return T
-    _has_coordinate(Union{Rational,BigInt}, inputs) && return Rational{BigInt}
+    _has_coordinate(Union{Rational,BigInt,BigFloat}, inputs) && return Rational{BigInt}
     # Retain integer sample times and large offsets even on a floating grid.
     _has_coordinate(Integer, ts) && return Rational{BigInt}
     any(_wide_slice_integer, inputs) && return Rational{BigInt}
@@ -80,6 +80,13 @@ function _sample_grade(axes,x)
     end
 end
 
+function _check_sample_bounds(nsteps, tmin, tmax)
+    nsteps > 0 || throw(ArgumentError("nsteps must be positive"))
+    (tmin === nothing || isfinite(tmin)) && (tmax === nothing || isfinite(tmax)) ||
+        throw(ArgumentError("sample bounds must be finite"))
+    return nothing
+end
+
 function _exact_sampled_chain(::Type{T}, pi, x0, dir, opts;
         ts=nothing, tmin=nothing, tmax=nothing, nsteps::Int=1001,
         box2=nothing, drop_unknown::Bool=true, dedup::Bool=true,
@@ -89,7 +96,18 @@ function _exact_sampled_chain(::Type{T}, pi, x0, dir, opts;
     n = dimension(pi)
     length(x) == length(d) == n || throw(ArgumentError("slice coordinate dimension mismatch"))
     _oriented_slice_direction(pi, d)
-    nsteps > 0 || throw(ArgumentError("nsteps must be positive"))
+    _check_sample_bounds(nsteps, tmin, tmax)
+    if ts !== nothing
+        # Invalid times must not disappear when the line misses a window.
+        times = T[]
+        for raw in ts
+            isfinite(raw) || throw(ArgumentError("sample times must be finite"))
+            t = T(raw)
+            isempty(times) || last(times) <= t ||
+                throw(ArgumentError("sample times must be nondecreasing"))
+            push!(times, t)
+        end
+    end
     lower = tmin === nothing ? nothing : T(tmin)
     upper = tmax === nothing ? nothing : T(tmax)
     boxes = (opts.box, box2)
@@ -110,9 +128,9 @@ function _exact_sampled_chain(::Type{T}, pi, x0, dir, opts;
         end
     end
     lower !== nothing && upper !== nothing && lower > upper && return Int[], T[]
-    times = if ts === nothing
+    if ts === nothing
         lower !== nothing && upper !== nothing || throw(ArgumentError("slice_chain needs finite tmin/tmax or a clipping box"))
-        if axes !== nothing && any(a -> a.integer,axes)
+        times = if axes !== nothing && any(a -> a.integer,axes)
             # Integer directions and offsets give a lattice line at integer times.
             start, stop = ceil(BigInt, lower), floor(BigInt, upper)
             start > stop && return Int[], T[]
@@ -121,10 +139,8 @@ function _exact_sampled_chain(::Type{T}, pi, x0, dir, opts;
         else
             nsteps == 1 ? [lower] : [lower+(upper-lower)*((i-1)//(nsteps-1)) for i in 1:nsteps]
         end
-    else
-        T[t for t in ts]
+        all(isfinite, times) || throw(ArgumentError("sample times must be finite"))
     end
-    all(isfinite, times) && issorted(times) || throw(ArgumentError("sample times must be finite and nondecreasing"))
     chain = Int[]; values = T[]
     tail = _SampleTail(T)
     strict = opts.strict === nothing ? true : opts.strict
@@ -149,17 +165,22 @@ function _exact_sampled_chain(::Type{T}, pi, x0, dir, opts;
     return chain,values
 end
 
+# Normalize in the chosen arithmetic, including for continuous H0 lines.
+function _normalize_slice_direction(d, mode)
+    mode === :none && return d
+    scale = mode === :L1 ? sum(abs, d) :
+            mode === :Linf ? maximum(abs, d) :
+            throw(ArgumentError("normalize_dirs must be :none, :L1, or :Linf"))
+    isfinite(scale) && scale > 0 || throw(ArgumentError("invalid slice direction norm"))
+    return d ./ scale
+end
+
 function _compile_exact_slices(::Type{T}, pi, dirs, offs, opts, normalize_dirs,
         direction_weight, offset_weights, normalize_weights, drop_unknown, filtered) where T
     directions = map(collect(dirs)) do raw
         d = T[raw...]
         _oriented_slice_direction(pi, d)
-        scale = normalize_dirs === :none ? one(T) :
-            normalize_dirs === :L1 ? sum(abs,d) :
-            normalize_dirs === :Linf ? maximum(abs,d) :
-            throw(ArgumentError("normalize_dirs must be :none, :L1, or :Linf"))
-        iszero(scale) && throw(ArgumentError("zero slice direction"))
-        d ./ scale
+        _normalize_slice_direction(d, normalize_dirs)
     end
     offsets = [T[x...] for x in offs]
     nd,no = length(directions),length(offsets)

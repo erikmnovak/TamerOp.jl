@@ -26,7 +26,7 @@
             for cache in (nothing, S.SlicePlanCache())
                 d = S.matching_distance_approx(a.M, b.M, encoding_map(a), OPT.InvariantOptions(threads=false);
                     directions=[[1]], offsets=[[0]], ts, weight=:none, normalize_dirs=:none, cache)
-                @test d ≈ 1/3
+                @test isapprox(d, 1/3)
             end
         end
     end
@@ -46,6 +46,42 @@
         @test line(interval(K,K), K:K+2) == Dict((K,K+1)=>1)
         clip = OPT.InvariantOptions(box=([1+h],[2]))
         @test line(interval(0,2), [0,1,2]; opts=clip) == Dict((2,3)=>1)
+    end
+
+    @testset "Floating samples retain the requested cuts and window" begin
+        e = chain_encoding([0.,1.], 0)
+        for n in (11,128), cache in (nothing, CM.SessionCache())
+            ts = collect(range(0.,1.; length=n))
+            answer = Dict((0.,1.)=>1, (1.,1.0+(1.0-ts[end-1]))=>1)
+            @test line(e, ts; cache) == answer
+            @test line(e, nothing; tmin=0., tmax=1., nsteps=n, cache) == answer
+        end
+        for T in (Float32, BigFloat)
+            ts = T[0,0.5,1]
+            answer = Dict((0.,1.)=>1, (1.,1.5)=>1)
+            @test line(e, ts; cache=nothing) == answer
+            @test line(e, ts; cache=CM.SessionCache()) == answer
+            cache = CM.SessionCache()
+            @test line(e, Float64.(ts); cache) == answer
+            @test line(e, ts; cache) == answer
+        end
+        opts = OPT.InvariantOptions(box=([0.],[1.]))
+        @test line(e, [0.,1e-12]; opts, d=[1e13]) == Dict((0.,1.)=>1)
+        for ts in ([NaN], [0.,Inf], [-1.,-2.,1.])
+            @test_throws ArgumentError line(e, ts; opts)
+        end
+        miss = OPT.InvariantOptions(box=([-3],[-2]))
+        @test_throws ArgumentError line(chain_encoding([0,1]), [1,0]; opts=miss, tmin=0)
+        @test_throws ArgumentError line(e, BigFloat[0,NaN]; opts=miss, tmin=0)
+        for nsteps in (0,-1)
+            @test_throws ArgumentError line(e, nothing; tmin=0., tmax=1., nsteps)
+        end
+        # The extrapolated endpoint fits in Int64 but the difference does not.
+        m = Int64(1) << 62
+        a = m//3
+        @test slice_barcode(chain_encoding([0,1]), [1,2]; values=[-a,a]) == Dict((-a,m//1)=>1)
+        r = typemax(Int)//1
+        @test slice_barcode(e, [1]; values=[r]) == Dict((big(r),big(r)+1)=>1)
     end
 
     @testset "Automatic offsets retain the arithmetic of the window" begin
@@ -75,6 +111,13 @@
             _, times = S.slice_chain(encoding_map(z), [0,0], [1,0], OPT.InvariantOptions();
                 tmin=101, tmax=103, nsteps=3, dedup=false)
             @test times == 101:103
+        end
+        # A diagonal step stays on the lattice. The half-integer is only an
+        # evaluation point of the tent for [2,5), not a persistence sample.
+        for directions in (nothing, [[1,1]]), ts in (nothing, 2:4)
+            L = mp_landscape(e; directions, offsets=[[0,0]], ts, tgrid=[2.,2.5,3.,4.],
+                             kmax=1, threads=false)
+            @test vec(L.values) == [0.,0.5,1.,1.]
         end
         for box in (:auto, S.window_box(encoding_map(e)))
             @test line(e, 0:4; d=[1,1], x=[0,0], opts=OPT.InvariantOptions(;box)) == Dict((2,3)=>1)
@@ -118,6 +161,43 @@
                 @test distance(S._slice_barcode_packed(e.M, [1]; values), empty_bars) == 0.5
                 @test distance([(k,k+1)], empty_bars) == 0.5
             end
+        end
+    end
+
+    @testset "Exact differences survive a floating comparison" begin
+        # A one-bar matching costs delta even if one diagram uses Float64.
+        delta = big(1)//(big(1)<<300)
+        for death in (2.0, Inf)
+            a = [(1+delta,death)]
+            b = [(1.,death)]
+            @test S.bottleneck_distance(a,b) == Float64(delta)
+            for p in (1,2)
+                @test S.wasserstein_distance(a,b; p) == Float64(delta)
+                @test S.wasserstein_distance(b,a; p) == Float64(delta)
+            end
+        end
+        l = S.persistence_landscape(Dict((1-delta,1+delta)=>1); kmax=1, tgrid=[0.,1.,2.])
+        @test vec(l.values) == [0.,Float64(delta),0.]
+    end
+
+    @testset "Landscape support and exact endpoints" begin
+        request = (; directions=[[1]], offsets=[[0]], kmax=1, threads=false)
+        for k in (1,5)
+            e = chain_encoding([0,k])
+            for ts in (nothing, 3:5)
+                L = mp_landscape(e; request..., ts, tgrid=[3.,4.,5.])
+                @test vec(L.values) == [0.,1.,1.]
+            end
+            clipped = mp_landscape(e; request..., box=([0],[1]), ts=3:5, tgrid=[3.,4.,5.])
+            @test all(iszero, clipped.values)
+        end
+        h = big(1)//(big(1)<<55)
+        ts = QQ[1-h,1,1+h]
+        e = chain_encoding(QQ[0,2])
+        @test line(e,ts) == Dict((1-h,1+2h)=>1)
+        for packed in (false,true)
+            L = mp_landscape(e; request..., ts, packed, tgrid=[0.,1.,2.])
+            @test vec(L.values) == [0.,Float64(h),0.]
         end
     end
 

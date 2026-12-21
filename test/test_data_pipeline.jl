@@ -4207,10 +4207,31 @@ with_fields(FIELDS_FULL) do field
             directions=[[1.0]], offsets=[[0.0]], packed=true)
         @test Dict(only(continuous_packed.barcodes)) == only(continuous.barcodes)
         @test enc.M.cached_module === nothing
+        for mode in (:L1, :Linf)
+            exact = TamerOp.slice_barcodes(enc; directions=[[1.0],[2.0]], offsets=[[0.0]],
+                normalize_dirs=mode, threads=true)
+            @test all(==(only(continuous.barcodes)), exact.barcodes)
+        end
+        strict = TamerOp.slice_barcodes(enc; directions=[[1.0]], offsets=[[0.0]],
+            opts=OPT.InvariantOptions(strict=true))
+        @test strict.barcodes == continuous.barcodes
+        @test enc.M.cached_module === nothing
         normalized = TamerOp.slice_barcodes(enc; opts=opts,
             directions=[[2.0]], offsets=[[0.0]], normalize_dirs=:L1,
             ts=samples, dedup=false)
         @test normalized.barcodes == sampled.barcodes
+
+        # Translating both the filtration and the basepoint preserves the merge time.
+        for k in (Int64(1) << 53, big(1) << 53)
+            shifted = DT.GradedComplex([Int[1,2],Int[1]], [B], [(k,), (k,), (k+1,)])
+            z = TamerOp.encode(shifted, OPT.FiltrationSpec(kind=:graded);
+                degree=0, field, stage=:encoding_result)
+            bars = TamerOp.slice_barcodes(z; directions=[[1],[2]], offsets=[[k]],
+                packed=true, threads=true).barcodes
+            @test Dict(bars[1,1]) == only(continuous.barcodes)
+            @test Dict(bars[2,1]) == Dict((0,1//2)=>1, (0,Inf)=>1)
+            @test z.M.cached_module === nothing
+        end
 
         # Explicit coarsening puts the edge in the grid cell born at zero.
         coarse_spec = OPT.FiltrationSpec(kind=:graded, axes=([0.0, 2.0],))

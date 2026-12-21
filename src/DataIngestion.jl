@@ -5499,7 +5499,7 @@ end
                                        dir::AbstractVector{<:Real}) where {N,G<:Real}
     length(x0) == N || return Inf
     length(dir) == N || return Inf
-    T = G <: Union{AlgebraicReal,Rational} ? AlgebraicReal :
+    T = G <: Union{AlgebraicReal,Rational,Integer,BigFloat} ? AlgebraicReal :
         promote_type(Float64, eltype(x0), eltype(dir))
     t = -Inf
     has_positive = false
@@ -5527,23 +5527,6 @@ end
         tg < t && (t = tg)
     end
     return t
-end
-
-@inline function _normalize_line_direction(dir, nd::Int; scalar_type::Type=Float64)
-    (dir isa AbstractVector || dir isa Tuple) && length(dir) == nd || return nothing
-    all(v -> v isa Real && isfinite(v), dir) || return nothing
-    T = any(v -> v isa Union{AlgebraicReal,Rational}, dir) ? AlgebraicReal : scalar_type
-    vals = T[T(v) for v in dir]
-    any(>(0), vals) && all(>=(0), vals) || return nothing
-    return vals
-end
-
-@inline function _normalize_line_basepoint(x0, nd::Int; scalar_type::Type=Float64)
-    raw = nd == 1 && x0 isa Real ? (x0,) : x0
-    (raw isa AbstractVector || raw isa Tuple) && length(raw) == nd || return nothing
-    all(v -> v isa Real && isfinite(v), raw) || return nothing
-    T = any(v -> v isa Union{AlgebraicReal,Rational}, raw) ? AlgebraicReal : scalar_type
-    return T[T(v) for v in raw]
 end
 
 @inline function _barcode_add_interval!(bc::Dict{Tuple{T,T},Int}, birth, death) where {T<:Real}
@@ -5626,7 +5609,7 @@ end
 
 @inline function _h0_line_scalar_type(L::LazyModuleCochainComplex)
     T = eltype(eltype(first(L.grades_by_dim)))
-    return T <: Union{AlgebraicReal,Rational} ? AlgebraicReal : Float64
+    return T <: Union{AlgebraicReal,Rational,Integer,BigFloat} ? AlgebraicReal : Float64
 end
 
 function _lazy_h0_line_barcode(L::LazyModuleCochainComplex,

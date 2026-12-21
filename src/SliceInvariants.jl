@@ -171,8 +171,7 @@ end
 function _line_param_range_in_box_nd(
     x0::AbstractVector,
     dir::AbstractVector,
-    box::Tuple{Vector{Float64},Vector{Float64}};
-    atol::Float64=1e-12
+    box::Tuple{Vector{Float64},Vector{Float64}}
 )
     lo, hi = box
     d = length(lo)
@@ -193,7 +192,7 @@ function _line_param_range_in_box_nd(
 
         if di == 0.0
             # Coordinate is constant along the line; must already lie in [a,b].
-            (xi < a - atol || xi > b + atol) && return (Inf, -Inf)
+            (xi < a || xi > b) && return (Inf, -Inf)
             continue
         end
 
@@ -205,7 +204,7 @@ function _line_param_range_in_box_nd(
         tlo = max(tlo, lo_i)
         thi = min(thi, hi_i)
 
-        (tlo <= thi + atol) || return (Inf, -Inf)
+        (tlo <= thi) || return (Inf, -Inf)
     end
 
     return (tlo, thi)
@@ -231,8 +230,9 @@ The direction must be nonzero and point forward in every coordinate that
 changes. On a descending axis its component is nonpositive. This condition
 applies even when two different grades have the same label.
 
-Supply nondecreasing sample times in `ts` or specify `tmin`, `tmax` and
-`nsteps`. The latter choice gives equally spaced samples on real axes.
+Supply finite, nondecreasing sample times in `ts` or specify `tmin`, `tmax`
+and a positive `nsteps`. The latter choice gives equally spaced samples on
+real axes, including both endpoints when there are at least two samples.
 On a Fenc lattice, automatic sampling chooses up to `nsteps` distinct integer
 times. Each sampled grade must have integral coordinates on the integer axes.
 Rational and algebraic Fenc samples retain their exact values.
@@ -330,8 +330,8 @@ function _slice_chain_collect(
 )
     chain = Int[]
     tvals = Float64[]
-    sizehint!(chain, min(nsteps, 256))
-    sizehint!(tvals, min(nsteps, 256))
+    sizehint!(chain, clamp(nsteps, 0, 256))
+    sizehint!(tvals, clamp(nsteps, 0, 256))
     tail = _slice_chain_visit(
         pi,
         x0f,
@@ -442,33 +442,27 @@ function _slice_chain_visit_range_batched(
     dirf::Vector{Float64},
     opts::InvariantOptions,
     visitor,
-    tlo::Float64,
-    thi::Float64,
-    nsteps::Int,
+    times,
     strict0::Bool,
     drop_unknown::Bool,
     dedup::Bool,
     locate_ws = nothing,
 )
     d = length(x0f)
+    nsteps = length(times)
     X, rids = locate_ws === nothing ?
         (Matrix{Float64}(undef, d, nsteps), Vector{Int}(undef, nsteps)) :
         _slice_chain_locate_buffers!(locate_ws, d, nsteps)
-    step_t = nsteps <= 1 ? 0.0 : (thi - tlo) / (nsteps - 1)
-    @inbounds for k in 1:d
-        xk = x0f[k] + tlo * dirf[k]
-        dx = step_t * dirf[k]
-        for j in 1:nsteps
-            X[k, j] = xk
-            xk += dx
+    @inbounds for j in 1:nsteps
+        t = times[j]
+        for k in 1:d
+            X[k, j] = x0f[k] + t * dirf[k]
         end
     end
     _slice_chain_locate_many!(rids, pi, X, opts)
     last_rid = typemin(Int)
-    t = tlo
     @inbounds for j in 1:nsteps
-        last_rid = _slice_chain_emit_rid!(rids[j], t, strict0, drop_unknown, dedup, last_rid, visitor)
-        j < nsteps && (t += step_t)
+        last_rid = _slice_chain_emit_rid!(rids[j], times[j], strict0, drop_unknown, dedup, last_rid, visitor)
     end
     return nothing
 end
@@ -497,87 +491,42 @@ function _visit_slice_samples(
     locate_ws = nothing,
 )
     strict0 = opts.strict === nothing ? true : opts.strict
-    clip = (opts.box !== nothing) || (box2 !== nothing)
-    atol = 1e-12
+    _check_sample_bounds(nsteps, tmin, tmax)
+    tlo = tmin === nothing ? -Inf : Float64(tmin)
+    thi = tmax === nothing ? Inf : Float64(tmax)
+    b1 = _resolve_box(pi, opts.box)
+    b2 = _resolve_box(pi, box2)
+    if b1 !== nothing || b2 !== nothing
+        box = _intersect_axis_aligned_boxes(b1, b2)
+        a, b = _line_param_range_in_box_nd(x0f, dirf, box)
+        tlo, thi = max(tlo, a), min(thi, b)
+    end
 
-    b1 = opts.box === nothing ? nothing : _resolve_box(pi, opts.box)
-    b2 = box2 === nothing ? nothing : _resolve_box(pi, box2)
-    bx = if clip
-        if b1 === nothing && b2 === nothing
-            clip = false
-            nothing
-        else
-            _intersect_axis_aligned_boxes(b1, b2)
-        end
+    # Both loops evaluate x(t) independently at each knot. Accumulating either
+    # t or x can put the last sample on the wrong side of a cut.
+    times = if ts === nothing
+        tlo <= thi || return nothing
+        isfinite(tlo) && isfinite(thi) ||
+            throw(ArgumentError("slice_chain needs finite tmin/tmax or a clipping box"))
+        nsteps == 1 ? (tlo,) : range(tlo, thi; length=nsteps)
     else
-        nothing
+        ts
+    end
+    if ts === nothing && _slice_chain_use_batched_locate(pi, nsteps)
+        return _slice_chain_visit_range_batched(pi, x0f, dirf, opts, visitor,
+            times, strict0, drop_unknown, dedup, locate_ws)
     end
 
     x = similar(x0f)
     last_rid = typemin(Int)
-    if ts === nothing
-        tmin_eff = tmin
-        tmax_eff = tmax
-        if clip
-            tlo, thi = _line_param_range_in_box_nd(x0f, dirf, bx; atol=atol)
-            tmin_eff = tmin_eff === nothing ? tlo : max(float(tmin_eff), tlo)
-            tmax_eff = tmax_eff === nothing ? thi : min(float(tmax_eff), thi)
-        end
-        if tmin_eff === nothing || tmax_eff === nothing
-            error("slice_chain: must provide tmin/tmax unless clipping is active (opts.box or box2)")
-        end
-        float(tmin_eff) <= float(tmax_eff) || return nothing
-
-        tlo = float(tmin_eff)
-        thi = float(tmax_eff)
-        if nsteps <= 1
-            @inbounds for k in eachindex(x)
-                x[k] = x0f[k] + tlo * dirf[k]
-            end
-            _slice_chain_emit!(pi, x, tlo, strict0, drop_unknown, dedup, last_rid, visitor)
-            return nothing
-        end
-        if _slice_chain_use_batched_locate(pi, nsteps)
-            return _slice_chain_visit_range_batched(
-                pi,
-                x0f,
-                dirf,
-                opts,
-                visitor,
-                tlo,
-                thi,
-                nsteps,
-                strict0,
-                drop_unknown,
-                dedup,
-                locate_ws,
-            )
-        end
-
-        step_t = (thi - tlo) / (nsteps - 1)
+    previous = -Inf
+    for raw in times
+        t = Float64(raw)
+        isfinite(t) && previous <= t ||
+            throw(ArgumentError("sample times must be finite and nondecreasing"))
+        previous = t
+        tlo <= t <= thi || continue
         @inbounds for k in eachindex(x)
-            x[k] = x0f[k] + tlo * dirf[k]
-        end
-        t = tlo
-        @inbounds for step_idx in 1:nsteps
-            last_rid = _slice_chain_emit!(pi, x, t, strict0, drop_unknown, dedup, last_rid, visitor)
-            if step_idx < nsteps
-                t += step_t
-                for k in eachindex(x)
-                    x[k] += step_t * dirf[k]
-                end
-            end
-        end
-        return nothing
-    end
-
-    tclip = clip ? _line_param_range_in_box_nd(x0f, dirf, bx; atol=atol) : (0.0, 0.0)
-    @inbounds for traw in ts
-        t = float(traw)
-        if clip && !((tclip[1] - atol) <= t <= (tclip[2] + atol))
-            continue
-        end
-        for k in eachindex(x)
             x[k] = x0f[k] + t * dirf[k]
         end
         last_rid = _slice_chain_emit!(pi, x, t, strict0, drop_unknown, dedup, last_rid, visitor)
@@ -682,6 +631,16 @@ function _checked_slice_values(values; extend=true)
         b = widen(values[end])
         a = length(values) == 1 ? b : widen(values[end-1])
         _next_sample(a,b) > typemax(eltype(values)) && return big.(values)
+    elseif extend && !isempty(values) && eltype(values) <: Rational{<:Base.BitInteger}
+        # The numerator of the difference can overflow even when the reduced
+        # endpoint fits. Compute both operations before choosing storage.
+        b = big(values[end])
+        a = length(values) == 1 ? b : big(values[end-1])
+        tail = _next_sample(a,b)
+        I = typeof(numerator(values[end]))
+        if !(typemin(I) <= numerator(tail) <= typemax(I) && denominator(tail) <= typemax(I))
+            return big.(values)
+        end
     end
     return values
 end
@@ -705,7 +664,13 @@ end
     m >= 1 || error("values must be nonempty")
     b = values[end]
     a = m == 1 ? b : values[end-1]
-    tail = T <: Base.BitInteger ? _next_sample(widen(a),widen(b)) : _next_sample(a,b)
+    tail = if T <: Base.BitInteger
+        _next_sample(widen(a),widen(b))
+    elseif T <: Rational{<:Base.BitInteger}
+        _next_sample(big(a),big(b))
+    else
+        _next_sample(a,b)
+    end
     return _ExtendedValueView{T,typeof(values)}(values, tail)
 end
 
@@ -762,7 +727,7 @@ Conventions:
 - Intervals are half-open: [birth, death).
 
 When supplied, `values` must contain finite real endpoints in nondecreasing order.
-Integer endpoints use arbitrary precision when the extra step would overflow.
+Integer and rational endpoints use arbitrary precision when the extra step would overflow.
 Acceptable lengths:
 - length(values) == m: we extend by one extra endpoint to represent death == m+1.
 - length(values) == m+1: used as-is.
@@ -860,13 +825,6 @@ end
     _points_from_packed!(Tuple{Float64,Float64}[], bar)
 
 @inline function _barcode_points!(out::Vector{Tuple{Float64,Float64}},
-                                  bar::Vector{Tuple{Float64,Float64}})
-    empty!(out)
-    append!(out, bar)
-    return out
-end
-
-@inline function _barcode_points!(out::Vector{Tuple{Float64,Float64}},
                                   bar::PackedFloatBarcode)
     return _points_from_packed!(out, bar)
 end
@@ -881,22 +839,6 @@ function _barcode_points(bar::PackedBarcode{T}) where {T<:Real}
         pair = bar.pairs[i]
         for _ in 1:bar.mults[i]
             push!(out, (pair.b, pair.d))
-        end
-    end
-    return out
-end
-
-@inline function _barcode_points!(out::Vector{Tuple{Float64,Float64}},
-                                  bar::PackedIndexBarcode)
-    empty!(out)
-    sizehint!(out, _packed_total_multiplicity(bar))
-    @inbounds for i in eachindex(bar.pairs)
-        p = bar.pairs[i]
-        m = bar.mults[i]
-        b = float(p.b)
-        d = float(p.d)
-        for _ in 1:m
-            push!(out, (b, d))
         end
     end
     return out
@@ -944,32 +886,14 @@ function _barcode_points(bar)
     end
 end
 
-function _barcode_points!(out::Vector{Tuple{Float64,Float64}}, bar)
+function _barcode_points!(out::Vector{Tuple{Float64,Float64}},
+                          bar::AbstractDict{Tuple{Float64,Float64}})
     empty!(out)
-    if bar isa AbstractVector
-        sizehint!(out, length(bar))
-        for I in bar
-            b, d = I
-            push!(out, (float(b), float(d)))
-        end
-        return out
-    elseif bar isa AbstractDict
-        n = 0
-        for mult in values(bar)
-            n += Int(mult)
-        end
-        sizehint!(out, n)
-        for (I, mult) in bar
-            b, d = I
-            bf = float(b)
-            df = float(d)
-            for _ in 1:Int(mult)
-                push!(out, (bf, df))
-            end
-        end
-        return out
+    sizehint!(out, sum(values(bar); init=0))
+    for (point, mult) in bar, _ in 1:mult
+        push!(out, point)
     end
-    error("barcode_points!: expected a vector of intervals or a dictionary")
+    return out
 end
 
 #--------------------------------------------------------------------
@@ -991,9 +915,16 @@ function _wasserstein_power(x,p)
     return y
 end
 
+# Julia promotes rational and floating operands to a floating type before
+# subtraction. Convert the finite float to its exact binary fraction instead.
+@inline _endpoint_difference(a, b) = a - b
+@inline _endpoint_difference(a::Rational, b::AbstractFloat) =
+    isfinite(b) ? a - Rational{BigInt}(b) : -b
+@inline _endpoint_difference(a::AbstractFloat, b::Rational) = -_endpoint_difference(b, a)
+
 function _point_distance(a::Tuple{<:Real,<:Real}, b::Tuple{<:Real,<:Real}, q::Real)
-    dx = _wasserstein_float_cost(abs(a[1] - b[1]))
-    dy = _wasserstein_float_cost(abs(a[2] - b[2]))
+    dx = _wasserstein_float_cost(abs(_endpoint_difference(a[1], b[1])))
+    dy = _wasserstein_float_cost(abs(_endpoint_difference(a[2], b[2])))
     if q == Inf
         return max(dx, dy)
     elseif q == 2
@@ -1006,7 +937,7 @@ function _point_distance(a::Tuple{<:Real,<:Real}, b::Tuple{<:Real,<:Real}, q::Re
 end
 
 function _diag_distance(a::Tuple{<:Real,<:Real}, q::Real)
-    d = _wasserstein_float_cost(abs(a[2] - a[1]))
+    d = _wasserstein_float_cost(abs(_endpoint_difference(a[2], a[1])))
     if q == Inf
         value = d / 2
         iszero(d) || value > 0 || throw(ArgumentError("diagonal cost underflows Float64; rescale coordinates"))
@@ -1265,7 +1196,10 @@ function _wasserstein_distance_points(
     if !isempty(ep) || !isempty(eq)
         length(ep) == length(eq) || return Inf
         # Monotone matching minimizes convex p-costs between essential births.
-        ecost = sum((_wasserstein_power(_wasserstein_float_cost(abs(a-b)),p) for (a,b) in zip(ep,eq));init=0.0)
+        ecost = sum(zip(ep,eq); init=0.0) do (a,b)
+            cost = _wasserstein_float_cost(abs(_endpoint_difference(a,b)))
+            _wasserstein_power(cost,p)
+        end
         finite = _wasserstein_distance_points(filter(x->isfinite(x[2]),P),filter(x->isfinite(x[2]),Q);p,q,backend)
         total = _wasserstein_power(finite,p)+ecost
         isfinite(total) || throw(ArgumentError("Wasserstein sum exceeds Float64 range; rescale coordinates"))
@@ -1314,8 +1248,8 @@ function _wasserstein_distance_points(
 end
 
 function wasserstein_distance(bar1, bar2; p::Real=2, q::Real=Inf, backend::Symbol=:auto)
-    P = _metric_barcode_points(bar1)
-    Q = _metric_barcode_points(bar2)
+    P = _checked_barcode_points(bar1)
+    Q = _checked_barcode_points(bar2)
     return _wasserstein_distance_points(P, Q; p=p, q=q, backend=backend)
 end
 
@@ -1917,21 +1851,23 @@ end
     return nothing
 end
 
+@inline function _barcode_multiplicity(m)
+    m isa Integer && 0 <= m <= typemax(Int) ||
+        throw(ArgumentError("barcode multiplicities must be nonnegative integers representable as Int"))
+    return Int(m)
+end
+
 # Validate before expanding multiplicities: invalid zero-multiplicity entries
 # must not disappear, and negative/nonintegral multiplicities are never ignored.
-function _metric_barcode_points(bar)
-    # The shared engine validates these already-expanded hot-path inputs.
-    if bar isa Vector{Tuple{Float64,Float64}}
-        return bar
-    elseif bar isa AbstractVector
+function _check_barcode(bar)
+    if bar isa AbstractVector
         for interval in bar
             _check_metric_interval(interval)
         end
     elseif bar isa AbstractDict
         for (interval, multiplicity) in bar
             _check_metric_interval(interval)
-            (multiplicity isa Integer && 0 <= multiplicity <= typemax(Int)) ||
-                throw(ArgumentError("barcode: multiplicities must be nonnegative integers representable as Int"))
+            _barcode_multiplicity(multiplicity)
         end
     elseif bar isa PackedBarcode
         length(bar.pairs) == length(bar.mults) ||
@@ -1939,11 +1875,21 @@ function _metric_barcode_points(bar)
         for i in eachindex(bar.pairs)
             p = bar.pairs[i]
             _check_metric_interval((p.b, p.d))
-            bar.mults[i] >= 0 ||
-                throw(ArgumentError("barcode: multiplicities must be nonnegative integers"))
+            _barcode_multiplicity(bar.mults[i])
         end
     else
         throw(ArgumentError("barcode: expected a vector of intervals or a barcode dictionary"))
+    end
+    return nothing
+end
+
+function _checked_barcode_points(bar, scratch=nothing)
+    # The metric engines check already expanded Float64 points directly.
+    bar isa Vector{Tuple{Float64,Float64}} && return bar
+    _check_barcode(bar)
+    # Keep exact endpoints until the cost or tent height has been computed.
+    if scratch !== nothing && bar isa Union{PackedFloatBarcode,AbstractDict{Tuple{Float64,Float64}}}
+        return _barcode_points!(scratch, bar)
     end
     return _barcode_points(bar)
 end
@@ -2138,8 +2084,8 @@ converted to `Float64` only after optimization. Use
 [`bottleneck_matching`](@ref) when the optimal correspondence is also needed.
 """
 function bottleneck_distance(barA, barB; backend::Symbol=:auto)::Float64
-    A = _metric_barcode_points(barA)
-    B = _metric_barcode_points(barB)
+    A = _checked_barcode_points(barA)
+    B = _checked_barcode_points(barB)
     return _bottleneck_distance_points(A, B; backend=backend)
 end
 
@@ -2162,8 +2108,8 @@ distance is infinite, the correspondence is an extended-cost witness, not a
 finite-cost matching.
 """
 function bottleneck_matching(barA, barB; backend::Symbol=:auto)
-    A = _metric_barcode_points(barA)
-    B = _metric_barcode_points(barB)
+    A = _checked_barcode_points(barA)
+    B = _checked_barcode_points(barB)
     A === barA && (A = copy(A))
     B === barB && (B = copy(B))
     barA isa AbstractDict && sort!(A)
@@ -3111,26 +3057,27 @@ If `extrapolate=true`, it clamps to the nearest endpoint value.
 function landscape_value(pl::PersistenceLandscape1D, k::Int, t::Real; extrapolate::Bool=false)::Float64
     1 <= k <= size(pl.values, 1) || error("landscape_value: k out of range")
     tt = float(t)
+    isnan(tt) && throw(ArgumentError("landscape evaluation time cannot be NaN"))
     tg = pl.tgrid
     nt = length(tg)
 
     if nt == 0
         return 0.0
     elseif nt == 1
-        return extrapolate ? pl.values[k, 1] : 0.0
+        return extrapolate || tt == tg[1] ? pl.values[k, 1] : 0.0
     end
 
     # Outside the sampled window.
-    if tt <= tg[1]
+    if tt < tg[1]
         return extrapolate ? pl.values[k, 1] : 0.0
-    elseif tt >= tg[end]
+    elseif tt > tg[end]
         return extrapolate ? pl.values[k, end] : 0.0
+    elseif tt == tg[end]
+        return pl.values[k, end]
     end
 
     # Find i with tg[i] <= tt < tg[i+1].
     i = searchsortedlast(tg, tt)
-    i == nt && (i = nt - 1)
-
     t0 = tg[i]
     t1 = tg[i + 1]
     v0 = pl.values[k, i]
@@ -3141,23 +3088,21 @@ function landscape_value(pl::PersistenceLandscape1D, k::Int, t::Real; extrapolat
     return (1.0 - alpha) * v0 + alpha * v1
 end
 
-# Internal: clean and validate a grid.
+# Treat both signs of zero as the same knot.
 function _clean_tgrid(tgrid)::Vector{Float64}
-    tg = Float64[float(t) for t in collect(tgrid)]
+    tg = Float64[t for t in tgrid]
+    all(isfinite, tg) || throw(ArgumentError("tgrid must contain only finite values"))
     sort!(tg)
-    unique!(tg)
-
-    # We need at least two points for integration; fall back to a trivial grid.
-    if length(tg) < 2
-        tg = Float64[0.0, 1.0]
-    end
+    unique!(x -> iszero(x) ? 0.0 : x, tg)
+    length(tg) >= 2 ||
+        throw(ArgumentError("tgrid needs at least two distinct points in Float64"))
     return tg
 end
 
 # Internal: the tent function associated to an interval (b,d).
 # This is max(0, min(t-b, d-t)), i.e. a triangle with peak at (b+d)/2.
 @inline function _tent_value(b::Real, d::Real, t::Real)::Float64
-    v = min(t - b, d - t)
+    v = min(_endpoint_difference(t, b), _endpoint_difference(d, t))
     return v > 0 ? v : 0.0
 end
 
@@ -3175,7 +3120,8 @@ Input formats for `bar`
 Evaluation
 ----------
 If `tgrid` is provided, the landscape is sampled on that grid (after sorting and
-de-duplication). If `tgrid=nothing`, a default uniform grid with `nsteps` points
+de-duplication). Supply at least two distinct finite grid points representable
+as `Float64`. If `tgrid=nothing`, a default uniform grid with `nsteps` points
 is chosen from `min(birth)` to `max(death)`.
 
 The output stores a matrix `values` of size `(kmax, length(tgrid))` where
@@ -3189,7 +3135,7 @@ function persistence_landscape(
 )::PersistenceLandscape1D
     kmax >= 1 || error("persistence_landscape: kmax must be >= 1")
 
-    pts = _barcode_points(bar) # Expand multiplicities without rounding endpoints.
+    pts = _checked_barcode_points(bar)
 
     # Choose a default grid if needed.
     if tgrid === nothing
@@ -3257,11 +3203,8 @@ function _persistence_landscape_values!(
     points_scratch::Vector{Tuple{Float64,Float64}}=Tuple{Float64,Float64}[],
     tent_scratch::Vector{Float64}=Float64[],
 )
-    if bar isa PackedBarcode && !(bar isa Union{PackedFloatBarcode,PackedIndexBarcode})
-        return _persistence_landscape_values!(dest, _barcode_points(bar), tg; tent_scratch=tent_scratch)
-    end
-    _barcode_points!(points_scratch, bar)
-    return _persistence_landscape_values!(dest, points_scratch, tg; tent_scratch=tent_scratch)
+    pts = _checked_barcode_points(bar, points_scratch)
+    return _persistence_landscape_values!(dest, pts, tg; tent_scratch)
 end
 
 
@@ -3335,7 +3278,7 @@ function _barcode_bounds_birth_death(bar)
     pmax = 0.0
     n = 0
     for (bd, mult) in bar
-        mult <= 0 && continue
+        iszero(_barcode_multiplicity(mult)) && continue
         b0, d0 = bd
         b = float(b0)
         d = float(d0)
@@ -3363,7 +3306,7 @@ end
 @inline _numerical_feature_scalar(x) = x
 @inline _numerical_feature_scalar(x::Union{AlgebraicReal,Rational}) = Float64(x)
 @inline _feature_coordinate(x) = x
-@inline _feature_coordinate(x::Rational) = AlgebraicReal(x)
+@inline _feature_coordinate(x::Union{Integer,Rational}) = AlgebraicReal(x)
 
 function _interval_weight(weighting, b::Real, d::Real; p::Real=1)::Float64
     if weighting isa Function
@@ -3398,6 +3341,22 @@ function _normalize_matrix!(A::AbstractMatrix{Float64}, mode::Symbol)
     return A
 end
 
+# Keep exact inputs through the displacement. Scale before squaring so neither
+# machine integer pixels nor the square of the bandwidth can overflow.
+@inline _image_squared_offset(x, center, sigma) =
+    abs2(_numerical_feature_scalar((x - center) / sigma))
+
+function _image_term(bd, mult, coords, weighting, p)
+    b, d = _feature_coordinate(bd[1]), _feature_coordinate(bd[2])
+    x, y = coords === :birth_persistence ? (b, d-b) :
+           coords === :birth_death ? (b, d) :
+           coords === :midlife_persistence ? ((b+d)/2, d-b) :
+           throw(ArgumentError("unknown coords=$coords"))
+    # User weights see the original endpoints, without a change of type.
+    a, z = weighting isa Function ? bd : (b,d)
+    return x, y, mult * _interval_weight(weighting, a, z; p)
+end
+
 """
     persistence_image(bar; ... ) -> PersistenceImage1D
 
@@ -3412,8 +3371,8 @@ Keywords:
 - `xgrid`, `ygrid`: explicit grids (centers) for birth and persistence/death.
 - `birth_range`, `pers_range`: ranges used if grids are not provided.
 - `nbirth`, `npers`: grid sizes used if grids are not provided.
-- `sigma`: Gaussian bandwidth (> 0).
-- `coords`: `:birth_persistence` (default) or `:birth_death`.
+- `sigma`: finite positive Gaussian bandwidth.
+- `coords`: `:birth_persistence` (default), `:birth_death` or `:midlife_persistence`.
 - `weighting`: `:persistence` (default), `:none`, or a function `(b,d)->w`.
 - `p`: exponent used when `weighting=:persistence`.
 - `normalize`: `:none` (default), `:l1`, `:l2`, or `:max`.
@@ -3433,78 +3392,31 @@ function persistence_image(bar;
                            differentiable::Bool=false,
                            threads::Bool = (Threads.nthreads() > 1))
 
-    xg = collect(xgrid)
-    yg = collect(ygrid)
-    inv2sig2 = 1.0 / (2*sigma^2)
+    sigma isa Real && isfinite(sigma) && sigma > 0 ||
+        throw(ArgumentError("persistence_image needs a finite positive bandwidth"))
+    _check_barcode(bar)
+    xg, yg = collect(xgrid), collect(ygrid)
+    terms = [_image_term(bd, mult, coords, weighting, p) for (bd, mult) in bar]
 
     if !differentiable
-        # Fast in-place version (existing behavior)
-        img = zeros(Float64, length(yg), length(xg))
-        if threads && Threads.nthreads() > 1
-            Threads.@threads for ix in 1:length(xg)
-                local xgix, ygiy, acc, b, d, x, y, w, dx2, dy2
-                xgix = xg[ix]
-                for iy in 1:length(yg)
-                    ygiy = yg[iy]
-                    acc = 0.0
-                    for (bd, mult) in bar
-                        b = bd[1]
-                        d = bd[2]
-
-                        x, y = coords == :birth_persistence ? (b, d-b) :
-                               coords == :birth_death ? (b, d) :
-                               coords == :midlife_persistence ? ((b+d)/2, d-b) :
-                               error("unknown coords=$coords")
-
-                        w = mult * _interval_weight(weighting, b, d; p=p)
-                        dx2 = (_feature_coordinate(x) - xgix)^2
-                        dy2 = (_feature_coordinate(y) - ygiy)^2
-                        acc += w * exp(_numerical_feature_scalar(-(dx2+dy2)*inv2sig2))
-                    end
-                    img[iy, ix] = acc
-                end
-            end
-        else
-            for (bd, mult) in bar
-                b = bd[1]
-                d = bd[2]
-
-                x, y = coords == :birth_persistence ? (b, d-b) :
-                       coords == :birth_death ? (b, d) :
-                       coords == :midlife_persistence ? ((b+d)/2, d-b) :
-                       error("unknown coords=$coords")
-
-                w = mult * _interval_weight(weighting, b, d; p=p)
-
-                for ix in eachindex(xg)
-                    dx2 = (_feature_coordinate(x) - xg[ix])^2
-                    for iy in eachindex(yg)
-                        dy2 = (_feature_coordinate(y) - yg[iy])^2
-                        img[iy,ix] += w * exp(_numerical_feature_scalar(-(dx2+dy2)*inv2sig2))
-                    end
+        pixels = zeros(Float64, length(yg), length(xg))
+        _foreach_workchunk(length(xg); threads) do work, _
+            for ix in work, (x, y, w) in terms
+                dx2 = _image_squared_offset(x, xg[ix], sigma)
+                for iy in eachindex(yg)
+                    dy2 = _image_squared_offset(y, yg[iy], sigma)
+                    pixels[iy,ix] += w * exp(-0.5 * (dx2 + dy2))
                 end
             end
         end
-
-        _normalize_matrix!(img, normalize)
-        return PersistenceImage1D(xg, yg, img)
+        _normalize_matrix!(pixels, normalize)
+        return PersistenceImage1D(xg, yg, pixels)
     end
 
-    # Pure/non-mutating version for AD friendliness.
-    terms = [begin
-                b = bd[1]
-                d = bd[2]
-                x, y = coords == :birth_persistence ? (b, d-b) :
-                       coords == :birth_death ? (b, d) :
-                       coords == :midlife_persistence ? ((b+d)/2, d-b) :
-                       error("unknown coords=$coords")
-                w = mult * _interval_weight(weighting, b, d; p=p)
-                (x, y, w)
-            end for (bd, mult) in bar]
-
-    img = [sum(t[3] * exp(_numerical_feature_scalar(-((_feature_coordinate(t[1])-xg[ix])^2 +
-                 (_feature_coordinate(t[2])-yg[iy])^2)*inv2sig2)) for t in terms)
-           for iy in eachindex(yg), ix in eachindex(xg)]
+    # Keep the differentiable calculation free of array mutation.
+    img = [sum((w * exp(-0.5 * (_image_squared_offset(x, xi, sigma) +
+                                _image_squared_offset(y, yi, sigma)))
+                for (x, y, w) in terms); init=0.0) for yi in yg, xi in xg]
 
     # Non-mutating normalization
     img = normalize == :none ? img :
@@ -3576,7 +3488,7 @@ function persistence_silhouette(
     denom = 0.0
 
     for (bd, mult) in bar
-        mult <= 0 && continue
+        iszero(_barcode_multiplicity(mult)) && continue
         b0, d0 = bd
         b = _feature_coordinate(b0)
         d = _feature_coordinate(d0)
@@ -3625,7 +3537,7 @@ function barcode_entropy(
     ws = Vector{Tuple{Float64, Int}}()
 
     for (bd, mult) in bar
-        mult <= 0 && continue
+        iszero(_barcode_multiplicity(mult)) && continue
         b0, d0 = bd
         b, d = b0, d0
         d > b || continue
@@ -3675,7 +3587,7 @@ function barcode_summary(bar; normalize_entropy::Bool=true)
     sumsq = 0.0
 
     for (bd, mult) in bar
-        mult <= 0 && continue
+        iszero(_barcode_multiplicity(mult)) && continue
         b0, d0 = bd
         b, d = b0, d0
         d > b || continue
@@ -7270,7 +7182,7 @@ function _barcode_bounds_collection(bcs)
     pmax = 0.0
     for bc in bcs
         for (bd, mult) in bc
-            mult <= 0 && continue
+            iszero(_barcode_multiplicity(mult)) && continue
             b0, d0 = bd
             b = float(b0)
             d = float(d0)

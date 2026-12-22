@@ -1,5 +1,5 @@
 module SliceInvariants
-using ..ExactReals: AlgebraicReal
+using ..ExactReals: AlgebraicReal, _binary_rational
 
 # -----------------------------------------------------------------------------
 # SliceInvariants.jl
@@ -171,7 +171,7 @@ end
 function _line_param_range_in_box_nd(
     x0::AbstractVector,
     dir::AbstractVector,
-    box::Tuple{Vector{Float64},Vector{Float64}}
+    box::Tuple{AbstractVector,AbstractVector}
 )
     lo, hi = box
     d = length(lo)
@@ -187,10 +187,10 @@ function _line_param_range_in_box_nd(
         b = hi[i]
         a <= b || return (Inf, -Inf)
 
-        xi = float(x0[i])
-        di = float(dir[i])
+        xi = x0[i]
+        di = dir[i]
 
-        if di == 0.0
+        if iszero(di)
             # Coordinate is constant along the line; must already lie in [a,b].
             (xi < a || xi > b) && return (Inf, -Inf)
             continue
@@ -201,8 +201,8 @@ function _line_param_range_in_box_nd(
         lo_i = min(t1, t2)
         hi_i = max(t1, t2)
 
-        tlo = max(tlo, lo_i)
-        thi = min(thi, hi_i)
+        lo_i > tlo && (tlo = lo_i)
+        hi_i < thi && (thi = hi_i)
 
         (tlo <= thi) || return (Inf, -Inf)
     end
@@ -436,6 +436,16 @@ end
     return ws.X, ws.rids
 end
 
+# Keep ordinary floating evaluations unchanged. If the product overflows
+# before cancellation with the offset, round the whole expression once.
+@inline function _sample_coordinate(x::Float64, t::Float64, d::Float64)
+    y = x + t*d
+    isfinite(y) && return y
+    y = fma(t,d,x)
+    isfinite(y) || throw(ArgumentError("slice grade exceeds Float64 range"))
+    return y
+end
+
 function _slice_chain_visit_range_batched(
     pi,
     x0f::Vector{Float64},
@@ -456,7 +466,7 @@ function _slice_chain_visit_range_batched(
     @inbounds for j in 1:nsteps
         t = times[j]
         for k in 1:d
-            X[k, j] = x0f[k] + t * dirf[k]
+            X[k, j] = _sample_coordinate(x0f[k],t,dirf[k])
         end
     end
     _slice_chain_locate_many!(rids, pi, X, opts)
@@ -470,6 +480,7 @@ end
 function _slice_chain_visit(pi, x, dir, opts, emit; kwargs...)
     _oriented_slice_direction(pi,dir)
     length(x) == length(dir) || throw(ArgumentError("slice offset dimension mismatch"))
+    all(isfinite,x) || throw(ArgumentError("slice offsets must be finite"))
     tail = _SampleTail(Float64)
     _visit_slice_samples(pi,x,dir,opts,(; emit, tail); kwargs...)
     return tail
@@ -496,10 +507,13 @@ function _visit_slice_samples(
     thi = tmax === nothing ? Inf : Float64(tmax)
     b1 = _resolve_box(pi, opts.box)
     b2 = _resolve_box(pi, box2)
-    if b1 !== nothing || b2 !== nothing
-        box = _intersect_axis_aligned_boxes(b1, b2)
-        a, b = _line_param_range_in_box_nd(x0f, dirf, box)
-        tlo, thi = max(tlo, a), min(thi, b)
+    box = b1 === nothing && b2 === nothing ? nothing : _intersect_axis_aligned_boxes(b1,b2)
+    if box !== nothing
+        length(first(box)) == length(x0f) || throw(ArgumentError("slice window dimension mismatch"))
+        if ts === nothing
+            a, b = _line_param_range_in_box_nd(x0f, dirf, box)
+            tlo, thi = max(tlo, a), min(thi, b)
+        end
     end
 
     # Both loops evaluate x(t) independently at each knot. Accumulating either
@@ -527,7 +541,12 @@ function _visit_slice_samples(
         previous = t
         tlo <= t <= thi || continue
         @inbounds for k in eachindex(x)
-            x[k] = x0f[k] + t * dirf[k]
+            x[k] = _sample_coordinate(x0f[k],t,dirf[k])
+        end
+        # Inverting a face of the box can round its time past a supplied knot.
+        if ts !== nothing && box !== nothing
+            lo, hi = box
+            all(k -> lo[k] <= x[k] <= hi[k], eachindex(x)) || continue
         end
         last_rid = _slice_chain_emit!(pi, x, t, strict0, drop_unknown, dedup, last_rid, visitor)
     end
@@ -831,7 +850,15 @@ end
 
 # Packed exact intervals retain their coordinate type until costs are formed.
 # In particular, distinct algebraic endpoints can round to the same Float64.
+_metric_coordinate(::Type{T}, x) where T = isfinite(x) ? T(x) : Float64(x)
+_metric_coordinate(::Type{Rational{BigInt}}, x::BigFloat) =
+    isfinite(x) ? _binary_rational(x) : Float64(x)
+
 function _barcode_points(bar::PackedBarcode{T}) where {T<:Real}
+    if T === BigFloat
+        finite = all(p -> isfinite(p.b) && isfinite(p.d), bar.pairs)
+        return _expand_metric_points(bar, Rational{BigInt}, finite)
+    end
     E = T <: Union{Integer,Rational} ? Rational{BigInt} : T
     out = Tuple{E,E}[]
     sizehint!(out, _packed_total_multiplicity(bar))
@@ -844,26 +871,28 @@ function _barcode_points(bar::PackedBarcode{T}) where {T<:Real}
     return out
 end
 
+function _expand_metric_points(entries, ::Type{E}, finite) where E
+    T = finite ? E : Union{E,Float64}
+    pts = Tuple{T,T}[]
+    for ((b,d), count) in entries
+        pt = (_metric_coordinate(E,b), _metric_coordinate(E,d))
+        for _ in 1:Int(count)
+            push!(pts,pt)
+        end
+    end
+    return pts
+end
+
 function _barcode_points(bar)
     intervals = bar isa AbstractDict ? keys(bar) : bar
     if (bar isa AbstractDict || bar isa AbstractVector) &&
        !(bar isa AbstractDict{Tuple{Float64,Float64}}) &&
-       any(interval -> any(x -> x isa Union{AlgebraicReal,Rational,Integer}, interval), intervals)
+       any(interval -> any(x -> x isa Union{AlgebraicReal,Rational,Integer,BigFloat}, interval), intervals)
         E = any(interval -> any(x -> x isa AlgebraicReal, interval), intervals) ?
             AlgebraicReal : Rational{BigInt}
         all_finite = all(interval -> all(isfinite, interval), intervals)
-        T = all_finite ? E : Union{E,Float64}
-        pts = Tuple{T,T}[]
         entries = bar isa AbstractDict ? pairs(bar) : ((interval, 1) for interval in bar)
-        for (interval, mult) in entries
-            b, d = interval
-            birth = isfinite(b) ? E(b) : Float64(b)
-            death = isfinite(d) ? E(d) : Float64(d)
-            for _ in 1:Int(mult)
-                push!(pts, (birth, death))
-            end
-        end
-        return pts
+        return _expand_metric_points(entries,E,all_finite)
     end
     if bar isa AbstractVector
         pts = Tuple{Float64,Float64}[]
@@ -909,7 +938,8 @@ function _wasserstein_float_cost(x)
     return y
 end
 function _wasserstein_power(x,p)
-    y = x^p
+    # Both assignment algorithms store Float64 costs, even for a BigFloat p.
+    y = Float64(x^p)
     isfinite(y) && (iszero(x) || y > 0) ||
         throw(ArgumentError("powered Wasserstein costs exceed Float64 range; rescale coordinates"))
     return y
@@ -919,7 +949,7 @@ end
 # subtraction. Convert the finite float to its exact binary fraction instead.
 @inline _endpoint_difference(a, b) = a - b
 @inline _endpoint_difference(a::Rational, b::AbstractFloat) =
-    isfinite(b) ? a - Rational{BigInt}(b) : -b
+    isfinite(b) ? a - _binary_rational(b) : -b
 @inline _endpoint_difference(a::AbstractFloat, b::Rational) = -_endpoint_difference(b, a)
 
 function _point_distance(a::Tuple{<:Real,<:Real}, b::Tuple{<:Real,<:Real}, q::Real)
@@ -956,6 +986,12 @@ end
 function _hungarian(cost::Matrix{Float64})
     n, m = size(cost)
     n == m || error("_hungarian: cost matrix must be square")
+    return _hungarian((i,j) -> cost[i,j], n)
+end
+
+# The auction fallback supplies costs on demand to keep the workspace linear.
+function _hungarian(cost, n::Int)
+    m = n
 
     u = zeros(Float64, n + 1)
     v = zeros(Float64, m + 1)
@@ -977,7 +1013,7 @@ function _hungarian(cost::Matrix{Float64})
 
             for j in 2:m+1
                 if !used[j]
-                    cur = cost[i0, j - 1] - u[i0 + 1] - v[j]
+                    cur = cost(i0, j - 1) - u[i0 + 1] - v[j]
                     if cur < minv[j]
                         minv[j] = cur
                         way[j] = j0
@@ -1024,7 +1060,7 @@ function _hungarian(cost::Matrix{Float64})
 
     total = 0.0
     for i in 1:n
-        total += cost[i, assignment[i]]
+        total += cost(i, assignment[i])
     end
     return assignment, total
 end
@@ -1086,6 +1122,8 @@ function _auction_assignment(P::AbstractVector{<:Tuple},
         diagQ[j] = _diag_distance(Q[j], q)
     end
 
+    cost(i,j) = Float64(_wasserstein_cost(i,j,P,Q,m,n,diagP,diagQ,q,p))
+
     # Rough max cost for epsilon scaling.
     max_cost = 0.0
     for i in 1:m
@@ -1097,6 +1135,7 @@ function _auction_assignment(P::AbstractVector{<:Tuple},
     for j in 1:n
         max_cost = max(max_cost, diagQ[j]^p)
     end
+    max_cost = Float64(max_cost)
     max_cost == 0.0 && return zeros(Int, N), 0.0
 
     # Scale powered costs to avoid overflow in prices; eps_min is relative to
@@ -1117,7 +1156,7 @@ function _auction_assignment(P::AbstractVector{<:Tuple},
         iters = 0
         while !isempty(unassigned)
             iters += 1
-            iters > max_iters && throw(ArgumentError("Wasserstein auction did not converge; use backend=:hungarian"))
+            iters > max_iters && return _hungarian(cost,N)
 
             i = pop!(unassigned)
             best = 0
@@ -1125,7 +1164,7 @@ function _auction_assignment(P::AbstractVector{<:Tuple},
             min2 = Inf
 
             @inbounds for j in 1:N
-                c = _wasserstein_cost(i, j, P, Q, m, n, diagP, diagQ, q, p)/max_cost + prices[j]
+                c = cost(i,j)/max_cost + prices[j]
                 if c < min1
                     min2 = min1
                     min1 = c
@@ -1152,9 +1191,26 @@ function _auction_assignment(P::AbstractVector{<:Tuple},
         epsilon = max(eps_min,epsilon/eps_factor)
     end
 
-    total = 0.0
+    total = sum(i -> cost(i,assign[i]), 1:N)
+    iszero(total) && return assign, total
+    isfinite(total) || return _hungarian(cost,N)
+
+    # For any prices, sum_i min_j (cost(i,j) + price[j]) - sum(prices)
+    # is a lower bound. Bound the gap row by row to avoid subtracting
+    # large nearly equal totals. Round the differences and sum upwards.
+    gap = 0.0
     for i in 1:N
-        total += _wasserstein_cost(i, assign[i], P, Q, m, n, diagP, diagQ, q, p)
+        k = assign[i]
+        paid = cost(i,k)
+        loss = 0.0
+        for j in 1:N
+            j == k && continue
+            delta = nextfloat(prices[k] - prices[j])
+            excess = fma(max_cost, delta, nextfloat(paid - cost(i,j)))
+            loss = max(loss, nextfloat(excess))
+        end
+        gap = nextfloat(gap + loss)
+        gap <= eps_min * (total - gap) || return _hungarian(cost,N)
     end
     return assign, total
 end
@@ -1167,8 +1223,9 @@ Compute the p-Wasserstein distance between two 1-parameter barcodes (persistence
 `backend` options:
 - `:auto`     (default): Hungarian for small diagrams, auction for larger ones
 - `:hungarian`: always use Hungarian assignment
-- `:auction`  : use auction algorithm with epsilon-scaling, to relative
-  powered-cost tolerance 1e-12; nonconvergence raises an error.
+- `:auction`  : use an auction with decreasing bid increments. If the price
+  bound cannot certify relative error at most 1e-12 in the sum of powered
+  costs, finish with Hungarian assignment using the same cost function.
 
 Dictionary multiplicities must be nonnegative integers. Essential intervals
 must have finite births and death `Inf`. Equal essential
@@ -1391,7 +1448,7 @@ function _slice_based_barcode_distance(
     # Build separable weights and outer product.
     wdir = [direction_weight(d, weights1) for d in dirs]
     woff = [offset_weight(o, weights2) for o in offs]
-    W = wdir .* transpose(woff)
+    W = _slice_weight_matrix(wdir,woff,false)
 
     dist_fn = dist == :bottleneck ? bottleneck_distance :
               dist == :wasserstein ? wasserstein_distance :
@@ -2232,6 +2289,31 @@ Weight for an *interval* of offsets (used for arrangement-cell weighting).
     else
         throw(ArgumentError("offset_weight: unsupported spec $(spec)"))
     end
+end
+
+function _check_slice_weights(weights)
+    all(w -> isfinite(w) && w >= 0, weights) ||
+        throw(ArgumentError("slice weights must be finite and nonnegative"))
+    return weights
+end
+
+function _prepare_slice_weights!(weights, normalize::Bool)
+    _check_slice_weights(weights)
+    if normalize
+        scale = maximum(weights; init=0.0)
+        scale > 0 || throw(ArgumentError("total slice weight must be positive"))
+        weights ./= scale
+        weights ./= sum(weights)
+    end
+    return weights
+end
+
+# For separable weights the total is the product of the two sums.
+# Normalize each factor before multiplying to avoid overflow in either step.
+function _slice_weight_matrix(wdir, woff, normalize::Bool)
+    _prepare_slice_weights!(wdir, normalize)
+    _prepare_slice_weights!(woff, normalize)
+    return _check_slice_weights(wdir * woff')
 end
 
 # For finite sampled offsets (slice_barcodes sampling). Distinct from interval weights.
@@ -3122,7 +3204,8 @@ Evaluation
 If `tgrid` is provided, the landscape is sampled on that grid (after sorting and
 de-duplication). Supply at least two distinct finite grid points representable
 as `Float64`. If `tgrid=nothing`, a default uniform grid with `nsteps` points
-is chosen from `min(birth)` to `max(death)`.
+is chosen from `min(birth)` to `max(death)`. Intervals with equal finite
+endpoints contribute zero at every time and do not affect those bounds.
 
 The output stores a matrix `values` of size `(kmax, length(tgrid))` where
 `values[k,i]` equals the k-th landscape layer evaluated at `tgrid[i]`.
@@ -3137,8 +3220,10 @@ function persistence_landscape(
 
     pts = _checked_barcode_points(bar)
 
-    # Choose a default grid if needed.
+    # Simultaneous events may be retained in the barcode. Empty intervals
+    # have no tent and must not set the limits of an inferred grid.
     if tgrid === nothing
+        pts = filter(p -> first(p) != last(p),pts)
         if isempty(pts)
             tg = Float64[0.0, 1.0]
         else
@@ -3174,7 +3259,7 @@ function _persistence_landscape_values!(
     sizehint!(tent_scratch, length(pts))
 
     @inbounds for (b, d) in pts
-        b < d || error("persistence_landscape: invalid interval with birth >= death: ($b, $d)")
+        _check_metric_interval((b,d))
     end
 
     @inbounds for j in 1:nt
@@ -3182,6 +3267,7 @@ function _persistence_landscape_values!(
         empty!(tent_scratch)
         for idx in eachindex(pts)
             b, d = pts[idx]
+            b == d && continue
             v = _tent_value(b, d, t)
             v > 0 && push!(tent_scratch, v)
         end
@@ -3244,10 +3330,21 @@ The `values` matrix is indexed as `values[iy, ix]` with:
 - `ix` indexing `xgrid` (birth),
 - `iy` indexing `ygrid` (persistence or death, depending on `coords`).
 """
-struct PersistenceImage1D
-    xgrid::Vector{Float64}
-    ygrid::Vector{Float64}
+struct PersistenceImage1D{X<:Real,Y<:Real}
+    xgrid::Vector{X}
+    ygrid::Vector{Y}
     values::Matrix{Float64}
+end
+
+PersistenceImage1D(x::AbstractVector{X}, y::AbstractVector{Y}, z::AbstractMatrix) where {X<:Real,Y<:Real} =
+    PersistenceImage1D{X,Y}(x,y,z)
+
+_increasing_grid(g) = all(i -> g[i-1] < g[i], 2:length(g))
+function _image_grid(grid)
+    g = collect(grid)
+    g isa AbstractVector{<:Real} && !isempty(g) && all(isfinite,g) && _increasing_grid(g) ||
+        throw(ArgumentError("image centers must form a nonempty, finite, strictly increasing grid"))
+    return g
 end
 
 # Build a Float64 grid from a (lo, hi) range and a requested number of points.
@@ -3308,6 +3405,16 @@ end
 @inline _feature_coordinate(x) = x
 @inline _feature_coordinate(x::Union{Integer,Rational}) = AlgebraicReal(x)
 
+function _finite_feature_interval(b,d)
+    isfinite(b) && isfinite(d) ||
+        throw(ArgumentError("this feature requires finite endpoints, so drop or cap essential intervals first"))
+    b <= d || throw(ArgumentError("birth must not exceed death"))
+    return nothing
+end
+
+@inline _persistence_length(b,d) = _numerical_feature_scalar(_feature_coordinate(d) - _feature_coordinate(b))
+@inline _persistence_length(b::Integer,d::Integer) = Float64(big(d)-big(b))
+
 function _interval_weight(weighting, b::Real, d::Real; p::Real=1)::Float64
     if weighting isa Function
         return float(weighting(b, d))
@@ -3315,7 +3422,7 @@ function _interval_weight(weighting, b::Real, d::Real; p::Real=1)::Float64
     if weighting == :none
         return 1.0
     elseif weighting == :persistence
-        pers = _numerical_feature_scalar(d - b)
+        pers = _persistence_length(b,d)
         pers < 0 && return 0.0
         return pers^_numerical_feature_scalar(float(p))
     else
@@ -3343,10 +3450,14 @@ end
 
 # Keep exact inputs through the displacement. Scale before squaring so neither
 # machine integer pixels nor the square of the bandwidth can overflow.
-@inline _image_squared_offset(x, center, sigma) =
-    abs2(_numerical_feature_scalar((x - center) / sigma))
+@inline function _image_squared_offset(x, center, sigma)
+    # A floating birth can still be one unit away from a large integral center.
+    c = x isa AbstractFloat && _wide_slice_integer(center) ? big(center)//1 : center
+    return abs2(_numerical_feature_scalar(_endpoint_difference(x,c) / sigma))
+end
 
 function _image_term(bd, mult, coords, weighting, p)
+    _finite_feature_interval(bd...)
     b, d = _feature_coordinate(bd[1]), _feature_coordinate(bd[2])
     x, y = coords === :birth_persistence ? (b, d-b) :
            coords === :birth_death ? (b, d) :
@@ -3363,14 +3474,13 @@ end
 Compute a persistence image for a 1D barcode `bar` (a dictionary mapping
 interval endpoints `(b, d)` to multiplicity).
 
-This is a standard, ML-friendly vectorization of a persistence diagram: each
-interval contributes a Gaussian "blob" centered at (birth, persistence) by
-default.
+Each interval contributes a Gaussian centered at (birth, persistence) by
+default. Images, silhouettes, entropy and barcode summaries require finite
+endpoints. Drop essential intervals or give them a finite upper bound first.
 
 Keywords:
-- `xgrid`, `ygrid`: explicit grids (centers) for birth and persistence/death.
-- `birth_range`, `pers_range`: ranges used if grids are not provided.
-- `nbirth`, `npers`: grid sizes used if grids are not provided.
+- `xgrid`, `ygrid` give finite, strictly increasing centers. The image stores
+  the supplied coordinates at their original precision.
 - `sigma`: finite positive Gaussian bandwidth.
 - `coords`: `:birth_persistence` (default), `:birth_death` or `:midlife_persistence`.
 - `weighting`: `:persistence` (default), `:none`, or a function `(b,d)->w`.
@@ -3395,8 +3505,8 @@ function persistence_image(bar;
     sigma isa Real && isfinite(sigma) && sigma > 0 ||
         throw(ArgumentError("persistence_image needs a finite positive bandwidth"))
     _check_barcode(bar)
-    xg, yg = collect(xgrid), collect(ygrid)
-    terms = [_image_term(bd, mult, coords, weighting, p) for (bd, mult) in bar]
+    xg, yg = _image_grid(xgrid), _image_grid(ygrid)
+    terms = [_image_term(bd, mult, coords, weighting, p) for (bd, mult) in bar if !iszero(mult)]
 
     if !differentiable
         pixels = zeros(Float64, length(yg), length(xg))
@@ -3490,11 +3600,12 @@ function persistence_silhouette(
     for (bd, mult) in bar
         iszero(_barcode_multiplicity(mult)) && continue
         b0, d0 = bd
+        _finite_feature_interval(b0,d0)
         b = _feature_coordinate(b0)
         d = _feature_coordinate(d0)
         d > b || continue
 
-        w = float(mult) * _interval_weight(weighting, b, d; p=p)
+        w = float(mult) * _interval_weight(weighting, b0, d0; p=p)
         w == 0.0 && continue
 
         denom += w
@@ -3520,7 +3631,8 @@ probability distribution and return Shannon entropy.
 
 - `normalize=true` divides by `log(n_intervals)` (common in the literature),
   yielding values in [0, 1] when there are at least 2 intervals.
-- `base` controls the logarithm base (default: natural).
+- `base` must be finite, positive and different from one. The default uses
+  the natural logarithm.
 """
 function barcode_entropy(
     bar;
@@ -3530,7 +3642,8 @@ function barcode_entropy(
     p::Real=1
 )::Float64
     base = _numerical_feature_scalar(float(base))
-    base > 0 || error("barcode_entropy: base must be > 0")
+    isfinite(base) && base > 0 && base != 1 ||
+        throw(ArgumentError("entropy base must be positive, finite and different from one"))
 
     tot = 0.0
     n = 0
@@ -3538,8 +3651,8 @@ function barcode_entropy(
 
     for (bd, mult) in bar
         iszero(_barcode_multiplicity(mult)) && continue
-        b0, d0 = bd
-        b, d = b0, d0
+        b, d = bd
+        _finite_feature_interval(b,d)
         d > b || continue
 
         w = _interval_weight(weighting, b, d; p=p)
@@ -3588,11 +3701,11 @@ function barcode_summary(bar; normalize_entropy::Bool=true)
 
     for (bd, mult) in bar
         iszero(_barcode_multiplicity(mult)) && continue
-        b0, d0 = bd
-        b, d = b0, d0
+        b, d = bd
+        _finite_feature_interval(b,d)
         d > b || continue
 
-        pers = _numerical_feature_scalar(d - b)
+        pers = _persistence_length(b,d)
         n += mult
         total += float(mult) * pers
         maxp = max(maxp, pers)
@@ -3704,8 +3817,10 @@ const _SliceValues = Union{Nothing,Vector{Int},Vector{Float64},Vector{Rational{B
            (eltype(v) <: AlgebraicReal || any(x -> x isa AlgebraicReal, v))
         return AlgebraicReal.(v)
     elseif v isa AbstractVector && all(x -> x isa Real, v) &&
-           (eltype(v) <: Rational || any(x -> x isa Rational, v))
-        return Rational{BigInt}.(v)
+           (eltype(v) <: Union{Rational,BigFloat} ||
+            any(x -> x isa Union{Rational,BigFloat} || x isa Integer && !(typemin(Int) <= x <= typemax(Int)), v) ||
+            (any(x -> x isa Integer, v) && any(x -> x isa AbstractFloat, v)))
+        return _binary_rational.(v)
     elseif _values_are_int_vector(v)
         return (v isa Vector{Int}) ? copy(v) : collect(Int, v)
     elseif v isa AbstractVector{<:Real}
@@ -3739,7 +3854,7 @@ function _slice_mode_from_vals(vals::Vector{_SliceValues})::Symbol
         return :none
     elseif n_int == n
         return :int
-    elseif (n_int + n_float) == n
+    elseif n_float == n
         return :float
     elseif (n_int + n_float + n_exact) == n
         return :real
@@ -3783,7 +3898,7 @@ end
 
 function _collect_slices_real(chains::Vector{Vector{Int}}, vals::Vector{_SliceValues}, weights::Vector{Float64})
     T = any(v -> v isa Vector{AlgebraicReal}, vals) ? AlgebraicReal :
-        any(v -> v isa Vector{Rational{BigInt}}, vals) ? Rational{BigInt} : Float64
+        any(v -> v isa Union{Vector{Int},Vector{Rational{BigInt}}}, vals) ? Rational{BigInt} : Float64
     out = Vector{SliceSpec{Float64,Vector{T}}}(undef, length(chains))
     @inbounds for i in eachindex(chains)
         vi = vals[i]
@@ -4341,8 +4456,19 @@ end
     bars::PackedBarcodeGrid,
     plan::CompiledSlicePlan;
     packed::Bool,
+    cached_bars::Bool=false,
 )
-    return _slice_barcodes_result_from_packed(bars, plan.weights, plan.dirs, plan.offs; packed=packed)
+    # Results own their mutable storage. Only the module cache retains the
+    # packed buffers. All callers may share a plan, including its coordinates.
+    if packed && cached_bars
+        owned = similar(bars.flat)
+        for (i,b) in enumerate(bars.flat)
+            owned[i] = PackedBarcode(copy(b.pairs),copy(b.mults))
+        end
+        bars = typeof(bars)(owned,plan.nd,plan.no)
+    end
+    return _slice_barcodes_result_from_packed(bars,copy(plan.weights),copy.(plan.dirs),
+                                              copy.(plan.offs);packed)
 end
 
 """
@@ -4358,7 +4484,8 @@ This stores:
 
 Use semantic accessors such as [`slice_barcodes`](@ref), [`slice_weights`](@ref),
 [`slice_directions`](@ref), [`slice_offsets`](@ref), and
-[`packed_barcodes`](@ref) instead of field archaeology. Prefer
+[`packed_barcodes`](@ref) to inspect the result. The returned arrays can be
+edited independently of the cached slice plan and other results. Prefer
 `describe(result)` for cheap-first inspection before unpacking the full barcode
 collection.
 """
@@ -5143,8 +5270,8 @@ function check_persistence_image(PI::PersistenceImage1D; throw::Bool=false)
     any(<(0.0), vals) && push!(issues, "image values must be nonnegative.")
     length(xg) >= 1 || push!(issues, "xgrid must contain at least one point.")
     length(yg) >= 1 || push!(issues, "ygrid must contain at least one point.")
-    length(xg) >= 2 && !all(diff(xg) .> 0.0) && push!(issues, "xgrid must be strictly increasing.")
-    length(yg) >= 2 && !all(diff(yg) .> 0.0) && push!(issues, "ygrid must be strictly increasing.")
+    !_increasing_grid(xg) && push!(issues, "xgrid must be strictly increasing.")
+    !_increasing_grid(yg) && push!(issues, "ygrid must be strictly increasing.")
 
     valid = isempty(issues)
     throw && !valid && _throw_invalid_sliceinvariants(:check_persistence_image, issues)
@@ -5602,6 +5729,7 @@ function _check_slice_coordinates(pi, directions, offsets)
     n = dimension(pi)
     all(d -> length(d) == n, directions) || throw(ArgumentError("slice direction dimension mismatch"))
     all(x -> length(x) == n, offsets) || throw(ArgumentError("slice offset dimension mismatch"))
+    all(x -> all(isfinite,x), offsets) || throw(ArgumentError("slice offsets must be finite"))
     return nothing
 end
 
@@ -5740,12 +5868,7 @@ function compile_slice_plan(
     end
     woff = _offset_sample_weights(offs_vec, offset_weights)
 
-    W = wdir * woff'
-    if normalize_weights
-        s = sum(W)
-        s > 0 || error("compile_slice_plan: total slice weight is zero")
-        W ./= s
-    end
+    W = _slice_weight_matrix(wdir,woff,normalize_weights)
 
     ns = nd * no
     chain_len = zeros(Int, ns)
@@ -5875,7 +5998,7 @@ function slice_barcodes(
     threads::Bool = (Threads.nthreads() > 1),
 ) where {K}
     bars = _slice_barcodes_plan_packed_cached(module_cache(M), plan; threads=threads)
-    return _slice_barcodes_plan_result_from_packed(bars, plan; packed=packed)
+    return _slice_barcodes_plan_result_from_packed(bars, plan; packed, cached_bars=true)
 end
 
 # A sampled chain needs only ranks of its subintervals. Keep the ambient
@@ -5912,7 +6035,7 @@ end
 
 @inline function run_invariants(plan::CompiledSlicePlan, cache::SliceModuleCache, task::SliceBarcodesTask)
     bars = _slice_barcodes_plan_packed_cached(cache, plan; threads=task.threads)
-    return _slice_barcodes_plan_result_from_packed(bars, plan; packed=task.packed)
+    return _slice_barcodes_plan_result_from_packed(bars, plan; packed=task.packed, cached_bars=true)
 end
 
 @inline run_invariants(plan::CompiledSlicePlan, M::PModule, task::SliceBarcodesTask) =
@@ -6486,165 +6609,56 @@ function slice_barcodes(M::PModule{K}, slices::AbstractVector;
     return slice_barcodes(M, specs; normalize_weights=normalize_weights, threads=threads, packed=packed)
 end
 
-function slice_barcodes(M::PModule{K}, slices::AbstractVector{<:SliceSpec{<:Real,Nothing}};
-                        normalize_weights::Bool=true,
-                        threads::Bool=Threads.nthreads() > 1,
-                        packed::Bool=false) where {K}
-    n = length(slices)
-    weights = Vector{Float64}(undef, n)
-    @inbounds for i in 1:n
-        weights[i] = isempty(slices[i].chain) ? 0.0 : float(slices[i].weight)
-    end
-    if normalize_weights
-        s = sum(weights)
-        if s > 0
-            weights ./= s
-        else
-            weights .= 0.0
+# Determine one storage type after extending the times of each slice. A
+# single last step may require wider integers than any of the input times.
+function _batch_endpoint_type(slices, ::Type{T}) where T
+    T <: Union{Base.BitInteger,Rational{<:Base.BitInteger}} || return T
+    for spec in slices
+        times = spec.values
+        if length(times) == length(spec.chain)
+            E = eltype(_checked_slice_values(times))
+            E === T || return E
         end
     end
-
-    if packed
-        bcs = Vector{PackedIndexBarcode}(undef, n)
-        if threads && Threads.nthreads() > 1
-            Threads.@threads for i in 1:n
-                local ch
-                ch = slices[i].chain
-                bcs[i] = isempty(ch) ? _empty_packed_index_barcode() :
-                    (_slice_barcode_packed(M, ch; values=nothing)::PackedIndexBarcode)
-            end
-        else
-            @inbounds for i in 1:n
-                ch = slices[i].chain
-                bcs[i] = isempty(ch) ? _empty_packed_index_barcode() :
-                    (_slice_barcode_packed(M, ch; values=nothing)::PackedIndexBarcode)
-            end
-        end
-        return _slice_barcodes_result_without_geometry(bcs, weights)
-    end
-
-    bcs = Vector{IndexBarcode}(undef, n)
-    if threads && Threads.nthreads() > 1
-        Threads.@threads for i in 1:n
-            local ch
-            ch = slices[i].chain
-            bcs[i] = isempty(ch) ? _empty_index_barcode() : slice_barcode(M, ch; values=nothing)
-        end
-    else
-        @inbounds for i in 1:n
-            ch = slices[i].chain
-            bcs[i] = isempty(ch) ? _empty_index_barcode() : slice_barcode(M, ch; values=nothing)
-        end
-    end
-    return _slice_barcodes_result_without_geometry(bcs, weights)
+    return T
 end
 
-function slice_barcodes(M::PModule{K}, slices::AbstractVector{<:SliceSpec{<:Real,<:AbstractVector{<:Integer}}};
-                        normalize_weights::Bool=true,
-                        threads::Bool=Threads.nthreads() > 1,
-                        packed::Bool=false) where {K}
-    n = length(slices)
-    weights = Vector{Float64}(undef, n)
-    @inbounds for i in 1:n
-        weights[i] = isempty(slices[i].chain) ? 0.0 : float(slices[i].weight)
+function _explicit_barcodes(M, slices, ::Type{T}, normalize, threads, packed) where T
+    weights = Float64[spec.weight for spec in slices]
+    _check_slice_weights(weights)
+    for (i,spec) in enumerate(slices)
+        isempty(spec.chain) && (weights[i] = 0.0)
     end
-    if normalize_weights
-        s = sum(weights)
-        if s > 0
-            weights ./= s
-        else
-            weights .= 0.0
-        end
-    end
+    _prepare_slice_weights!(weights,normalize && any(s -> !isempty(s.chain),slices))
 
-    if packed
-        bcs = Vector{PackedIndexBarcode}(undef, n)
-        if threads && Threads.nthreads() > 1
-            Threads.@threads for i in 1:n
-                local spec
-                spec = slices[i]
-                bcs[i] = isempty(spec.chain) ? _empty_packed_index_barcode() :
-                    (_slice_barcode_packed(M, spec.chain; values=spec.values)::PackedIndexBarcode)
-            end
-        else
-            @inbounds for i in 1:n
-                spec = slices[i]
-                bcs[i] = isempty(spec.chain) ? _empty_packed_index_barcode() :
-                    (_slice_barcode_packed(M, spec.chain; values=spec.values)::PackedIndexBarcode)
+    bars = Vector{PackedBarcode{T}}(undef,length(slices))
+    _foreach_workchunk(length(slices);threads) do work, _
+        for i in work
+            spec = slices[i]
+            if isempty(spec.chain)
+                bars[i] = PackedBarcode{T}(EndpointPair{T}[],Int[])
+            else
+                times = spec.values === nothing ? nothing : convert(AbstractVector{T},spec.values)
+                bars[i] = _slice_barcode_packed(M,spec.chain; values=times)
             end
         end
-        return _slice_barcodes_result_without_geometry(bcs, weights)
     end
-
-    bcs = Vector{IndexBarcode}(undef, n)
-    if threads && Threads.nthreads() > 1
-        Threads.@threads for i in 1:n
-            local spec
-            spec = slices[i]
-            bcs[i] = isempty(spec.chain) ? _empty_index_barcode() : slice_barcode(M, spec.chain; values=spec.values)
-        end
-    else
-        @inbounds for i in 1:n
-            spec = slices[i]
-            bcs[i] = isempty(spec.chain) ? _empty_index_barcode() : slice_barcode(M, spec.chain; values=spec.values)
-        end
-    end
-    return _slice_barcodes_result_without_geometry(bcs, weights)
+    result = packed ? bars : _barcode_from_packed.(bars)
+    return _slice_barcodes_result_without_geometry(result,weights)
 end
 
-function slice_barcodes(M::PModule{K}, slices::AbstractVector{<:SliceSpec{<:Real,<:AbstractVector{T}}};
-                        normalize_weights::Bool=true,
-                        threads::Bool=Threads.nthreads() > 1,
-                        packed::Bool=false) where {K,T<:Real}
-    n = length(slices)
-    weights = Vector{Float64}(undef, n)
-    @inbounds for i in 1:n
-        weights[i] = isempty(slices[i].chain) ? 0.0 : float(slices[i].weight)
-    end
-    if normalize_weights
-        s = sum(weights)
-        if s > 0
-            weights ./= s
-        else
-            weights .= 0.0
-        end
-    end
-
-    if packed
-        bcs = Vector{PackedBarcode{T}}(undef, n)
-        if threads && Threads.nthreads() > 1
-            Threads.@threads for i in 1:n
-                local spec
-                spec = slices[i]
-                bcs[i] = isempty(spec.chain) ? PackedBarcode{T}(EndpointPair{T}[], Int[]) :
-                    _slice_barcode_packed(M, spec.chain; values=spec.values)
-            end
-        else
-            @inbounds for i in 1:n
-                spec = slices[i]
-                bcs[i] = isempty(spec.chain) ? PackedBarcode{T}(EndpointPair{T}[], Int[]) :
-                    _slice_barcode_packed(M, spec.chain; values=spec.values)
-            end
-        end
-        return _slice_barcodes_result_without_geometry(bcs, weights)
-    end
-
-    bcs = Vector{Dict{Tuple{T,T},Int}}(undef, n)
-    if threads && Threads.nthreads() > 1
-        Threads.@threads for i in 1:n
-            local spec
-            spec = slices[i]
-            bcs[i] = isempty(spec.chain) ? Dict{Tuple{T,T},Int}() : slice_barcode(M, spec.chain; values=spec.values)
-        end
-    else
-        @inbounds for i in 1:n
-            spec = slices[i]
-            bcs[i] = isempty(spec.chain) ? Dict{Tuple{T,T},Int}() : slice_barcode(M, spec.chain; values=spec.values)
-        end
-    end
-    return _slice_barcodes_result_without_geometry(bcs, weights)
+function slice_barcodes(M::PModule, slices::AbstractVector{<:SliceSpec{<:Real,Nothing}};
+                        normalize_weights::Bool=true, threads::Bool=Threads.nthreads() > 1,
+                        packed::Bool=false)
+    return _explicit_barcodes(M,slices,Int,normalize_weights,threads,packed)
 end
 
+function slice_barcodes(M::PModule, slices::AbstractVector{<:SliceSpec{<:Real,<:AbstractVector{T}}};
+                        normalize_weights::Bool=true, threads::Bool=Threads.nthreads() > 1,
+                        packed::Bool=false) where {T<:Real}
+    E = _batch_endpoint_type(slices,T)
+    return _explicit_barcodes(M,slices,E,normalize_weights,threads,packed)
+end
 
 slice_barcodes(M::PModule{K}, chain::AbstractVector{Int}; kwargs...) where {K} =
     slice_barcodes(M, [chain]; kwargs...)
@@ -6733,12 +6747,7 @@ function slice_barcodes(
     end
     woff = _offset_sample_weights(offs0, offset_weights)
 
-    W = wdir * woff'
-    if normalize_weights
-        s = sum(W)
-        s > 0 || error("slice_barcodes: total slice weight is zero")
-        W ./= s
-    end
+    W = _slice_weight_matrix(wdir,woff,normalize_weights)
 
     values === nothing || (values = _checked_slice_values(values))
     scalar = _slice_arithmetic(pi, directions, offsets, box0, filtered)
@@ -6836,12 +6845,7 @@ function _prepare_geometric_slice_query(
         wdir[i] = _encoding_direction_weight(pi, dirs_in[i], direction_weight)
     end
     woff = _offset_sample_weights(offs0, offset_weights)
-    W = wdir * woff'
-    if normalize_weights
-        s = sum(W)
-        s > 0 || error("slice_barcodes: total slice weight is zero")
-        W ./= s
-    end
+    W = _slice_weight_matrix(wdir,woff,normalize_weights)
 
     return (; dirs_in, offs = offs0, weights = W, opts_chain, filtered)
 end

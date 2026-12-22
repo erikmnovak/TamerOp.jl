@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Wasserstein distances check the auction assignment against a lower bound
+  and use the Hungarian algorithm when the gap is too large. Diagrams with
+  `BigFloat` endpoints retain their precision through subtraction.
+- Slice batches preserve exact endpoints when times have different types
+  or the final step exceeds the range of a machine integer. Editing a
+  returned barcode or its slice coordinates leaves cached results intact.
+- Landscapes use line times for their evaluation grid. Comparisons check
+  the order of geometric slices. At `p=Inf` the distance takes the maximum
+  over all slices with positive weight.
+- Persistence images retain the supplied pixel coordinates. Images,
+  silhouettes, entropy and barcode summaries require finite endpoints.
+  A clipping box requests sampled persistence for degree zero, including
+  when `box=:auto`.
 - [Sampled barcodes and distances](FENC.md#sample-a-line) use the same
   arithmetic with and without a cache. Slice plans distinguish exact times
   from floating point times, honor lattice bounds and clip to the requested

@@ -2711,6 +2711,9 @@ end
     @test OP.wasserstein_distance(a,b;dim=0)==1
     @test OP.analysis_barcode(a;dim=0,origin=huge,scale=2)==[(0,2)]
     @test OP.barcode_summary(a;dim=0).total_persistence==4
+    image=OP.persistence_image(a;dim=0,xgrid=[huge,huge+1],ygrid=[4],sigma=1,weighting=:none)
+    @test image.xgrid==[huge,huge+1]
+    @test isapprox(image.values,[1.0 exp(-0.5)])
     @test_throws ArgumentError OP.persistence_landscape(a;dim=0)
     @test OP.persistence_landscape(a;dim=0,origin=huge,tgrid=[0.,2.,4.],kmax=1).values==[0. 2. 0.]
     tiny=OP.PersistenceDiagram([[(big(0)//1,1//huge)]],[Rational{BigInt}[]])

@@ -31,9 +31,18 @@ end
 
 AlgebraicReal(x::AlgebraicReal) = x
 AlgebraicReal(x::Union{Integer,Rational}) = AlgebraicReal(Nemo.QQBarFieldElem(x))
+# Read the stored significand independently of the current BigFloat precision.
+_binary_rational(x::Real) = Rational{BigInt}(x)
+function _binary_rational(x::BigFloat)
+    isfinite(x) || throw(ArgumentError("expected a finite coordinate"))
+    significand, exponent, sign = Base.decompose(x)
+    return exponent >= 0 ? ((sign*significand)<<exponent)//big(1) :
+                           (sign*significand)//(big(1)<<(-exponent))
+end
+
 function AlgebraicReal(x::AbstractFloat)
     isfinite(x) || throw(DomainError(x, "AlgebraicReal requires a finite value."))
-    return AlgebraicReal(Rational{BigInt}(x))
+    return AlgebraicReal(_binary_rational(x))
 end
 function AlgebraicReal(x::Real)
     throw(ArgumentError("Cannot construct an exact AlgebraicReal from $(typeof(x)); supply an integer, rational, finite float, or an algebraic expression."))

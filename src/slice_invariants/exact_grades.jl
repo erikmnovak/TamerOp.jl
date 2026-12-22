@@ -91,6 +91,7 @@ function _exact_sampled_chain(::Type{T}, pi, x0, dir, opts;
         ts=nothing, tmin=nothing, tmax=nothing, nsteps::Int=1001,
         box2=nothing, drop_unknown::Bool=true, dedup::Bool=true,
         check_chain::Bool=false, endpoints=false) where T
+    all(isfinite,x0) || throw(ArgumentError("slice offsets must be finite"))
     x, d = T[x0...], T[dir...]
     axes = _grade_axes(pi)
     n = dimension(pi)
@@ -185,13 +186,10 @@ function _compile_exact_slices(::Type{T}, pi, dirs, offs, opts, normalize_dirs,
     offsets = [T[x...] for x in offs]
     nd,no = length(directions),length(offsets)
     nd > 0 && no > 0 || throw(ArgumentError("directions and offsets must be nonempty"))
-    weights = Float64[SliceInvariants.direction_weight(_oriented_slice_direction(pi,d),direction_weight) for d in directions] *
-        _offset_sample_weights(offsets,offset_weights)'
-    if normalize_weights
-        sum(weights) > 0 || throw(ArgumentError("total slice weight must be positive"))
-        weights ./= sum(weights)
-    end
-    chains = Vector{Int}[]; values = Vector{T}[]
+    wdir = Float64[SliceInvariants.direction_weight(_oriented_slice_direction(pi,d),direction_weight) for d in directions]
+    weights = _slice_weight_matrix(wdir,_offset_sample_weights(offsets,offset_weights),normalize_weights)
+    chains = Vector{Int}[]
+    values = Vector{T}[]
     for d in directions, x in offsets
         chain, vals = _exact_sampled_chain(T,pi,x,d,opts;endpoints=true,drop_unknown=drop_unknown,filtered...)
         push!(chains,chain); push!(values,vals)

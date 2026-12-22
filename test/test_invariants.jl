@@ -54,6 +54,28 @@ end
     end
 end
 
+@testset "Wasserstein assignment near the diagonal of the cost matrix" begin
+    S = TamerOp.SliceInvariants
+    for backend in (:auction,:hungarian)
+        @test_throws ArgumentError S.wasserstein_distance([(0.,1e-200)],Tuple{Float64,Float64}[];
+                                                          p=BigFloat(2),backend)
+    end
+    # Each point's nearest neighbor is its translate. The resulting lower
+    # bound is attained by matching like indices, on either side of the
+    # automatic solver threshold. Deleting a bar is much more expensive.
+    for n in (15,16), (step,life,p) in ((1.,1e9,2),(2.0^-30,1.,2),(2.0^-16,1.,4))
+        a = [(i*step, life+i*step) for i in 1:n]
+        b = [(x+step/4,y+step/4) for (x,y) in a]
+        expected = n^(1/p)*step/4
+        for backend in (:auto,:auction,:hungarian)
+            @test S.wasserstein_distance(a,a; p,backend) == 0
+            @test S.wasserstein_distance(a,reverse(a); p,backend) == 0
+            @test isapprox(S.wasserstein_distance(a,b; p,backend), expected; rtol=1e-12)
+            @test isapprox(S.wasserstein_distance(b,a; p,backend), expected; rtol=1e-12)
+        end
+    end
+end
+
 @testset "A79 packed barcode grid indexing" begin
     B = IC.PackedFloatBarcode
     flat = [B([IC.EndpointPair(Float64(i), Float64(i + 1))], [1]) for i in 1:4]
@@ -735,8 +757,11 @@ end
     @test length(cacheM.packed_plan_barcodes) == 1
     data_plan_run = Inv.run_invariants(plan1, cacheM, Inv.SliceBarcodesTask(; packed=true, threads=false))
     data_plan_run2 = Inv.run_invariants(plan1, cacheM, Inv.SliceBarcodesTask(; packed=true, threads=false))
-    @test data_plan_run.barcodes === data_plan.barcodes
-    @test data_plan_run2.barcodes === data_plan.barcodes
+    # The module reuses a single computation, but the returned storage is mutable.
+    @test length(cacheM.packed_plan_barcodes) == 1
+    @test data_plan_run.barcodes !== data_plan.barcodes
+    @test data_plan_run2.barcodes[1,1].mults !== data_plan.barcodes[1,1].mults
+    @test data_plan_run2.barcodes[1,1].pairs !== data_plan.barcodes[1,1].pairs
     @test SI._barcode_from_packed(data_plan_run.barcodes[1, 1]) ==
           SI._barcode_from_packed(data_plan.barcodes[1, 1])
 
@@ -3759,6 +3784,34 @@ end
 end
 
 @testset "Persistence image arithmetic and input checks" begin
+    k = Int64(1) << 53
+    exact = Dict((k+1,k+2)=>1)
+    for differentiable in (true,false), xgrid in ([k,k+1],[k+1,k+4])
+        image(x) = SI.persistence_image(exact; xgrid=x, ygrid=[1,2], sigma=0.1, differentiable)
+        pi = image(xgrid)
+        @test SI.check_persistence_image(pi).valid
+        @test pi.xgrid == xgrid
+        @test pi.values == image(pi.xgrid).values
+        @test pi.values[1,findfirst(==(k+1),xgrid)] == 1
+    end
+    mixed = SI.persistence_image(Dict((Float64(k),Float64(k+2))=>1);
+                                 xgrid=[k,k+1],ygrid=[2],sigma=0.1,weighting=:none)
+    @test mixed.values[1,1] == 1
+    @test mixed.values[1,2] < 1e-20
+    for xgrid in (Float64[],[1.,1.],[2.,1.],[NaN],[Inf])
+        @test_throws ArgumentError SI.persistence_image(exact; xgrid)
+    end
+    narrow = Dict((Int8(-128),Int8(127))=>2)
+    @test SI.barcode_summary(narrow) == SI.barcode_summary(Dict((-128,127)=>2))
+    @test SI.barcode_summary(Dict((typemin(Int),0)=>2)).total_persistence == 2.0^64
+    @test SI.barcode_entropy(narrow) == 1.
+    for base in (1.,Inf,NaN,-1.)
+        @test_throws ArgumentError SI.barcode_entropy(narrow; base)
+    end
+    w = (a::Int,b::Int) -> 1.
+    short = Dict((1,3)=>1)
+    @test SI.persistence_silhouette(short; tgrid=0:4, weighting=w) == [0.,0.,1.,0.,0.]
+    @test SI.persistence_image(short; xgrid=0:4, ygrid=1:2, weighting=w).values[2,2] == 1.
     bar = Dict((0,1)=>1)
     grids = (; xgrid=[0,Int64(1)<<32], ygrid=[1,65])
     for differentiable in (true,false), threads in (true,false)
@@ -3894,7 +3947,7 @@ end
         b2 = rand_barcode(n2)
         d_h = Inv.wasserstein_distance(b1, b2; p=2, q=2, backend=:hungarian)
         d_a = Inv.wasserstein_distance(b1, b2; p=2, q=2, backend=:auction)
-        @test isapprox(d_h, d_a; atol=0.3, rtol=0.3)
+        @test isapprox(d_h, d_a; atol=0, rtol=1e-12)
     end
 
     b1 = rand_barcode(5)

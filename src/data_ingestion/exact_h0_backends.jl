@@ -17,20 +17,6 @@ function _lazy_rectangle_qcache_set!(cache::Dict{NTuple{N,Int},Vector{Int}},
     return value
 end
 
-function _slice_weight_vector(offsets::AbstractVector, offset_weights)
-    no = length(offsets)
-    if offset_weights === nothing
-        return ones(Float64, no)
-    elseif offset_weights isa AbstractVector
-        length(offset_weights) == no ||
-            throw(ArgumentError("slice_barcodes: offset_weights length must equal number of offsets."))
-        return Float64[Float64(w) for w in offset_weights]
-    elseif offset_weights isa Function
-        return Float64[Float64(offset_weights(x0)) for x0 in offsets]
-    end
-    throw(ArgumentError("slice_barcodes: offset_weights must be nothing, a vector, or a function."))
-end
-
 # Sampled slices are restrictions of the encoded finite module, so use grid
 # birth indices (including any user-requested coarsening), not continuous cell
 # grades. The ordinary slice owner supplies clipping, deduplication, weights,
@@ -105,7 +91,7 @@ function _supports_exact_slice_barcodes(enc::EncodingResult{PType,MType};
     offsets === :auto && return false
     values === nothing || return false
     normalize_dirs in (:none, :L1, :Linf) || return false
-    opts.box === nothing || opts.box === :auto || return false
+    opts.box === nothing || return false
 
     pi0 = enc.pi isa CompiledEncoding ? enc.pi.pi : enc.pi
     pi0 isa GridEncodingMap || return false
@@ -163,7 +149,10 @@ function _exact_slice_barcodes(enc::EncodingResult{PType,MType};
                                ts=nothing,
                                plan_cache::Union{Nothing,SliceInvariants.SlicePlanCache}=nothing,
                                kwargs...) where {PType,MType<:_LazyEncodedModule}
-    sampled = ts !== nothing || any(k -> haskey(kwargs, k), (:tmin, :tmax, :nsteps))
+    # A clipping window requests the same grid calculation whether it is
+    # supplied directly or through :auto.
+    sampled = opts.box !== nothing || ts !== nothing ||
+              any(k -> haskey(kwargs, k), (:tmin, :tmax, :nsteps, :kmin, :kmax_param))
     if sampled
         values === nothing || return nothing
         pi0 = enc.pi isa CompiledEncoding ? enc.pi.pi : enc.pi
@@ -224,13 +213,8 @@ function _exact_slice_barcodes(enc::EncodingResult{PType,MType};
     @inbounds for i in 1:ndirs
         wdir[i] = SliceInvariants.direction_weight(dirs[i], direction_weight)
     end
-    woff = _slice_weight_vector(offs, offset_weights)
-    W = wdir * woff'
-    if normalize_weights
-        s = sum(W)
-        s > 0.0 || throw(ArgumentError("slice_barcodes: total slice weight is zero"))
-        W ./= s
-    end
+    woff = SliceInvariants._offset_sample_weights(offs, offset_weights)
+    W = SliceInvariants._slice_weight_matrix(wdir,woff,normalize_weights)
     return SliceBarcodesResult(bars, W, dirs, offs)
 end
 

@@ -218,6 +218,162 @@
         end
     end
 
+    @testset "Source coordinates determine membership in a closed box" begin
+        e = chain_encoding([0.,2.14],0)
+        opts = OPT.InvariantOptions(box=([2.14],[3.]))
+        for cache in (nothing, CM.SessionCache())
+            # The quotient (2.14+0.2)/1.3 rounds above the supplied time.
+            @test line(e, [1.8]; x=[-0.2], d=[1.3], opts, cache) == Dict((1.8,2.8)=>1)
+            @test isempty(line(e, [prevfloat(1.8)]; x=[-0.2], d=[1.3], opts, cache))
+            @test line(e, [2.]; x=[-1e308], d=[9e307], cache) == Dict((2,3)=>1)
+            for u in (Inf,-Inf,NaN)
+                @test_throws ArgumentError line(e, [0.,1.]; x=[u], d=[1.], cache)
+            end
+        end
+        for u in (Inf,-Inf,NaN)
+            @test_throws ArgumentError S.compile_slices(e.pi, OPT.InvariantOptions();
+                directions=[[1.]], offsets=[[u]], ts=[0.,1.], threads=false)
+        end
+    end
+
+    @testset "Endpoint precision in diagrams and explicit batches" begin
+        a = Dict((BigFloat(K),BigFloat(K+1))=>1)
+        emptybar = Dict{Tuple{Float64,Float64},Int}()
+        for f in (S.bottleneck_distance,S.wasserstein_distance)
+            for bar in (a,collect(keys(a)),S.PackedBarcode{BigFloat}(a))
+                @test f(bar,emptybar) == 0.5
+            end
+        end
+        h = big(2.)^-70
+        tent = S.persistence_landscape(Dict((1-h,1+h)=>1); tgrid=0:2,kmax=1)
+        @test tent.values[1,2] == Float64(h)
+        m = chain_encoding([0,1],0).M
+        xs = [(chain=[1,2],values=[K,K+1,K+2]), (chain=[1,2],values=[0.,1.,2.])]
+        asdict(b) = b isa AbstractDict ? b : S._barcode_from_packed(b)
+        t = typemax(Int)
+        v = BigInt[t,big(t)+1]
+        @test IC.SliceSpec([1,2];values=v).values == v
+        for packed in (false,true), threads in (false,true)
+            bars = S.slice_barcodes(m,xs;packed,threads).barcodes
+            @test asdict(first(bars)) == Dict((K,K+1)=>1,(K+1,K+2)=>1)
+            @test asdict(last(bars)) == Dict((0,1)=>1,(1,2)=>1)
+            for (vs,stop) in (([t-1,t],big(t)+1),([0//1,t//1],2*big(t)),(v,big(t)+2))
+                spec = IC.SliceSpec([1,2];values=vs)
+                bar = only(S.slice_barcodes(chain_encoding([0,1]).M,[spec];packed,threads).barcodes)
+                @test asdict(bar) == Dict((big(first(vs)),stop)=>1)
+            end
+        end
+    end
+
+    @testset "Mutable results leave the cached plan and barcodes intact" begin
+        for axis in ([0,1],[0.,1.])
+            e = chain_encoding(axis,0)
+            sc = CM.SessionCache()
+            getbars(cache; packed=false) = slice_barcodes(e; directions=[[1.]],
+                offsets=[[0.],[1.]], ts=[0.,1.], cache, threads=false, packed)
+            expected = getbars(CM.SessionCache())
+            a = getbars(sc)
+            S.slice_weights(a)[1,1] = 0.9
+            S.slice_directions(a)[1][1] = 13
+            S.slice_offsets(a)[1][1] = 50
+            empty!(a.barcodes[1])
+            b = getbars(sc)
+            @test (b.weights,b.dirs,b.offs) == (expected.weights,expected.dirs,expected.offs)
+            @test b.barcodes == expected.barcodes
+            getbars(sc;packed=true).barcodes[1].mults[1] = 99
+            @test getbars(sc).barcodes == expected.barcodes
+        end
+    end
+
+    @testset "Landscape times, weights and corresponding lines" begin
+        MI = TamerOp.MultiparameterImages
+        dist = MI.mp_landscape_distance
+        land(e; os=[[0]], ds=[[1]], t=0:1, tg=[0.,1.,2.],
+             opt=OPT.InvariantOptions(threads=false),kw...) =
+            mp_landscape(e; directions=ds, offsets=os, kmax=1, ts=t, tgrid=tg, opts=opt, kw...)
+        split, joined = (chain_encoding([0,1],m) for m in 0:1)
+        for n in (1,2,3)
+            ds = fill([1],n)
+            @test dist(land(split;ds),land(joined;ds);p=Inf) == 1.
+        end
+        a = land(split)
+        @test_throws ArgumentError dist(a,a;p=-Inf)
+        for (h,p) in ((0.125,400),(8.,400),(1e-120,2))
+            t = [0.,h]
+            tg = [0.,h,2h]
+            a,b = (land(chain_encoding(t,m);t,tg) for m in 0:1)
+            @test isapprox(dist(a,b;p), h*h^(1/p); rtol=1e-12, atol=0)
+        end
+        os = [[0],[1]]
+        a = land(split;os)
+        b = land(split;os=reverse(os))
+        @test a.values == reverse(b.values;dims=2)
+        # Positive multiples have the same direction after L1 normalization.
+        @test dist(a,land(split;os,ds=[[2]])) == 0
+        other = deepcopy(a)
+        other.directions[1][1] = 2
+        for f in (dist,MI.mp_landscape_inner_product)
+            @test_throws ArgumentError f(a,b)
+            @test_throws ArgumentError f(a,other)
+        end
+        @test land(split;os,offset_weights=[1e308,1e308]).weights == fill(0.5,1,2)
+        s,j = (land(m;os,offset_weights=[0.,1.]) for m in (split,joined))
+        @test dist(s,j;p=Inf) == 0
+        for w in ([-1.,2.],[Inf,1.])
+            @test_throws ArgumentError land(split;os,offset_weights=w)
+        end
+        e = chain_encoding([-10.,-2.],0)
+        opt = OPT.InvariantOptions(box=([-10.],[-2.]),threads=false)
+        for t in (nothing,-10.0:-2.0)
+            z = land(e;t,tg=nothing,opt,n_t=13)
+            @test extrema(z.tgrid) == (-10.,-2.)
+            @test maximum(z.values) > 0
+        end
+        automatic = land(e;os=:auto,ds=:auto,opt,t=nothing,tg=nothing,n_offsets=3)
+        @test size(automatic.weights) == (1,3)
+        z = land(joined;os=[[-100]],t=100:101,tg=nothing)
+        @test extrema(z.tgrid) == (100,101)
+        @test maximum(z.values) > 0
+        for specs in ([[1,2]],[(chain=[1,2],values=[0,1])])
+            @test_throws ArgumentError MI.mp_landscape(split.M,specs;kmax=0,tgrid=0:2)
+        end
+        specs = [(chain=[1,2],values=[0,0,1])]
+        z = MI.mp_landscape(split.M,specs;kmax=1,tgrid=[0.,.5,1.])
+        @test vec(z.values) == [0.,.5,0.]
+        # Explicit chains may use different vertex labels for the same module.
+        larger = chain_encoding([-1,0,1])
+        u = MI.mp_landscape(joined.M,[[1,2]]; kmax=1,tgrid=0:3)
+        v = MI.mp_landscape(larger.M,[[2,3]]; kmax=1,tgrid=0:3)
+        @test dist(u,v) == 0
+    end
+
+    @testset "Continuous H0, simultaneous events and window requests" begin
+        function edge(a,b)
+            B = sparse([1,2],[1,1],[-1,1],2,1)
+            G = DT.GradedComplex([Int[1,2],Int[1]],[B],[(a,),(a,),(b,)])
+            return encode(G,OPT.FiltrationSpec(kind=:graded);degree=0,
+                          field=CM.QQField(),stage=:encoding_result)
+        end
+        tied = line(edge(0,0),nothing)
+        @test tied == Dict((0,0)=>1,(0,Inf)=>1)
+        @test vec(S.persistence_landscape(tied;tgrid=0:2,kmax=1).values) == [0.,1.,2.]
+        for a in (0.,0)
+            e = edge(a,a+1)
+            bc = line(e,nothing)
+            @test get(bc,(0,Inf),0) == 1
+            @test S.bottleneck_distance(bc,bc) == 0
+            @test_throws ArgumentError S.barcode_summary(bc)
+            @test_throws ArgumentError S.barcode_entropy(bc)
+            @test_throws ArgumentError S.persistence_image(bc;xgrid=0:1,ygrid=0:1)
+            @test_throws ArgumentError S.persistence_silhouette(bc;tgrid=0:1)
+            for ts in (nothing,[0.,1.])
+                window(box) = line(e,ts;d=[1.],x=[0.],opts=OPT.InvariantOptions(;box))
+                @test window(:auto) == window(S.window_box(e.pi))
+                @test all(p -> isfinite(last(p)),keys(window(:auto)))
+            end
+        end
+    end
+
     @testset "Automatic directions in many parameters" begin
         dirs = S.default_directions(10; n_dirs=16, max_den=8, integer=true)
         @test length(unique(dirs)) == length(dirs) == 16

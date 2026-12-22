@@ -3556,9 +3556,11 @@ Encoding-first exact path
   is given by explicit `directions` and basepoint `offsets`. Direction normalization
   rescales the line parameter before computing events. Strictness alone does
   not request a sampled barcode.
-- Explicit `ts` (or `tmin`/`tmax`/`nsteps`) instead requests sampled persistence
-  on the encoded grid. Lazy H0 queries retain the ordinary sampled endpoint
-  and deduplication conventions without materializing the full module.
+- Sample times, time bounds, a step count or a clipping box request sampled
+  persistence on the encoded grid. In particular, `box=:auto` and its
+  inferred window give the same sampled result. Omit these arguments for
+  continuous H0. Sampled H0 uses the usual endpoint and deduplication
+  conventions without materializing the full module.
 - For implicit diagrams, sampled barcodes use ranks between the selected
   labels. Repeated labels can be dropped without changing the final endpoint.
   Sample times must be nondecreasing and directions must follow the source
@@ -3601,6 +3603,8 @@ end
 
 Compute the multiparameter landscape of an [`EncodingResult`](@ref).
 Use `ts` for persistence samples and `tgrid` for evaluating the landscape.
+The default evaluation grid spans `ts`. With neither grid supplied, it spans
+the intersections of the lines with the source window in line time.
 An explicit `opts.box` clips the samples. Directions on integer axes retain
 their supplied step. Directions on a real domain have unit L1 norm.
 

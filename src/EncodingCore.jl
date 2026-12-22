@@ -704,7 +704,7 @@ _sample_type(pi) = nothing
 _sample_type(pi::CompiledEncoding) = _sample_type(pi.pi)
 function _sample_type(pi::GridEncodingMap)
     any(a -> eltype(a) <: AlgebraicReal, pi.coords) && return AlgebraicReal
-    any(pi.integer_axes) || any(a -> eltype(a) <: Union{Integer,Rational}, pi.coords) ? QQ : nothing
+    any(pi.integer_axes) || any(a -> eltype(a) <: Union{Integer,Rational,BigFloat}, pi.coords) ? QQ : nothing
 end
 
 # Infer a finite sampling window from the source, without enumerating the

@@ -330,7 +330,15 @@ endpoint. With explicit times, offsets and directions, a slice needs no
 representative grades. To clip the line, supply a box in source coordinates.
 An explicit `box=:auto` in `InvariantOptions` clips to `window_box(pi)`.
 With no times or box, the slice compiler uses the source bounds on exact
-grids.
+grids. For each supplied time `t`, clipping checks the source coordinates
+`offset + t * direction` against the closed box.
+
+For a filtration that retains its events, a degree zero query with explicit
+directions and offsets can compute continuous persistence. Omit sample
+times, time bounds, step counts and the box to use those events. Specifying
+a box requests sampling even when the box is `:auto`. A class that persists
+forever on the continuous line ends at infinity. In a sampled barcode it
+ends one step after the last retained time.
 
 By default, `drop_unknown=true` skips samples outside the window, including
 after coarsening and reopening. With `strict=false` and `drop_unknown=false`,

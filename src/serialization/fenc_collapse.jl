@@ -10,6 +10,9 @@ function _fenc_steps(boxes)
     for (a,b,l,h) in boxes, i in a:b-1
         push!(cuts,(i,l,h))
     end
+    return _fenc_merge_steps!(cuts)
+end
+function _fenc_merge_steps!(cuts)
     issorted(cuts) || sort!(cuts)
     k=0
     for (i,l,h) in cuts
@@ -67,20 +70,47 @@ struct _MatchedGrid
     ends::Vector{Int}
     count::Int
 end
-# Compare contacts on both sides of each cut and on their intersection.
-# See the column argument in the Fenc implementation guide.
-function _fenc_sweep(h,v,m,n)
+function _fenc_active_steps(v,m,n)
     add,anext=_fenc_events(v.cuts,m,1)
     drop,dnext=_fenc_events(v.cuts,m,2)
     tree=zeros(Int,n)
-    function toggle(i,head,links,delta)
+    function toggle(i,delta)
+        head,links = delta == 1 ? (add,anext) : (drop,dnext)
         k=head[i]
         while k!=0
             _fenc_add!(tree,v.cuts[k][1],delta)
             k=links[k]
         end
     end
-    toggle(1,add,anext,1)
+    toggle(1,1)
+    return tree,toggle
+end
+
+# Three contracted sides of a commuting square force the fourth. Extend
+# each contact along the vertical steps present in both adjacent columns.
+# The tree gives the two endpoints without tracing each side of a strip.
+function _fenc_complete_steps(h,v,m,n)
+    tree,toggle = _fenc_active_steps(v,m,n)
+    cuts = copy(h.cuts)
+    k = 1
+    for i in 1:m-1
+        toggle(i+1,-1)
+        while k <= length(cuts) && cuts[k][1] == i
+            _,l,t = cuts[k]
+            a = _fenc_gap(tree,l-1-_fenc_sum(tree,l-1))+1
+            b = _fenc_gap(tree,t-_fenc_sum(tree,t-1))
+            cuts[k] = (i,a,b)
+            k += 1
+        end
+        toggle(i+1,1)
+    end
+    return _fenc_merge_steps!(cuts)
+end
+
+# Compare contacts on both sides of each cut and on their intersection.
+# See the column argument in the Fenc implementation guide.
+function _fenc_sweep(h,v,m,n)
+    tree,toggle = _fenc_active_steps(v,m,n)
     ends=Vector{Int}(undef,m)
     ends[1]=n-_fenc_sum(tree,n)
     start=1
@@ -102,12 +132,12 @@ function _fenc_sweep(h,v,m,n)
             prev=t
             stop+=1
         end
-        toggle(i+1,drop,dnext,-1)
+        toggle(i+1,-1)
         for j in start:stop-1
             _,l,t=h.cuts[j]
             both+=_fenc_sum(tree,t-1)-_fenc_sum(tree,l-1)
         end
-        toggle(i+1,add,anext,1)
+        toggle(i+1,1)
         prev=0
         for j in start:stop-1
             _,l,t=h.cuts[j]
@@ -262,14 +292,23 @@ function _fenc_components(q,h,v,m,n,F)
     return _ComponentGrid(labels,Dict(v=>i for (i,v) in enumerate(labels)),ids,P,maps,P.n)
 end
 
-function _fenc_collapse(q,horiz,vert,sizes,F,limit)
+function _fenc_collapse(q,boxes,sizes,F,limit)
     m,n=sizes
     widen(m)+n<=20_000_000 || _fenc_limit("axis index is too large for the contraction sweep")
-    h,v=_fenc_steps(horiz),_fenc_steps(vert)
+    h = _fenc_steps(b for (dir,b) in boxes if dir == 1)
+    v = _fenc_steps((l,r,a,b) for (dir,(a,b,l,r)) in boxes if dir == 2)
     I=_fenc_sweep(h,v,m,n)
     _fenc_check_steps(q,h,1)
     _fenc_check_steps(q,v,2)
     I!==nothing && return I
+    # Completing squares cannot merge two components. Keep the original
+    # records for export and for the general validator.
+    hh = _fenc_complete_steps(h,v,m,n)
+    vv = _fenc_complete_steps(v,hh,n,m)
+    if hh.cuts != h.cuts || vv.cuts != v.cuts
+        I = _fenc_sweep(hh,vv,m,n)
+        I !== nothing && return I
+    end
     limit===nothing || m*n<=limit || _fenc_limit("general contraction exceeds max_cells=$limit")
     return _fenc_components(q,h,v,m,n,F)
 end

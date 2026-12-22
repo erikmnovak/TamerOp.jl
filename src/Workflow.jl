@@ -959,6 +959,8 @@ dimension(::_FiniteFringeMap) = nothing
 EncodingCore._classifier_size(pi::_FiniteFringeMap) = pi.order.n
 EncodingCore._supports_representatives(::_FiniteFringeMap) = true
 representatives(pi::_FiniteFringeMap) = Serialization._fenc_finite_grades(pi.order,1:pi.order.n)
+Serialization._single_representative(pi::_FiniteFringeMap,v) =
+    Serialization._finite_representative(pi.order,v)
 axes_from_encoding(::_FiniteFringeMap) = nothing
 locate(pi::_FiniteFringeMap, x) = Serialization._fringe_grade(pi.order, x)
 _source_precedes(pi::_FiniteFringeMap, x, y) =
@@ -1002,6 +1004,7 @@ struct _FringeEncodingMap <: AbstractPLikeEncodingMap
 end
 
 dimension(pi::_FringeEncodingMap) = pi.n
+Serialization._single_representative(::_FringeEncodingMap,v) = nothing
 EncodingCore._sample_type(::_FringeEncodingMap) = QQ
 EncodingCore._classifier_size(pi::_FringeEncodingMap) = length(pi.labels)
 
@@ -1227,10 +1230,11 @@ end
 """
     coarsen(enc::EncodingResult; method=:uptight, cache=:auto) -> EncodingResult
 
-Construct the full finite module and use its fringe presentation to build
-an uptight encoding. Push the presentation along the resulting assignment
-`g` and rebuild the diagram on the new poset. The only method is `:uptight`.
-For a Fenc input, the expansion limit applies to the original target.
+Use a fringe presentation to build an uptight encoding. Push the presentation
+along the resulting assignment `g` and rebuild the diagram on the new poset.
+The only method is `:uptight`. An original constant Fenc grid reduces directly
+to one label. Other Fenc inputs require the full diagram and respect the
+expansion limit of the original target.
 
 If `enc` has a classifier `pi`, the result assigns grade `x` to
 `g(locate(pi, x))`. Membership and order still refer to the original
@@ -1263,9 +1267,9 @@ function coarsen(enc::EncodingResult;
                  cache=:auto)
     session_cache = _resolve_workflow_session_cache(cache)
     method === :uptight || error("coarsen: unsupported method=$method. Currently only :uptight is supported.")
-    M0 = materialize_module(enc.M)
+    Serialization._constant_grid(enc) && return Serialization._coarsen_constant_grid(enc)
     H = _workflow_computational_fringe(enc)
-    H === nothing && (H = fringe_presentation(M0))
+    H === nothing && (H = fringe_presentation(materialize_module(enc.M)))
 
     # 1) Compute coarsening map pi : (old P) -> (new P2)
     upt = build_uptight_encoding_from_fringe(H)
@@ -1385,18 +1389,19 @@ presentation(enc::EncodingResult) = enc.presentation
 # -----------------------------------------------------------------------------
 
 """
-    common_refinement(A::EncodingResult, B::EncodingResult; cache=:auto, kwargs...) -> CommonRefinementTranslationResult
+    common_refinement(A::EncodingResult, B::EncodingResult; realized=false,
+                      max_regions=10_000, max_cells=250_000, cache=:auto, kwargs...)
 
 Translate two encoded modules to a common refinement poset and return the typed
 change-of-poset result from `ChangeOfPosets`.
 
-The two-argument operation uses an abstract Cartesian product (or the shared
-finite poset when already equal). It does not inspect the ambient classifiers
-to remove unrealized pairs and does not establish encoding-invariance of Ext
-or Tor. For classifiers with a common finite source, construct
-`joint_encoding(pi1, pi2)` and pass that result as a third argument to use the
-realized joint image. General continuous classifier intersection is not
-inferred by this operation.
+The default uses an abstract Cartesian product or the shared finite poset
+when already equal. Use `realized=true` for encodings on a common source
+to restrict both diagrams to the label pairs attained at some grade.
+`max_regions` bounds these pairs and `max_cells` limits refinement work.
+To retain the classifier, first construct `TamerOp.Advanced.joint_encoding(A,B)`
+and pass that result as the third argument. The induced product order can
+add comparisons. This operation gives no invariance claim for Ext or Tor.
 
 This is the workflow entrypoint for "put these two encoded objects on one
 finite poset so I can inspect the translated pair". The returned
@@ -1414,7 +1419,12 @@ Cache contract
 - `cache=sc::SessionCache` reuses common-refinement translation plans across
   repeated calls.
 """
-function common_refinement(A::EncodingResult, B::EncodingResult; cache=:auto, kwargs...)
+function common_refinement(A::EncodingResult, B::EncodingResult; cache=:auto,
+                           realized::Bool=false, max_regions=10_000, max_cells=250_000, kwargs...)
+    if realized
+        joint = ChangeOfPosets.joint_encoding(A,B;max_regions,max_cells)
+        return common_refinement(A,B,joint;cache,kwargs...)
+    end
     session_cache = _resolve_workflow_session_cache(cache)
     return ChangeOfPosets.encode_pmodules_to_common_poset(
         pmodule(A),
@@ -1632,8 +1642,8 @@ a projective resolution without inspecting resolution internals directly.
 
 Workflow policy
 - `vertices=[v1, v2, ...]` selects columns in the supplied order. With
-  `cache=:auto`, grid encodings use local Koszul queries when supported;
-  other posets retain the full-resolution route. Unpadded selected tables
+  `cache=:auto` or an implicit diagram, grids use local Koszul queries
+  when supported. Other posets use a full resolution. Unpadded selected tables
   trim their own trailing zero rows,
 - on `EncodingResult`, this builds or reuses a projective resolution through
   [`resolve`](@ref) when a specialized query is unavailable,
@@ -1682,7 +1692,10 @@ function betti_table(enc::EncodingResult;
     if vertices !== nothing
         ids = DerivedFunctors._betti_vertices(enc.P, vertices)
         pad_to === nothing || pad_to >= 0 || throw(ArgumentError("betti_table: pad_to must be nonnegative"))
-        cache === :auto && return DerivedFunctors.betti_table(enc.M; vertices=ids, opts, pad_to)
+        if cache === :auto || enc.M isa Modules._ImplicitDiagram
+            _resolve_workflow_session_cache(cache)
+            return DerivedFunctors.betti_table(enc.M; vertices=ids, opts, pad_to)
+        end
         # An explicit session retains the full resolution for subsequent Ext
         # and resolution tasks, as for the existing unselected workflow.
         res = resolve(enc; kind=:projective, opts, cache)

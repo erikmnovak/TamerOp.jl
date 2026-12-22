@@ -143,19 +143,23 @@ function _fenc_path_product(adj,maps,a,b)
     end
     _fenc_error("no directed path between labels")
 end
+function _fenc_route_map(d,route)
+    length(route) == 1 && return _fenc_identity(d.field,_fenc_grid_rank(d.data,first(route),first(route)))
+    C = nothing
+    for k in 2:length(route)
+        p,q = route[k-1],route[k]
+        M = _fenc_below(p,q) ? _fenc_grid_map(d.data,p,q) :
+            _fenc_inverse(d.field,_fenc_grid_map(d.data,q,p))
+        C = C === nothing ? M : M*C
+    end
+    return C
+end
+
 function _fenc_arrow(d,a,b)
     F=d.field
     a==b && return _fenc_identity(F,_fenc_dim(d,a))
     if d.diagram===:quotient && d.index isa _MatchedGrid
-        route=_fenc_route(d.index,a,b,true)
-        C=nothing
-        for k in 2:length(route)
-            p,q=route[k-1],route[k]
-            M=_fenc_below(p,q) ? _fenc_grid_map(d.data,p,q) :
-                                _fenc_inverse(F,_fenc_grid_map(d.data,q,p))
-            C=C===nothing ? M : M*C
-        end
-        return C
+        return _fenc_route_map(d,_fenc_route(d.index,a,b,true))
     end
     _fenc_leq(d,a,b) || _fenc_error("expected ordered target labels")
     if d.diagram===:quotient

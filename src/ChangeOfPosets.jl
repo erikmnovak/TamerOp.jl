@@ -59,7 +59,7 @@ import ..FiniteFringe
 using ..FiniteFringe: AbstractPoset, FinitePoset, ProductPoset, cover_edges, leq, leq_matrix, nvertices, poset_equal,
                       downset_indices, upset_indices, _preds, _succs, _pred_slots_of_succ
 using ..Encoding: EncodingMap, _check_assignment!
-import ..EncodingCore: encoding_map
+import ..EncodingCore: encoding_map, encoding_poset, AbstractPLikeEncodingMap
 import ..Results: provenance, _coefficient_field
 using ..CoreModules: AbstractCoeffField, QQ, QQField, RealField, SessionCache, ProductPosetCacheEntry, _SessionProductKey,
                      EncodingCache, GeometryCachePayload, _encoding_cache!
@@ -337,7 +337,7 @@ end
 # Then we pull back M1 along pr1 : P -> P1 and M2 along pr2 : P -> P2, and compute
 # Hom on the resulting common-poset modules.
 # This is not the realized joint image of two classifiers on an ambient source.
-# Use joint_encoding when those classifiers on a common finite source are known.
+# Use joint_encoding when the classifiers on a common source are known.
 # Neither construction alone identifies finite-poset Ext/Tor with ambient Ext/Tor.
 #
 # Performance notes:
@@ -416,14 +416,14 @@ CommonRefinementTranslationResult(P, Ms, pi1, pi2; refinement::Symbol=:unspecifi
 """
     JointEncodingResult
 
-The realized image of two monotone classifiers on the same finite source.
+The realized image of two monotone classifiers on the same source.
 `encoding_map(result)` is the surjection from that source to its joint image;
 `projection_maps(result)` recovers the two classifiers by composition. The
 image has the order induced from the product of the classifier targets.
 This finite construction makes no claim about unenumerated ambient points or
 invariance of Ext/Tor under changing the encoding.
 """
-struct JointEncodingResult{J<:EncodingMap,L<:EncodingMap,R<:EncodingMap}
+struct JointEncodingResult{J<:AbstractPLikeEncodingMap,L<:EncodingMap,R<:EncodingMap}
     pi::J
     pi1::L
     pi2::R
@@ -455,6 +455,8 @@ end
 
 """
     joint_encoding(left::EncodingMap, right::EncodingMap) -> JointEncodingResult
+    joint_encoding(A, B; max_regions=10_000,
+                   max_cells=250_000) -> JointEncodingResult
 
 For classifiers `left : Q -> P1` and `right : Q -> P2`, construct exactly the
 realized pairs `{(left(q), right(q)) : q in Q}`, with the order induced from
@@ -468,7 +470,12 @@ The returned factorization `j = encoding_map(result)` satisfies
 restriction along these factorizations agrees on modules and morphisms.
 Surjectivity of `j` does not assert that restriction is fully faithful or
 preserves Ext/Tor. For infinite/geometric classifiers, a finite sample is not
-a certificate of the complete realized joint image.
+a certificate of the complete realized joint image. For encoding results,
+intersect the exact source partitions. You can also pass grid, Fenc or
+compiled classifiers directly when they contain their definitions.
+The two sources must agree, including
+their coordinate directions. The limits bound realized pairs and the work
+to refine the source, respectively.
 """
 function joint_encoding(left::EncodingMap, right::EncodingMap)
     check_monotone_map(left; throw=true)
@@ -476,18 +483,32 @@ function joint_encoding(left::EncodingMap, right::EncodingMap)
     poset_equal(left.Q, right.Q) ||
         throw(ArgumentError("joint_encoding: classifiers must have the same labelled source poset."))
     labels = Tuple{Int,Int}[(left.pi_of_q[q], right.pi_of_q[q]) for q in 1:nvertices(left.Q)]
+    return _joint_image(left.P, right.P, labels) do P, indices
+        EncodingMap(left.Q, P, Int[indices[pair] for pair in labels])
+    end
+end
+
+function _joint_image(classifier, L, R, labels)
     pairs = sort!(unique(labels))
     indices = Dict{Tuple{Int,Int},Int}(pair => i for (i, pair) in enumerate(pairs))
     relation = falses(length(pairs), length(pairs))
     for j in eachindex(pairs), i in eachindex(pairs)
-        relation[i, j] = leq(left.P, pairs[i][1], pairs[j][1]) &&
-                         leq(right.P, pairs[i][2], pairs[j][2])
+        relation[i, j] = leq(L, pairs[i][1], pairs[j][1]) && leq(R, pairs[i][2], pairs[j][2])
     end
     P = FinitePoset(relation)
-    pi = EncodingMap(left.Q, P, Int[indices[pair] for pair in labels])
-    pi1 = EncodingMap(P, left.P, Int[pair[1] for pair in pairs])
-    pi2 = EncodingMap(P, right.P, Int[pair[2] for pair in pairs])
+    pi = classifier(P, indices)
+    pi1 = EncodingMap(P, L, Int[pair[1] for pair in pairs])
+    pi2 = EncodingMap(P, R, Int[pair[2] for pair in pairs])
     return JointEncodingResult(pi, pi1, pi2)
+end
+
+_joint_source(pi::EncodingMap) = pi.Q
+_joint_source_size(pi::EncodingMap) = nvertices(pi.Q)
+function _check_joint_classifier!(issues,pi::EncodingMap,pairs)
+    report = check_monotone_map(pi)
+    append!(issues, ["joint classifier: " * issue for issue in report.issues])
+    length(unique(pi.pi_of_q)) == nvertices(pi.P) ||
+        push!(issues,"the joint classifier must be onto its image poset.")
 end
 
 """
@@ -500,9 +521,11 @@ space or a derived-category equivalence.
 """
 function check_joint_encoding(res::JointEncodingResult; throw::Bool=false)
     issues = String[]
-    P = res.pi.P
+    P = common_poset(res)
+    pairs = collect(zip(res.pi1.pi_of_q, res.pi2.pi_of_q))
+    _check_joint_classifier!(issues,res.pi,pairs)
     maps_valid = true
-    for (name, pi) in (("joint classifier", res.pi), ("left projection", res.pi1), ("right projection", res.pi2))
+    for (name, pi) in (("left projection", res.pi1), ("right projection", res.pi2))
         report = check_monotone_map(pi)
         maps_valid &= report.valid
         append!(issues, [name * ": " * issue for issue in report.issues])
@@ -510,9 +533,6 @@ function check_joint_encoding(res::JointEncodingResult; throw::Bool=false)
     projections_match = res.pi1.Q === P && res.pi2.Q === P
     projections_match || push!(issues, "projection sources must be the joint image poset.")
     if maps_valid && projections_match
-        length(unique(res.pi.pi_of_q)) == nvertices(P) ||
-            push!(issues, "the joint classifier must be onto its image poset.")
-        pairs = collect(zip(res.pi1.pi_of_q, res.pi2.pi_of_q))
         length(unique(pairs)) == nvertices(P) ||
             push!(issues, "distinct joint regions must have distinct projected pairs.")
         for j in eachindex(pairs), i in eachindex(pairs)
@@ -524,35 +544,36 @@ function check_joint_encoding(res::JointEncodingResult; throw::Bool=false)
             end
         end
     end
-    report = (; valid=isempty(issues), nsource=nvertices(res.pi.Q), nregions=nvertices(P), issues)
+    report = (; valid=isempty(issues), nsource=_joint_source_size(res.pi), nregions=nvertices(P), issues)
     throw && !report.valid && Base.throw(ArgumentError("check_joint_encoding: " * join(issues, " ")))
     return JointEncodingValidationSummary(report)
 end
 
 encoding_map(res::JointEncodingResult) = res.pi
-common_poset(res::JointEncodingResult) = res.pi.P
+common_poset(res::JointEncodingResult) = encoding_poset(res.pi)
 projection_maps(res::JointEncodingResult) = (; left=res.pi1, right=res.pi2)
 describe(res::JointEncodingResult) = (;
     kind=:joint_encoding_result, category=:finite_poset_representations,
     refinement=:realized_joint_image, ambient_identification=:not_asserted,
-    source_nvertices=nvertices(res.pi.Q), common_nvertices=nvertices(res.pi.P),
+    source_nvertices=_joint_source_size(res.pi), common_nvertices=nvertices(common_poset(res)),
     left_nvertices=nvertices(res.pi1.P), right_nvertices=nvertices(res.pi2.P),
     provenance=provenance(res),
 )
 provenance(res::JointEncodingResult) = (;
-    category=:finite_poset_representations, base_poset=res.pi.P,
-    source_poset=res.pi.Q, refinement=:realized_joint_image,
+    category=:finite_poset_representations, base_poset=common_poset(res),
+    source_poset=_joint_source(res.pi), refinement=:realized_joint_image,
     encoding=res.pi, projection_maps=projection_maps(res),
     ambient_identification=:not_asserted,
 )
 common_refinement_summary(res::JointEncodingResult) = describe(res)
 function Base.show(io::IO, res::JointEncodingResult)
-    print(io, "JointEncodingResult(source_nvertices=", nvertices(res.pi.Q),
-          ", realized_pairs=", nvertices(res.pi.P), ")")
+    print(io, "JointEncodingResult(source_nvertices=", _joint_source_size(res.pi),
+          ", realized_pairs=", nvertices(common_poset(res)), ")")
 end
 function Base.show(io::IO, ::MIME"text/plain", res::JointEncodingResult)
     show(io, res)
-    print(io, "\n  order: induced product order\n  scope: supplied finite source")
+    source = _joint_source_size(res.pi) === nothing ? "grading domain" : "finite source"
+    print(io, "\n  order: induced product order\n  scope: supplied ", source)
 end
 
 """

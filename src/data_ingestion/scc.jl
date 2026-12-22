@@ -59,12 +59,19 @@ function _scc_chain(S, coords, degree)
 end
 
 """
-    encode(S::SCC2020; degree=nothing, classifier=:grid, max_regions=nothing, output=:result, cache=:auto)
+    encode(S::SCC2020; degree=nothing, classifier=:grid, contractions=nothing,
+           max_cells=250_000, max_regions=nothing, output=:result, cache=:auto)
 
-For a planar presentation, `classifier=:joins` or `:cuts` covers the whole
+For a planar presentation, `classifier=:joins`, `:cuts` or `:collapse` covers the whole
 plane with a quotient diagram. These choices limit expansion to 10,000 labels
 by default. The default `:grid` represents the window starting at the least
 coordinate of each axis.
+
+With `classifier=:collapse`, supply `contractions` as triples such as
+`(:x, 2:4, 1:3)`. Each triple contracts the steps in its direction inside
+the inclusive rectangle of cell indices. The first cell precedes the
+first threshold. The reader and constructor use the same checks and
+`max_cells` limit for contractions requiring a full grid traversal.
 
 Encode the homology of a graded complex read by `read_scc`. The last block
 has degree zero. For ranks `r g 0` the default is degree one and for `r g`
@@ -78,6 +85,7 @@ grid and `encoding_module(enc)` materializes the structure maps as well.
 `output=:raw` computes the finite fringe and returns `(P, H, pi)`.
 """
 function encode(S::Serialization.SCC2020; classifier::Symbol=:grid, degree::Union{Nothing,Integer}=nothing,
+                contractions=nothing, max_cells=Serialization._FENC_MAX_CELLS,
                 max_regions::Union{Nothing,Integer}=nothing, output::Symbol=:result, cache=:auto)
     normalized = _normalize_encoding_output(output)
     sc = _resolve_workflow_session_cache(cache)
@@ -86,9 +94,10 @@ function encode(S::Serialization.SCC2020; classifier::Symbol=:grid, degree::Unio
     if classifier !== :grid
         k == _scc_degree(S, nothing) ||
             throw(ArgumentError("encode: the quotient must use the presentation degree"))
-        doc = Serialization._fenc_call(() -> Serialization._fenc_from_scc(S, classifier))
+        doc = Serialization._fenc_call(() -> Serialization._fenc_from_scc(S, classifier; contractions, max_cells))
         return encode(doc; max_regions=something(max_regions, 10_000), output, cache=sc)
     end
+    contractions === nothing || throw(ArgumentError("encode: contractions require classifier=:collapse"))
     coords = _scc_axes(S, max_regions)
     grades, boundaries = _scc_chain(S, coords, k)
     orientation = ntuple(_ -> 1, length(coords))

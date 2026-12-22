@@ -142,15 +142,20 @@ function _fenc_smt_bound(io, name, x::AlgebraicReal)
         iszero(c) || print(io, " (* $(_fenc_smt_number(c)) (^ $name $k))")
     end
     print(io, ")))")
+    lo,hi = _fenc_isolate(x,roots,i)
+    l, h = _fenc_smt_bound(io, name, lo), _fenc_smt_bound(io, name, hi)
+    print(io, "(assert (< $l $name))(assert (< $name $h))")
+    return name
+end
+
+function _fenc_isolate(x,roots,i)
     scale = big(2)
     while true
         k = floor(BigInt, x * scale)
         lo, hi = k // scale, (k+1) // scale
         if (i == 1 || AlgebraicReal(roots[i-1]) <= lo) &&
            (i == length(roots) || AlgebraicReal(roots[i+1]) >= hi)
-            l, h = _fenc_smt_bound(io, name, lo), _fenc_smt_bound(io, name, hi)
-            print(io, "(assert (< $l $name))(assert (< $name $h))")
-            return name
+            return lo,hi
         end
         scale *= scale
     end

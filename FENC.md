@@ -212,8 +212,17 @@ Composition needs no representative grades. If you request them,
 vertex when available. A named grade stays a string. An unused intermediate
 vertex can share a final vertex with one that has a representative.
 
-`coarsen` constructs the full diagram on $P$ and respects `max_regions`.
-A compact description of many source cells can still have a small $P$.
+For a single vertex use `A.encoding_representative(enc, i)`. This searches
+compact assignments as intervals. An empty fiber or a polynomial classifier
+without sampled grades gives `nothing`. Use `A.encoding_requirements(enc)`
+to inspect the number of source cells when known, the number of target
+vertices, the expansion limit and the route used by `coarsen`.
+
+A constant diagram on a Fenc grid reduces to one label by dropping every
+cut and retaining the original domain. Otherwise `coarsen` uses a stored
+computational fringe when available or constructs the full diagram on $P$,
+subject to `max_regions`. A compact description of many source cells can
+still have a small $P$.
 
 ### Save a native grid
 
@@ -459,7 +468,7 @@ save the sparse quotient directly while the module is lazy. Once you
 materialize the module, the writer preserves its chosen bases by saving
 the dimensions and matrices.
 
-### Read an existing contraction
+### Supply contractions
 
 A `collapse` file specifies which adjacent cells to identify. TamerOp
 recovers the connected components of those steps. The label is the least
@@ -467,8 +476,102 @@ cell in lexicographic order in its component. A contracted map must be
 invertible. Maps between labels use coordinates at their representatives,
 including inverse maps when traversing a contracted step backwards.
 The reader checks that the projected order has no cycle through distinct
-labels and that paths give consistent maps. It takes the contractions
-from the file. It does not choose contractions or certify minimality.
+labels and that paths give consistent maps. The same checks apply when
+you supply rectangles directly.
+
+```julia
+import TamerOp.Advanced as A
+
+S = read_scc(IOBuffer("""
+scc2020
+2
+1 2
+1 0 ; 1:-2 2
+1 0 ;
+0 0 ;
+"""); field=TamerOp.CoreModules.QQField())
+steps = [(:x, 2:3, 2:2), (:y, 1:1, 1:2)]
+collapsed = encode(S; classifier=:collapse, contractions=steps)
+write_fenc("collapsed.fenc", S; classifier=:collapse, contractions=steps)
+transport = A.cell_transport(collapsed, (3,2))
+@assert transport.representative == (2,2)
+@assert transport.matrix == [1//2;;]
+```
+
+Both ranges give **cell indices**, starting at one. The first record
+identifies horizontal neighbors inside the rectangle, the second vertical
+neighbors. The first cell on each axis lies below its first threshold.
+The relation identifies the second generator with twice the first. Moving
+from cell $(3,2)$ to its representative reverses that map, so the
+coordinate is multiplied by $1/2$. The structure map of the resulting
+label to itself is the identity. `A.cell_transport` also accepts the
+original document. Neither operation chooses contractions.
+
+## Compare encodings
+
+For classifiers $a,b$ on the same domain, a pair $(i,j)$ is **realized**
+if some grade $x$ satisfies $a(x)=i$ and $b(x)=j$. The following operations
+retain precisely those pairs, numbered in lexicographic order.
+
+```julia
+cells = encode(S; classifier=:cuts)
+joint = A.joint_encoding(cells, collapsed)
+@assert A.check_joint_encoding(joint).valid
+translated = common_refinement(cells, collapsed, joint)
+p = projection_maps(joint)
+x = (1,0)
+i = A.locate(encoding_map(joint), x)
+@assert A.locate(p.left, i) == A.locate(encoding_map(cells), x)
+@assert A.locate(p.right, i) == A.locate(encoding_map(collapsed), x)
+```
+
+Use `common_refinement(cells, collapsed; realized=true)` when you need
+only the translated diagrams. The default still uses a shared target or
+the Cartesian product. The order on realized pairs is induced from the
+product. It can include comparisons that no pair of ordered grades witnesses.
+An identification on the source alone gives no conclusion about Ext or Tor
+computed on the two targets.
+
+Finite sources must have matching grades and order. On products of intervals
+the coordinates must have matching types, directions and bounds. Two cut
+partitions use their combined thresholds. A strict and an inclusive test at
+the same real threshold can make a singleton cell. For polynomial cases,
+Z3 checks which intersections contain a point in the domain. A cut at an
+irrational algebraic number can also be expressed by the sign of its
+minimal polynomial inside an interval isolating that root.
+
+`max_regions` defaults to 10,000 realized pairs. Constructing their induced
+order takes a quadratic number of comparisons. `max_cells` defaults to
+250,000 and limits explicit source lists, runs and candidate intersections.
+A compact grid can exceed this count if whole blocks have one label.
+
+### Verify a proposed identification
+
+`A.check_encoding_equivalence(left, right; mode, witness)` accepts Fenc
+documents or encodings. Read `.valid` and `.issues` on the result.
+
+| Mode | What is checked |
+| --- | --- |
+| `:stored` | Original Fenc records, including names, assignments, contractions and the chosen diagram. Formatting differences such as comments and line endings are ignored. |
+| `:encoding` (default) | A bijection of the two targets preserving and reflecting order, matching the classifiers and identifying all spaces and maps, including unused vertices. |
+| `:pullback` | One change of basis for each realized pair, in lexicographic order, commuting with the maps required by source comparisons. |
+
+In `:encoding` mode, use `witness=(labels=g, bases=B)`. Vertex $i$
+corresponds to $g(i)$ and $B_i$ carries coordinates from the left space
+into the right one. Each matrix must be invertible over the common field.
+For every generating arrow $i\le j$, the check is
+$B_j L_{ij}=R_{g(i),g(j)}B_i$. For example, maps given by the scalars
+2 and 3 on a chain of two vertices commute with the changes of basis
+`B = [[2;;], [3;;]]` over the rationals. Equal dimensions and ranks alone
+do not check that equation.
+
+Omitted assignments and matrices mean identities. In `:pullback` mode
+provide only `bases`. Stored comparisons take no witness.
+`A.check_coarsening(original, coarse; witness=(labels=g, bases=B))`
+checks the same equations with a monotone assignment that may identify
+vertices. A direct postcomposition remembers its assignment. A failed
+check rejects the supplied witness. Other identifications may exist.
+An unsupported operation or a resource limit raises `A.UnsupportedFenc`.
 
 ## Validation and size limits
 
@@ -521,12 +624,15 @@ requirement. Reaching a limit does not establish that the file is invalid.
   dimension vector still visits the target vertices.
 - On a product of chains, `betti_table(enc; vertices=...)` can compute each
   column using its vertex and those reached by moving one step back in any
-  subset of coordinates. Other orders, selections beyond the local size
-  limits and calls with an explicit `SessionCache` can require the full module.
+  subset of coordinates. Implicit diagrams use this formula even with
+  an explicit `SessionCache`. Separated selections are processed in batches.
+  Other orders and individual cubes beyond the local size limit can
+  require the full module.
 - For contractions the reader first checks whether intervals of contracted
   steps permit a sweep by columns. The sweep allows up to 20 million axis
   positions in total and 20 million intervals in each direction before
-  merging overlaps. When the interval conditions fail, the
+  merging overlaps. A second attempt can complete contracted sides
+  forced by commuting squares. When the interval conditions still fail, the
   general algorithm visits individual cells. `read_fenc(io; max_cells=250_000)`
   limits this last calculation. Set `max_cells=nothing` to remove that limit.
 - `A.check_poset(encoding_poset(enc))` checks a product by its axes and
@@ -541,9 +647,11 @@ requirement. Reaching a limit does not establish that the file is invalid.
   Use `encode(doc; max_regions=nothing)` to remove the label limit.
   By default expansion also stops at 20 million entries across the dense
   cover matrices. Removing the label limit removes this guard as well.
-- Exporting a native grid generally constructs its module. Above 250,000
-  labels the writer requires explicit materialization with `encoding_module`
-  before taking that step. The sparse quotient path avoids this expansion.
+- When an implicit native grid has the cell order, the writer uses a
+  sparse quotient when available. Otherwise it queries dimensions and
+  cover maps individually. Explicit grid export still visits all cells
+  and buffers the file for validation. Use `write_fenc(io, enc; max_cells=...)`
+  to change the default limit of 250,000 cells for that traversal.
 - Strict validation of explicit matrices with nonzero spaces handles up to
   five million vertices.
 - For native boxes and lattices, the writer traverses an existing table

@@ -115,9 +115,14 @@
         end
         check_components(e)
         io = IOBuffer()
+        @test_throws TOA.UnsupportedFenc write_fenc(io,e;max_cells=1)
+        @test position(io) == 0
         write_fenc(io,e)
+        @test !describe(e).materialized
+        @test describe(e).module_dims === nothing
         d = read_fenc(seekstart(io))
         f = encode(d;max_regions=2)
+        @test TOA.check_encoding_equivalence(e,f;mode=:pullback).valid
         check_components(f)
         @test betti_table(f;vertices=[2,1,2],pad_to=2) == [0 3 0;1 0 1;0 0 0]
         @test size(betti_table(f;vertices=Int[])) == (1,0)

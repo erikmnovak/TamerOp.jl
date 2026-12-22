@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- [Planar presentations](FENC.md#supply-contractions) accept contractions
+  supplied by the caller. `TamerOp.Advanced.cell_transport` recovers the
+  change of basis from a cell to its representative.
+- `common_refinement(A,B; realized=true)` uses only label pairs attained
+  on the common source. The [comparison operations](FENC.md#compare-encodings)
+  verify supplied label assignments and changes of basis.
+- Implicit encodings support indexed representatives and inspection of
+  expansion limits. Selected Betti queries on grids retain the local
+  computation with a session cache. Constant Fenc grids coarsen directly
+  to one label. Native grids can be written by querying their cover maps.
 - A landscape kernel chooses its grid from the slice endpoints. Each
   module has the same feature vector across comparisons on those slices.
 - Projected barcodes retain exact grades. Comparisons require a shared

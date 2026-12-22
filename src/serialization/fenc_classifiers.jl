@@ -149,11 +149,16 @@ function EncodingCore._assigned_representatives(pi::_FencMap, labels, n)
     end
     cells === nothing && return nothing
     d.domain === :finite && return _fenc_finite_grades(d.source,cells)
-    indices = CartesianIndices(reverse(Tuple(a.size for a in d.axes)))
-    return map(cells) do i
-        cell = d.target === :image ? _fenc_vertex(d,i) : reverse(Tuple(indices[i]))
-        ntuple(k -> _fenc_sample(d.source[k],d.axes[k],cell[k]),length(cell))
+    return map(i -> _fenc_sample_cell(d,i),cells)
+end
+function _fenc_sample_cell(d,i)
+    cell = if d.target === :image
+        _fenc_vertex(d,i)
+    else
+        indices = CartesianIndices(reverse(Tuple(a.size for a in d.axes)))
+        reverse(Tuple(indices[i]))
     end
+    return ntuple(k -> _fenc_sample(d.source[k],d.axes[k],cell[k]),length(cell))
 end
 
 # Planar box and lattice views need the cuts, not a description of the

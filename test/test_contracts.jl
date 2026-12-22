@@ -223,7 +223,9 @@ end
         @test getfield(TamerOp, name) === getfield(SER, name) === getfield(TOA, name)
         @test Base.Docs.hasdoc(TamerOp, name)
     end
-    for name in (:FencDocument, :UnsupportedFenc, :check_fenc)
+    for name in (:FencDocument, :UnsupportedFenc, :check_fenc, :cell_transport,
+                 :check_encoding_equivalence, :check_coarsening,
+                 :encoding_representative, :encoding_requirements)
         @test name in TamerOp.ADVANCED_ONLY_API
         @test getfield(TOA, name) === getfield(SER, name)
         @test Base.Docs.hasdoc(TOA, name)

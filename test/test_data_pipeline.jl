@@ -23,6 +23,10 @@ end
     include("helpers/slice_grades.jl")
 end
 
+@testset "Fenc construction and refinement" begin
+    include("helpers/fenc_refinement.jl")
+end
+
 @testset "Fenc files and encodings" begin
     include("helpers/fenc.jl")
     include("helpers/fenc_export.jl")

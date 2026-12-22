@@ -124,30 +124,35 @@ function _selected_betti_table(M, vertices, opts::ResolutionOptions, pad_to; thr
         push!(stencils, stencil); push!(nonzero_ids, v)
     end
     answers = zeros(Int, maxlen+1, length(unique_ids))
-    if !isempty(stencils)
-        # reduce(vcat, ...) may return the original vector for one stencil;
-        # preserve its mask-to-vertex order when sorting the shared labels.
-        labels = sort!(unique(reduce(vcat, (s.labels for s in stencils))))
-        # Bound the dense induced order used for sparse, separated selections.
-        # Broad queries retain the existing resolution route instead of
-        # allocating an unbounded square relation matrix.
-        length(labels) > 4096 && !(M isa PModule) && labels != 1:FiniteFringe.nvertices(P) && return nothing
+    col = Dict(v => i for (i,v) in enumerate(unique_ids))
+    # Separate batches of predecessor cubes bound the dense induced order.
+    # A broad selection should not force the entire parent diagram to load.
+    first_idx = 1
+    while first_idx <= length(stencils)
+        last_idx = first_idx
+        count = length(stencils[first_idx].labels)
+        while last_idx < length(stencils)
+            count += length(stencils[last_idx+1].labels)
+            !(M isa PModule) && count > 512 && break
+            last_idx += 1
+        end
+        labels = sort!(unique([v for i in first_idx:last_idx for v in stencils[i].labels]))
         local_module, local_labels = _query_module(M, labels)
         lookup = Dict(labels[i] => local_labels[i] for i in eachindex(labels))
-        col = Dict(v => i for (i,v) in enumerate(unique_ids))
         # All source construction is sequential. Map composition is already
         # synchronized by Modules; each worker owns its matrices and output.
         Modules._get_cover_cache(local_module.Q)
-        _foreach_workchunk(length(stencils); threads) do indices, _
-            for j in indices
+        _foreach_workchunk(last_idx-first_idx+1; threads) do indices, _
+            for k in indices
+                j = first_idx+k-1
                 stencil = stencils[j]
                 local_ids = [lookup[v] for v in stencil.labels]
                 answers[:,col[nonzero_ids[j]]] = _koszul_betti(local_module, stencil, local_ids, maxlen, opts.check)
             end
         end
+        first_idx = last_idx+1
     end
-    columns = Dict(v => i for (i,v) in enumerate(unique_ids))
-    return _selected_betti_columns(answers, [columns[v] for v in ids], pad_to)
+    return _selected_betti_columns(answers, [col[v] for v in ids], pad_to)
 end
 
 """

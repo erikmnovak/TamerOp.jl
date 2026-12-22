@@ -9,14 +9,25 @@ _fenc_error(msg) = throw(ArgumentError("Fenc: $msg"))
 _fenc_limit(msg) = throw(UnsupportedFenc(msg))
 const _Cell = NTuple{2,Int}
 const _Contract = NTuple{4,Int}
+const _FencStepBox = Tuple{Int,_Contract}
 const _FENC_MAX_CELLS = 250_000
+
+function _fenc_cell_budget(limit)
+    limit === nothing || (limit isa Int && limit > 0) ||
+        _fenc_error("expected a positive max_cells or nothing")
+    return limit
+end
 
 struct _FencAxis
     values::Union{Vector{QQ},Vector{_GradeValue}}
     strict::BitVector
     step::_GradeValue
     size::Int
+    # Lattice predicates are normalized for lookup. Stored equality also
+    # distinguishes an open cut at k from a closed cut at k+1.
+    written_strict::BitVector
 end
+_FencAxis(values,strict,step,size) = _FencAxis(values,strict,step,size,strict)
 
 # Several cases may name the same vertex. Keep the predicate text to write
 # a new label without having to reconstruct the formula from its syntax tree.
@@ -56,6 +67,7 @@ struct FencDocument{F,D,I}
     axes::Vector{_FencAxis}
     assignments::Vector{_Assignment}
     cases::Vector{_FencCase}
+    contractions::Vector{_FencStepBox}
     diagram::Symbol
     data::D
     index::I
@@ -168,7 +180,7 @@ function _fenc_read_classifier(io,domain,strict)
     axes = _FencAxis[]
     lists = _Assignment[]
     cases = _FencCase[]
-    horizontal, vertical = _Contract[], _Contract[]
+    contractions = _FencStepBox[]
     if cl === :cuts || planar
         axes = [_fenc_axis(io, name, axis) for (name,axis) in zip(params,Q)]
         sizes = [a.size for a in axes]
@@ -194,16 +206,12 @@ function _fenc_read_classifier(io,domain,strict)
             dir = findfirst(==(axis),params)
             dir === nothing && _fenc_error("unknown contraction direction")
             x, y = _fringe_span(a,sizes[1]), _fringe_span(b,sizes[2])
-            if dir == 1
-                push!(horizontal, (first(x),last(x),first(y),last(y)))
-            else
-                push!(vertical, (first(y),last(y),first(x),last(x)))
-            end
+            push!(contractions, (dir,(first(x),last(x),first(y),last(y))))
         end
     end
     names = decl !== nothing && decl.vertices isa Vector{String} ? decl.vertices : String[]
     return (;domain,parameters=params,source=Q,target,order=P,names,classifier=cl,axes,
-            assignments=lists,cases,decl,horizontal,vertical,index=nothing,validated=strict)
+            assignments=lists,cases,decl,contractions,index=nothing,validated=strict)
 end
 
 function _fenc_parse(bytes, strict, limit)
@@ -219,7 +227,7 @@ function _fenc_parse(bytes, strict, limit)
         if c.classifier === :joins && strict
             index = _fenc_joins(data)
         elseif c.classifier === :collapse && strict
-            index = _fenc_collapse(data, c.horizontal, c.vertical, sizes, F, limit)
+            index = _fenc_collapse(data, c.contractions, sizes, F, limit)
         end
     else
         c.target === :image && _fenc_error("target image requires a quotient diagram")
@@ -229,7 +237,7 @@ function _fenc_parse(bytes, strict, limit)
     end
     _fringe_record(io) === nothing || _fenc_error("unexpected record after diagram")
     return FencDocument(F,domain,c.parameters,c.source,c.target,c.order,c.names,c.classifier,
-                        c.axes,c.assignments,c.cases,dg,data,index,bytes,strict)
+                        c.axes,c.assignments,c.cases,c.contractions,dg,data,index,bytes,strict)
 end
 
 function _fenc_call(f)
@@ -257,7 +265,7 @@ that limit or `validation=:syntax` for inspection without global checks.
 """
 function read_fenc(io::IO; validation::Symbol=:strict, max_cells=_FENC_MAX_CELLS)
     validation in (:strict,:syntax) || _fenc_error("expected :strict or :syntax")
-    max_cells === nothing || (max_cells isa Int && max_cells > 0) || _fenc_error("expected a positive max_cells or nothing")
+    _fenc_cell_budget(max_cells)
     return _fenc_call(() -> _fenc_parse(read(io), validation === :strict, max_cells))
 end
 read_fenc(path::AbstractString; kw...) = open(io->read_fenc(io;kw...),path,"r")
@@ -272,7 +280,7 @@ function check_fenc(d::FencDocument; throw::Bool=false, max_cells=_FENC_MAX_CELL
     try
         if d.bytes === nothing
             io = IOBuffer()
-            _fenc_write_quotient(io,d.field,d.classifier,d.axes,d.data)
+            _fenc_write_quotient(io,d)
             read_fenc(IOBuffer(take!(io));max_cells)
         else
             read_fenc(IOBuffer(d.bytes);max_cells)

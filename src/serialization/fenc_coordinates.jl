@@ -94,10 +94,12 @@ function _fenc_axis(io, name, axis)
     iseven(length(tokens)) || _fenc_error("expected threshold tests")
     values = occursin("root[", tests) ? _GradeValue[] : QQ[]
     strict = BitVector()
+    written = axis.integer ? BitVector() : strict
     operators = axis.direction == 1 ? (">", ">=") : ("<", "<=")
     for k in 1:2:length(tokens)
         tokens[k] in operators || _fenc_error("invalid comparison on $name")
         open = tokens[k] == first(operators)
+        axis.integer && push!(written,open)
         t = _orient(axis.direction, _fenc_coordinate(tokens[k+1], axis.integer))
         if axis.integer && open
             t += 1
@@ -109,7 +111,7 @@ function _fenc_axis(io, name, axis)
         push!(strict, open)
     end
     isempty(values) || _fenc_check_ends(axis, name, first(values), first(strict), last(values), last(strict))
-    return _FencAxis(values, strict, zero(QQ), length(values)+1)
+    return _FencAxis(values, strict, zero(QQ), length(values)+1,written)
 end
 
 function _fenc_axis_index(a, x)

@@ -37,7 +37,7 @@ _wide_slice_integer(x::Union{Tuple,AbstractArray}) = !(eltype(x) <: AbstractFloa
 function _exact_box_scalar(box)
     _has_coordinate(AlgebraicReal, box) && return AlgebraicReal
     if all(a -> eltype(a) <: Union{Integer,Rational}, box) ||
-       _has_coordinate(Union{Rational,BigInt}, box) || _wide_slice_integer(box)
+       _has_coordinate(Union{Rational,BigInt,BigFloat}, box) || _wide_slice_integer(box)
         return Rational{BigInt}
     end
     return nothing
@@ -92,7 +92,7 @@ function _exact_sampled_chain(::Type{T}, pi, x0, dir, opts;
         box2=nothing, drop_unknown::Bool=true, dedup::Bool=true,
         check_chain::Bool=false, endpoints=false) where T
     all(isfinite,x0) || throw(ArgumentError("slice offsets must be finite"))
-    x, d = T[x0...], T[dir...]
+    x, d = _grade_convert.(T, x0), _grade_convert.(T, dir)
     axes = _grade_axes(pi)
     n = dimension(pi)
     length(x) == length(d) == n || throw(ArgumentError("slice coordinate dimension mismatch"))
@@ -103,14 +103,14 @@ function _exact_sampled_chain(::Type{T}, pi, x0, dir, opts;
         times = T[]
         for raw in ts
             isfinite(raw) || throw(ArgumentError("sample times must be finite"))
-            t = T(raw)
+            t = _grade_convert(T, raw)
             isempty(times) || last(times) <= t ||
                 throw(ArgumentError("sample times must be nondecreasing"))
             push!(times, t)
         end
     end
-    lower = tmin === nothing ? nothing : T(tmin)
-    upper = tmax === nothing ? nothing : T(tmax)
+    lower = tmin === nothing ? nothing : _grade_convert(T, tmin)
+    upper = tmax === nothing ? nothing : _grade_convert(T, tmax)
     boxes = (opts.box, box2)
     for raw in boxes
         raw === nothing && continue
@@ -118,7 +118,7 @@ function _exact_sampled_chain(::Type{T}, pi, x0, dir, opts;
         length(box[1]) == length(box[2]) == n || throw(ArgumentError("slice window dimension mismatch"))
         all(box[1] .<= box[2]) || throw(ArgumentError("slice window endpoints must be ordered"))
         for i in 1:n
-            a, b = T(box[1][i]), T(box[2][i])
+            a, b = _grade_convert(T, box[1][i]), _grade_convert(T, box[2][i])
             if iszero(d[i])
                 a <= x[i] <= b || return Int[], T[]
             else
@@ -179,11 +179,11 @@ end
 function _compile_exact_slices(::Type{T}, pi, dirs, offs, opts, normalize_dirs,
         direction_weight, offset_weights, normalize_weights, drop_unknown, filtered) where T
     directions = map(collect(dirs)) do raw
-        d = T[raw...]
+        d = T[_grade_convert(T, v) for v in raw]
         _oriented_slice_direction(pi, d)
         _normalize_slice_direction(d, normalize_dirs)
     end
-    offsets = [T[x...] for x in offs]
+    offsets = [T[_grade_convert(T, v) for v in x] for x in offs]
     nd,no = length(directions),length(offsets)
     nd > 0 && no > 0 || throw(ArgumentError("directions and offsets must be nonempty"))
     wdir = Float64[SliceInvariants.direction_weight(_oriented_slice_direction(pi,d),direction_weight) for d in directions]

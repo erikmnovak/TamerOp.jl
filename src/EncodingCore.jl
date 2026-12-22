@@ -38,7 +38,7 @@ Contributor note
 module EncodingCore
 
 using ..CoreModules: QQ, EncodingCache, SessionCache, _encoding_cache!, _WORKFLOW_ENCODING_CACHE_KEY
-using ..ExactReals: AlgebraicReal
+using ..ExactReals: AlgebraicReal, _grade_convert
 
 include("encoding_core/grade_domains.jl")
 
@@ -682,7 +682,7 @@ function GridEncodingMap(P, coords::NTuple{N,AbstractVector};
     if T <: AbstractFloat && any(a -> eltype(a) <: Union{Integer,Rational}, coords)
         T = QQ
     end
-    coords = map(a -> a isa Vector{T} ? a : collect(T, a), coords)
+    coords = map(a -> a isa Vector{T} ? a : T[_grade_convert(T, x) for x in a], coords)
     sizes = map(length, coords)
     total = foldl(Base.checked_mul, sizes; init=1)
     vertices = _grid_vertex_count(P)

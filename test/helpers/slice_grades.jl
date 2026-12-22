@@ -309,6 +309,7 @@
         b = land(split;os=reverse(os))
         @test a.values == reverse(b.values;dims=2)
         # Positive multiples have the same direction after L1 normalization.
+        @test MI.mp_landscape_kernel(a,a; sigma=1e-200) == 1.0
         @test dist(a,land(split;os,ds=[[2]])) == 0
         other = deepcopy(a)
         other.directions[1][1] = 2
@@ -354,6 +355,9 @@
             return encode(G,OPT.FiltrationSpec(kind=:graded);degree=0,
                           field=CM.QQField(),stage=:encoding_result)
         end
+        # The edge reaches x(t) = -R + R*t at t=2 even if R+R overflows.
+        R = 1e308
+        @test line(edge(0.,R), nothing; x=[-R], d=[R]) == Dict((1.,2.)=>1, (1.,Inf)=>1)
         tied = line(edge(0,0),nothing)
         @test tied == Dict((0,0)=>1,(0,Inf)=>1)
         @test vec(S.persistence_landscape(tied;tgrid=0:2,kmax=1).values) == [0.,1.,2.]
@@ -370,6 +374,176 @@
                 window(box) = line(e,ts;d=[1.],x=[0.],opts=OPT.InvariantOptions(;box))
                 @test window(:auto) == window(S.window_box(e.pi))
                 @test all(p -> isfinite(last(p)),keys(window(:auto)))
+            end
+        end
+    end
+
+    @testset "A single landscape feature map for all module pairs" begin
+        e = chain_encoding([0.,1.,1000.,1001.])
+        dims = [1,0,1,0]
+        M = MD.PModule{QQ}(e.M.Q, dims,
+            Dict((i,i+1) => zeros(QQ,dims[i+1],dims[i]) for i in 1:3))
+        specs = [(chain=[1,2,3,4], values=[0.,1.,1000.,1001.,2001.])]
+        plan = S.compile_slices(e.pi, OPT.InvariantOptions(); directions=[[1.]], offsets=[[0.]],
+            ts=[0.,1.,1000.,1001.,1501.], threads=false)
+        @test only(S.slice_barcodes(M,specs; threads=false).barcodes) ==
+            Dict((0,1)=>1,(1000,1001)=>1)
+        # At t=1000.5 the two first layers are 0.5 and 1000.5.
+        grid = range(0.,2001.; length=401)
+        for slices in (specs,plan)
+            gram(tg) = [S.slice_kernel(a,b,slices; kind=:landscape_linear,
+                tgrid=tg, threads=false) for a in (M,e.M), b in (M,e.M)]
+            g = gram(nothing)
+            @test isapprox(g, gram(grid))
+            @test isapprox(g[1,2], 500.25)
+            @test det(g) >= 0
+        end
+    end
+
+    @testset "Pushforwards along exact order isomorphisms" begin
+        F = TamerOp.Fibered2D
+        e = chain_encoding([0.,1.,2.])
+        P = e.M.Q
+        middle = IR.pmodule_from_fringe(FF.one_by_one_fringe(P,FF.principal_upset(P,2),
+            FF.principal_downset(P,2), QQ(1); field=CM.QQField()))
+        h = big(1)//big(2)^60
+        for grades in (QQ[0,1,1+h], [0,K,K+1])
+            direct = F.projected_arrangement(P,grades)
+            geometric = F.projected_arrangement(chain_encoding(grades).pi; Q=P, dirs=[[1]])
+            for ar in (direct,geometric), side in (:left,:right)
+                c = F.projected_barcode_cache(middle,ar; side)
+                bc = only(F.projected_barcodes(F.projected_barcodes(c; threads=false)))
+                @test bc == Dict((grades[2],grades[3])=>1)
+            end
+        end
+        @test_throws ArgumentError F.projected_arrangement(P,[0,2,1]; enforce_monotone=:bad)
+        bad = F.projected_arrangement(P,[0,2,1]; enforce_monotone=:none)
+        @test !F.check_projected_arrangement(bad).valid
+        @test_throws ArgumentError F.projected_barcode_cache(middle,bad)
+        @test F.check_projected_arrangement(F.projected_arrangement(P,[0,2,1])).valid
+
+        dirs = [[1.],[4.]]
+        ar = F.projected_arrangement(e.pi; Q=P,dirs)
+        reversed = F.projected_arrangement(e.pi; Q=P,dirs=reverse(dirs))
+        a = F.projected_barcode_cache(middle,ar)
+        b = F.projected_barcode_cache(middle,reversed)
+        z = F.projected_barcode_cache(MD.zero_pmodule(P; field=CM.QQField()),ar)
+        different = F.projected_barcode_cache(MD.zero_pmodule(P; field=CM.F2()),ar)
+        for f in (F.projected_distances,F.projected_distance,F.projected_kernel)
+            @test_throws ArgumentError f(a,b)
+            @test_throws ArgumentError f(a,different)
+        end
+        @test isapprox(F.projected_distance(a,z), 1.25)
+        for f in (F.projected_distance,F.projected_kernel)
+            @test isapprox(f(a,z; dir_weights=[1e308,1e308]), f(a,z))
+            for w in ([2.,-1.],[Inf,1.],[0.,0.])
+                @test_throws ArgumentError f(a,z; dir_weights=w)
+            end
+        end
+        for out in (F.projected_barcodes(a), F.projected_distances(a,z))
+            F.projection_directions(out)[1][1] = 0.
+            @test F.projection_directions(F.projected_barcodes(a)) == dirs
+            @test F.check_projected_barcode_cache(a).valid
+        end
+    end
+
+    @testset "Sliced power means, maxima and raw weights" begin
+        e = chain_encoding([0.,1.])
+        Z = MD.zero_pmodule(e.M.Q; field=CM.QQField())
+        req = (; directions=[[1.]], offsets=[[0.],[0.]], ts=[0.,2.],
+            weight=:none, offset_weights=[1.,1.])
+        for metric in (S.sliced_bottleneck_distance, S.sliced_wasserstein_distance)
+            extra = metric === S.sliced_wasserstein_distance ? (;q=Inf) : (;)
+            for threads in (false,true), cache in (nothing,S.SlicePlanCache())
+                opt = OPT.InvariantOptions(;threads)
+                dist(N; kw...) = metric(e.M,N,e.pi,opt; req...,extra...,cache,kw...)
+                # Both copies of [0,4) cost two to delete.
+                for p in (2,2048,Inf)
+                    @test dist(e.M; agg=:pmean, agg_p=p) == 0.
+                    @test isapprox(dist(Z; agg=:pmean, agg_p=p), 2.)
+                end
+                @test dist(Z; agg=:max) == 1.
+                for agg in (:maximum,maximum,first)
+                    @test dist(Z; agg) == 2.
+                end
+                @test dist(Z; normalize_weights=false) == 4.
+                @test isapprox(dist(Z; agg=:pmean, normalize_weights=false), sqrt(8))
+                for divisor in (-1.,0.,Inf)
+                    @test_throws ArgumentError dist(Z; agg_norm=divisor)
+                end
+                @test_throws ArgumentError dist(Z; agg=:pmean,agg_p=-Inf)
+            end
+        end
+        for w in (-1.,Inf,NaN)
+            @test_throws ArgumentError S.matching_distance_approx(e.M,Z,[(chain=[1,2], weight=w)])
+        end
+        for field in (CM.QQField(),CM.F2(),CM.PrimeField(3),CM.RealField(Float64))
+            z = MD.zero_pmodule(e.M.Q; field)
+            for metric in (S.sliced_bottleneck_distance, S.sliced_wasserstein_distance)
+                @test metric(z,z,e.pi,OPT.InvariantOptions(); req...,agg=:pmean,agg_p=Inf) == 0.
+            end
+        end
+    end
+
+    @testset "Exact times, repeated labels and plan ownership" begin
+        h = big(1)//big(2)^300
+        x = setprecision(BigFloat,512) do
+            BigFloat(1) + BigFloat(2)^-300
+        end
+        e = chain_encoding(BigFloat[1,x],0)
+        @test line(e,BigFloat[1,x]) == Dict((1,1+h)=>1,(1+h,1+2h)=>1)
+        rev = chain_encoding([0,1],0; sign=-1)
+        plan = S.compile_slices(rev.pi,OPT.InvariantOptions(); directions=[[-1]],
+            offsets=[[0]],ts=QQ[0,1//2,1],dedup=false,threads=false)
+        specs = S.collect_slices(plan)
+        @test !S.check_slice_specs([S.SliceSpec([1,2,1])]).valid
+        @test only(specs).chain == [1,1,2]
+        @test S.check_slice_specs(specs).valid
+        @test only(S.slice_barcodes(rev.M,specs).barcodes) == Dict((0,1)=>1,(1,3//2)=>1)
+
+        e = chain_encoding([0.,1.])
+        req = (; directions=[[1.]], offsets=[[0.],[1.]], ts=[0.,1.],
+            offset_weights=[2.,3.], normalize_weights=false, cache=S.SlicePlanCache(), threads=false)
+        p = S.compile_slices(e.pi,OPT.InvariantOptions();req...)
+        S.plan_offsets(p)[1][1] = 9.
+        S.plan_directions(p)[1][1] = 0.
+        S.plan_weights(p)[1,1] = 0.
+        fresh = S.compile_slices(e.pi,OPT.InvariantOptions();req...)
+        @test S.plan_offsets(fresh) == req.offsets
+        @test S.plan_directions(fresh) == req.directions
+        @test S.slice_barcodes(e.M,e.pi;req...).weights == [2. 3.]
+        for (normalize_weights,expected) in ((true,1.),(false,5.))
+            v = S.slice_features(e.M,p; featurizer=bc->1.,aggregate=:sum,normalize_weights)
+            @test isapprox(S.slice_features(v), expected)
+        end
+        @test S.plan_weights(p) == [2. 3.]
+    end
+
+    @testset "Image centers, signed zero and extreme scales" begin
+        e = chain_encoding([0.,1.])
+        specs = [(chain=[1],values=[K+1,K+2])]
+        for xgrid in ([K+1,K+4],[K,K+1])
+            img = S.persistence_image(Dict((K+1,K+2)=>1); xgrid,ygrid=[1],sigma=.1)
+            r = S.slice_features(e.M,specs; featurizer=:image,img_xgrid=xgrid,
+                img_ygrid=[1],img_sigma=.1,threads=false)
+            @test isapprox(vec(S.slice_features(r)), vec(img.values))
+        end
+        r = S.slice_features(e.M,[(chain=[1],values=[100,101])]; featurizer=:image,
+            img_coords=:birth_death,img_nbirth=5,img_npers=5,img_sigma=.1,threads=false)
+        @test maximum(S.slice_features(r)) == 1.
+        l = S.persistence_landscape(Dict((-1,1)=>1); tgrid=[0.,1.])
+        @test S.landscape_value(l,1,-0.) == S.landscape_value(l,1,0.) == 1.
+        b = Dict((0.,1.)=>1)
+        @test S.wasserstein_kernel(b,b; sigma=1e-200) == 1.
+        for h in (1e-200,1e200)
+            bar = Dict((0.,h)=>1)
+            @test isapprox(S.barcode_summary(bar).l2_persistence, h)
+            @test isapprox(S.persistence_silhouette(bar; tgrid=[0.,h/2,h])[2], h/2)
+            @test isapprox(S.barcode_entropy(Dict((0.,h)=>2);p=2), 1.)
+            for differentiable in (false,true)
+                img = S.persistence_image(bar; xgrid=[0.],ygrid=[h],sigma=h,
+                                          normalize=:l2,differentiable)
+                @test isapprox(only(img.values), 1.)
             end
         end
     end

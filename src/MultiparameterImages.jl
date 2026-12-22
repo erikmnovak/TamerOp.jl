@@ -60,7 +60,7 @@ import ..Serialization: save_mpp_decomposition_json, load_mpp_decomposition_json
 import ..Modules: PModule, map_leq, CoverCache, _get_cover_cache
 import ..IndicatorResolutions: pmodule_from_fringe
 import ..ZnEncoding: ZnEncodingMap
-import ..SliceInvariants: collect_slices, CompiledSlicePlan, SliceBarcodesResult, slice_barcode, slice_barcodes,
+import ..SliceInvariants: _distance_gaussian, collect_slices, CompiledSlicePlan, SliceBarcodesResult, slice_barcode, slice_barcodes,
                           _slice_barcode_packed, _bottleneck_matching_points,
                           _slice_barcode_packed_with_workspace, _slice_endpoints,
                           _persistence_landscape_values!,
@@ -2426,9 +2426,8 @@ function mp_landscape_kernel(
     if kind == :gaussian
         if gamma === nothing
             sigma > 0 || error("mp_landscape_kernel: sigma must be > 0")
-            gamma = 1.0 / (2.0 * float(sigma)^2)
         end
-        return exp(-float(gamma) * d^2)
+        return _distance_gaussian(d, sigma, gamma)
     elseif kind == :laplacian
         sigma > 0 || error("mp_landscape_kernel: sigma must be > 0")
         return exp(-d / float(sigma))

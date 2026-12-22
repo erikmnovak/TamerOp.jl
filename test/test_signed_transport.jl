@@ -19,6 +19,21 @@
         end
         return best
     end
+    @testset "Stored precision of atom positions" begin
+        h = big(1)//big(2)^300
+        x = setprecision(BigFloat, 512) do
+            BigFloat(1) + BigFloat(2)^-300
+        end
+        a, b = measure([(x,)], [1]), measure([(1,)], [1])
+        @test x > 1
+        for metric in (:l1, :linf)
+            result = TO.signed_transport(a, b; metric, witness=true)
+            @test result.cost == h
+            @test SM.check_signed_transport(result).valid
+        end
+        @test isapprox(only(TO.signed_convolution(a; axes=([1],), sigma=h).values), exp(-0.5))
+    end
+
     @testset "Balanced exact costs and certificates" begin
         z=empty_measure(1)
         mu=measure([(0,),(2,),(5,)],[2,-3,1])

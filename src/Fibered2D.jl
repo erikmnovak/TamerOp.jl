@@ -1,5 +1,5 @@
 module Fibered2D
-using ..ExactReals: AlgebraicReal
+using ..ExactReals: AlgebraicReal, _grade_convert
 
 # -----------------------------------------------------------------------------
 # Fibered2D.jl
@@ -20,10 +20,10 @@ using ..CoreModules: _foreach_workchunk, EncodingCache, AbstractCoeffField, Regi
                      AbstractSlicePlanCache
 using ..Options: InvariantOptions
 import ..DataTypes: ambient_dim
-using ..EncodingCore: PLikeEncodingMap, CompiledEncoding, locate, axes_from_encoding, dimension, representatives
+using ..EncodingCore: PLikeEncodingMap, CompiledEncoding, locate, axes_from_encoding, dimension, representatives, _sample_type
 using Statistics: mean
 using ..Stats: _wilson_interval
-using ..Encoding: EncodingMap
+using ..Encoding: EncodingMap, check_encoding_map
 import ..Encoding: source_poset
 using ..PLPolyhedra
 using ..RegionGeometry: region_weights, region_volume, region_bbox, region_widths,
@@ -84,7 +84,7 @@ import ..SliceInvariants: SliceBarcodesResult, nslices,
                           slice_chain, slice_barcodes, slice_kernel, slice_barcode,
                           direction_weight, _direction_weight, encoding_box, window_box,
                           default_directions, _extend_values,
-                          _offset_sample_weights,
+                          _offset_sample_weights, _prepare_slice_weights!,
                           bottleneck_distance, wasserstein_distance, _barcode_kernel
 
 @inline _resolve_box(pi, box) = (box === :auto ? window_box(pi) : box)
@@ -3439,6 +3439,16 @@ function _monotone_upper_closure(Q::AbstractPoset, s::AbstractVector{<:Real})
     return t
 end
 
+# Determine the arithmetic before taking a dot product or identifying equal
+# grades. A rational representative times a floating direction is still exact
+# when the direction is interpreted as the stored binary rational.
+function _projection_type(values, source=nothing)
+    (source === AlgebraicReal || any(x -> x isa AlgebraicReal, values)) && return AlgebraicReal
+    (source === Rational{BigInt} || any(x -> x isa Union{Integer,Rational,BigFloat}, values)) &&
+        return Rational{BigInt}
+    return Float64
+end
+
 """
     projected_arrangement(Q::AbstractPoset, values; enforce_monotone=:upper)
 
@@ -3448,7 +3458,8 @@ map determined by a real-valued function on the elements of `Q`.
 If `enforce_monotone=:upper`, we replace `values` by its minimal isotone majorant
 so that the resulting map `Q -> chain` is guaranteed monotone.
 
-Real algebraic values retain their exact ordering and barcode endpoints. This
+With `:none`, the values must already be monotone for a pushforward.
+Integer, rational and real algebraic grades retain their ordering and endpoints. This
 finite-chain pushforward is a different construction from restriction to a
 line; preserving its scalar grades does not identify those two constructions.
 
@@ -3460,8 +3471,10 @@ function projected_arrangement(Q::AbstractPoset, values::AbstractVector{<:Real};
                                dir = nothing)
     length(values) == nvertices(Q) || error("values must have length nvertices(Q)")
 
-    T = any(x -> x isa AlgebraicReal,values) ? AlgebraicReal : Float64
-    input_values = T.(values)
+    enforce_monotone in (:upper, :none) || throw(ArgumentError("enforce_monotone must be :upper or :none"))
+    all(isfinite, values) || throw(ArgumentError("projection values must be finite"))
+    T = _projection_type(values)
+    input_values = _grade_convert.(T, values)
     t = enforce_monotone == :upper ? _monotone_upper_closure(Q, input_values) : input_values
 
     uvals = sort(unique(t))
@@ -3477,12 +3490,20 @@ function projected_arrangement(Q::AbstractPoset, values::AbstractVector{<:Real};
     f = EncodingMap(Q, C, pi_of_q)
     vals_ext = _extend_values(uvals)
 
-    d = dir === nothing ? T[] : T.(collect(dir))
+    d = dir === nothing ? T[] : T[_grade_convert(T, v) for v in dir]
     proj = ProjectedArrangement1D(Q, C, f, 1:k, vals_ext, d)
     return ProjectedArrangement(Q, [proj])
 end
 
 # Dot product helper (works for tuples or vectors).
+@inline function _dot(dir::AbstractVector{Rational{BigInt}}, x)
+    s = zero(Rational{BigInt})
+    for i in eachindex(dir)
+        s += dir[i] * _grade_convert(Rational{BigInt}, x[i])
+    end
+    return s
+end
+
 @inline function _dot(dir::AbstractVector{<:Real}, x)
     s = 0.0
     @inbounds for i in eachindex(dir)
@@ -3542,9 +3563,12 @@ function projected_arrangement(pi::PLikeEncodingMap;
                                                    include_axes=include_axes,
                                                    normalize=normalize))
 
-    T = _algebraic_grid(_unwrap_compiled(pi)) || any(d -> any(x -> x isa AlgebraicReal,d),dirs) ?
-        AlgebraicReal : Float64
-    typed_dirs = [T.(collect(dir)) for dir in dirs]
+    T = _projection_type(Iterators.flatten(dirs), _sample_type(pi))
+    typed_dirs = [T[_grade_convert(T, v) for v in dir] for dir in dirs]
+    for d in typed_dirs
+        length(d) == dimension(pi) || throw(ArgumentError("projection direction dimension mismatch"))
+        check_projected_direction(d; throw=true)
+    end
     arrs = Vector{ProjectedArrangement1D{typeof(Qposet),T}}(undef, length(typed_dirs))
     if threads && Threads.nthreads() > 1
         Threads.@threads for j in eachindex(typed_dirs)
@@ -4274,7 +4298,7 @@ function check_projected_direction(dir; throw::Bool=false)
     if vec !== nothing
         !isempty(vec) || push!(issues, "projected direction must have positive length.")
         _all_finite_real(vec) || push!(issues, "projected direction entries must be finite reals.")
-        norm(vec) > 0.0 || push!(issues, "projected direction must be nonzero.")
+        any(!iszero, dir) || push!(issues, "projected direction must be nonzero.")
     end
     valid = isempty(issues)
     throw && !valid && _throw_invalid_fibered2d(:check_projected_direction, issues)
@@ -4544,6 +4568,12 @@ Validate a projected arrangement family or one of its individual projections.
 """
 function check_projected_arrangement(proj::ProjectedArrangement1D; throw::Bool=false)
     issues = String[]
+    proj.f.Q === proj.Q && proj.f.P === proj.C ||
+        push!(issues, "projection map must use the declared source and target.")
+    append!(issues, check_encoding_map(proj.f).issues)
+    values = projection_values(proj)
+    all(isfinite, values) && all(i -> values[i-1] < values[i], 2:length(values)) ||
+        push!(issues, "projection endpoints must be finite and strictly increasing.")
     first(projection_chain(proj)) == 1 || push!(issues, "projected chain must start at 1.")
     last(projection_chain(proj)) == nvertices(proj.C) || push!(issues, "projected chain must end at nvertices(C).")
     length(projection_values(proj)) == length(projection_chain(proj)) + 1 ||
@@ -4624,6 +4654,19 @@ function check_fibered_cache_pair(cacheM::FiberedBarcodeCache2D, cacheN::Fibered
                                  issues=issues)
 end
 
+function _projected_pair_issues!(issues, cacheM, cacheN)
+    shared_arrangement(cacheM) === shared_arrangement(cacheN) ||
+        push!(issues, "projected cache pairs must share the same projected arrangement object.")
+    source_module(cacheM).field == source_module(cacheN).field ||
+        push!(issues, "projected cache pairs must use the same coefficient field.")
+    return issues
+end
+
+function _check_projected_pair(cacheM, cacheN)
+    issues = _projected_pair_issues!(String[], cacheM, cacheN)
+    isempty(issues) || _throw_invalid_fibered2d(:check_projected_cache_pair, issues)
+end
+
 """
     check_projected_cache_pair(cacheM, cacheN; throw=false) -> NamedTuple
 
@@ -4634,10 +4677,7 @@ function check_projected_cache_pair(cacheM::ProjectedBarcodeCache, cacheN::Proje
     issues = String[]
     append!(issues, check_projected_barcode_cache(cacheM; throw=false).issues)
     append!(issues, check_projected_barcode_cache(cacheN; throw=false).issues)
-    shared_arrangement(cacheM) === shared_arrangement(cacheN) ||
-        push!(issues, "projected cache pairs must share the same projected arrangement object.")
-    source_module(cacheM).field == source_module(cacheN).field ||
-        push!(issues, "projected cache pairs must use the same coefficient field.")
+    _projected_pair_issues!(issues, cacheM, cacheN)
     valid = isempty(issues)
     throw && !valid && _throw_invalid_fibered2d(:check_projected_cache_pair, issues)
     return _fibered_issue_report(:projected_cache_pair, valid;
@@ -4782,6 +4822,8 @@ function projected_barcode_cache(M::PModule{K}, arr::ProjectedArrangement{P,T};
                                  side::Symbol = :left,
                                  precompute::Bool = false) where {K,P,T}
     side in (:left, :right) || error("side must be :left or :right")
+    # Validate once before using the unchecked left or right pushforward.
+    check_projected_arrangement(arr; throw=true)
     packed_barcodes = Vector{Union{Nothing,PackedBarcode{T}}}(undef, length(arr.projections))
     fill!(packed_barcodes, nothing)
     cache = ProjectedBarcodeCache(ReentrantLock(), arr, M, side, packed_barcodes, 0)
@@ -4859,7 +4901,7 @@ function projected_barcodes(cache::ProjectedBarcodeCache{K,T};
             out[k] = _projected_barcode(cache, i)
         end
     end
-    dirs = [projection_direction(cache.arrangement.projections[i]) for i in inds_vec]
+    dirs = [copy(projection_direction(cache.arrangement.projections[i])) for i in inds_vec]
     return ProjectedBarcodesResult(out, inds_vec, dirs)
 end
 
@@ -4885,7 +4927,7 @@ function projected_distances(cacheM::ProjectedBarcodeCache,
                              q::Real = 1,
                              threads::Bool = (Threads.nthreads() > 1))
     n = length(cacheM.arrangement.projections)
-    n == length(cacheN.arrangement.projections) || error("different projection families")
+    _check_projected_pair(cacheM, cacheN)
     (dist == :bottleneck || dist == :wasserstein) || error("unknown dist=$dist")
 
     out = Vector{Float64}(undef, n)
@@ -4908,8 +4950,14 @@ function projected_distances(cacheM::ProjectedBarcodeCache,
         end
     end
     inds = collect(1:n)
-    dirs = [projection_direction(cacheM.arrangement.projections[i]) for i in inds]
+    dirs = [copy(projection_direction(cacheM.arrangement.projections[i])) for i in inds]
     return ProjectedDistancesResult(out, inds, dirs, dist)
+end
+
+function _projection_weights(dir_weights, n)
+    w = dir_weights === nothing ? ones(Float64, n) : Float64[x for x in dir_weights]
+    length(w) == n || throw(ArgumentError("dir_weights must have length $n"))
+    return _prepare_slice_weights!(w, true)
 end
 
 """
@@ -4933,11 +4981,7 @@ function projected_distance(cacheM::ProjectedBarcodeCache,
     dvec = projected_distances(dres)
     n = length(dvec)
 
-    w = dir_weights === nothing ? fill(1.0/n, n) : Float64.(collect(dir_weights))
-    length(w) == n || error("dir_weights must have length $n")
-    s = sum(w)
-    s > 0 || error("dir_weights must sum positive")
-    w ./= s
+    w = _projection_weights(dir_weights, n)
 
     if agg == :mean
         return sum(w .* dvec)
@@ -4969,13 +5013,9 @@ function projected_kernel(cacheM::ProjectedBarcodeCache,
                           dir_weights = nothing,
                           threads::Bool = (Threads.nthreads() > 1))
     n = length(cacheM.arrangement.projections)
-    n == length(cacheN.arrangement.projections) || error("different projection families")
+    _check_projected_pair(cacheM, cacheN)
 
-    w = dir_weights === nothing ? fill(1.0/n, n) : Float64.(collect(dir_weights))
-    length(w) == n || error("dir_weights must have length $n")
-    s = sum(w)
-    s > 0 || error("dir_weights must sum positive")
-    w ./= s
+    w = _projection_weights(dir_weights, n)
 
     vals = Vector{Float64}(undef, n)
     fast_points_kernel = kind in (:bottleneck_gaussian, :bottleneck_laplacian,

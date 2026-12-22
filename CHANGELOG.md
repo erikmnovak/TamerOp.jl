@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- A landscape kernel chooses its grid from the slice endpoints. Each
+  module has the same feature vector across comparisons on those slices.
+- Projected barcodes retain exact grades. Comparisons require a shared
+  arrangement and coefficient field. Editing the directions of a result
+  or the coordinates and weights returned by plan accessors leaves cached
+  queries unchanged.
+- Sliced distances distinguish the unweighted maximum (`:maximum`) from
+  the weighted maximum (`:max`). At `agg_p=Inf`, a power mean takes the
+  largest distance with positive weight. Disabling normalization preserves
+  the supplied weights in integrals.
+- Sampling and signed measures preserve the stored precision of
+  `BigFloat` coordinates. Continuous degree zero persistence retains
+  finite event times when a subtraction overflows.
+- Slice images keep exact pixel centers and use death coordinates for
+  the vertical range in birth and death plots. Normalized silhouettes,
+  entropy, lifetime norms and Gaussian kernels handle extreme scales.
 - Wasserstein distances check the auction assignment against a lower bound
   and use the Hungarian algorithm when the gap is too large. Diagrams with
   `BigFloat` endpoints retain their precision through subtraction.

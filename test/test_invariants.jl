@@ -1165,7 +1165,8 @@ end
     @test_throws ArgumentError SI.check_slice_request(pi, [0.0], [1.0], bad_opts; throw=true)
 
     @test SI.check_slice_specs(specs).valid
-    bad_specs = [TO.SliceSpec([1, 1]; values=[0.0, 1.0], weight=1.0)]
+    @test SI.check_slice_specs([TO.SliceSpec([1, 1]; values=[0.0, 1.0], weight=1.0)]).valid
+    bad_specs = [TO.SliceSpec([1, 1]; values=[1.0, 0.0], weight=1.0)]
     @test !SI.check_slice_specs(bad_specs).valid
     @test_throws ArgumentError SI.check_slice_specs(bad_specs; throw=true)
 

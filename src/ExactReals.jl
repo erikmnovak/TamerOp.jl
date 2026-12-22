@@ -40,6 +40,11 @@ function _binary_rational(x::BigFloat)
                            (sign*significand)//(big(1)<<(-exponent))
 end
 
+# Converting a stored BigFloat via Rational{BigInt}(x) can round it at the
+# current precision. Read its own significand before doing grade arithmetic.
+_grade_convert(::Type{T}, x::Real) where {T<:Real} = T(x)
+_grade_convert(::Type{Rational{BigInt}}, x::BigFloat) = _binary_rational(x)
+
 function AlgebraicReal(x::AbstractFloat)
     isfinite(x) || throw(DomainError(x, "AlgebraicReal requires a finite value."))
     return AlgebraicReal(_binary_rational(x))

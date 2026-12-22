@@ -27,7 +27,7 @@ using ..CoreModules: _foreach_workchunk, EncodingCache, SessionCache, AbstractCo
                      RegionPosetCachePayload, AbstractSlicePlanCache,
                      _resolve_workflow_session_cache, _workflow_encoding_cache
 using ..Options: InvariantOptions
-using ..ExactReals: AlgebraicReal
+using ..ExactReals: AlgebraicReal, _binary_rational
 using ..EncodingCore: PLikeEncodingMap, CompiledEncoding, GridEncodingMap,
                       locate, axes_from_encoding, dimension, representatives
 using Statistics: mean

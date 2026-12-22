@@ -6,7 +6,7 @@
 # =============================================================================
 
 module DataIngestion
-using ..ExactReals: AlgebraicReal
+using ..ExactReals: AlgebraicReal, _binary_rational
 
 
 using LinearAlgebra
@@ -5508,6 +5508,12 @@ end
         if dk > 0
             has_positive = true
             tk = (gk - xk) / dk
+            # A finite event can have a difference outside the floating range.
+            # Infinity in the event queue means the edge is never reached.
+            if T <: AbstractFloat && !isfinite(tk) && isfinite(gk) && isfinite(xk) && isfinite(dk)
+                tk = T((_binary_rational(gk) - _binary_rational(xk)) / _binary_rational(dk))
+                isfinite(tk) || throw(OverflowError("line event time exceeds the coordinate range"))
+            end
             tk > t && (t = tk)
         elseif dk < 0
             return Inf

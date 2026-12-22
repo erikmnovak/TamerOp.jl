@@ -64,6 +64,13 @@ repository and outside the release test inputs.
 
 ## 2. Verify before registration
 
+For 0.2.3 and subsequent releases, require all nine
+[finite encoding workflows](test/README.md#finite-encoding-release-requirements)
+to pass on the candidate, including the check in a fresh Julia process.
+Run them with the data pipeline owner in the release groups. Record a
+skipped workflow or a resource failure in a required computation as an
+incomplete check.
+
 Run the maintained [release checks](test/README.md#release-candidate-verification) on that same candidate and keep
 the environment versions, commands, complete logs, skips and exclusions.
 Ordinary focused CI passing is not evidence that the full suite passed. Include

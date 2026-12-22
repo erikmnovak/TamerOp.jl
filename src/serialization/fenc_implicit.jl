@@ -95,7 +95,8 @@ function _coarsen_constant_grid(enc)
         println(buf,"axis ",name)
     end
     println(buf,"diagram constant ",d.data)
-    return _fenc_result(read_fenc(seekstart(buf));max_regions=enc.M.limit)
+    coarse = _fenc_result(read_fenc(seekstart(buf));max_regions=enc.M.limit)
+    return _with_link(coarse,_EncodingStep(enc,:coarsening,(;)))
 end
 
 """
@@ -105,7 +106,7 @@ Inspect the size and available computation paths before expanding an encoding.
 `source_cells` counts cells before assignment, when known. `max_regions`
 is the active Fenc diagram limit. `within_limit` only checks this count,
 not the storage needed by the spaces and maps. The coarsening path is
-`:constant_grid`, `:fringe` or `:module`. For a product of chains,
+`:constant_grid`, `:joins`, `:fringe` or `:module`. For a product of chains,
 `local_betti` indicates that the local formula applies, subject to the
 size of each predecessor cube.
 """
@@ -122,10 +123,111 @@ function encoding_requirements(enc::EncodingResult)
     elseif pi isa Encoding.EncodingMap
         nvertices(pi.Q)
     end
+    doc = _original_fenc(enc)
     coarsening = _constant_grid(enc) ? :constant_grid :
+        _quotient_grid(doc) ? :joins :
         enc.H !== nothing && !(enc.M isa _FencModule) ? :fringe : :module
+    expanded = coarsening === :module ? n : 0
     return (;source_cells=cells, target_vertices=n,max_regions=limit,
+        coarsening_expansion=expanded, coarsening_within_limit=limit === nothing || expanded <= limit,
         within_limit=limit === nothing || n <= limit,materialized=_module_materialized(enc.M),
         coarsening,local_betti=enc.P isa Union{ProductOfChainsPoset,GridPoset},
         original_fenc=_original_fenc(enc) !== nothing)
+end
+
+_quotient_grid(d) = d !== nothing && d.diagram === :quotient && d.classifier === :cuts
+
+# A quotient is determined by the ordered generators, sparse relations,
+# and the predicate at which each enters. Unused cuts affect none of them.
+function _same_birth(d,p,e,q)
+    for k in 1:2
+        i,j = p[k]-1,q[k]-1
+        if i == 0 || j == 0
+            i == j || return false
+        else
+            a,b = d.axes[k],e.axes[k]
+            _fenc_cut(a,i) == _fenc_cut(b,j) || return false
+            (!isempty(a.strict) && a.strict[i]) == (!isempty(b.strict) && b.strict[j]) || return false
+        end
+    end
+    return true
+end
+
+function _same_quotient(d,e)
+    d !== nothing && e !== nothing && d.diagram === e.diagram === :quotient || return false
+    _fenc_ready(d)
+    _fenc_ready(e)
+    d.field == e.field || return false
+    _common_source(d,e)
+    a,b = d.data,e.data
+    a.columns == b.columns || return false
+    return all(_same_birth(d,p,e,q) for (p,q) in zip(a.births,b.births)) &&
+           all(_same_birth(d,p,e,q) for (p,q) in zip(a.relations,b.relations))
+end
+
+# Joins have the same active rows and columns as their cells. A collapse
+# can change basis and needs the validated transport through its fiber.
+function _quotient_identity(d,e,mode)
+    mode in (:pullback,:coarsening) && _same_quotient(d,e) || return false
+    (d.classifier === :collapse || e.classifier === :collapse) && return false
+    return mode === :pullback || _quotient_grid(d) && e.classifier === :joins
+end
+
+function _quotient_encoding(d,cl,max_regions,contractions,max_cells)
+    _fenc_cell_budget(max_cells)
+    cl in (:cuts,:joins,:collapse) || _fenc_error("expected :cuts, :joins or :collapse")
+    (cl === :collapse) == (contractions !== nothing) ||
+        _fenc_error("supply contractions exactly when classifier=:collapse")
+    sizes = [a.size for a in d.axes]
+    boxes = cl === :collapse ? _fenc_contractions(contractions,sizes) : _FencStepBox[]
+    index = cl === :collapse ? _fenc_collapse(d.data,boxes,sizes,d.field,max_cells) :
+            cl === :joins ? _fenc_joins(d.data) : nothing
+    doc = FencDocument(d.field,d.domain,d.parameters,d.source,cl === :cuts ? :cells : :image,
+        cl === :cuts ? _fenc_grid(sizes) : nothing,String[],cl,d.axes,_Assignment[],_FencCase[],
+        boxes,:quotient,d.data,index,nothing,true)
+    return _fenc_result(doc;max_regions)
+end
+
+"""
+    reclassify(enc; classifier, contractions=nothing, max_cells=250_000)
+
+Change a planar quotient to `:cuts`, `:joins`, or `:collapse` directly
+from its sparse presentation. For `:collapse`, give rectangles in the
+original cell coordinates. The original domain, axes and quotient bases
+are retained. Use `identification` to transport vectors between classifiers.
+"""
+function reclassify(enc::EncodingResult;classifier::Symbol,contractions=nothing,max_cells=_FENC_MAX_CELLS)
+    d = _original_fenc(enc)
+    d !== nothing && d.diagram === :quotient ||
+        _fenc_limit("reclassification requires a planar quotient presentation")
+    result = _fenc_call(() -> _quotient_encoding(d,classifier,enc.M.limit,contractions,max_cells))
+    return _with_link(result,_EncodingStep(enc,:quotient,(;)))
+end
+
+"""
+    encoding_requirements(A,B; max_regions=10_000, max_cells=250_000)
+
+Inspect bounds before a comparison. The pair count and the cell count
+are upper bounds, not predictions of how many labels a traversal visits.
+A shared quotient can certify pullback equivalence from its presentation.
+"""
+function encoding_requirements(A::EncodingResult,B::EncodingResult;
+                               max_regions=10_000,max_cells=_FENC_MAX_CELLS)
+    _fenc_cell_budget(max_cells)
+    max_regions === nothing || (max_regions isa Int && max_regions>0) ||
+        _fenc_error("expected a positive max_regions or nothing")
+    a,b = _refinement_partition(A),_refinement_partition(B)
+    _common_source(a,b)
+    d,e = _original_fenc(A),_original_fenc(B)
+    direct = _quotient_identity(d,e,:pullback)
+    cells = if a.domain === :finite
+        big(a.source.n)
+    elseif a.classifier !== :regions && b.classifier !== :regions
+        prod(big(x.size)+y.size-1 for (x,y) in zip(_partition_axes(a),_partition_axes(b)))
+    end
+    bound = big(nvertices(A.P))*nvertices(B.P)
+    pairs = isnothing(cells) ? bound : min(bound,cells)
+    return (;pullback=direct ? :quotient : :partition, cells_upper_bound=cells,
+            pairs_upper_bound=pairs, order_bits_upper_bound=pairs^2,
+            max_regions,max_cells,lazy_joint=true)
 end

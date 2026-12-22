@@ -450,6 +450,33 @@ fields with multiple worker threads:
 julia --project=. --threads=4 test/runtests.jl --file=test_encoding.jl --prefix='A16 Kan maps respect module-owned caches on equal posets' --fields=QQ,F2,F3,F5,Real64
 ```
 
+## Finite encoding release requirements
+
+The [workflow tests](helpers/fenc_workflows.jl) run with the data pipeline
+owner. To run just these requirements from the package root, use
+
+```sh
+julia --project=. test/runtests.jl --file=test_data_pipeline.jl --prefix="Fenc release requirements"
+```
+
+A release candidate must pass each workflow.
+
+1. Coarsen an invertible arrow with a nonidentity matrix. Verify that
+   the recovered coordinate changes commute with the original arrow.
+2. Compose successive transformations and invert the result. Recover
+   coordinates across a contraction with a known factor of one half.
+3. Save and reopen the identification in a [fresh process](helpers/fenc_reopen.jl).
+   Recover the original and final encodings and verify both transports.
+4. Reject corrupted matrices, an altered arrow and an unknown format version.
+5. Reject an internally valid joint classifier supplied for the wrong inputs.
+6. Accept separate changes of basis on disconnected parts of one fiber.
+7. Construct, inspect, transform, compare and reopen a nonconstant quotient
+   with 200 billion cells while leaving its diagram implicit.
+8. Compare different partitions of the same presentation exactly and detect
+   a changed coefficient.
+9. Report exhausted budgets as `UnsupportedFenc`, separately from rejection
+   of a proposed identification.
+
 ## Release candidate verification
 
 `Release.yml` runs every maintained owner suite against one Git commit on Linux

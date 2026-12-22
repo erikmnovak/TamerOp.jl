@@ -1,0 +1,280 @@
+# A step records the original direction of a certificate even when the
+# requested identification traverses that certificate backwards.
+struct _EncodingStep <: Results._EncodingLink
+    previous::EncodingResult
+    mode::Symbol
+    witness::NamedTuple
+    reversed::Bool
+    lookup::Union{Nothing,Dict{_Cell,Int},Dict{Int,Int}}
+end
+_EncodingStep(previous,mode,witness) = _EncodingStep(previous,mode,witness,false,nothing)
+
+function _with_link(e,link)
+    return EncodingResult(e.P,e.M,e.pi;H=e.H,presentation=e.presentation,opts=e.opts,
+                          backend=e.backend,meta=e.meta,link)
+end
+
+function _same_endpoint(A,B,limit)
+    A === B && return true
+    A isa EncodingResult && B isa EncodingResult &&
+        A.P === B.P && A.M === B.M && A.pi === B.pi && return true
+    a,b = _comparison_file(A),_comparison_file(B)
+    return a !== nothing && b !== nothing && _same_records(a,b,limit)
+end
+
+"""
+    EncodingIdentification
+
+An isomorphism between two modules on the same source. Each step stores
+the label assignment and bases, or a rule for recovering them from the
+quotient. Construct with `identification`, evaluate with
+`identification_matrix` or `transport`, and reverse with `inv`.
+"""
+struct EncodingIdentification
+    source::EncodingResult
+    path::Vector{EncodingResult}
+end
+
+"""Return the encoding whose vectors are the inputs of this identification."""
+identification_source(t::EncodingIdentification) = t.source
+"""Return the encoding in whose bases the transported vectors are expressed."""
+identification_target(t::EncodingIdentification) = isempty(t.path) ? t.source : last(t.path)
+describe(t::EncodingIdentification) = (;kind=:encoding_identification,
+    source_vertices=nvertices(t.source.P), target_vertices=nvertices(identification_target(t).P),
+    steps=[(;mode=e.link.mode,reversed=e.link.reversed) for e in t.path])
+Base.show(io::IO,t::EncodingIdentification) =
+    print(io,"EncodingIdentification(",length(t.path)," steps)")
+
+function _verify_step(a,b,mode,witness,max_regions,max_cells;lookup=nothing)
+    if mode === :quotient
+        isempty(witness) && _same_quotient(_original_fenc(a),_original_fenc(b)) ||
+            _fenc_error("the two quotient presentations disagree")
+    else
+        mode in (:coarsening,:pullback,:encoding) || _fenc_error("unknown identification mode")
+        _check_comparison(a,b,mode,witness,max_regions,max_cells,true;lookup)
+    end
+end
+
+function _checked_step(previous,next,mode,witness,reversed,max_regions,max_cells)
+    a,b = reversed ? (next,previous) : (previous,next)
+    keys = if mode === :pullback && haskey(witness,:bases)
+        haskey(witness,:refinement) ? Dict{Int,Int}() : Dict{_Cell,Int}()
+    end
+    _verify_step(a,b,mode,witness,max_regions,max_cells;lookup=keys)
+    # Own the small supplied arrays. Retain the classifier by reference,
+    # just as for both endpoint encodings.
+    F = Results._coefficient_field(a)
+    canonical = map(witness) do x
+        x isa Union{AbstractVector,Tuple} || return x
+        return [v isa AbstractMatrix ? _basis_matrix(F,v) : Int(v) for v in x]
+    end
+    return _with_link(next,_EncodingStep(previous,mode,canonical,reversed,keys))
+end
+
+"""
+    identification(enc)
+    identification(left, right; mode=:pullback, witness=(;), max_regions=10_000, max_cells=250_000)
+
+Recover the composed identification back to the input of a transformation.
+A planar quotient starts in the cell bases before any contraction. A standalone
+diagram with no supplied identification starts in its own coordinates.
+
+For two encodings, check and retain a proposed identification. The witness
+has the same meaning as in `check_encoding_equivalence` or `check_coarsening`.
+For the same sparse quotient, the cell transports give a canonical choice.
+"""
+function identification(enc::EncodingResult)
+    path = EncodingResult[]
+    root = enc
+    while root.link isa _EncodingStep
+        push!(path,root)
+        root = root.link.previous
+    end
+    d = _original_fenc(root)
+    if d !== nothing && d.diagram === :quotient && d.target === :image
+        cells = _quotient_encoding(d,:cuts,root.M.limit,nothing,_FENC_MAX_CELLS)
+        # This first step is implicit in a standalone image document.
+        push!(path,_with_link(root,_EncodingStep(cells,:quotient,(;))))
+        root = cells
+    end
+    return EncodingIdentification(root,reverse!(path))
+end
+
+function identification(left::EncodingResult,right::EncodingResult;
+                        mode::Symbol=:pullback,witness::NamedTuple=(;),
+                        max_regions=10_000,max_cells=_FENC_MAX_CELLS)
+    if isempty(witness)
+        retained = mode === :pullback ? _pullback_path(left,right,max_cells) :
+            _retained_path(left,right,max_cells)
+        if retained !== nothing && (mode === :pullback ||
+           (mode === :coarsening && all(_coarsening_step,retained.path)))
+            check_identification(retained;throw=true,max_regions,max_cells)
+            return retained
+        end
+        if mode === :pullback && _same_quotient(_original_fenc(left),_original_fenc(right))
+            mode = :quotient
+        end
+    end
+    step = _checked_step(left,right,mode,witness,false,max_regions,max_cells)
+    return EncodingIdentification(left,EncodingResult[step])
+end
+
+"""
+    check_identification(t; throw=false, max_regions=10_000, max_cells=250_000)
+
+Recheck every step in its original direction, including invertibility,
+naturality and classifier factorization. An insufficient budget raises
+`UnsupportedFenc`. An invalid witness only refutes that witness.
+"""
+function check_identification(t::EncodingIdentification;throw::Bool=false,
+                              max_regions=10_000,max_cells=_FENC_MAX_CELLS)
+    _fenc_cell_budget(max_cells)
+    max_regions === nothing || (max_regions isa Int && max_regions>0) ||
+        _fenc_error("expected a positive max_regions or nothing")
+    try
+        prev = t.source
+        _check_refinement_input(prev)
+        for e in t.path
+            s = e.link
+            s isa _EncodingStep && _same_endpoint(s.previous,prev,max_cells) ||
+                _fenc_error("disconnected identification steps")
+            a,b = s.reversed ? (e,prev) : (prev,e)
+            index = s.lookup === nothing ? nothing : empty(s.lookup)
+            _verify_step(a,b,s.mode,s.witness,max_regions,max_cells;lookup=index)
+            index == s.lookup || _fenc_error("inconsistent witness index")
+            prev = e
+        end
+        return _serialization_report(:identification,true)
+    catch err
+        (throw || !(err isa ArgumentError)) && rethrow()
+        return _serialization_report(:identification,false;issues=[sprint(showerror,err)])
+    end
+end
+
+function _extend_path!(path,root,next,s,reverse)
+    previous = isempty(path) ? root : last(path)
+    step = _EncodingStep(previous,s.mode,s.witness,xor(reverse,s.reversed),s.lookup)
+    push!(path,_with_link(next,step))
+end
+
+"""Compose two identifications in traversal order, first `f` and then `g`."""
+function compose_identifications(f::EncodingIdentification,g::EncodingIdentification)
+    _same_endpoint(identification_target(f),g.source,_FENC_MAX_CELLS) ||
+        _fenc_error("the intermediate encodings must agree, including their bases")
+    path = copy(f.path)
+    for e in g.path
+        _extend_path!(path,f.source,e,e.link,false)
+    end
+    return EncodingIdentification(f.source,path)
+end
+
+function Base.inv(t::EncodingIdentification)
+    path = EncodingResult[]
+    root = identification_target(t)
+    for e in Iterators.reverse(t.path)
+        _extend_path!(path,root,e.link.previous,e.link,true)
+    end
+    return EncodingIdentification(root,path)
+end
+
+function _transport_inverse(F,C)
+    C isa _FringeMatrix && C.form === :identity && return C
+    return _fenc_inverse(F,C)
+end
+
+function _cell_coordinates(d,x)
+    p = _fenc_point(d,x)
+    return ntuple(i -> _fenc_index(d,i,p[i]),2)
+end
+
+function _step_matrix(a,b,s,x,F)
+    w = s.witness
+    if s.mode === :quotient
+        d,e = _original_fenc(a),_original_fenc(b)
+        lo = cell_transport(d,_cell_coordinates(d,x)).matrix
+        hi = cell_transport(e,_cell_coordinates(e,x)).matrix
+        return _fenc_product(hi,_transport_inverse(F,lo))
+    end
+    if haskey(w,:grades)
+        return w.grades[_fringe_grade(_refinement_partition(a).source,x)]
+    end
+    if !haskey(w,:bases)
+        return _fenc_identity(F,Modules.dim_at(a,x))
+    end
+    if haskey(w,:refinement)
+        R = _auxiliary(w,nothing)
+        return w.bases[s.lookup[EncodingCore.locate(R.pi,x)]]
+    end
+    i = EncodingCore.locate(a.pi,x)
+    s.mode === :pullback && (i = s.lookup[(i,EncodingCore.locate(b.pi,x))])
+    return w.bases[i]
+end
+
+"""Return the matrix carrying coordinates at grade `x` from source to target."""
+function identification_matrix(t::EncodingIdentification,x)
+    F = Results._coefficient_field(t.source)
+    C = _fenc_identity(F,Modules.dim_at(t.source,x))
+    for e in t.path
+        s = e.link
+        a,b = s.reversed ? (e,s.previous) : (s.previous,e)
+        B = _step_matrix(a,b,s,x,F)
+        s.reversed && (B = _transport_inverse(F,B))
+        C = _fenc_product(B,C)
+    end
+    return C isa _FringeMatrix ? C : copy(C)
+end
+
+"""Apply an identification to a column vector at grade `x`. Use `inv(t)` for the reverse map."""
+function transport(t::EncodingIdentification,x,v::AbstractVector)
+    F = Results._coefficient_field(t.source)
+    B = identification_matrix(t,x)
+    length(v)==size(B,2) || throw(DimensionMismatch("expected $(size(B,2)) coordinates"))
+    u = coeff_type(F)[coerce(F,w) for w in v]
+    return B isa _FringeMatrix && B.form === :identity ? u : B*u
+end
+
+function _retained_path(a,b,limit)
+    path = EncodingResult[]
+    while b.link isa _EncodingStep
+        push!(path,b)
+        b = b.link.previous
+        # A later step can have identical records and a nontrivial
+        # automorphism. Prefer the actual input object when available.
+        a === b && return EncodingIdentification(b,reverse!(path))
+    end
+    for (i,e) in enumerate(path)
+        prev = e.link.previous
+        _same_endpoint(a,prev,limit) && return EncodingIdentification(prev,reverse!(resize!(path,i)))
+    end
+    return nothing
+end
+
+# Pullback identifications may be traversed in either direction. Two
+# independent transformations of the same input also determine a path.
+function _pullback_path(a,b,limit)
+    if b isa EncodingResult && b.link !== nothing
+        forward = _retained_path(a,b,limit)
+        forward === nothing || return forward
+    end
+    if a isa EncodingResult && a.link !== nothing
+        backward = _retained_path(b,a,limit)
+        backward === nothing || return inv(backward)
+        if b isa EncodingResult && b.link !== nothing
+            left,right = identification(a),identification(b)
+            if _same_endpoint(left.source,right.source,limit)
+                return compose_identifications(inv(left),right)
+            end
+        end
+    end
+    return nothing
+end
+
+function _coarsening_step(e)
+    s = e.link
+    s.reversed && return false
+    s.mode === :coarsening && return true
+    s.mode === :quotient || return false
+    a,b = _original_fenc(s.previous),_original_fenc(e)
+    return _quotient_grid(a) && b !== nothing &&
+           (b.classifier === :joins || all(_same_tests(x,y) for (x,y) in zip(a.axes,b.axes)))
+end

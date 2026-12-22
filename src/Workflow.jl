@@ -1228,13 +1228,14 @@ end
 # Coarsening / compression of finite encodings
 
 """
-    coarsen(enc::EncodingResult; method=:uptight, cache=:auto) -> EncodingResult
+    coarsen(enc::EncodingResult; method=:auto, cache=:auto) -> EncodingResult
 
 Use a fringe presentation to build an uptight encoding. Push the presentation
 along the resulting assignment `g` and rebuild the diagram on the new poset.
-The only method is `:uptight`. An original constant Fenc grid reduces directly
-to one label. Other Fenc inputs require the full diagram and respect the
-expansion limit of the original target.
+With `method=:auto`, a constant Fenc grid reduces directly to one label,
+and a planar quotient on cells uses the joins of its generator and relation
+grades. Otherwise use the uptight encoding. Explicit `method=:uptight`
+requests the fringe construction, which may require the full diagram.
 
 If `enc` has a classifier `pi`, the result assigns grade `x` to
 `g(locate(pi, x))`. Membership and order still refer to the original
@@ -1263,13 +1264,20 @@ julia> TamerOp.describe(TamerOp.coarsen(enc)).kind
 ```
 """
 function coarsen(enc::EncodingResult;
-                 method::Symbol = :uptight,
+                 method::Symbol = :auto,
                  cache=:auto)
     session_cache = _resolve_workflow_session_cache(cache)
-    method === :uptight || error("coarsen: unsupported method=$method. Currently only :uptight is supported.")
+    method in (:auto,:uptight) || error("coarsen: unsupported method=$method")
     Serialization._constant_grid(enc) && return Serialization._coarsen_constant_grid(enc)
+    if method === :auto && Serialization._quotient_grid(Serialization._original_fenc(enc))
+        return Serialization.reclassify(enc;classifier=:joins)
+    end
     H = _workflow_computational_fringe(enc)
-    H === nothing && (H = fringe_presentation(materialize_module(enc.M)))
+    embedding = nothing
+    if H === nothing
+        H,embedding = IndicatorResolutions._fringe_presentation_scalar(
+            materialize_module(enc.M);with_embedding=true)
+    end
 
     # 1) Compute coarsening map pi : (old P) -> (new P2)
     upt = build_uptight_encoding_from_fringe(H)
@@ -1279,13 +1287,14 @@ function coarsen(enc::EncodingResult;
     H2 = pushforward_fringe_along_encoding(H, pi)
 
     # 3) Rebuild pmodule on the coarsened region poset
-    M2 = pmodule_from_fringe(H2)
+    M2,witness = IndicatorResolutions._coarsened_image(H2,pi.pi_of_q,embedding)
 
     # 4) Postcompose old ambient classifier with the coarsening map
     pi2c = _workflow_postcomposed_classifier(enc, pi, session_cache)
 
     return EncodingResult(pi.P, M2, pi2c;
         H = H2,
+        link = Serialization._EncodingStep(enc,:coarsening,witness),
         presentation = enc.presentation,
         opts = enc.opts,
         backend = enc.backend,
@@ -1399,8 +1408,9 @@ The default uses an abstract Cartesian product or the shared finite poset
 when already equal. Use `realized=true` for encodings on a common source
 to restrict both diagrams to the label pairs attained at some grade.
 `max_regions` bounds these pairs and `max_cells` limits refinement work.
-To retain the classifier, first construct `TamerOp.Advanced.joint_encoding(A,B)`
-and pass that result as the third argument. The induced product order can
+Use `encoding_map(result)` and `TamerOp.Advanced.translated_encodings(result)`
+to retain the common classifier. With `realized=true, lazy=true`, query pairs
+at individual grades without listing the joint image. The induced product order can
 add comparisons. This operation gives no invariance claim for Ext or Tor.
 
 This is the workflow entrypoint for "put these two encoded objects on one
@@ -1420,26 +1430,41 @@ Cache contract
   repeated calls.
 """
 function common_refinement(A::EncodingResult, B::EncodingResult; cache=:auto,
-                           realized::Bool=false, max_regions=10_000, max_cells=250_000, kwargs...)
+                           realized::Bool=false, lazy::Bool=false, max_regions=10_000,
+                           max_cells=250_000, kwargs...)
+    lazy && !realized && throw(ArgumentError("lazy refinement requires realized=true"))
     if realized
-        joint = ChangeOfPosets.joint_encoding(A,B;max_regions,max_cells)
-        return common_refinement(A,B,joint;cache,kwargs...)
+        joint = ChangeOfPosets.joint_encoding(A,B;max_regions,max_cells,lazy)
+        if lazy
+            isempty(kwargs) || throw(ArgumentError("unexpected options for lazy refinement"))
+            return joint
+        end
+        return _translate_joint(A,B,joint,cache;kwargs...)
     end
     session_cache = _resolve_workflow_session_cache(cache)
     return ChangeOfPosets.encode_pmodules_to_common_poset(
         pmodule(A),
         pmodule(B);
-        session_cache=session_cache,
-        kwargs...,
+        session_cache=session_cache, kwargs...,
     )
 end
 
 function common_refinement(A::EncodingResult, B::EncodingResult,
                            joint::ChangeOfPosets.JointEncodingResult;
-                           cache=:auto, check::Bool=true)
+                           cache=:auto, check::Bool=true, max_regions=10_000, max_cells=250_000)
+    check && ChangeOfPosets.check_joint_encoding(joint,A,B;throw=true,max_regions,max_cells)
+    return _translate_joint(A,B,joint,cache;check=false)
+end
+
+function _translate_joint(A,B,joint,cache;check::Bool=true)
     session_cache = _resolve_workflow_session_cache(cache)
-    return ChangeOfPosets.encode_pmodules_to_common_poset(
-        _query_diagram(A), _query_diagram(B), joint; session_cache=session_cache, check=check)
+    r = ChangeOfPosets.encode_pmodules_to_common_poset(
+        _query_diagram(A), _query_diagram(B), joint; session_cache, check)
+    translated(enc,M) = EncodingResult(r.P,M,joint.pi; opts=enc.opts,backend=enc.backend,
+        link=Serialization._EncodingStep(enc,:pullback,(;)))
+    encodings = (left=translated(A,r.Ms[1]),right=translated(B,r.Ms[2]))
+    return ChangeOfPosets.CommonRefinementTranslationResult(r.P,r.Ms,r.pi1,r.pi2,
+                                                            r.refinement,encodings)
 end
 
 # Workflow owns these root bindings. Preserve the owner-native module and

@@ -395,19 +395,28 @@ Canonical data:
 - `pi1` and `pi2` are the refinement maps from `P` back to the original
   ambient posets.
 
-This object stores only the canonical refinement data returned to the caller.
-Translation plans, cache entries, and temporary product-translation kernels
-remain internal implementation details.
+For a realized refinement constructed from two encodings, `encoding_map(res)`
+retains the common classifier. `TamerOp.Advanced.translated_encodings(res)`
+pairs it with each translated module. Abstract products have no such classifier.
 
 Inspect this result via `describe(res)`, [`common_poset`](@ref),
 [`projection_maps`](@ref), and [`translated_modules`](@ref).
 """
-struct CommonRefinementTranslationResult{PType,MsType,Pi1Type,Pi2Type}
+struct CommonRefinementTranslationResult{PType,MsType,Pi1Type,Pi2Type,Encodings}
     P::PType
     Ms::MsType
     pi1::Pi1Type
     pi2::Pi2Type
     refinement::Symbol
+    encodings::Encodings
+end
+
+CommonRefinementTranslationResult(P,Ms,p1,p2,kind::Symbol) =
+    CommonRefinementTranslationResult(P,Ms,p1,p2,kind,nothing)
+
+function encoding_map(res::CommonRefinementTranslationResult)
+    res.encodings === nothing && throw(ArgumentError("no common source classifier was supplied"))
+    return res.encodings.left.pi
 end
 
 CommonRefinementTranslationResult(P, Ms, pi1, pi2; refinement::Symbol=:unspecified) =
@@ -456,7 +465,11 @@ end
 """
     joint_encoding(left::EncodingMap, right::EncodingMap) -> JointEncodingResult
     joint_encoding(A, B; max_regions=10_000,
-                   max_cells=250_000) -> JointEncodingResult
+                   max_cells=250_000, lazy=false)
+
+For encoding inputs, `lazy=true` returns the pair of vertex numbers at any
+requested grade via `locate(encoding_map(result), grade)`. It does not list
+the image or assign a single vertex number to each pair.
 
 For classifiers `left : Q -> P1` and `right : Q -> P2`, construct exactly the
 realized pairs `{(left(q), right(q)) : q in Q}`, with the order induced from
@@ -513,6 +526,10 @@ end
 
 """
     check_joint_encoding(result; throw=false) -> JointEncodingValidationSummary
+    check_joint_encoding(result, A, B; throw=false, max_regions=10_000, max_cells=250_000)
+
+For supplied input encodings A and B, also verify both projection equations
+on the common source. The single argument form checks the joint data alone.
 
 Check the finite-source joint-image contract, including monotonicity, image
 surjectivity, distinct projected pairs and the exact induced product order.

@@ -219,10 +219,76 @@ to inspect the number of source cells when known, the number of target
 vertices, the expansion limit and the route used by `coarsen`.
 
 A constant diagram on a Fenc grid reduces to one label by dropping every
-cut and retaining the original domain. Otherwise `coarsen` uses a stored
-computational fringe when available or constructs the full diagram on $P$,
-subject to `max_regions`. A compact description of many source cells can
-still have a small $P$.
+cut and retaining the original domain. For a planar quotient on cells,
+`coarsen` uses the joins of the grades of generators and relations. Otherwise
+it uses a stored computational fringe when available or constructs the full
+diagram on $P$, subject to `max_regions`. Use `method=:uptight` to request
+the fringe construction on a planar quotient explicitly.
+
+### Keep coordinates through a transformation
+
+Consider the arrow $\mathbb Q \xrightarrow{2} \mathbb Q$. We can represent
+both grades by the same label. Its structure map to itself is the identity.
+Where did the factor of two go? If $B_i$ takes the original coordinates at
+grade $i$ into the new basis, then $B_2[2]=B_1$. A vector with coordinate 3
+at grade 1 and its image with coordinate 6 at grade 2 must have the same
+coordinate in the new space.
+
+```julia
+using TamerOp
+import TamerOp.Advanced as A
+
+original = encode(read_fenc(IOBuffer("""
+    fenc finite
+    field Q
+    vertices 2
+    relations chain
+    target source
+    classifier identity
+    diagram matrices
+    dimensions 1 1
+    maps 1
+    map 1 2
+    matrix constant 2
+    """)))
+coarse = coarsen(original)
+t = A.identification(coarse)
+@assert A.check_coarsening(original,coarse).valid
+@assert A.identification_matrix(t,2) * [2;;] == A.identification_matrix(t,1)
+v = A.transport(t,1,[3])
+@assert v == A.transport(t,2,[6])
+@assert A.transport(inv(t),1,v) == [3]
+write_fenc("coarse.fenc",coarse)
+A.write_identification("arrow.json",t)
+```
+
+The Fenc file contains the final encoding in its own bases. The optional
+companion includes the original encoding, the intermediate steps and the
+final encoding. In a new Julia session we can check the identification
+without the original Julia objects or a path to the input file.
+
+```julia
+using TamerOp
+import TamerOp.Advanced as A
+
+t = A.read_identification("arrow.json")
+a,b = A.identification_source(t),A.identification_target(t)
+@assert A.check_identification(t).valid
+@assert A.check_encoding_equivalence(a,b;mode=:pullback).valid
+@assert A.transport(inv(t),2,A.transport(t,1,[3])) == [6]
+```
+
+For a module $M$ over the original grades, an identification gives maps
+$T_x:M(x)\to N(\pi(x))$. They are invertible and satisfy
+$T_y M(x\le y)=N(\pi(x)\le\pi(y)) T_x$. After coarsening by $g$ the
+new map is $B_{\pi(x)}T_x$. Use `A.identification(result)` to recover all
+retained steps, or `A.compose_identifications(f,g)` to apply $f$ followed
+by $g$ when the intermediate encodings agree in their chosen bases. Pullback checks
+can follow a retained identification backwards or compare two results
+through their common input.
+The companion uses the fields supported by Fenc. A standalone encoding
+starts in its own coordinates unless a quotient supplies the original cell
+bases. To relate an independent module, supply its encoding and a witness.
 
 ### Save a native grid
 
@@ -516,7 +582,7 @@ retain precisely those pairs, numbered in lexicographic order.
 ```julia
 cells = encode(S; classifier=:cuts)
 joint = A.joint_encoding(cells, collapsed)
-@assert A.check_joint_encoding(joint).valid
+@assert A.check_joint_encoding(joint,cells,collapsed).valid
 translated = common_refinement(cells, collapsed, joint)
 p = projection_maps(joint)
 x = (1,0)
@@ -525,9 +591,15 @@ i = A.locate(encoding_map(joint), x)
 @assert A.locate(p.right, i) == A.locate(encoding_map(collapsed), x)
 ```
 
-Use `common_refinement(cells, collapsed; realized=true)` when you need
-only the translated diagrams. The default still uses a shared target or
-the Cartesian product. The order on realized pairs is induced from the
+Use `common_refinement(cells, collapsed; realized=true)` to construct the
+refinement directly. When you supply the joint encoding, the default checks
+also verify $p_1 j=a$ and $p_2 j=b$ for the two input classifiers. The
+single argument form `A.check_joint_encoding(joint)` checks only the
+internal structure of the joint classifier and projections. Use
+`A.translated_encodings(translated)` to obtain the two encodings with the
+common classifier. Both support grade queries, `write_fenc` and
+`A.identification`. Without `realized=true` or a supplied joint encoding,
+the default uses a shared target or the Cartesian product. The order on realized pairs is induced from the
 product. It can include comparisons that no pair of ordered grades witnesses.
 An identification on the source alone gives no conclusion about Ext or Tor
 computed on the two targets.
@@ -545,6 +617,64 @@ order takes a quadratic number of comparisons. `max_cells` defaults to
 250,000 and limits explicit source lists, runs and candidate intersections.
 A compact grid can exceed this count if whole blocks have one label.
 
+### Work with a large quotient
+
+A million intervals on the first axis and 200,000 on the second give
+200 billion labels. In the following quotient the second generator enters
+at the first cut on the first axis. The relation identifies the two
+generators once the first cut on the second axis has also been crossed.
+
+```julia
+using TamerOp
+import TamerOp.Advanced as A
+
+cells = encode(read_fenc(IOBuffer("""
+    fenc
+    field Q
+    parameters x y
+    target cells
+    classifier cuts
+    axis x range 1 1 999999
+    axis y range 1 1 199999
+    diagram quotient
+    generators 2
+    1 1
+    2 1
+    relations 1
+    2 2 2
+    1 1
+    2 -1
+    """)))
+@assert A.encoding_requirements(cells).target_vertices == 200_000_000_000
+joined = coarsen(cells)
+@assert A.encoding_requirements(joined).target_vertices == 3
+@assert A.check_encoding_equivalence(cells,joined;mode=:pullback).valid
+view = common_refinement(cells,joined;realized=true,lazy=true)
+u,v = A.locate(encoding_map(view),(1,0)), A.locate(encoding_map(view),(1,1))
+for diagram in translated_modules(view)
+    @assert A.structure_map(diagram;source=u,target=v) == [1 1]
+end
+A.write_identification("plane.json",joined)
+t = A.read_identification("plane.json")
+@assert A.transport(t,(1,0),[2,3]) == [2,3]
+@assert !describe(A.identification_source(t)).materialized
+```
+
+Each cell and its join have the same active generators and relations.
+Matching their entry conditions and sparse columns therefore identifies all
+structure maps. This argument still applies when unused thresholds differ.
+`A.encoding_requirements(cells,joined)` reports the comparison route and
+upper bounds for an explicit joint image. The lazy view returns the pair
+of labels at a grade. Use pairs obtained this way, since the view does
+not decide whether an arbitrary pair occurs.
+
+`A.reclassify(joined;classifier=:cuts)` recovers the original grid. The
+same operation accepts `:joins` and `:collapse` with supplied contraction
+rectangles. Cell indices continue to refer to the original axes. For
+contractions, transport uses the validated path to the representative.
+General contractions can require an explicit subdivision and respect
+`max_cells`.
+
 ### Verify a proposed identification
 
 `A.check_encoding_equivalence(left, right; mode, witness)` accepts Fenc
@@ -554,7 +684,7 @@ documents or encodings. Read `.valid` and `.issues` on the result.
 | --- | --- |
 | `:stored` | Original Fenc records, including names, assignments, contractions and the chosen diagram. Formatting differences such as comments and line endings are ignored. |
 | `:encoding` (default) | A bijection of the two targets preserving and reflecting order, matching the classifiers and identifying all spaces and maps, including unused vertices. |
-| `:pullback` | One change of basis for each realized pair, in lexicographic order, commuting with the maps required by source comparisons. |
+| `:pullback` | Changes of basis on the source commuting with its structure maps. By default an explicit list gives one matrix per realized pair in lexicographic order. |
 
 In `:encoding` mode, use `witness=(labels=g, bases=B)`. Vertex $i$
 corresponds to $g(i)$ and $B_i$ carries coordinates from the left space
@@ -565,8 +695,26 @@ $B_j L_{ij}=R_{g(i),g(j)}B_i$. For example, maps given by the scalars
 `B = [[2;;], [3;;]]` over the rationals. Equal dimensions and ranks alone
 do not check that equation.
 
-Omitted assignments and matrices mean identities. In `:pullback` mode
-provide only `bases`. Stored comparisons take no witness.
+With no witness, pullback and coarsening checks use a retained identification
+when available. Otherwise omitted assignments and matrices mean identities.
+Stored comparisons take no witness.
+
+A single matrix per realized pair can be too restrictive. Let the source
+consist of two disjoint arrows $1\to 2$ and $3\to 4$, with labels
+$(a,b,a,c)$. In the first diagram both arrows project onto the first
+coordinate. In the second diagram the arrow to $c$ projects onto the
+second coordinate. Exchanging coordinates at grade 3 alone identifies
+the two pullbacks. A single matrix at label $a$ cannot do this because
+its two rows would have to be proportional.
+
+For this example use `witness=(grades=([1 0;0 1],[1;;],[0 1;1 0],[1;;]),)`.
+The matrices follow the order of the grades in the first finite source.
+More generally, `witness=(refinement=R,bases=W)` supplies one matrix per
+attained vertex of an auxiliary classifier, in increasing numerical order.
+Each such vertex must determine one label on each side. Only comparisons
+witnessed by ordered grades impose equations. Use
+`A.identification(left,right;witness)` to retain a verified choice.
+
 `A.check_coarsening(original, coarse; witness=(labels=g, bases=B))`
 checks the same equations with a monotone assignment that may identify
 vertices. A direct postcomposition remembers its assignment. A failed

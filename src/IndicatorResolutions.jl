@@ -3299,7 +3299,9 @@ fringe presentation `phi : oplus k[U_i] to oplus k[D_j]` (Defs. 3.16-3.17).
 Implementation: M_q = im(phi_q) inside E_q; along a cover u<v the map is the restriction
 E_u to E_v followed by projection to M_v.
 """
-function pmodule_from_fringe(H::FiniteFringe.FringeModule{K}) where {K}
+pmodule_from_fringe(H::FiniteFringe.FringeModule) = _fringe_image(H)
+
+function _fringe_image(H::FiniteFringe.FringeModule{K}; embeddings=nothing) where {K}
     field = H.field
     Q = H.P
     n = nvertices(Q)
@@ -3326,6 +3328,9 @@ function pmodule_from_fringe(H::FiniteFringe.FringeModule{K}) where {K}
         descs[q] = desc
         dims[q] = size(desc.basis, 2)
     end
+
+    # The same image bases determine transport from a presented module.
+    embeddings === nothing || append!(embeddings, (d.basis for d in descs))
 
     # Build one packed row-projection plan per cover edge so the hot path does
     # not rescan row label vectors for every map assembly.
@@ -5039,7 +5044,7 @@ end
 
 Construct a canonical fringe presentation whose image recovers `M`.
 """
-function _fringe_presentation_scalar(M::PModule{K}) where {K}
+function _fringe_presentation_scalar(M::PModule{K}; with_embedding::Bool=false) where {K}
     P = M.Q
     field = M.field
     F0, pi0, gens_at_F0 = projective_cover(M)
@@ -5087,7 +5092,24 @@ function _fringe_presentation_scalar(M::PModule{K}) where {K}
         end
     end
 
-    return FiniteFringe.FringeModule{K}(P, U, D, phi; field=field)
+    H = FiniteFringe.FringeModule{K}(P, U, D, phi; field=field)
+    return with_embedding ? (H,iota0.comps) : H
+end
+
+# The old and new stalks embed into the same active injective summands.
+# Solve in those coordinates while the image bases are available.
+function _coarsened_image(H::FiniteFringe.FringeModule{K},g,embedding) where {K}
+    embedding === nothing && return pmodule_from_fringe(H), (labels=copy(g),)
+    images = Matrix{K}[]
+    M = _fringe_image(H;embeddings=images)
+    bases = Matrix{K}[]
+    for (i,j) in enumerate(g)
+        X,Y = images[j],embedding[i]
+        size(X) == size(Y) || throw(DimensionMismatch("coarsening changed the image at $i"))
+        push!(bases, size(X,2)==0 ? zeros(K,0,0) :
+              FieldLinAlg.solve_fullcolumn(H.field,X,Y;cache=false))
+    end
+    return M,(labels=copy(g),bases=bases)
 end
 
 function fringe_presentation(M::PModule{K}) where {K}

@@ -225,10 +225,16 @@ end
     end
     for name in (:FencDocument, :UnsupportedFenc, :check_fenc, :cell_transport,
                  :check_encoding_equivalence, :check_coarsening,
-                 :encoding_representative, :encoding_requirements)
-        @test name in TamerOp.ADVANCED_ONLY_API
-        @test getfield(TOA, name) === getfield(SER, name)
-        @test Base.Docs.hasdoc(TOA, name)
+                 :encoding_representative, :encoding_requirements, :reclassify, :LazyJointEncoding,
+                 :translated_encodings, :EncodingIdentification, :identification,
+                 :identification_source, :identification_target, :identification_matrix,
+                 :transport, :compose_identifications, :check_identification,
+                 :write_identification, :read_identification)
+        @testset "$name" begin
+            @test name in TamerOp.ADVANCED_ONLY_API
+            @test getfield(TOA, name) === getfield(SER, name)
+            @test Base.Docs.hasdoc(TOA, name)
+        end
     end
     @test hasmethod(TamerOp.encode, Tuple{TOA.FencDocument})
     @test hasmethod(TamerOp.fenc_summary, Tuple{TOA.FencDocument})

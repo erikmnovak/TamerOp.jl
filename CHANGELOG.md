@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- [Coordinate transport](FENC.md#keep-coordinates-through-a-transformation)
+  follows changes of basis through coarsening and refinement. The optional
+  companion saves verified identifications, including separate matrices
+  on disconnected parts of a fiber.
+- Supplied joint classifiers must factor both inputs. A lazy joint view
+  answers selected queries without listing the realized pairs.
+  [Planar quotients](FENC.md#work-with-a-large-quotient) can change classifiers
+  and compare their active generators and relations directly.
+
 - [Planar presentations](FENC.md#supply-contractions) accept contractions
   supplied by the caller. `TamerOp.Advanced.cell_transport` recovers the
   change of basis from a cell to its representative.

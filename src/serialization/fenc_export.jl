@@ -87,10 +87,27 @@ function _fenc_from_scc(S,cl; contractions=nothing, max_cells=_FENC_MAX_CELLS)
 end
 
 function _fenc_write_quotient(io,d)
-    println(io,"fenc\n",_fenc_field(d.field),"\nparameters x y\n")
-    println(io,"target ",d.target,"\nclassifier ",d.classifier)
+    println(io,d.domain === :real ? "fenc" : "fenc $(d.domain)")
+    println(io,_fenc_field(d.field))
+    if d.domain === :product
+        for (name,axis) in zip(d.parameters,d.source)
+            _fenc_write_parameter(io,name,axis)
+        end
+    else
+        println(io,"parameters ",join(d.parameters,' '))
+    end
+    println(io,"\ntarget ",d.target,"\nclassifier ",d.classifier)
     for i in 1:2
-        _fenc_write_axis(io,d.parameters[i],d.axes[i].values)
+        a = d.axes[i]
+        direction = d.source[i].direction
+        if d.source[i].integer && any(a.written_strict)
+            values = [a.values[j] - Int(a.written_strict[j]) for j in eachindex(a.values)]
+            _fenc_write_axis(io,d.parameters[i],values,a.written_strict; direction)
+        elseif iszero(a.step) && !any(a.strict) && eltype(a.values) === QQ
+            _fenc_write_axis(io,d.parameters[i],a.values; direction)
+        else
+            _fenc_write_axis(io,d.parameters[i],a; direction)
+        end
     end
     if d.classifier === :collapse
         println(io,"contracts ",length(d.contractions))

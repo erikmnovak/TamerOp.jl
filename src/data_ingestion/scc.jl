@@ -11,22 +11,6 @@ function _scc_degree(S, degree)
     return Int(degree)
 end
 
-# In the presentation degree the kernel is the entire generator space.
-# Use the encoding's own birth indices and copied boundary. The input SCC
-# may have changed since encoding, and its grades start one cell later on
-# the full plane. Once a basis has been chosen, export its actual matrices.
-function Serialization._fenc_grid_quotient(M::_LazyEncodedModule, pi::GridEncodingMap{2},
-                                            ::Serialization.SCC2020)
-    M.cached_module === nothing || return nothing
-    L, k = M.lazy, M.degree + 1
-    L.P === pi.P && L.axes == pi.coords && L.orientation == pi.orientation || return nothing
-    k + 1 == length(L.births_by_dim) || return nothing
-    (k == 1 || (k == 2 && isempty(L.births_by_dim[1]))) || return nothing
-    q = Serialization._FencQuotient(L.births_by_dim[k], L.births_by_dim[k+1],
-                                    dropzeros!(copy(L.boundaries[k])))
-    return (; field=L.field, quotient=q)
-end
-
 function _scc_axes(S::Serialization.SCC2020{N}, max_regions) where {N}
     coords = ntuple(N) do i
         axis = sort!(unique!(QQ[g[i] for block in S.grades for g in block]))
@@ -65,7 +49,8 @@ end
 For a planar presentation, `classifier=:joins`, `:cuts` or `:collapse` covers the whole
 plane with a quotient diagram. These choices limit expansion to 10,000 labels
 by default. The default `:grid` represents the window starting at the least
-coordinate of each axis.
+coordinate of each axis. In the presentation degree it also retains
+the planar quotient for queries in the original generators.
 
 With `classifier=:collapse`, supply `contractions` as triples such as
 `(:x, 2:4, 1:3)`. Each triple contracts the steps in its direction inside
@@ -103,8 +88,18 @@ function encode(S::Serialization.SCC2020; classifier::Symbol=:grid, degree::Unio
     orientation = ntuple(_ -> 1, length(coords))
     P = _poset_from_axes_cached(coords, orientation; cache=_workflow_encoding_cache(sc))
     pi = _compile_encoding_cached(P, GridEncodingMap(P, coords), sc)
-    L = _lazy_cochain_complex_from_grades_and_boundaries(grades, boundaries, P, coords; field=S.field)
-    M = _lazy_encoded_module_from_lazy(L, k)
+    # In the presentation degree the kernel is the full generator space.
+    # Use the same quotient bases before and after saving the window.
+    M = if length(coords) == 2 && k+2 == length(grades) &&
+           (k == 0 || (k == 1 && S.ranks[1] == 0))
+        q = Serialization._FencQuotient(_birth_indices(grades[k+1],coords,orientation),
+                                        _birth_indices(grades[k+2],coords,orientation),
+                                        dropzeros!(copy(boundaries[k+1])))
+        Serialization._fenc_window_quotient(pi.pi,S.field,q,max_regions)
+    else
+        L = _lazy_cochain_complex_from_grades_and_boundaries(grades, boundaries, P, coords; field=S.field)
+        _lazy_encoded_module_from_lazy(L, k)
+    end
     opts = EncodingOptions(; backend=:data, field=S.field, max_regions)
     enc = EncodingResult(P, M, pi; presentation=S, opts)
     return normalized === :raw ? (P, fringe_presentation(enc), pi) : enc

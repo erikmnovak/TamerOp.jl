@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- [Generator coordinates](FENC.md#work-in-the-original-generators) reduce
+  and lift vectors at a grade of a planar quotient, including after changes
+  of basis and reopening a saved identification. The default SCC2020
+  window keeps the planar presentation even after materialization.
+- [Comparisons](FENC.md#verify-a-proposed-identification) recover contractions
+  from independent files. Reports distinguish a failed witness from a
+  proof that no witness exists. An optional report records resource limits.
+- Constant Fenc diagrams reduce to one label without expanding the target.
+  [Classifier fibers](FENC.md#which-grades-have-a-given-label) support
+  membership, intersection and exact witnesses. Lazy refinements check
+  that each queried pair occurs.
+
 - [Coordinate transport](FENC.md#keep-coordinates-through-a-transformation)
   follows changes of basis through coarsening and refinement. The optional
   companion saves verified identifications, including separate matrices

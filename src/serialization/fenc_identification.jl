@@ -103,17 +103,10 @@ end
 function identification(left::EncodingResult,right::EncodingResult;
                         mode::Symbol=:pullback,witness::NamedTuple=(;),
                         max_regions=10_000,max_cells=_FENC_MAX_CELLS)
+    mode in (:pullback,:coarsening,:encoding) || _fenc_error("unknown identification mode")
     if isempty(witness)
-        retained = mode === :pullback ? _pullback_path(left,right,max_cells) :
-            _retained_path(left,right,max_cells)
-        if retained !== nothing && (mode === :pullback ||
-           (mode === :coarsening && all(_coarsening_step,retained.path)))
-            check_identification(retained;throw=true,max_regions,max_cells)
-            return retained
-        end
-        if mode === :pullback && _same_quotient(_original_fenc(left),_original_fenc(right))
-            mode = :quotient
-        end
+        path = _automatic_identification(left,right,mode,max_regions,max_cells)
+        path === nothing || return path.identification
     end
     step = _checked_step(left,right,mode,witness,false,max_regions,max_cells)
     return EncodingIdentification(left,EncodingResult[step])
@@ -275,6 +268,28 @@ function _coarsening_step(e)
     s.mode === :coarsening && return true
     s.mode === :quotient || return false
     a,b = _original_fenc(s.previous),_original_fenc(e)
-    return _quotient_grid(a) && b !== nothing &&
-           (b.classifier === :joins || all(_same_tests(x,y) for (x,y) in zip(a.axes,b.axes)))
+    return a !== nothing && b !== nothing && _quotient_factors(a,b)
+end
+
+# Both the Boolean check and the construction must choose the same bases.
+# Only the caller can supply a noncanonical assignment or change of basis.
+function _automatic_identification(a,b,mode,max_regions,max_cells)
+    mode in (:pullback,:coarsening) || return nothing
+    path = if mode === :pullback
+        _pullback_path(a,b,max_cells)
+    elseif b isa EncodingResult
+        _retained_path(a,b,max_cells)
+    end
+    if path !== nothing && (mode === :pullback || all(_coarsening_step,path.path))
+        check_identification(path;throw=true,max_regions,max_cells)
+        return (identification=path,method=:retained)
+    end
+    d,e = _comparison_file(a),_comparison_file(b)
+    _same_quotient(d,e) || return nothing
+    mode === :coarsening && !_quotient_factors(d,e) && return nothing
+    left,right = _comparison_encoding(a,max_regions),_comparison_encoding(b,max_regions)
+    step = _with_link(right,_EncodingStep(left,:quotient,(;)))
+    t = EncodingIdentification(left,EncodingResult[step])
+    check_identification(t;throw=true,max_regions,max_cells)
+    return (identification=t,method=:quotient)
 end

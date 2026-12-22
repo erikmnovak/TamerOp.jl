@@ -1232,10 +1232,10 @@ end
 
 Use a fringe presentation to build an uptight encoding. Push the presentation
 along the resulting assignment `g` and rebuild the diagram on the new poset.
-With `method=:auto`, a constant Fenc grid reduces directly to one label,
-and a planar quotient on cells uses the joins of its generator and relation
-grades. Otherwise use the uptight encoding. Explicit `method=:uptight`
-requests the fringe construction, which may require the full diagram.
+A constant Fenc diagram reduces directly to one label. With `method=:auto`,
+a planar quotient on cells uses the joins of its generator and relation
+grades. For other diagrams or with `method=:uptight`, use the fringe
+construction, which may require the full diagram.
 
 If `enc` has a classifier `pi`, the result assigns grade `x` to
 `g(locate(pi, x))`. Membership and order still refer to the original
@@ -1268,7 +1268,7 @@ function coarsen(enc::EncodingResult;
                  cache=:auto)
     session_cache = _resolve_workflow_session_cache(cache)
     method in (:auto,:uptight) || error("coarsen: unsupported method=$method")
-    Serialization._constant_grid(enc) && return Serialization._coarsen_constant_grid(enc)
+    Serialization._constant_diagram(enc) && return Serialization._coarsen_constant(enc)
     if method === :auto && Serialization._quotient_grid(Serialization._original_fenc(enc))
         return Serialization.reclassify(enc;classifier=:joins)
     end

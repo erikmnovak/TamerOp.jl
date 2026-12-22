@@ -2584,8 +2584,10 @@ end
     @test rank_map(enc, (1, 1), (2, 1)) == 1
     @test rank_map(enc, (1, 1), (5, 5)) == 0
     @test rank_map(enc, (-1, 0), (2, 1); opts=TOA.InvariantOptions(strict=false)) == 0
+    @test TOA.active_generators(enc,(1,1)) == [1,2]
+    @test TOA.active_relations(enc,(2,1)) == [1]
+    @test TOA.encoding_requirements(enc).coarsening === :joins
     @test !describe(enc).materialized
-    @test all(isnothing, enc.M.lazy.active_by_dim)
     @test dimensions(enc) == [0, 1, 1, 1, 1, 2, 1, 0]
     M = encoding_module(enc)
     @test M.dims == dimensions(enc)

@@ -212,14 +212,17 @@ Composition needs no representative grades. If you request them,
 vertex when available. A named grade stays a string. An unused intermediate
 vertex can share a final vertex with one that has a representative.
 
-For a single vertex use `A.encoding_representative(enc, i)`. This searches
-compact assignments as intervals. An empty fiber or a polynomial classifier
-without sampled grades gives `nothing`. Use `A.encoding_requirements(enc)`
+For a single vertex use `A.encoding_representative(enc, i)`. It searches
+compact assignments as intervals and solves polynomial conditions exactly.
+An empty fiber gives `nothing`. Use `A.encoding_requirements(enc)`
 to inspect the number of source cells when known, the number of target
 vertices, the expansion limit and the route used by `coarsen`.
 
-A constant diagram on a Fenc grid reduces to one label by dropping every
-cut and retaining the original domain. For a planar quotient on cells,
+Every map in a Fenc `diagram constant` is an identity. A single label
+therefore suffices even if the original classifier had unused labels or
+the domain is disconnected. A finite source keeps its original order
+and uses a repeated label. A product keeps its bounds and directions and
+drops every cut. Neither operation expands the target. For a planar quotient on cells,
 `coarsen` uses the joins of the grades of generators and relations. Otherwise
 it uses a stored computational fringe when available or constructs the full
 diagram on $P$, subject to `max_regions`. Use `method=:uptight` to request
@@ -529,10 +532,9 @@ all cells. Both choices require two parameters, ranks `r g` or `r g 0` and
 all generator grades. The presentation degree is zero or one, respectively.
 `write_fenc(path, encode(S))` keeps the window starting at the first
 threshold of each axis. Grades below that window are outside its domain.
-For a planar presentation in its presentation degree, the writer can
-save the sparse quotient directly while the module is lazy. Once you
-materialize the module, the writer preserves its chosen bases by saving
-the dimensions and matrices.
+For a planar presentation in its presentation degree, this window uses
+the same quotient bases before and after materialization. The writer
+keeps the sparse quotient in either case.
 
 ### Supply contractions
 
@@ -572,6 +574,39 @@ from cell $(3,2)$ to its representative reverses that map, so the
 coordinate is multiplied by $1/2$. The structure map of the resulting
 label to itself is the identity. `A.cell_transport` also accepts the
 original document. Neither operation chooses contractions.
+
+### Work in the original generators
+
+In the contraction above, write $e_1,e_2$ for the generators in file order.
+At grade $(1,0)$ the relation is $e_2=2e_1$. Thus $3e_1+4e_2$ represents
+$11e_1$. The representative cell uses $e_2$ as its basis, so the encoded
+coordinate is $11/2$.
+
+```julia
+x = (1,0)
+@assert A.active_generators(collapsed,x) == [1,2]
+@assert A.active_relations(collapsed,x) == [1]
+w = A.coordinates(collapsed,x,[3,4])
+@assert w == [11//2]
+v = A.representative(collapsed,x,w)
+@assert v == A.basis(collapsed,x)*w == [11,0]
+@assert [3,4]-v == 4*[-2,1]
+@assert A.coordinates(collapsed,x,v) == w
+```
+
+Each generator vector has one entry per original generator. A generator
+absent at the requested grade must have coefficient zero. The columns of
+`A.basis` lift the encoded basis vectors into the nonpivot generators
+at that grade. Reducing a lift gives the original coordinates. Lifting
+after reduction can change the input by a sum of active relations.
+
+Use these queries with a planar quotient document, an encoding retaining
+one or an identification starting at one. They apply to the default
+window of a planar SCC2020 presentation and to `classifier=:cuts`, `:joins`
+and `:collapse`. To retain the generator coordinates after a transformation
+that writes only matrices to the final Fenc file, save the identification
+as well. Its original quotient and the changes of basis recover the lifts.
+A diagram of matrices alone does not specify the original generators.
 
 ## Compare encodings
 
@@ -665,8 +700,9 @@ Matching their entry conditions and sparse columns therefore identifies all
 structure maps. This argument still applies when unused thresholds differ.
 `A.encoding_requirements(cells,joined)` reports the comparison route and
 upper bounds for an explicit joint image. The lazy view returns the pair
-of labels at a grade. Use pairs obtained this way, since the view does
-not decide whether an arbitrary pair occurs.
+of labels at a grade. It checks that each pair supplied to a projected
+diagram occurs. When all pairs already come from `A.locate(encoding_map(view),x)`,
+`translated_modules(view;check=false)` skips the search for a witness.
 
 `A.reclassify(joined;classifier=:cuts)` recovers the original grid. The
 same operation accepts `:joins` and `:collapse` with supplied contraction
@@ -674,6 +710,38 @@ rectangles. Cell indices continue to refer to the original axes. For
 contractions, transport uses the validated path to the representative.
 General contractions can require an explicit subdivision and respect
 `max_cells`.
+
+### Which grades have a given label?
+
+The fiber of $i$ consists of the grades $x$ with $\pi(x)=i$. In the
+large example, a single grid cell determines a join. A different join
+paired with that cell is impossible even if both labels occur separately.
+
+```julia
+i,j = A.locate(encoding_map(view),(1,0))
+f = A.encoding_fiber(cells,i)
+g = A.encoding_fiber(joined,j)
+@assert (1,0) in intersect(f,g)
+@assert A.is_realized(view,(i,j))
+@assert !A.is_realized(view,(i,1))
+@assert isempty(A.encoding_fiber(view,(i,1)))
+x = A.encoding_representative(view,(i,j))
+@assert x in f && x in g
+```
+
+Use numerical vertices on encodings and file labels on documents.
+`describe(f)` gives the ranges of positions in a finite table or the
+ranges of cell numbers in a cut grid, when available. These ranges can be
+disconnected. For polynomial cases the description gives the formulas
+whose union defines the fiber inside the domain. Other classifiers can
+keep the membership test as a predicate. An intersection retains the
+two conditions on the same grades.
+
+A witness for a polynomial fiber can have irrational coordinates. For
+example, the grade with $t^2=2$ in $[0,\sqrt{2}]$ must be $\sqrt{2}$.
+The solver returns an exact root and TamerOp checks the classifier at the
+resulting grade. If a decision exceeds `max_cells`, the query raises
+`A.UnsupportedFenc`. Only a proved empty fiber gives `nothing`.
 
 ### Verify a proposed identification
 
@@ -695,9 +763,27 @@ $B_j L_{ij}=R_{g(i),g(j)}B_i$. For example, maps given by the scalars
 `B = [[2;;], [3;;]]` over the rationals. Equal dimensions and ranks alone
 do not check that equation.
 
-With no witness, pullback and coarsening checks use a retained identification
-when available. Otherwise omitted assignments and matrices mean identities.
-Stored comparisons take no witness.
+With no supplied witness, pullback checks and `A.identification` first
+look for a retained identification. For two independently opened quotients
+of the same presentation they can recover the transport through the cells,
+including the factor of $1/2$ above. Otherwise they try identity coordinates.
+Coarsening also requires a monotone assignment. For example, a grid
+determines its contraction on the same cells. Supplying a witness always
+selects that witness. Stored comparisons take no witness.
+
+Read `.method` for the choice of witness and `.status` for the conclusion.
+
+| Status | Conclusion |
+| --- | --- |
+| `:verified` | The comparison holds in the requested mode. |
+| `:rejected` | The candidate or the comparison input failed a check. This leaves other candidates open. |
+| `:obstruction` | The requested comparison is impossible. For example, different dimensions at a common grade rule out every pullback identification. |
+| `:inconclusive` | The operation is unsupported or exceeded its budget. Use `on_limit=:report` for this result. The default raises `A.UnsupportedFenc`. |
+
+For example, two nonzero scalar arrows over the rationals can be
+identified by changing coordinates. A failure with identity matrices
+rejects just those matrices. A zero arrow and a nonzero arrow have
+different ranks in every basis.
 
 A single matrix per realized pair can be too restrictive. Let the source
 consist of two disjoint arrows $1\to 2$ and $3\to 4$, with labels
@@ -717,9 +803,9 @@ witnessed by ordered grades impose equations. Use
 
 `A.check_coarsening(original, coarse; witness=(labels=g, bases=B))`
 checks the same equations with a monotone assignment that may identify
-vertices. A direct postcomposition remembers its assignment. A failed
-check rejects the supplied witness. Other identifications may exist.
-An unsupported operation or a resource limit raises `A.UnsupportedFenc`.
+vertices. A direct postcomposition remembers its assignment. Equal
+records admit the identity assignment. A rejected witness leaves other
+identifications open. Use the same `on_limit` option as for equivalence.
 
 ## Validation and size limits
 

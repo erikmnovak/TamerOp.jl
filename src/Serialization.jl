@@ -44,6 +44,7 @@ using SparseArrays
 using LinearAlgebra: Diagonal
 import ..FieldLinAlg
 import ..ChangeOfPosets
+import ..DerivedFunctors: basis, coordinates, representative
 import Nemo
 using ..ExactReals: AlgebraicReal
 
@@ -108,6 +109,9 @@ include("serialization/fenc_equivalence.jl")
 include("serialization/fenc_implicit.jl")
 include("serialization/fenc_identification.jl")
 include("serialization/fenc_identification_io.jl")
+include("serialization/fenc_generators.jl")
+include("serialization/fenc_fiber_models.jl")
+include("serialization/fenc_fibers.jl")
 include("serialization/external_cas.jl")
 include("serialization/owned_mppi.jl")
 include("serialization/owned_persistence.jl")

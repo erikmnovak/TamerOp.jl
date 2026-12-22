@@ -137,28 +137,29 @@ function _cut_predicate(variable,t,strict)
     return "($variable >= $h or ($variable > $l and $variable < $h and ($(join(terms," + "))) $op 0))"
 end
 
-function _region_cases(enc,d,params,limit)
+function _region_cases(enc,d,params,limit;cell=nothing)
     d.classifier === :regions && return _joint_cases(enc,d,params)
     axes = _partition_axes(d)
     sizes = Tuple(a.size for a in axes)
-    _refinement_limit(prod(big,sizes),limit,"max_cells")
+    cell === nothing && _refinement_limit(prod(big,sizes),limit,"max_cells")
     vars = _fringe_parameters(params)
-    tests = map(eachindex(axes)) do i
+    function predicate(i,k)
         axis = axes[i]
         name = d.source[i].direction == 1 ? params[i] : "(-$(params[i]))"
-        [_cut_predicate(name,_fenc_cut(axis,k),!isempty(axis.strict) && axis.strict[k])
-            for k in 1:axis.size-1]
+        return _cut_predicate(name,_fenc_cut(axis,k),!isempty(axis.strict) && axis.strict[k])
     end
+    tests = cell === nothing ? [[predicate(i,k) for k in 1:sizes[i]-1] for i in eachindex(axes)] : nothing
+    test(i,k) = tests === nothing ? predicate(i,k) : tests[i][k]
     cases = _FencCase[]
-    for cell in CartesianIndices(sizes)
+    for p in (cell === nothing ? CartesianIndices(sizes) : (cell,))
         conditions = String[]
         for i in eachindex(d.axes)
-            j = cell[i]
-            j > 1 && push!(conditions,tests[i][j-1])
-            j < sizes[i] && push!(conditions,"not "*tests[i][j])
+            j = p[i]
+            j > 1 && push!(conditions,test(i,j-1))
+            j < sizes[i] && push!(conditions,"not "*test(i,j))
         end
         formula = isempty(conditions) ? "true" : join(conditions," and ")
-        grade = ntuple(i -> _fenc_sample(d.source[i],axes[i],cell[i]),length(sizes))
+        grade = ntuple(i -> _fenc_sample(d.source[i],axes[i],p[i]),length(sizes))
         label = EncodingCore.locate(enc.pi,grade)
         push!(cases,_FencCase(label,formula,_fringe_formula(formula,"cell",vars,false)))
     end
@@ -387,11 +388,13 @@ end
 A joint classifier queried by grade. Its labels are pairs of numerical
 vertices. Use `locate(encoding_map(view), x)` for a realized pair and
 `translated_modules(view)` for the two diagrams queried at these pairs.
-The view neither enumerates pairs nor decides if an arbitrary pair occurs.
+Use `is_realized(view, pair)` or `encoding_fiber(view, pair)` for a proposed
+pair. An exhausted search budget raises `UnsupportedFenc`.
 """
 struct LazyJointEncoding{L,R}
     left::L
     right::R
+    max_cells::Union{Nothing,Int}
 end
 function _lazy_joint(A,B,max_cells)
     _fenc_cell_budget(max_cells)
@@ -404,7 +407,7 @@ function _lazy_joint(A,B,max_cells)
         Results._coefficient_field(A) == Results._coefficient_field(B) ||
             _fenc_error("different coefficient fields")
     end
-    return LazyJointEncoding(A,B)
+    return LazyJointEncoding(A,B,max_cells)
 end
 EncodingCore.encoding_map(view::LazyJointEncoding) = view
 _joint_pair(view,x) = (EncodingCore.locate(view.left.pi,x),EncodingCore.locate(view.right.pi,x))
@@ -420,15 +423,18 @@ end
 EncodingCore.locate(p::_PairProjection,i::_Cell) = i[p.index]
 ChangeOfPosets.projection_maps(::LazyJointEncoding) =
     (left=_PairProjection(1),right=_PairProjection(2))
-struct _ProjectedDiagram{D,P}
+struct _ProjectedDiagram{D,P,V}
     diagram::D
     posets::P
     index::Int
+    view::V
 end
 function _pair_vertex(M,i)
     for k in 1:2
         Modules._diagram_vertex(M.posets[k],i[k])
     end
+    M.view === nothing || is_realized(M.view,i) ||
+        _fenc_error("the pair $i is not attained on the source")
     return i[M.index]
 end
 Modules.dim_at(M::_ProjectedDiagram,i::_Cell) = Modules.dim_at(M.diagram,_pair_vertex(M,i))
@@ -438,8 +444,16 @@ function Modules.structure_map(M::_ProjectedDiagram;source::_Cell,target::_Cell)
         _fenc_error("expected ordered pairs of labels")
     return Modules.structure_map(M.diagram;source=i,target=j)
 end
-function ChangeOfPosets.translated_modules(v::LazyJointEncoding{<:EncodingResult,<:EncodingResult})
+"""
+    translated_modules(view::LazyJointEncoding; check=true)
+
+Check that each queried pair occurs before projecting it to the component
+diagrams. For pairs already obtained from `locate(encoding_map(view), x)`,
+use `check=false` to skip the search for a second witness.
+"""
+function ChangeOfPosets.translated_modules(v::LazyJointEncoding{<:EncodingResult,<:EncodingResult};check::Bool=true)
     posets = (v.left.P,v.right.P)
-    return (left=_ProjectedDiagram(Modules._query_diagram(v.left),posets,1),
-            right=_ProjectedDiagram(Modules._query_diagram(v.right),posets,2))
+    view = check ? v : nothing
+    return (left=_ProjectedDiagram(Modules._query_diagram(v.left),posets,1,view),
+            right=_ProjectedDiagram(Modules._query_diagram(v.right),posets,2,view))
 end

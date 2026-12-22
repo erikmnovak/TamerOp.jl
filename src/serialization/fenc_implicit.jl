@@ -43,7 +43,6 @@ function _single_representative(pi::Encoding.PostcomposedEncodingMap,v)
 end
 function _single_representative(pi::_FencMap,v)
     d = pi.doc
-    d.classifier === :regions && return nothing
     intervals = [v:v]
     for stage in Iterators.reverse(d.assignments)
         intervals = _assignment_preimage(stage,intervals)
@@ -58,41 +57,44 @@ function _single_representative(pi,v)
 end
 
 """
-    encoding_representative(enc, vertex)
+    encoding_representative(enc, vertex; max_cells=250_000)
 
-Return one source grade classified at the given numerical vertex of a grid,
-finite table or Fenc encoding. Return `nothing` for an empty fiber or a
-polynomial classifier without sampled grades. Compact assignments are
-searched as intervals. This query does not construct the other spaces or
-require representatives for any other label.
+Return one original grade with this numerical label or `nothing` for an
+empty fiber. Compact assignments are searched as intervals. Polynomial
+cases use an exact real model. No other spaces or labels are required.
 """
-function encoding_representative(enc::EncodingResult,vertex::Integer)
-    v = Modules._diagram_vertex(enc.P,vertex)
-    enc.pi === nothing && _fenc_error("missing source classifier")
-    return _single_representative(enc.pi,v)
+function encoding_representative(enc::EncodingResult,vertex::Integer;kw...)
+    return encoding_representative(encoding_fiber(enc,vertex;kw...))
 end
 
-# A constant diagram on a nonempty grid is the pullback of a single
-# vector space. Drop every cut, retaining the original grading domain.
-function _constant_grid(enc)
+# A constant diagram has identity maps on all comparisons, including
+# comparisons not witnessed on the source. The unique map to a point
+# therefore works even when the source is disconnected or has unused labels.
+function _constant_diagram(enc)
     d = _original_fenc(enc)
-    return d !== nothing && d.diagram === :constant && d.target === :cells
+    return d !== nothing && d.diagram === :constant
 end
-function _coarsen_constant_grid(enc)
+function _coarsen_constant(enc)
     d = _original_fenc(enc)
     buf = IOBuffer()
     println(buf,d.domain === :real ? "fenc" : "fenc $(d.domain)")
     println(buf,_fenc_field(d.field))
-    if d.domain === :product
-        for (name,axis) in zip(d.parameters,d.source)
-            _fenc_write_parameter(buf,name,axis)
-        end
+    if d.domain === :finite
+        _fenc_write_finite_source(buf,d.source)
+        println(buf,"target\nvertices 1\nrelations 0\nclassifier table")
+        println(buf,d.source.n == 0 ? "labels ()" : "labels 1*$(d.source.n)")
     else
-        println(buf,"parameters ",join(d.parameters,' '))
-    end
-    println(buf,"target cells\nclassifier cuts")
-    for name in d.parameters
-        println(buf,"axis ",name)
+        if d.domain === :product
+            for (name,axis) in zip(d.parameters,d.source)
+                _fenc_write_parameter(buf,name,axis)
+            end
+        else
+            println(buf,"parameters ",join(d.parameters,' '))
+        end
+        println(buf,"target cells\nclassifier cuts")
+        for name in d.parameters
+            println(buf,"axis ",name)
+        end
     end
     println(buf,"diagram constant ",d.data)
     coarse = _fenc_result(read_fenc(seekstart(buf));max_regions=enc.M.limit)
@@ -106,7 +108,7 @@ Inspect the size and available computation paths before expanding an encoding.
 `source_cells` counts cells before assignment, when known. `max_regions`
 is the active Fenc diagram limit. `within_limit` only checks this count,
 not the storage needed by the spaces and maps. The coarsening path is
-`:constant_grid`, `:joins`, `:fringe` or `:module`. For a product of chains,
+`:constant_grid`, `:constant`, `:joins`, `:fringe` or `:module`. For a product of chains,
 `local_betti` indicates that the local formula applies, subject to the
 size of each predecessor cube.
 """
@@ -124,7 +126,7 @@ function encoding_requirements(enc::EncodingResult)
         nvertices(pi.Q)
     end
     doc = _original_fenc(enc)
-    coarsening = _constant_grid(enc) ? :constant_grid :
+    coarsening = _constant_diagram(enc) ? (doc.target === :cells ? :constant_grid : :constant) :
         _quotient_grid(doc) ? :joins :
         enc.H !== nothing && !(enc.M isa _FencModule) ? :fringe : :module
     expanded = coarsening === :module ? n : 0
@@ -167,10 +169,18 @@ end
 
 # Joins have the same active rows and columns as their cells. A collapse
 # can change basis and needs the validated transport through its fiber.
+function _quotient_factors(d,e)
+    # On cells the collapse is a function of the old label exactly when
+    # the new boundaries respect those cells. Equal axes suffice. Joins
+    # depend only on the common activation predicates.
+    return _quotient_grid(d) && (e.classifier === :joins ||
+        all(_same_tests(x,y) for (x,y) in zip(d.axes,e.axes)))
+end
+
 function _quotient_identity(d,e,mode)
     mode in (:pullback,:coarsening) && _same_quotient(d,e) || return false
     (d.classifier === :collapse || e.classifier === :collapse) && return false
-    return mode === :pullback || _quotient_grid(d) && e.classifier === :joins
+    return mode === :pullback || _quotient_factors(d,e)
 end
 
 function _quotient_encoding(d,cl,max_regions,contractions,max_cells)
@@ -219,7 +229,7 @@ function encoding_requirements(A::EncodingResult,B::EncodingResult;
     a,b = _refinement_partition(A),_refinement_partition(B)
     _common_source(a,b)
     d,e = _original_fenc(A),_original_fenc(B)
-    direct = _quotient_identity(d,e,:pullback)
+    direct = _same_quotient(d,e)
     cells = if a.domain === :finite
         big(a.source.n)
     elseif a.classifier !== :regions && b.classifier !== :regions

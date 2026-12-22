@@ -269,12 +269,263 @@ let
         @test !describe(large).materialized
     end
 
+    examples = JSON3.read(read(joinpath(@__DIR__,"..","fixtures","interop","fenc","examples.json"),String),
+                          Dict{String,String})
+    function independently_reopen(e)
+        io = IOBuffer()
+        write_fenc(io,e)
+        return encode(read_fenc(seekstart(io)))
+    end
+    doc = read_fenc(IOBuffer(examples["plane/transport.fenc"]))
+    contracted = encode(doc)
+    cells = independently_reopen(TOA.reclassify(contracted;classifier=:cuts))
+    x = (1,0)
+    @testset "Presentation generators and encoded coordinates" begin
+        # The active relation is e₂ = 2e₁. In the last cell the basis is
+        # e₁ and in its representative it is e₂. The lift uses free rows.
+        @test TOA.active_generators(doc,(0,0)) == [2]
+        @test isempty(TOA.active_relations(doc,(0,0)))
+        @test TOA.coordinates(cells,x,[3,4]) == [11]
+        @test TOA.basis(cells,x) == [1;0;;]
+        restored = roundtrip(contracted)
+        for e in (doc,contracted,restored,TOA.identification_target(restored),independently_reopen(contracted))
+            @test TOA.active_generators(e,x)==[1,2]
+            @test TOA.active_relations(e,x)==[1]
+            @test TOA.basis(e,x) == [2;0;;]
+            @test TOA.coordinates(e,x,[-2,1]) == [0]
+            w = TOA.coordinates(e,x,[3,4])
+            @test w == [11//2]
+            v = TOA.representative(e,x,w)
+            @test v == TOA.basis(e,x)*w == [11,0]
+            @test [3,4]-v == 4*[-2,1]
+            @test TOA.coordinates(e,x,v) == w
+            @test TOA.coordinates(e,(0,0),[0,4]) == [4]
+            @test TOA.coordinates(e,x,[0,4]) == [4]
+        end
+        @test_throws ArgumentError TOA.coordinates(contracted,(0,0),[1,0])
+        @test_throws DimensionMismatch TOA.coordinates(doc,x,[1])
+        @test_throws DimensionMismatch TOA.representative(doc,x,[1,2])
+        @test_throws TOA.UnsupportedFenc TOA.basis(arrow(2),1)
+        S = read_scc(IOBuffer("scc2020\n2\n1 2\n1 0 ; 1:-2 2\n1 0 ;\n0 0 ;\n");
+                     field=TamerOp.CoreModules.QQField())
+        window = encode(S)
+        saved = independently_reopen(window)
+        @test !describe(window).materialized
+        @test TOA.structure_map(encoding_module(window);source=1,target=2) == [2;;]
+        @test describe(window).materialized
+        for e in (window,saved,independently_reopen(window),TOA.identification_target(roundtrip(coarsen(window))))
+            @test TOA.coordinates(e,x,[3,4]) == [11]
+            @test TOA.basis(e,x) == [1;0;;]
+            @test TOA.structure_map(e,(0,0),x) == [2;;]
+            @test_throws ArgumentError TOA.coordinates(e,(-1,0),[0,0])
+        end
+        q = encode(S;classifier=:cuts)
+        @test isempty(TOA.active_generators(q,(-1,-1)))
+        @test isempty(TOA.coordinates(q,(-1,-1),[0,0]))
+        @test size(TOA.basis(q,(-1,-1))) == (2,0)
+        @test TOA.representative(q,(-1,-1),Int[]) == [0,0]
+        for a in (q,coarsen(q),coarsen(coarsen(q)))
+            b = TOA.identification_target(roundtrip(a))
+            for e in (a,b)
+                w = TOA.coordinates(e,x,[3,4])
+                @test w == TOA.transport(TOA.identification(e),x,[11])
+                @test TOA.coordinates(e,x,TOA.representative(e,x,w)) == w
+                @test TOA.structure_map(e,(0,0),x)*TOA.coordinates(e,(0,0),[0,1]) ==
+                      TOA.coordinates(e,x,[0,1])
+            end
+        end
+        for field in ("Q","Fp 5")
+            t = workflow_encoding("""
+                fenc
+                field $field
+                parameters x y
+                target cells
+                classifier cuts
+                axis x
+                axis y
+                diagram quotient
+                generators 3
+                1 1
+                1 1
+                1 1
+                relations 4
+                1 1 2
+                3 1
+                2 -3
+                1 1 2
+                2 1
+                1 -2
+                1 1 2
+                3 1
+                1 -6
+                1 1 0
+                """)
+            @test TOA.active_relations(t,x)==[1,2,3,4]
+            @test TOA.coordinates(t,x,[0,0,1]) == [6]
+            @test TOA.coordinates(t,x,[-6,0,1]) == [0]
+            @test TOA.representative(t,x,[2]) == [2,0,0]
+        end
+    end
+
+    @testset "Automatic identification of independent files" begin
+        for (l,r) in ((cells,contracted),(contracted,cells))
+            result = TOA.check_encoding_equivalence(l,r;mode=:pullback)
+            @test result.valid && result.status === :verified && result.method === :quotient
+            @test TOA.encoding_requirements(l,r).pullback === :quotient
+            @test TOA.check_identification(TOA.identification(l,r)).valid
+            bad = TOA.check_encoding_equivalence(l,r;mode=:pullback,witness=(bases=fill([1;;],3),))
+            @test !bad.valid && bad.status === :rejected && bad.method === :supplied
+        end
+        @test TOA.check_encoding_equivalence(doc,TOA.identification_source(TOA.identification(contracted));
+            mode=:pullback).valid
+        @test TOA.check_coarsening(cells,contracted).valid
+        @test !TOA.check_coarsening(contracted,cells).valid
+        @test TOA.identification_matrix(TOA.identification(cells,contracted;mode=:coarsening),x) == [1//2;;]
+        @test !TOA.check_encoding_equivalence(cells,contracted).valid
+        @test !TOA.check_encoding_equivalence(cells,contracted;mode=:stored).valid
+        @test TOA.check_encoding_equivalence(arrow(2),arrow(3);mode=:pullback).status === :rejected
+        @test TOA.check_encoding_equivalence(arrow(0),arrow(3);mode=:pullback).status === :obstruction
+        other = workflow_encoding("fenc finite\nfield Q\nvertices 2\nrelations chain\ntarget source\nclassifier identity\ndiagram constant 2\n")
+        @test TOA.check_encoding_equivalence(arrow(2),other;mode=:pullback).status === :obstruction
+        limit = TOA.check_encoding_equivalence(arrow(2),arrow(3);mode=:pullback,max_regions=1,on_limit=:report)
+        @test !limit.valid && limit.status === :inconclusive && !isempty(limit.issues)
+        @test_throws TOA.UnsupportedFenc TOA.check_encoding_equivalence(arrow(2),arrow(3);
+            mode=:pullback,max_regions=1,on_limit=:report,throw=true)
+        @test_throws ArgumentError TOA.check_encoding_equivalence(cells,cells;on_limit=:skip)
+    end
+
+    huge_image = workflow_encoding(examples["large/merge.fenc"];limit=3)
+    huge_cells = independently_reopen(TOA.reclassify(huge_image;classifier=:cuts))
+    @testset "Both targets remain implicit after contraction" begin
+        @test TOA.encoding_requirements(huge_cells).target_vertices == 250_000_000_000
+        @test TOA.encoding_requirements(huge_image).target_vertices == 200_000_000_000
+        @test TOA.check_encoding_equivalence(huge_cells,huge_image;mode=:pullback,
+            max_regions=1,max_cells=1).valid
+        @test TOA.check_coarsening(huge_cells,huge_image;max_regions=1,max_cells=1).valid
+        for e in (huge_cells,huge_image)
+            @test TOA.structure_map(e,(100000,0),(100000,250000)) == [1 1]
+            @test TOA.coordinates(e,(100000,250000),[1,1]) == [0]
+            @test !describe(e).materialized
+        end
+        @test TOA.check_coarsening(huge_image,huge_cells;max_regions=1,
+            on_limit=:report).status === :inconclusive
+    end
+
+    @testset "Constant finite diagrams without expansion" begin
+        N = 200_000_000_000
+        s = "fenc finite\nfield Q\nvertices $N\nrelations chain\n"
+        for records in ("target source\nclassifier identity",
+                        "target\nvertices $N\nrelations chain\nclassifier table\nlabels 1..$N",
+                        "target\nvertices 3\nrelations chain\nclassifier table\nthrough 2\nlabels 1*100000000000 2*100000000000\nlabels 1 3")
+            a = workflow_encoding(s * records * "\ndiagram constant 2\n";limit=1)
+            req = TOA.encoding_requirements(a)
+            @test req.coarsening === :constant && req.coarsening_expansion == 0 && req.coarsening_within_limit
+            b = coarsen(a)
+            @test FF.nvertices(encoding_poset(b)) == 1
+            @test TOA.check_coarsening(a,independently_reopen(a);max_regions=1,max_cells=1).valid
+            @test TOA.check_coarsening(a,b;max_regions=1,max_cells=1).valid
+            @test TOA.check_coarsening(a,independently_reopen(b);max_regions=1,max_cells=1).valid
+            t = roundtrip(b)
+            @test TOA.transport(t,N,[2,3]) == [2,3]
+            @test rank_map(TOA.identification_target(t),1,N) == 2
+            @test !describe(a).materialized && !describe(b).materialized
+        end
+        named = workflow_encoding("fenc finite\nfield Q\nvertices a b c\nrelations 1\na b\ntarget source\nclassifier identity\ndiagram constant 0\n")
+        z = coarsen(named)
+        @test rank_map(z,"a","b")==0
+        @test_throws ArgumentError rank_map(z,"a","c")
+        @test TOA.check_coarsening(named,z).valid
+        poly = workflow_encoding("fenc product\nfield Q\nparameter s real (0,4] descending\ntarget\nvertices 2\nrelations chain\nclassifier regions\ncases 2\ncase 1 = s >= 2\ncase 2 = s < 2\ndiagram constant 1\n")
+        b = independently_reopen(coarsen(poly))
+        @test FF.nvertices(b.P) == 1 && rank_map(b,(4,),(1,))==1
+        @test_throws ArgumentError TOA.dim_at(b,(0,))
+        @test_throws ArgumentError rank_map(b,(1,),(4,))
+    end
+
+    @testset "Realized labels and disconnected intersections" begin
+        a = workflow_encoding("fenc finite\nfield Q\nvertices 4\nrelations 0\ntarget\nvertices 3\nrelations 0\nclassifier table\nlabels 1 2 1 2\ndiagram constant 1\n")
+        b = workflow_encoding("fenc finite\nfield Q\nvertices 4\nrelations 0\ntarget\nvertices 2\nrelations 0\nclassifier table\nlabels 1 1 2 2\ndiagram constant 1\n")
+        f,g = TOA.encoding_fiber(a,1),TOA.encoding_fiber(b,2)
+        @test describe(f).ranges == [1:1,3:3]
+        @test collect(filter(i -> i in f,1:4)) == [1,3]
+        @test isempty(TOA.encoding_fiber(a,3))
+        @test !TOA.is_realized(a,3)
+        @test TOA.encoding_representative(intersect(f,g)) == 3
+        @test isempty(intersect(f,TOA.encoding_fiber(a,2)))
+        @test_throws ArgumentError TOA.encoding_fiber(a,0)
+        view = common_refinement(a,a;realized=true,lazy=true)
+        @test TOA.is_realized(view,(1,1))
+        @test !TOA.is_realized(view,(1,2))
+        @test TOA.encoding_representative(view,(1,2)) === nothing
+        @test TOA.dim_at(translated_modules(view).left,(1,1)) == 1
+        @test_throws ArgumentError TOA.dim_at(translated_modules(view).left,(1,2))
+        @test_throws ArgumentError TOA.structure_map(translated_modules(view).left;source=(1,2),target=(1,2))
+        named = read_fenc(IOBuffer(examples["finite/extra.fenc"]))
+        @test "v" in TOA.encoding_fiber(named,"b")
+        @test !TOA.is_realized(named,"unused")
+        big = common_refinement(large,joined;realized=true,lazy=true,max_cells=3)
+        pair = TOA.locate(encoding_map(big),(1,0))
+        @test TOA.is_realized(big,pair)
+        @test !TOA.is_realized(big,(pair[1],1))
+        @test !describe(large).materialized
+        P = workflow_encoding(examples["product/regions.fenc"])
+        rim = TOA.encoding_fiber(P,1)
+        r = sqrt(TamerOp.ExactReals.AlgebraicReal(2))
+        @test TOA.encoding_representative(rim) == (r,)
+        @test (r,) in rim && !((1,) in rim)
+        @test describe(rim).formulas == ["t^2 == 2"]
+        @test isempty(intersect(rim,TOA.encoding_fiber(P,2)))
+        @test (TOA.encoding_representative(P,2) in TOA.encoding_fiber(P,2))
+        @test TOA.encoding_representative(TOA.encoding_fiber(coarsen(P),1)) !== nothing
+        @test_throws TOA.UnsupportedFenc TOA.is_realized(common_refinement(P,P;realized=true,lazy=true),
+                                                      (1,2);max_cells=1)
+        R = workflow_encoding(examples["product/roots.fenc"])
+        @test TOA.encoding_representative(R,2)==(r,)
+        cut(k) = workflow_encoding("fenc\nfield Q\nparameters t\ntarget cells\nclassifier cuts\naxis t $k\ndiagram constant 1\n")
+        X,Y = cut(">= 1"),cut("> 1")
+        @test TOA.encoding_representative(intersect(TOA.encoding_fiber(X,2),TOA.encoding_fiber(Y,1))) == (1,)
+        @test isempty(intersect(TOA.encoding_fiber(X,1),TOA.encoding_fiber(Y,2)))
+
+        # Neither individual representative lies in the intersection.
+        # Only the boundaries of the requested cells need to be merged.
+        grid(a,b) = workflow_encoding("""
+            fenc
+            field Q
+            parameters x y
+            target cells
+            classifier cuts
+            axis x range $a 10 499999
+            axis y range $b 10 499999
+            diagram constant 1
+            """;limit=1)
+        G,H = grid(1,6),grid(4,2)
+        huge = common_refinement(G,H;realized=true,lazy=true,max_regions=1,max_cells=1)
+        i,j = TOA.locate(encoding_map(huge),(4,6))
+        @test TOA.encoding_representative(huge,(i,j)) == (4,6)
+        @test !TOA.is_realized(huge,(i,TOA.locate(encoding_map(H),(14,6))))
+        @test !describe(G).materialized && !describe(H).materialized
+        fine = workflow_encoding("""
+            fenc product
+            field Q
+            parameter t real [0,root[2](-2,0,1)] descending
+            target cells
+            classifier cuts
+            axis t range 13/10 1/1000000 100000
+            diagram constant 1
+            """;limit=1)
+        mixed = common_refinement(P,fine;realized=true,lazy=true,max_cells=2)
+        @test TOA.encoding_representative(mixed,(1,1)) == (r,)
+        @test !TOA.is_realized(mixed,(1,2))
+    end
+
     @testset "Reopen in an independent Julia process" begin
         mktempdir() do dir
-            files = [joinpath(dir,"arrow.json"),joinpath(dir,"quotient.json")]
+            files = [joinpath(dir,file) for file in ("arrow.json","quotient.json","large.json","contracted.json")]
             TOA.write_identification(files[1],coarsen(coarsen(arrow(2))))
             TOA.write_identification(files[2],joined)
-            @test filesize(files[2]) < 4096
+            TOA.write_identification(files[3],TOA.identification(huge_cells,huge_image))
+            TOA.write_identification(files[4],contracted)
+            @test all(filesize(f)<4096 for f in files[2:4])
             project = dirname(Base.active_project())
             script = joinpath(@__DIR__,"fenc_reopen.jl")
             run(`$(Base.julia_cmd()) --startup-file=no --project=$project $script $files`)

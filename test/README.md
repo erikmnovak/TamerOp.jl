@@ -476,6 +476,17 @@ A release candidate must pass each workflow.
    a changed coefficient.
 9. Report exhausted budgets as `UnsupportedFenc`, separately from rejection
    of a proposed identification.
+10. Reduce vectors in the original generators and lift them back. Verify the
+    difference modulo the active relations, including after a change of basis.
+11. Compare independently reopened quotients using their contraction maps.
+    Check that an explicit witness takes precedence. Distinguish a rejected
+    candidate, an obstruction and an inconclusive report.
+12. Verify transport, maps and reopening with 250 billion cells and 200
+    billion contracted labels. Both diagrams must stay implicit.
+13. Coarsen constant diagrams on finite orders of up to 200 billion vertices
+    and on products with polynomial cases. Preserve grade order and bounds.
+14. Find grades in disconnected fibers and intersections, decide emptiness
+    at exact boundaries and reject unrealized pairs in lazy refinements.
 
 ## Release candidate verification
 

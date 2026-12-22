@@ -52,9 +52,9 @@ function _fringe_smt(io, e, prefix)
     print(io, ')')
 end
 
-function _fringe_declarations(n, exprs)
+function _fringe_declarations(n, exprs; set_logic=true)
     io = IOBuffer()
-    print(io, "(set-logic QF_NRA)")
+    set_logic && print(io, "(set-logic QF_NRA)")
     for prefix in ("x", "y")
         for j in 1:n
             print(io, "(declare-const $prefix$j Real)")

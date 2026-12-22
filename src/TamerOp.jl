@@ -331,6 +331,7 @@ _bind_api_bindings!(@__MODULE__, ADVANCED_ONLY_API_BINDINGS)
 @doc (@doc DataIngestion.ComponentFiltration) ComponentFiltration
 @doc (@doc Serialization.FencDocument) FencDocument
 @doc (@doc Serialization.LazyJointEncoding) LazyJointEncoding
+@doc (@doc Serialization.EncodingFiber) EncodingFiber
 @doc (@doc Serialization.EncodingIdentification) EncodingIdentification
 @doc (@doc Serialization.UnsupportedFenc) UnsupportedFenc
 @doc (@doc Serialization.FringeDocument) FringeDocument

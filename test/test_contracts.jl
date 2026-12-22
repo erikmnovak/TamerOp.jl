@@ -224,6 +224,7 @@ end
         @test Base.Docs.hasdoc(TamerOp, name)
     end
     for name in (:FencDocument, :UnsupportedFenc, :check_fenc, :cell_transport,
+                 :active_generators, :active_relations, :encoding_fiber, :EncodingFiber, :is_realized,
                  :check_encoding_equivalence, :check_coarsening,
                  :encoding_representative, :encoding_requirements, :reclassify, :LazyJointEncoding,
                  :translated_encodings, :EncodingIdentification, :identification,

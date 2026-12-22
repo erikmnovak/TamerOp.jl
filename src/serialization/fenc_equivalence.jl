@@ -131,7 +131,7 @@ function _source_arrows(part,ids,limit)
     return ((a,b) for (a,bs) in P.succ for b in unique(bs))
 end
 
-function _comparison_pairs(A,B,part,mode,assignment,max_regions,max_cells)
+function _comparison_pairs(A,B,part,mode,assignment,max_cells)
     if mode === :pullback
         assignment === nothing || _fenc_error("pullback witnesses use realized pairs, not a label assignment")
         keys = unique(part.labels)
@@ -148,7 +148,6 @@ function _comparison_pairs(A,B,part,mode,assignment,max_regions,max_cells)
         return pairs, _source_arrows(part,Dict(p=>i for (i,p) in enumerate(keys)),max_cells)
     end
     n,m = nvertices(A.P),nvertices(B.P)
-    _refinement_limit(max(n,m),max_regions,"max_regions")
     if assignment === nothing
         if mode === :coarsening
             pi = B.pi isa CompiledEncoding ? B.pi.pi : B.pi
@@ -175,7 +174,13 @@ end
 
 _basis_matrix(F,C) = coeff_type(F)[coerce(F,C[r,c]) for r in axes(C,1), c in axes(C,2)]
 
-function _verify_squares(A,B,pairs,edges,bases)
+# A failed square only rejects its proposed bases. Different dimensions or
+# ranks at grades, however, rule out every possible change of basis.
+struct _ComparisonObstruction <: Exception
+    reason::String
+end
+
+function _verify_squares(A,B,pairs,edges,bases,mode)
     F = Results._coefficient_field(A)
     F == Results._coefficient_field(B) || _fenc_error("different coefficient fields")
     left,right = Modules._query_diagram(A),Modules._query_diagram(B)
@@ -184,7 +189,11 @@ function _verify_squares(A,B,pairs,edges,bases)
     changes = Matrix{coeff_type(F)}[]
     for (i,(a,b)) in enumerate(pairs)
         n = Modules.dim_at(left,a)
-        n == Modules.dim_at(right,b) || _fenc_error("different dimensions at pair ($a,$b)")
+        if n != Modules.dim_at(right,b)
+            reason = "different dimensions at pair ($a,$b)"
+            mode === :pullback && throw(_ComparisonObstruction(reason))
+            _fenc_error(reason)
+        end
         bases === nothing && continue
         C = bases[i]
         C isa AbstractMatrix && size(C)==(n,n) || _fenc_error("invalid basis matrix at vertex $i")
@@ -200,7 +209,12 @@ function _verify_squares(A,B,pairs,edges,bases)
         R = Modules.structure_map(right;source=b,target=d)
         ok = bases === nothing ? _fenc_same_map(L,R) :
             _fenc_same_map(_fenc_product(changes[j],L),_fenc_product(R,changes[i]))
-        ok || _fenc_error("basis changes do not commute on $i <= $j")
+        if !ok
+            if mode === :pullback && _fenc_rank(F,L) != _fenc_rank(F,R)
+                throw(_ComparisonObstruction("different ranks on realized pairs ($a,$b) <= ($c,$d)"))
+            end
+            _fenc_error("basis changes do not commute on $i <= $j")
+        end
     end
 end
 
@@ -241,9 +255,8 @@ function _check_comparison(a,b,mode,witness,max_regions,max_cells,fail;lookup=no
         if mode === :stored
             isempty(witness) || _fenc_error("stored comparisons do not take witnesses")
             x !== nothing && y !== nothing || _fenc_error("stored comparison requires original Fenc documents")
-            _same_records(x,y,max_cells) || _fenc_error("the stored encoding data differ")
-        elseif isempty(witness) && mode !== :coarsening && x !== nothing && y !== nothing &&
-               _same_records(x,y,max_cells)
+            _same_records(x,y,max_cells) || throw(_ComparisonObstruction("the stored encoding data differ"))
+        elseif isempty(witness) && x !== nothing && y !== nothing && _same_records(x,y,max_cells)
             # Identical records establish the identity witness even on huge targets.
         elseif isempty(witness) && _quotient_identity(x,y,mode)
             # The common presentation gives the same basis at every grade.
@@ -258,10 +271,16 @@ function _check_comparison(a,b,mode,witness,max_regions,max_cells,fail;lookup=no
             x.domain === :finite && _finite_joint(x.source,y.source,max_cells)
             x.field == y.field || _fenc_error("different coefficient fields")
             if mode === :coarsening ? _fenc_size(x) > 0 : x.domain !== :finite || x.source.n > 0
-                x.data == y.data || _fenc_error("different constant dimensions")
+                x.data == y.data || throw(_ComparisonObstruction("different constant dimensions"))
             end
         else
             A,B = _comparison_encoding(a,max_regions),_comparison_encoding(b,max_regions)
+            if mode !== :pullback
+                n,m = nvertices(A.P),nvertices(B.P)
+                mode === :encoding && n != m &&
+                    throw(_ComparisonObstruction("different numbers of target vertices"))
+                _refinement_limit(max(n,m),max_regions,"max_regions")
+            end
             if mode === :pullback && isempty(witness)
                 # Even when the presentations differ, each cell and its
                 # join have identical active generators and relations.
@@ -282,8 +301,8 @@ function _check_comparison(a,b,mode,witness,max_regions,max_cells,fail;lookup=no
                 _fenc_call(() -> _realized_partition(A,B;max_regions,max_cells,auxiliary))
             end
             pairs,edges = _fenc_call(() ->
-                _comparison_pairs(A,B,part,mode,get(witness,:labels,nothing),max_regions,max_cells))
-            _verify_squares(A,B,pairs,edges,get(witness,:grades,get(witness,:bases,nothing)))
+                _comparison_pairs(A,B,part,mode,get(witness,:labels,nothing),max_cells))
+            _verify_squares(A,B,pairs,edges,get(witness,:grades,get(witness,:bases,nothing)),mode)
             if lookup !== nothing
                 ids = auxiliary === nothing ? pairs : sort!(unique(last.(part.labels)))
                 for (i,key) in enumerate(ids)
@@ -291,16 +310,43 @@ function _check_comparison(a,b,mode,witness,max_regions,max_cells,fail;lookup=no
                 end
             end
         end
-        return _serialization_report(mode,true)
+        return _serialization_report(mode,true;status=:verified)
     catch err
+        if err isa _ComparisonObstruction
+            fail && _fenc_error(err.reason)
+            return _serialization_report(mode,false;status=:obstruction,issues=[err.reason])
+        end
         (fail || !(err isa ArgumentError)) && rethrow()
-        return _serialization_report(mode,false;issues=[sprint(showerror,err)])
+        return _serialization_report(mode,false;status=:rejected,issues=[sprint(showerror,err)])
+    end
+end
+
+function _comparison_report(a,b,mode,witness,fail,max_regions,max_cells,on_limit)
+    on_limit in (:throw,:report) || _fenc_error("expected on_limit=:throw or :report")
+    _fenc_cell_budget(max_cells)
+    max_regions === nothing || (max_regions isa Int && max_regions>0) ||
+        _fenc_error("expected a positive max_regions or nothing")
+    method = mode === :stored ? :stored : witness === (;) ? :identity : :supplied
+    try
+        if witness === (;)
+            path = _automatic_identification(a,b,mode,max_regions,max_cells)
+            path === nothing || return _serialization_report(mode,true;status=:verified,method=path.method)
+        end
+        report = _check_comparison(a,b,mode,witness,max_regions,max_cells,fail)
+        return (;report...,method)
+    catch err
+        if err isa UnsupportedFenc && on_limit === :report && !fail
+            return _serialization_report(mode,false;status=:inconclusive,method=:undetermined,
+                                         issues=[sprint(showerror,err)])
+        end
+        (fail || !(err isa ArgumentError)) && rethrow()
+        return _serialization_report(mode,false;status=:rejected,method,issues=[sprint(showerror,err)])
     end
 end
 
 """
     check_encoding_equivalence(A,B; mode=:encoding, witness=(;), throw=false,
-                               max_regions=10_000, max_cells=250_000)
+                               max_regions=10_000, max_cells=250_000, on_limit=:throw)
 
 Verify a proposed identification of two finite encodings or Fenc documents.
 In `:encoding` mode, `witness.labels[i]` is the vertex corresponding to i
@@ -309,46 +355,38 @@ either means identity. All labels, including unused labels, must correspond.
 In `:pullback` mode supply only bases, in lexicographic order of realized
 label pairs. Alternatively supply `(grades=W,)` in the original finite
 source order, or `(refinement=R,bases=W)` with one matrix per attained
-vertex of R in increasing numerical order. Without a witness, a retained
-identification can be used in either direction. Each vertex of the refinement
+vertex of R in increasing numerical order. Each vertex of the refinement
 must determine a label on both sides. Only source comparisons impose equations.
-Failure rejects this witness and makes no claim that other witnesses fail.
-Use `:stored` on documents to compare the records including basis choices,
-names, assignments, formulas and contractions. A resource limit raises
-`UnsupportedFenc` instead of reporting inequivalence.
+An omitted pullback witness uses a retained identification, then the transport
+of a shared quotient, then identity coordinates. Explicit witnesses always
+take precedence. Use `:stored` for records, including names and basis choices.
+
+Read `.method` for the choice and `.status` for the conclusion. A verified
+comparison has `:verified`. A failed candidate has `:rejected` unless there
+is a proof of impossibility in the requested mode (`:obstruction`).
+Unsupported operations and exhausted budgets raise `UnsupportedFenc`.
+Use `on_limit=:report` to return `:inconclusive` instead with `throw=false`.
 """
 function check_encoding_equivalence(A,B;mode=:encoding,witness=(;),throw::Bool=false,
-                                    max_regions=10_000,max_cells=_FENC_MAX_CELLS)
+                                    max_regions=10_000,max_cells=_FENC_MAX_CELLS,on_limit=:throw)
     mode === :coarsening && Base.throw(ArgumentError("use check_coarsening for a coarsening"))
-    if mode === :pullback && witness === (;)
-        t = _pullback_path(A,B,max_cells)
-        if t !== nothing
-            report = check_identification(t;throw,max_regions,max_cells)
-            return _serialization_report(:pullback,report.valid;issues=collect(String,report.issues))
-        end
-    end
-    return _check_comparison(A,B,mode,witness,max_regions,max_cells,throw)
+    return _comparison_report(A,B,mode,witness,throw,max_regions,max_cells,on_limit)
 end
 
 """
     check_coarsening(original,coarse; witness=(;), throw=false,
-                     max_regions=10_000, max_cells=250_000)
+                     max_regions=10_000, max_cells=250_000, on_limit=:throw)
 
 Verify classifier factorization and invertible, commuting coordinate maps
 on the original target. Supply `witness=(labels=g, bases=B)`, where g maps
 original vertices to coarse vertices and B carries the original bases to
 the new ones. With no witness, use the retained identification when
-available. Otherwise a direct postcomposition remembers g and omitted bases
-mean identity matrices. This verifies factorization and the coordinate
-change without asserting minimality.
+available. A quotient on cells can also supply the assignment and transport
+to joins or a contraction on the same grid. Otherwise a direct postcomposition
+remembers g and omitted bases mean identity matrices. The status and
+`on_limit` options follow `check_encoding_equivalence`. No minimality is claimed.
 """
-function check_coarsening(A,B;witness=(;),throw::Bool=false,max_regions=10_000,max_cells=_FENC_MAX_CELLS)
-    if witness === (;) && B isa EncodingResult
-        t = _retained_path(A,B,max_cells)
-        if t !== nothing && all(_coarsening_step,t.path)
-            report = check_identification(t;throw,max_regions,max_cells)
-            return _serialization_report(:coarsening,report.valid;issues=collect(String,report.issues))
-        end
-    end
-    return _check_comparison(A,B,:coarsening,witness,max_regions,max_cells,throw)
+function check_coarsening(A,B;witness=(;),throw::Bool=false,max_regions=10_000,
+                          max_cells=_FENC_MAX_CELLS,on_limit=:throw)
+    return _comparison_report(A,B,:coarsening,witness,throw,max_regions,max_cells,on_limit)
 end

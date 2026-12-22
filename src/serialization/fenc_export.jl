@@ -286,10 +286,6 @@ function write_fenc(io::IO,enc::EncodingResult;max_cells=_FENC_MAX_CELLS)
     if grid isa GridEncodingMap
         _fenc_check_grid(grid, enc.P)
         _result_payload_poset(enc.M) === enc.P || _fenc_error("module and encoding have different targets")
-        if _fenc_cell_target(grid)
-            q = _fenc_grid_quotient(enc.M, grid, enc.presentation)
-            q === nothing || return _fenc_call(() -> _fenc_window_quotient(io, grid, q))
-        end
         if !_module_materialized(enc.M)
             max_cells === nothing || nvertices(enc.P) <= max_cells ||
                 _fenc_limit("explicit grid export exceeds max_cells=$max_cells")
@@ -382,12 +378,16 @@ function _fenc_window_matrices(io, pi, M)
     write_fenc(io, read_fenc(seekstart(buf)))
 end
 
-_fenc_grid_quotient(M, pi, presentation) = nothing
-function _fenc_window_quotient(io, pi, data)
-    buf = IOBuffer()
-    _fenc_write_window(buf, data.field, pi, () -> println(buf,"\ntarget cells"))
-    _fenc_write_columns(buf, data.quotient)
-    write_fenc(io, read_fenc(seekstart(buf)))
+# The least coordinate is the closed lower bound of the window. Each
+# subsequent coordinate starts a new cell. The cached native classifier
+# retains its original vertex numbering and poset.
+function _fenc_window_quotient(pi::GridEncodingMap{2},F,q,limit)
+    source = collect(EncodingCore._grade_axes(pi))
+    axes = [_FencAxis(c[2:end],falses(length(c)-1),zero(QQ),length(c)) for c in pi.coords]
+    d = FencDocument(F,:product,["x1","x2"],source,:cells,_fenc_grid(collect(pi.sizes)),
+                     String[],:cuts,axes,_Assignment[],_FencCase[],_FencStepBox[],
+                     :quotient,q,nothing,nothing,true)
+    return _FencModule(d,pi,pi.P,limit,nothing,ReentrantLock())
 end
 
 # Dense tables already hold every label. Read them through a view in file

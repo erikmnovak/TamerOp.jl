@@ -85,32 +85,47 @@ function _fenc_fringe_rank(data,a,b)
     return _fringe_selected_rank(data.doc,source[spec.cols],target[spec.rows])
 end
 
-# For a diagonal presentation the independent columns are exactly the
-# surviving nonzero diagonal entries. Projection keeps their coefficients.
-function _fenc_diagonal_map(F,data,a,b)
+# Use the first independent columns in file order. In reduced echelon
+# form the pivot columns are unit vectors, so the nonzero rows express
+# every active column in this basis. The indices in free are global.
+function _fenc_fringe_basis(F,data,a)
+    spec,A = data.spec,data.doc.matrix
+    flags = _fringe_bits(spec,a)
+    active = flags[spec.cols]
+    rows = flags[spec.rows]
+    if A isa _FringeMatrix
+        if A.form === :constant
+            nonzero = !iszero(only(A.values)) && any(rows) && any(active)
+            free = nonzero ? Int[findfirst(active)] : Int[]
+            # Every active column has the same image.
+            return (;active,free,projection=ones(coeff_type(F),length(free),count(active)))
+        end
+        free = Int[i for i in 1:min(size(A)...) if active[i] && rows[i] && !iszero(A[i,i])]
+        return (;active,free,projection=nothing)
+    end
+    cols = findall(active)
+    if !any(rows) || isempty(cols)
+        return (;active,free=Int[],projection=zeros(coeff_type(F),0,length(cols)))
+    end
+    R,pivots = FieldLinAlg.rref(F,Matrix(A[findall(rows),cols]))
+    free = cols[collect(Int,pivots)]
+    return (;active,free,projection=view(R,1:length(free),:))
+end
+
+# Projection sends a basis column to that same column in the destination
+# presentation. Its coordinates are already available from row reduction.
+function _fenc_fringe_map(F,data,a,b)
     A = data.doc.matrix
-    if A.form === :constant
+    if A isa _FringeMatrix && A.form === :constant
         n = _fenc_fringe_rank(data,a,a)
         m = _fenc_fringe_rank(data,b,b)
         return _FringeMatrix((m,n),:constant,[one(coeff_type(F))])
     end
-    function basis(p)
-        spec = data.spec
-        flags = _fringe_bits(spec,p)
-        return [i for i in 1:min(size(A)...) if flags[spec.cols[i]] &&
-                flags[spec.rows[i]] && !iszero(A[i,i])]
-    end
-    return _interval_arrow(coeff_type(F),basis(a),basis(b))
-end
-
-function _fenc_fringe_basis(F,data,a)
-    flags=_fringe_bits(data.spec,a)
-    rows=findall(flags[data.spec.rows])
-    cols=findall(flags[data.spec.cols])
-    A=Matrix(data.doc.matrix[rows,cols])
-    isempty(A) && return rows,zeros(coeff_type(F),length(rows),0)
-    _,piv=FieldLinAlg.rref(F,A)
-    return rows,A[:,collect(Int,piv)]
+    src = _fenc_fringe_basis(F,data,a)
+    dst = _fenc_fringe_basis(F,data,b)
+    dst.projection === nothing && return _interval_arrow(coeff_type(F),src.free,dst.free)
+    cols = findall(dst.active)
+    return dst.projection[:,searchsortedfirst.(Ref(cols),src.free)]
 end
 function _fenc_dim(d,a)
     d.diagram===:constant && return d.data
@@ -175,11 +190,7 @@ function _fenc_arrow(d,a,b)
         min(m,n)==0 && return zeros(coeff_type(F),m,n)
         return _fenc_path_product(d.data.adj,d.data.maps,a,b)
     end
-    d.data.doc.matrix isa _FringeMatrix && return _fenc_diagonal_map(F,d.data,a,b)
-    rows,A=_fenc_fringe_basis(F,d.data,a)
-    keep,B=_fenc_fringe_basis(F,d.data,b)
-    min(size(A,2),size(B,2))==0 && return zeros(coeff_type(F),size(B,2),size(A,2))
-    return FieldLinAlg.solve_fullcolumn(F,B,A[searchsortedfirst.(Ref(rows),keep),:];cache=false)
+    return _fenc_fringe_map(F,d.data,a,b)
 end
 
 """Map on target labels `source` and `target`, or on two ordered source grades `x, y`."""

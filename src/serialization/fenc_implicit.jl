@@ -68,21 +68,27 @@ function encoding_representative(enc::EncodingResult,vertex::Integer;kw...)
 end
 
 """
-    encoding_requirements(enc; method=:auto)
+    encoding_requirements(enc; method=:auto, max_cells=250_000)
 
 Inspect the size and available computation paths before expanding an encoding.
 `source_cells` counts cells before assignment, when known. `max_regions`
 is the active Fenc diagram limit. `within_limit` checks the vertex count.
-The coarsening path is `:constant_grid`, `:constant`, `:chain`, `:joins`,
-`:fringe` or `:module`. For constant and chain reductions, `coarsened_vertices`
-gives the resulting size. For a product of chains, `local_betti` indicates
-that the local formula applies, subject to the size of each predecessor cube.
+The coarsening path is `:constant_grid`, `:constant`, `:chain`, `:grid`,
+`:joins`, `:fringe` or `:module`. For constant, chain and grid reductions, `coarsened_vertices`
+gives the resulting size. For grids, `coarsened_axes` lists the new widths.
+`table_runs` counts the runs required for a finite identity classifier.
+Cell classifiers need zero runs. When the number of runs in a composed
+grid assignment is unknown, `table_runs` and, under a finite `max_cells`,
+`coarsening_within_limit` are `nothing`. For a product of chains,
+`local_betti` indicates that the local formula applies, subject to
+the size of each predecessor cube.
 
 Inspect `serialization.fenc` and `serialization.companion` for the original
 generator coordinates and steps retained on reopening. These describe the
 contents of successful writes. Field, classifier and size limits still apply.
 """
-function encoding_requirements(enc::EncodingResult;method::Symbol=:auto)
+function encoding_requirements(enc::EncodingResult;method::Symbol=:auto,max_cells=_FENC_MAX_CELLS)
+    _fenc_cell_budget(max_cells)
     method in (:auto,:uptight) || _fenc_error("expected method=:auto or :uptight")
     n = nvertices(enc.P)
     limit = enc.M isa _FencModule ? enc.M.limit : nothing
@@ -100,11 +106,17 @@ function encoding_requirements(enc::EncodingResult;method::Symbol=:auto)
     coarsening = plan.route
     expanded = coarsening === :module ? n : 0
     coarsened_vertices = plan.dimension !== nothing ? 1 :
-        plan.blocks !== nothing ? length(plan.blocks.ends) : nothing
-    return (;source_cells=cells, target_vertices=n,max_regions=limit,
-        coarsening_expansion=expanded, coarsening_within_limit=limit === nothing || expanded <= limit,
+        plan.blocks !== nothing ? plan.blocks.vertices : nothing
+    coarsened_axes = coarsening === :grid ? plan.blocks.labels.widths : nothing
+    fits = if coarsening === :grid && max_cells !== nothing
+        plan.table_runs === nothing ? nothing : plan.table_runs <= max_cells
+    else
+        limit === nothing || expanded <= limit
+    end
+    return (;source_cells=cells, target_vertices=n,max_regions=limit,max_cells,plan.table_runs,
+        coarsening_expansion=expanded,coarsening_within_limit=fits,
         within_limit=limit === nothing || n <= limit,materialized=_module_materialized(enc.M),
-        coarsening,coarsened_vertices,serialization=_saving_requirements(enc),
+        coarsening,coarsened_vertices,coarsened_axes,serialization=_saving_requirements(enc),
         local_betti=enc.P isa Union{ProductOfChainsPoset,GridPoset},
         original_fenc=_original_fenc(enc) !== nothing)
 end

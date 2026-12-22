@@ -1228,13 +1228,16 @@ end
 # Coarsening / compression of finite encodings
 
 """
-    coarsen(enc::EncodingResult; method=:auto, cache=:auto) -> EncodingResult
+    coarsen(enc::EncodingResult; method=:auto, max_cells=250_000, cache=:auto) -> EncodingResult
 
 Use a fringe presentation to build an uptight encoding. Push the presentation
 along the resulting assignment `g` and rebuild the diagram on the new poset.
 Fenc diagrams with a constant dimension and identity cover maps reduce
 to one label when this follows from the records. With `method=:auto`,
-a Fringe diagram on a chain uses intervals with fixed rows and columns.
+a Fringe diagram on a product of chains uses intervals along each axis
+with fixed active rows and columns. A cell classifier keeps only the
+required cuts. For an explicit table, `max_cells` limits new runs in
+the assignment. Use `nothing` to allow a larger table.
 A planar quotient on cells uses the joins of generator and relation
 grades. Otherwise the fringe construction may require the full diagram.
 Use `Advanced.encoding_requirements(enc; method)` to inspect this choice.
@@ -1267,12 +1270,14 @@ julia> TamerOp.describe(TamerOp.coarsen(enc)).kind
 """
 function coarsen(enc::EncodingResult;
                  method::Symbol = :auto,
+                 max_cells=Serialization._FENC_MAX_CELLS,
                  cache=:auto)
+    Serialization._fenc_cell_budget(max_cells)
     session_cache = _resolve_workflow_session_cache(cache)
     method in (:auto,:uptight) || error("coarsen: unsupported method=$method")
     plan = Serialization._coarsening_plan(enc,method)
-    if plan.route in (:constant,:constant_grid,:chain)
-        return Serialization._reduce_diagram(enc,plan)
+    if plan.route in (:constant,:constant_grid,:chain,:grid)
+        return Serialization._reduce_diagram(enc,plan;max_cells)
     elseif plan.route === :joins
         return Serialization.reclassify(enc;classifier=:joins)
     end

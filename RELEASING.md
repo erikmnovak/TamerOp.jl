@@ -64,7 +64,7 @@ repository and outside the release test inputs.
 
 ## 2. Verify before registration
 
-For 0.2.3 and subsequent releases, require all seventeen
+For 0.2.3 and subsequent releases, require all twenty
 [finite encoding workflows](test/README.md#finite-encoding-release-requirements)
 to pass on the candidate, including the check in a fresh Julia process.
 Run them with the data pipeline owner in the release groups. Record a

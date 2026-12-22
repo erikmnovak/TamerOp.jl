@@ -301,11 +301,15 @@ function _comparison_plan(a,b,mode,witness,limit;automatic=true)
                     (mode === :coarsening && _fenc_size(y) == 1) || _same_classifier(x,y,limit))
                 return plan(:constant,(m,n))
             end
-            u,v = _chain_blocks(x),_chain_blocks(y)
+            u,v = _fringe_blocks(x),_fringe_blocks(y)
             if (u !== nothing || v !== nothing) && x.field == y.field
                 if mode === :pullback || (mode === :coarsening && u !== nothing) ||
                    _same_classifier(x,y,limit)
-                    return plan(:chain,(u,v))
+                    grid = any(b -> b !== nothing && b.labels isa _GridProjection,(u,v))
+                    if grid && mode === :encoding && x.order.sizes != y.order.sizes
+                        return plan(:partition)
+                    end
+                    return plan(grid ? :grid : :chain,(u,v))
                 end
             end
         end

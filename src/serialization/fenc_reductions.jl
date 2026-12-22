@@ -83,17 +83,24 @@ function _chain_blocks(d)
     else
         _Assignment(collect(1:P.n),[searchsortedfirst(ends,i) for i in position],falses(P.n))
     end
-    return (;order,position,ends,labels)
+    return (;order,position,ends,labels,vertices=length(ends))
+end
+
+function _block_run(a::_Assignment,i)
+    j = searchsortedfirst(a.ends,i)
+    return a.first[j],a.ends[j]
 end
 
 # The outer assignment is constant on its runs. Intersect each increasing
 # range of the inner assignment with those runs without expanding the range.
-function _block_composition(inner,outer)
+function _block_composition(inner,outer;max_runs=nothing)
     out = _Assignment(Int[],Int[],BitVector())
     function emit(stop,label)
         if !isempty(out.ends) && last(out.first) == label
             out.ends[end] = stop
         else
+            max_runs === nothing || length(out.ends) < max_runs ||
+                _fenc_limit("the projected label table exceeds max_cells=$max_runs")
             push!(out.ends,stop)
             push!(out.first,label)
             push!(out.ranges,false)
@@ -104,12 +111,13 @@ function _block_composition(inner,outer)
         a,stop = inner.first[k],inner.ends[k]
         if inner.ranges[k]
             b = a + (stop-offset-1)
-            j = searchsortedfirst(outer.ends,a)
+            i = a
             while true
-                hi = min(b,outer.ends[j])
-                emit(offset+(hi-a+1),outer.first[j])
+                label,run_end = _block_run(outer,i)
+                hi = min(b,run_end)
+                emit(offset+(hi-a+1),label)
                 hi == b && break
-                j += 1
+                i = hi+1
             end
         else
             emit(stop,outer[a])
@@ -133,45 +141,64 @@ function _write_reduction_source(io,d)
     end
 end
 
+function _block_generators(labels,r)
+    isempty(r.generators) && return r.generators
+    if labels isa _GridProjection
+        return unique!([labels[i] for i in r.generators])
+    end
+    extremum = r.kind === :up ? minimum : maximum
+    return Int[extremum(i -> labels[i],r.generators)]
+end
+
 # Keep the original rows, columns and coefficients in their original order.
-# Region generators are now positions in the chain of intervals.
+# Send each generator to the block containing it.
 function _write_block_fringe(io,data,blocks)
     doc,spec = data.doc,data.spec
     println(io,"diagram fringe")
     for (name,r) in zip(spec.names,spec.exprs)
-        formula = if r.kind === :up
-            "up($(minimum(i -> blocks.labels[i],r.generators)))"
-        elseif r.kind === :down
-            "down($(maximum(i -> blocks.labels[i],r.generators)))"
-        else
-            r.kind === :all ? "true" : "false"
-        end
+        ids = _block_generators(blocks.labels,r)
+        formula = r.kind === :all ? "true" : r.kind === :empty ? "false" :
+                  string(r.kind,"(",join(ids,','),")")
         println(io,"region ",name," = ",formula)
     end
     # Family indices refer to the old target. Resolve them before writing
-    # a different chain. Ordinary repetitions keep their compact notation.
+    # a different target. Ordinary repetitions keep their compact notation.
     cols = isempty(doc.families) ? doc.columns : spec.names[spec.cols]
     rows = isempty(doc.families) ? doc.rows : spec.names[spec.rows]
-    _fringe_write_list(io,"columns",cols,length(blocks.ends))
-    _fringe_write_list(io,"rows",rows,length(blocks.ends))
+    _fringe_write_list(io,"columns",cols,blocks.vertices)
+    _fringe_write_list(io,"rows",rows,blocks.vertices)
     _fringe_write_matrix(io,doc.matrix,_fringe_storage(doc.matrix,:auto))
 end
 
-function _chain_document(d,blocks)
+function _block_document(d,blocks;max_cells=_FENC_MAX_CELLS)
     io = IOBuffer()
     _write_reduction_source(io,d)
-    println(io,"target\nvertices ",length(blocks.ends),"\nrelations chain")
-    if d.classifier === :regions
-        _fenc_write_cases(io,((c.label,c.formula) for c in d.cases),(blocks.labels,))
+    grid = blocks.labels isa _GridProjection
+    if grid && d.target === :cells
+        _write_grid_cuts(io,d,blocks.labels)
     else
-        if d.domain === :finite
-            println(io,"classifier table")
+        order = grid ? "grid "*join(blocks.labels.widths,' ') : "chain"
+        println(io,"target\nvertices ",blocks.vertices,"\nrelations ",order)
+        if d.classifier === :regions
+            _fenc_write_cases(io,((c.label,c.formula) for c in d.cases),(blocks.labels,))
         else
-            println(io,"classifier cuts")
-            _fenc_write_cuts(io,d)
+            if d.domain === :finite
+                println(io,"classifier table")
+            else
+                println(io,"classifier cuts")
+                _fenc_write_cuts(io,d)
+            end
+            labels = blocks.labels
+            if grid && isempty(d.assignments)
+                identity = _Assignment([d.order.n],[1],trues(1))
+                labels = _block_composition(identity,labels;max_runs=max_cells)
+            end
+            for assignment in Iterators.reverse(d.assignments)
+                limit = grid && max_cells !== nothing ? max(max_cells,length(assignment.ends)) : nothing
+                labels = _block_composition(assignment,labels;max_runs=limit)
+            end
+            _fenc_list(io,"labels",labels)
         end
-        labels = foldr(_block_composition,d.assignments;init=blocks.labels)
-        _fenc_list(io,"labels",labels)
     end
     _write_block_fringe(io,d.data,blocks)
     return read_fenc(seekstart(io))
@@ -196,23 +223,27 @@ end
 function _coarsening_plan(enc,method=:auto)
     d = _original_fenc(enc)
     dimension = _constant_dimension(d)
-    blocks = method === :auto && dimension === nothing ? _chain_blocks(d) : nothing
+    blocks = method === :auto && dimension === nothing ? _fringe_blocks(d) : nothing
     route = if dimension !== nothing
         d.target === :cells ? :constant_grid : :constant
     elseif blocks !== nothing
-        :chain
+        blocks.labels isa _GridProjection ? :grid : :chain
     elseif method === :auto && _quotient_grid(d)
         :joins
     else
         enc.H !== nothing && !(enc.M isa _FencModule) ? :fringe : :module
     end
-    return (;route,dimension,blocks)
+    table_runs = route === :grid ? _grid_table_runs(d,blocks.labels) : nothing
+    return (;route,dimension,blocks,table_runs)
 end
 
-function _reduce_diagram(enc,plan)
+function _reduce_diagram(enc,plan;max_cells=_FENC_MAX_CELLS)
     d = _original_fenc(enc)
+    if max_cells !== nothing && plan.table_runs !== nothing && plan.table_runs > max_cells
+        _fenc_limit("the projected label table has $(plan.table_runs) runs, exceeding max_cells=$max_cells")
+    end
     doc = plan.blocks === nothing ? _constant_document(d,plan.dimension) :
-                                    _chain_document(d,plan.blocks)
+                                    _block_document(d,plan.blocks;max_cells)
     coarse = _fenc_result(doc;max_regions=enc.M.limit)
     return _with_link(coarse,_EncodingStep(enc,:coarsening,(;)))
 end
@@ -255,11 +286,11 @@ function _chain_comparison(x,y,blocks,mode,limit)
     u,v = blocks
     _chain_diagrams_equal(x,y,u,v,limit) && return true,x,y
     mode === :encoding && return false,x,y
-    left = u === nothing ? x : _chain_document(x,u)
+    left = u === nothing ? x : _block_document(x,u)
     if mode === :coarsening
         return _chain_diagrams_equal(left,y,_chain_blocks(left),v,limit),x,y
     end
-    right = v === nothing ? y : _chain_document(y,v)
+    right = v === nothing ? y : _block_document(y,v)
     equal = _chain_diagrams_equal(left,right,_chain_blocks(left),_chain_blocks(right),limit)
     return equal,left,right
 end

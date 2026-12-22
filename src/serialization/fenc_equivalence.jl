@@ -279,10 +279,13 @@ function _check_comparison(a,b,mode,witness,max_regions,max_cells,fail;lookup=no
                     throw(_ComparisonObstruction("different constant dimensions"))
             end
         else
-            if plan.route === :chain
-                equal,x,y = _fenc_call(() -> _chain_comparison(x,y,plan.data,mode,max_cells))
+            if plan.route in (:chain,:grid)
+                equal,x,y = _fenc_call() do
+                    plan.route === :chain ? _chain_comparison(x,y,plan.data,mode,max_cells) :
+                                            _grid_comparison(x,y,plan.data,mode,max_regions,max_cells)
+                end
                 equal && return _serialization_report(mode,true;status=:verified)
-                # Only pullback comparisons may replace the target chains.
+                # Only pullback comparisons may replace the targets.
                 mode === :pullback && ((a,b) = (x,y))
             end
             A,B = _comparison_encoding(a,max_regions),_comparison_encoding(b,max_regions)

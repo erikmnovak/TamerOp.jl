@@ -3,17 +3,20 @@
 ## Unreleased
 
 - [Generator coordinates](FENC.md#work-in-the-original-generators) reduce
-  and lift vectors at a grade of a planar quotient, including after changes
-  of basis and reopening a saved identification. The default SCC2020
-  window keeps the planar presentation even after materialization.
+  and lift vectors in planar quotients and in the
+  [original Fringe columns](FENC.md#work-in-the-original-fringe-columns),
+  including after changes of basis and reopening a saved identification.
+  The default SCC2020 window keeps the planar presentation even after
+  materialization.
 - [Comparisons](FENC.md#verify-a-proposed-identification) recover contractions
   from independent files. Reports distinguish a failed witness from a
   proof that no witness exists. An optional report records resource limits.
 - [Coarsening](FENC.md#save-a-coarsened-encoding) recognizes constant
   diagrams written using identity matrices or fixed Fringe supports.
-  On a chain, a Fringe diagram needs only the intervals between changes
-  of its active rows and columns. `encoding_requirements` reports the
-  comparison route and which coordinates survive saving.
+  On a [product of chains](FENC.md#reduce-a-product-of-chains), a Fringe
+  diagram retains the thresholds where its rows and columns can change.
+  `encoding_requirements` reports the reduced grid sizes, the comparison
+  route and which coordinates survive saving.
 - [Classifier fibers](FENC.md#which-grades-have-a-given-label) support
   membership, intersection and exact witnesses. Lazy refinements check
   that each queried pair occurs.

@@ -270,7 +270,77 @@ These reductions work on the records without constructing the original
 diagram. Otherwise TamerOp uses a stored computational fringe when available
 or constructs the full diagram on $P$, subject to `max_regions`. Use
 `method=:uptight` to request the general fringe construction on a changing
-chain or planar quotient. Pass the same method to `A.encoding_requirements`.
+chain, grid or planar quotient. Pass the same method to `A.encoding_requirements`.
+
+### Reduce a product of chains
+
+Consider a module that has dimension one exactly when $x \geq 1$ and
+$y \geq 1$. Its nonzero spaces are connected by identity maps. Suppose
+we received it on a grid with 400,000 intervals along $x$ and 500,000
+along $y$. In file order, cell $(2,2)$ is vertex $500002$.
+
+```julia
+header = """
+    fenc
+    field Q
+    parameters x y
+    target cells
+    classifier cuts
+    axis x range 1 1 399999
+    axis y range 1 1 499999
+    """
+plane = encode(read_fenc(IOBuffer(header * """
+    diagram fringe
+    region born = up(500002)
+    region alive = true
+    columns born
+    rows alive
+    matrix identity
+    """)))
+plan = A.encoding_requirements(plane)
+@assert plan.target_vertices == 200_000_000_000
+@assert plan.coarsening === :grid && plan.coarsened_axes == [2,2]
+four = coarsen(plane)
+@assert A.check_coarsening(plane,four;max_regions=1,max_cells=1).valid
+@assert rank_map(four,(1,1),(3,4)) == 1
+@assert rank_map(four,(0,1),(3,4)) == 0
+```
+
+The two cuts at 1 divide the plane into four rectangles. In any number of
+parameters, a generator of an upset contributes a cut just before its
+coordinate on each axis. A generator of a downset contributes one just
+after it. Within a product of the resulting intervals every membership
+test has a fixed answer. The image therefore has a fixed basis there.
+Projecting its columns onto the surviving rows gives the maps between
+blocks. This also explains why the dimensions alone would be insufficient.
+
+For `target cells` the reduced file keeps the selected cuts, including
+strict inequalities, exact algebraic values and axis directions. The new
+product can itself remain implicit. A finite source with the identity
+classifier instead needs a table in file order. Inspect `plan.table_runs`
+for the number of runs when known. With an existing table, a range can
+split into several runs. `coarsen(enc;max_cells=250_000)` limits that
+expansion. If predicting the count would require composing the table,
+`plan.coarsening_within_limit` returns `nothing` under a finite limit.
+Use `max_cells=nothing` to permit an arbitrarily long table.
+
+We can compare the original file to a quotient with one generator born
+at cell $(2,2)$. The two files describe the same diagram on every cell.
+Checking the four rectangles and the arrows between adjacent rectangles
+suffices. With different classifiers, a pullback comparison can require a
+joint partition of the reduced grids.
+
+```julia
+quotient = encode(read_fenc(IOBuffer(header * """
+    diagram quotient
+    generators 1
+    2 2
+    relations 0
+    """)))
+@assert A.check_encoding_equivalence(plane,quotient;mode=:encoding,max_regions=4).valid
+@assert A.check_encoding_equivalence(four,quotient;mode=:pullback,max_regions=4).valid
+@assert !describe(plane).materialized && !describe(quotient).materialized
+```
 
 ### Keep coordinates through a transformation
 
@@ -323,7 +393,7 @@ on fields, classifiers and expansion still apply.
 | Field | Meaning |
 | --- | --- |
 | `generator_coordinates` | The encoding can express vectors in the original presentation generators. |
-| `fenc.generator_coordinates` | The final quotient alone retains those original coordinates. |
+| `fenc.generator_coordinates` | The standalone Fenc file retains those original generator coordinates. |
 | `fenc.cell_transport` | The file recovers transport from grid cells to image labels. |
 | `companion_for_coordinates` | The original generators require the companion after this transformation. |
 | `companion_for_steps` | The encoding has explicit transformation steps. Save the companion to keep the entire path. |
@@ -671,6 +741,57 @@ that writes only matrices to the final Fenc file, save the identification
 as well. Its original quotient and the changes of basis recover the lifts.
 A diagram of matrices alone does not specify the original generators.
 
+### Work in the original Fringe columns
+
+For a Fenc diagram written as `diagram fringe`, the generators are the
+columns in file order. A column can be active even when its projection
+onto the surviving rows is zero. At a grade $x$, let $F_x$ be the active
+submatrix and let $B_x$ consist of its first independent columns in file
+order. For a vector $v$ of original coefficients, `A.coordinates` returns
+the unique $w$ satisfying $B_x w = F_x v_{\mathrm{active}}$ in this basis,
+followed by any retained changes of basis.
+
+Consider a presentation whose first row disappears after grade 2.
+At grade 3 the active matrix is $[2\ \ 1]$. The image of $(3,4)$ is
+$10$, and our basis vector is $2$, so the encoded coordinate is $5$.
+
+```julia
+columns = encode(read_fenc(IOBuffer("""
+    fenc finite
+    field Q
+    vertices 4
+    relations chain
+    target source
+    classifier identity
+    diagram fringe
+    region allgrades = true
+    region early = down(2)
+    columns allgrades allgrades
+    rows early allgrades
+    matrix dense
+    1 0
+    2 1
+    """)))
+short = coarsen(columns)
+@assert A.active_generators(short,3) == [1,2]
+@assert A.coordinates(short,2,[3,4]) == [3,4]
+w = A.coordinates(short,3,[3,4])
+@assert w == [5] == A.structure_map(short,2,3)*[3,4]
+v = A.representative(short,3,w)
+@assert v == A.basis(short,3)*w == [5,0]
+@assert [2 1]*([3,4]-v) == [0]
+```
+
+The lift puts the coefficients on the selected columns. Other lifts differ
+by an element of the kernel of $F_x$. A Fringe matrix defines this kernel
+implicitly. Only a quotient lists relations for `A.active_relations`.
+
+A reduction that keeps the ordered columns and their projections preserves
+these queries in the standalone Fenc file. A reduction to `diagram constant`
+discards the columns. In that case save the identification companion to
+recover them. Check `A.encoding_requirements(short).serialization` before
+choosing what to save.
+
 ## Compare encodings
 
 For classifiers $a,b$ on the same domain, a pair $(i,j)$ is **realized**
@@ -845,6 +966,7 @@ predicts the `.route` of the comparison with those same options. Supply
 | `:quotient` | Recover transport from the shared presentation. |
 | `:constant` | Compare constant dimensions on the common source or target. |
 | `:chain` | Check the intervals of a Fringe diagram and their boundary maps. A pullback may still require a joint partition of the reduced classifiers. |
+| `:grid` | Check products of intervals where the active presentation is fixed, including maps between neighboring blocks. |
 | `:stored`, `:records` | Compare stored records or use their equality to establish the identity. |
 | `:direct` | Check a postcomposition using its original label assignment. |
 | `:partition` | Form the realized pairs and check the corresponding equations. |

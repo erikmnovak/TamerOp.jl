@@ -497,6 +497,14 @@ A release candidate must pass each workflow.
 17. Predict which generator coordinates and identification steps survive
     in a Fenc file and in the companion. Check both by reopening them,
     including a transformation whose final diagram omits the quotient.
+18. Coarsen a nonconstant Fringe presentation on a grid of 200 billion
+    cells without expanding the target. Preserve strict cuts and directions.
+    Check a product whose reduced target also exceeds 200 billion cells.
+19. Compare independent Fringe and quotient files on the same grid.
+    Reject a change of map that leaves every dimension unchanged.
+20. Convert original Fringe column coefficients into the encoded basis
+    and lift them modulo the kernel. Check these identities after a change
+    of basis, coarsening and reopening in a fresh Julia process.
 
 ## Release candidate verification
 

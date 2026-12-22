@@ -1232,10 +1232,12 @@ end
 
 Use a fringe presentation to build an uptight encoding. Push the presentation
 along the resulting assignment `g` and rebuild the diagram on the new poset.
-A constant Fenc diagram reduces directly to one label. With `method=:auto`,
-a planar quotient on cells uses the joins of its generator and relation
-grades. For other diagrams or with `method=:uptight`, use the fringe
-construction, which may require the full diagram.
+Fenc diagrams with a constant dimension and identity cover maps reduce
+to one label when this follows from the records. With `method=:auto`,
+a Fringe diagram on a chain uses intervals with fixed rows and columns.
+A planar quotient on cells uses the joins of generator and relation
+grades. Otherwise the fringe construction may require the full diagram.
+Use `Advanced.encoding_requirements(enc; method)` to inspect this choice.
 
 If `enc` has a classifier `pi`, the result assigns grade `x` to
 `g(locate(pi, x))`. Membership and order still refer to the original
@@ -1268,11 +1270,13 @@ function coarsen(enc::EncodingResult;
                  cache=:auto)
     session_cache = _resolve_workflow_session_cache(cache)
     method in (:auto,:uptight) || error("coarsen: unsupported method=$method")
-    Serialization._constant_diagram(enc) && return Serialization._coarsen_constant(enc)
-    if method === :auto && Serialization._quotient_grid(Serialization._original_fenc(enc))
+    plan = Serialization._coarsening_plan(enc,method)
+    if plan.route in (:constant,:constant_grid,:chain)
+        return Serialization._reduce_diagram(enc,plan)
+    elseif plan.route === :joins
         return Serialization.reclassify(enc;classifier=:joins)
     end
-    H = _workflow_computational_fringe(enc)
+    H = plan.route === :fringe ? enc.H : nothing
     embedding = nothing
     if H === nothing
         H,embedding = IndicatorResolutions._fringe_presentation_scalar(

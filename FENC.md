@@ -197,12 +197,13 @@ reopened = encode(read_fenc(seekstart(buf)))
 @assert rank_map(reopened, (0,), (2,)) == 0
 ```
 
-The file records the new target and the matrices in the bases of the
-coarsened diagram. For tables and cuts, `through` retains the intermediate
-assignments. Each assignment has one entry per intermediate vertex,
-including vertices that no grade reaches. For polynomial regions the
-writer keeps each formula and changes the label it selects. For a planar
-image the original quotient determines the classifier. The writer records
+The file records the new target and the diagram in its new bases.
+When a label assignment follows a table or cuts, `through` can retain each
+intermediate assignment, including vertices that no grade reaches.
+The interval reduction below composes these assignments into runs.
+A constant reduction needs only the final label. For polynomial regions
+the interval reduction keeps each formula and changes the label it selects.
+For a planar image the original quotient determines the classifier. The writer records
 the assignment of cells to image vertices using cuts, so the new diagram
 can be read without the original quotient. For `joins`, only thresholds
 where a generator or relation enters can change the assigned vertex.
@@ -218,15 +219,58 @@ An empty fiber gives `nothing`. Use `A.encoding_requirements(enc)`
 to inspect the number of source cells when known, the number of target
 vertices, the expansion limit and the route used by `coarsen`.
 
-Every map in a Fenc `diagram constant` is an identity. A single label
-therefore suffices even if the original classifier had unused labels or
-the domain is disconnected. A finite source keeps its original order
-and uses a repeated label. A product keeps its bounds and directions and
-drops every cut. Neither operation expands the target. For a planar quotient on cells,
-`coarsen` uses the joins of the grades of generators and relations. Otherwise
-it uses a stored computational fringe when available or constructs the full
-diagram on $P$, subject to `max_regions`. Use `method=:uptight` to request
-the fringe construction on a planar quotient explicitly.
+One label suffices for a constant diagram, even on a disconnected source.
+TamerOp recognizes three ways the file can establish this.
+
+- `diagram constant` gives the dimension directly.
+- A diagram of matrices has the same dimension everywhere and every
+  cover map is the identity. Equal dimensions alone would allow zero maps.
+- A Fringe presentation has the same active rows and columns everywhere.
+  Its image therefore has the same basis at every vertex. The dimension
+  is the rank of that fixed submatrix.
+
+The reduction preserves the order of a finite source and the bounds and
+directions of a product. For a planar quotient on cells, `coarsen` uses
+the joins of the grades of generators and relations.
+
+On a chain a Fringe presentation can change only where a column becomes
+active or a row ceases to be active. Consider an interval supported on
+grades 2 through 150 billion in a chain of 200 billion grades.
+
+```julia
+interval = encode(read_fenc(IOBuffer("""
+    fenc finite
+    field Q
+    vertices 200000000000
+    relations chain
+    target source
+    classifier identity
+    diagram fringe
+    region born = up(2)
+    region alive = down(150000000000)
+    columns born
+    rows alive
+    matrix identity
+    """)))
+plan = A.encoding_requirements(interval)
+@assert plan.coarsening === :chain && plan.coarsened_vertices == 3
+short = coarsen(interval)
+@assert rank_map(short,2,150000000000) == 1
+@assert rank_map(short,2,150000000001) == 0
+@assert A.check_coarsening(interval,short;max_regions=1).valid
+@assert !describe(interval).materialized
+```
+
+The three labels describe the grades before, during and after the interval.
+Inside each part the active submatrix is fixed. Keeping its original row
+and column order preserves the maps at the boundaries. The number of parts
+can exceed the minimum possible number of labels.
+
+These reductions work on the records without constructing the original
+diagram. Otherwise TamerOp uses a stored computational fringe when available
+or constructs the full diagram on $P$, subject to `max_regions`. Use
+`method=:uptight` to request the general fringe construction on a changing
+chain or planar quotient. Pass the same method to `A.encoding_requirements`.
 
 ### Keep coordinates through a transformation
 
@@ -261,6 +305,8 @@ t = A.identification(coarse)
 v = A.transport(t,1,[3])
 @assert v == A.transport(t,2,[6])
 @assert A.transport(inv(t),1,v) == [3]
+saving = A.encoding_requirements(coarse).serialization
+@assert saving.companion_for_steps
 write_fenc("coarse.fenc",coarse)
 A.write_identification("arrow.json",t)
 ```
@@ -269,6 +315,23 @@ The Fenc file contains the final encoding in its own bases. The optional
 companion includes the original encoding, the intermediate steps and the
 final encoding. In a new Julia session we can check the identification
 without the original Julia objects or a path to the input file.
+
+Read `A.encoding_requirements(enc).serialization` before choosing a file.
+The report describes what a successful write preserves. The usual limits
+on fields, classifiers and expansion still apply.
+
+| Field | Meaning |
+| --- | --- |
+| `generator_coordinates` | The encoding can express vectors in the original presentation generators. |
+| `fenc.generator_coordinates` | The final quotient alone retains those original coordinates. |
+| `fenc.cell_transport` | The file recovers transport from grid cells to image labels. |
+| `companion_for_coordinates` | The original generators require the companion after this transformation. |
+| `companion_for_steps` | The encoding has explicit transformation steps. Save the companion to keep the entire path. |
+
+A standalone contraction can reconstruct a step from its quotient even
+when no steps were explicitly recorded. The companion makes that step
+explicit on reopening. The `retains_steps` field for each saving method
+reports whether the reopened result has a recorded step.
 
 ```julia
 using TamerOp
@@ -771,7 +834,24 @@ Coarsening also requires a monotone assignment. For example, a grid
 determines its contraction on the same cells. Supplying a witness always
 selects that witness. Stored comparisons take no witness.
 
-Read `.method` for the choice of witness and `.status` for the conclusion.
+For two encodings, `A.encoding_requirements(left,right;mode,witness).route`
+predicts the `.route` of the comparison with those same options. Supply
+`mode=:coarsening` for `A.check_coarsening`. Inspection defaults to
+`:pullback`, while `A.check_encoding_equivalence` defaults to `:encoding`.
+
+| Route | Computation |
+| --- | --- |
+| `:retained` | Recheck a path of previously recorded identifications. |
+| `:quotient` | Recover transport from the shared presentation. |
+| `:constant` | Compare constant dimensions on the common source or target. |
+| `:chain` | Check the intervals of a Fringe diagram and their boundary maps. A pullback may still require a joint partition of the reduced classifiers. |
+| `:stored`, `:records` | Compare stored records or use their equality to establish the identity. |
+| `:direct` | Check a postcomposition using its original label assignment. |
+| `:partition` | Form the realized pairs and check the corresponding equations. |
+
+A route predicts the computation. It does not certify the witness or
+guarantee that the available budget suffices. Read `.method` for the
+choice of witness and `.status` for the conclusion.
 
 | Status | Conclusion |
 | --- | --- |

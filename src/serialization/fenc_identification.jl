@@ -271,25 +271,67 @@ function _coarsening_step(e)
     return a !== nothing && b !== nothing && _quotient_factors(a,b)
 end
 
-# Both the Boolean check and the construction must choose the same bases.
-# Only the caller can supply a noncanonical assignment or change of basis.
-function _automatic_identification(a,b,mode,max_regions,max_cells)
+# Inspection and execution choose the same route. A retained path is a
+# candidate until its steps have been checked. When verifying an individual
+# step, never use the path itself or substitute a different basis for it.
+function _comparison_plan(a,b,mode,witness,limit;automatic=true)
+    plan(route,data=nothing) = (;route,data)
+    mode === :stored && return plan(:stored)
+    if witness === (;)
+        if automatic
+            path = if mode === :pullback
+                _pullback_path(a,b,limit)
+            elseif mode === :coarsening && b isa EncodingResult
+                _retained_path(a,b,limit)
+            end
+            if path !== nothing && (mode === :pullback || all(_coarsening_step,path.path))
+                return plan(:retained,path)
+            end
+        end
+        x,y = _comparison_file(a),_comparison_file(b)
+        if x !== nothing && y !== nothing
+            if automatic && mode in (:pullback,:coarsening) && _same_quotient(x,y) &&
+               (mode === :pullback || _quotient_factors(x,y))
+                return plan(:quotient)
+            end
+            _same_records(x,y,limit) && return plan(:records)
+            !automatic && _quotient_identity(x,y,mode) && return plan(:quotient)
+            m,n = _constant_dimension(x),_constant_dimension(y)
+            if m !== nothing && n !== nothing && (mode === :pullback ||
+                    (mode === :coarsening && _fenc_size(y) == 1) || _same_classifier(x,y,limit))
+                return plan(:constant,(m,n))
+            end
+            u,v = _chain_blocks(x),_chain_blocks(y)
+            if (u !== nothing || v !== nothing) && x.field == y.field
+                if mode === :pullback || (mode === :coarsening && u !== nothing) ||
+                   _same_classifier(x,y,limit)
+                    return plan(:chain,(u,v))
+                end
+            end
+        end
+    end
+    if mode === :coarsening && a isa EncodingResult && b isa EncodingResult && witness isa NamedTuple
+        pi = b.pi isa CompiledEncoding ? b.pi.pi : b.pi
+        if pi isa Encoding.PostcomposedEncodingMap && pi.pi0 === a.pi &&
+           get(witness,:labels,pi.pi_of_q) == pi.pi_of_q
+            return plan(:direct)
+        end
+    end
+    return plan(:partition)
+end
+
+function _automatic_identification(a,b,mode,max_regions,max_cells;
+                                   plan=_comparison_plan(a,b,mode,(;),max_cells))
     mode in (:pullback,:coarsening) || return nothing
-    path = if mode === :pullback
-        _pullback_path(a,b,max_cells)
-    elseif b isa EncodingResult
-        _retained_path(a,b,max_cells)
+    t = if plan.route === :retained
+        plan.data
+    elseif plan.route === :quotient
+        left,right = _comparison_encoding(a,max_regions),_comparison_encoding(b,max_regions)
+        step = _with_link(right,_EncodingStep(left,:quotient,(;)))
+        EncodingIdentification(left,EncodingResult[step])
+    else
+        return nothing
     end
-    if path !== nothing && (mode === :pullback || all(_coarsening_step,path.path))
-        check_identification(path;throw=true,max_regions,max_cells)
-        return (identification=path,method=:retained)
-    end
-    d,e = _comparison_file(a),_comparison_file(b)
-    _same_quotient(d,e) || return nothing
-    mode === :coarsening && !_quotient_factors(d,e) && return nothing
-    left,right = _comparison_encoding(a,max_regions),_comparison_encoding(b,max_regions)
-    step = _with_link(right,_EncodingStep(left,:quotient,(;)))
-    t = EncodingIdentification(left,EncodingResult[step])
     check_identification(t;throw=true,max_regions,max_cells)
-    return (identification=t,method=:quotient)
+    return (identification=t,method=plan.route)
 end

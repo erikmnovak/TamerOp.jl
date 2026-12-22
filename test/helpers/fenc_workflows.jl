@@ -518,14 +518,328 @@ let
         @test !TOA.is_realized(mixed,(1,2))
     end
 
+    chain(n) = "fenc finite\nfield Q\nvertices $n\nrelations chain\ntarget source\nclassifier identity\n"
+    constant = workflow_encoding(chain(20000)*"diagram constant 20000\n";limit=1)
+    fixed = workflow_encoding(chain(20000)*"""
+        diagram fringe
+        region everywhere = true
+        columns everywhere*20000
+        rows everywhere*20000
+        matrix identity
+        """;limit=1)
+    identities = workflow_encoding(chain(3)*"""
+        diagram matrices
+        dimensions 20000*3
+        maps 2
+        map 1 2
+        matrix identity
+        map 2 3
+        matrix identity
+        """;limit=1)
+    lastgrade = 200_000_000_000
+    body = """
+        diagram fringe
+        region a = up(2)
+        region b = up(100000000000)
+        region c = down(150000000000)
+        region everywhere = true
+        columns a b
+        rows c everywhere
+        matrix dense
+        1 0
+        2 1
+        """
+    intervals = workflow_encoding(chain(lastgrade)*body;limit=1)
+    reduced = coarsen(intervals)
+    tight = (;max_regions=1,max_cells=1)
+
+    @testset "Equivalent diagrams and changes on a chain" begin
+        for (a,b,n) in ((fixed,constant,20000),
+                        (identities,workflow_encoding(chain(3)*"diagram constant 20000\n"),3))
+            @test rank_map(a,1,n) == rank_map(b,1,n) == 20000
+            @test !TOA.check_encoding_equivalence(a,b;mode=:stored).valid
+            for mode in (:encoding,:pullback)
+                @test TOA.check_encoding_equivalence(a,b;mode,tight...).valid
+            end
+            for original in (a,b)
+                e = coarsen(original)
+                @test FF.nvertices(e.P) == 1
+                @test TOA.check_coarsening(original,e;tight...).valid
+                for q in (independently_reopen(e),TOA.identification_target(roundtrip(e)))
+                    @test TOA.check_coarsening(a,q;tight...).valid
+                    @test TOA.check_encoding_equivalence(b,q;mode=:pullback,tight...).valid
+                    @test rank_map(q,1,n) == 20000
+                    @test !describe(q).materialized
+                end
+                @test !describe(original).materialized && !describe(e).materialized
+            end
+        end
+        # On an arbitrary order these supports are full because their
+        # generators include all minimal and all maximal vertices.
+        fork = workflow_encoding("""
+            fenc finite
+            field Fp 5
+            vertices a b c
+            relations 2
+            a c
+            b c
+            target source
+            classifier identity
+            diagram fringe
+            region u = up(a,b)
+            region v = down(c)
+            columns u u
+            rows v v
+            matrix dense
+            1 2
+            2 4
+            """;limit=1)
+        @test TOA.encoding_requirements(fork).coarsening === :constant
+        @test rank_map(coarsen(fork),"a","c") == 1
+        @test TOA.check_coarsening(fork,independently_reopen(coarsen(fork));tight...).valid
+        # In the first family member the two generators coincide. It
+        # misses the other minimal vertex, so this diagram is not constant.
+        partial = workflow_encoding("""
+            fenc finite
+            field Q
+            vertices 3
+            relations 2
+            1 3
+            2 3
+            target source
+            classifier identity
+            diagram fringe
+            region active[i in vertices] = up(1,i)
+            region alive = true
+            columns active[1]
+            rows alive
+            matrix identity
+            """;limit=1)
+        @test TOA.encoding_requirements(partial).coarsening === :module
+        @test TOA.dim_at(partial,1) == 1 && TOA.dim_at(partial,2) == 0
+        full(u,v) = workflow_encoding(chain(lastgrade)*"""
+            diagram fringe
+            region born = $u
+            region alive = $v
+            columns born
+            rows alive
+            matrix identity
+            """;limit=1)
+        @test TOA.check_encoding_equivalence(full("up(1)","down($lastgrade)"),
+            full("true","true");mode=:pullback,tight...).valid
+        @test TOA.encoding_requirements(arrow(0)).coarsening === :module
+        @test TOA.encoding_requirements(arrow(2)).coarsening === :module
+        @test TOA.encoding_requirements(arrow(1)).coarsening === :constant
+        @test TOA.check_encoding_equivalence(arrow(0),arrow(1);mode=:pullback).status === :obstruction
+
+        @test FF.nvertices(reduced.P) == 4
+        # At the final change the first column is the new basis [2].
+        # The second column therefore contributes one half.
+        explicit = workflow_encoding("""
+            fenc finite
+            field Q
+            vertices $lastgrade
+            relations chain
+            target
+            vertices 4
+            relations chain
+            classifier table
+            labels 1 2*99999999998 3*50000000001 4*50000000000
+            diagram matrices
+            dimensions 0 1 2 1
+            maps 2
+            map 2 3
+            matrix dense
+            1
+            0
+            map 3 4
+            matrix dense
+            1 1/2
+            """;limit=1)
+        t = roundtrip(reduced)
+        for e in (reduced,explicit,independently_reopen(reduced),TOA.identification_target(t))
+            @test TOA.check_coarsening(intervals,e;tight...).valid
+            @test TOA.check_encoding_equivalence(e,intervals;mode=:pullback,tight...).valid
+            @test TOA.check_encoding_equivalence(intervals,e;mode=:pullback,tight...).valid
+            @test [TOA.dim_at(e,i) for i in (1,2,99999999999,100000000000,150000000000,
+                                             150000000001,lastgrade)] == [0,1,1,2,2,1,1]
+            @test TOA.structure_map(e,100000000000,lastgrade) == [1 1//2]
+            @test TOA.structure_map(e,2,lastgrade) == TOA.structure_map(intervals,2,lastgrade) == [1;;]
+            @test !describe(e).materialized
+        end
+        @test TOA.transport(t,100000000000,[2,3]) == [2,3]
+        @test !describe(intervals).materialized
+        changed = workflow_encoding(chain(lastgrade)*replace(body,"2 1\n"=>"3 1\n");limit=1)
+        @test !TOA.check_encoding_equivalence(intervals,changed;mode=:pullback,max_regions=8,max_cells=8).valid
+
+        # The two labels have the same dimension but different surviving
+        # columns. The map at the boundary is zero.
+        swap = workflow_encoding(chain(6)*"""
+            diagram fringe
+            region left = down(3)
+            region right = up(4)
+            region allgrades = true
+            columns allgrades right
+            rows left allgrades
+            matrix identity
+            """;limit=1)
+        @test FF.nvertices(coarsen(swap).P) == 2
+        @test rank_map(coarsen(swap),3,4) == 0
+
+        # File positions need not increase in the order of the chain.
+        named = workflow_encoding("""
+            fenc finite
+            field Q
+            vertices c d b a
+            relations 4
+            a b
+            b c
+            c d
+            a d
+            target source
+            classifier identity
+            diagram fringe
+            region born = up(c,b)
+            region alive = down(b,c)
+            columns born
+            rows alive
+            matrix identity
+            """;limit=1)
+        compressed = independently_reopen(coarsen(named))
+        @test FF.nvertices(compressed.P) == 3
+        @test TOA.check_coarsening(named,compressed;max_regions=1).valid
+        @test [TOA.locate(encoding_map(compressed),v) for v in ("a","b","c","d")] == [1,2,2,3]
+        @test rank_map(compressed,"b","c") == 1
+        @test rank_map(compressed,"c","d") == 0
+
+        # The boundaries are on the target. Compose back through both
+        # a repeated range and a list of polynomial cases on the source.
+        for (classifier,grades) in (("""
+            classifier cuts
+            axis t range 1 1 7
+            through 6
+            labels 1*2 2..5 6*2
+            labels 1..6
+            """,0:7),("""
+            classifier regions
+            cases 3
+            case 1 = t < 0
+            case 2 = t >= 0 and t < 1
+            case 6 = t >= 1
+            """,-1:1))
+            src = workflow_encoding("""
+                fenc
+                field Q
+                parameters t
+                target
+                vertices 6
+                relations chain
+                $(classifier)
+                diagram fringe
+                region start = up(2)
+                region finish = down(4)
+                columns start
+                rows finish
+                matrix identity
+                """;limit=1)
+            dest = independently_reopen(coarsen(src))
+            @test FF.nvertices(dest.P) == 3
+            @test TOA.check_coarsening(src,dest;tight...).valid
+            for i in grades, j in i:last(grades)
+                @test TOA.structure_map(src,(i,),(j,)) == TOA.structure_map(dest,(i,),(j,))
+            end
+            @test !describe(src).materialized
+        end
+    end
+
+    @testset "Inspection predicts the comparison route" begin
+        function route(a,b,expected;mode=:pullback,witness=(;),opts...)
+            plan = TOA.encoding_requirements(a,b;mode,witness,opts...)
+            report = mode === :coarsening ?
+                TOA.check_coarsening(a,b;witness,on_limit=:report,opts...) :
+                TOA.check_encoding_equivalence(a,b;mode,witness,on_limit=:report,opts...)
+            @test plan.route === report.route === expected
+            mode === :pullback && @test plan.pullback === expected
+            return report
+        end
+        for e in (fixed,constant,identities,intervals)
+            plan = TOA.encoding_requirements(e)
+            @test plan.coarsening_expansion == 0 && plan.coarsening_within_limit
+            @test plan.coarsened_vertices == FF.nvertices(coarsen(e).P)
+            @test plan.coarsening === (e === intervals ? :chain : :constant)
+            @test !describe(e).materialized
+        end
+        @test TOA.encoding_requirements(intervals;method=:uptight).coarsening === :module
+        @test_throws ArgumentError TOA.encoding_requirements(fixed;method=:other)
+        @test_throws ArgumentError TOA.encoding_requirements(fixed,constant;mode=:other)
+        for e in (fixed,intervals)
+            t = roundtrip(coarsen(e))
+            a,b = TOA.identification_source(t),TOA.identification_target(t)
+            @test route(a,b,:retained;tight...).valid
+            @test route(b,a,:retained;tight...).valid
+            @test route(a,b,:retained;mode=:coarsening,tight...).valid
+            independent = independently_reopen(b)
+            @test route(a,independent,e === fixed ? :constant : :chain;tight...).valid
+            @test route(a,independent,e === fixed ? :constant : :chain;mode=:coarsening,tight...).valid
+        end
+        @test route(fixed,constant,:constant;tight...).valid
+        @test route(huge_cells,huge_image,:quotient;tight...).valid
+        @test route(arrow(2),arrow(2),:records;tight...).valid
+        @test route(arrow(2),arrow(2),:stored;mode=:stored).valid
+        @test route(arrow(2),arrow(3),:partition).status === :rejected
+        @test route(arrow(2),arrow(3),:partition;tight...).status === :inconclusive
+        @test route(arrow(2),arrow(3),:partition;witness=(bases=([2;;],[3;;]),)).valid
+        source = arrow(2)
+        dest = coarsen(source)
+        t = TOA.identification(dest)
+        bases = [TOA.identification_matrix(t,i) for i in 1:2]
+        @test route(source,dest,:direct;mode=:coarsening,witness=(;bases),max_cells=1).valid
+        # Even a known identification must yield to an explicit bad witness.
+        @test !route(cells,contracted,:partition;witness=(bases=fill([1;;],3),)).valid
+    end
+
+    @testset "What survives each saving method" begin
+        function inspect_save(e,coords,steps)
+            prediction = TOA.encoding_requirements(e).serialization
+            plain = independently_reopen(e)
+            saved = TOA.identification_target(roundtrip(e))
+            @test prediction.generator_coordinates === coords
+            @test prediction.companion_for_steps === steps
+            @test !prediction.fenc.retains_steps && !describe(plain).has_identification_step
+            @test prediction.companion.retains_steps === describe(saved).has_identification_step
+            @test prediction.companion_for_coordinates === (coords && !prediction.fenc.generator_coordinates)
+            for (target,info) in ((plain,prediction.fenc),(saved,prediction.companion))
+                if info.generator_coordinates
+                    @test TOA.coordinates(target,(1,0),[3,4]) == TOA.coordinates(e,(1,0),[3,4])
+                    @test TOA.basis(target,(1,0)) == TOA.basis(e,(1,0))
+                else
+                    @test_throws TOA.UnsupportedFenc TOA.basis(target,(1,0))
+                end
+            end
+            return prediction
+        end
+        @test inspect_save(cells,true,false).fenc.quotient
+        @test inspect_save(contracted,true,false).fenc.cell_transport
+        via_joins = coarsen(cells)
+        @test !inspect_save(via_joins,true,true).companion_for_coordinates
+        via_matrices = coarsen(via_joins)
+        @test inspect_save(via_matrices,true,true).companion_for_coordinates
+        @test !inspect_save(arrow(2),false,false).fenc.quotient
+        @test inspect_save(coarsen(arrow(2)),false,true).companion_for_steps
+        @test !inspect_save(reduced,false,true).companion_for_coordinates
+        @test !describe(intervals).materialized && !describe(reduced).materialized
+    end
+
     @testset "Reopen in an independent Julia process" begin
         mktempdir() do dir
-            files = [joinpath(dir,file) for file in ("arrow.json","quotient.json","large.json","contracted.json")]
+            files = [joinpath(dir,file) for file in ("arrow.json","quotient.json","large.json","contracted.json","chain.json","coordinates.json")]
             TOA.write_identification(files[1],coarsen(coarsen(arrow(2))))
             TOA.write_identification(files[2],joined)
             TOA.write_identification(files[3],TOA.identification(huge_cells,huge_image))
             TOA.write_identification(files[4],contracted)
-            @test all(filesize(f)<4096 for f in files[2:4])
+            TOA.write_identification(files[5],reduced;tight...)
+            TOA.write_identification(files[6],coarsen(coarsen(cells)))
+            @test all(filesize(f)<4096 for f in files[2:6])
             project = dirname(Base.active_project())
             script = joinpath(@__DIR__,"fenc_reopen.jl")
             run(`$(Base.julia_cmd()) --startup-file=no --project=$project $script $files`)

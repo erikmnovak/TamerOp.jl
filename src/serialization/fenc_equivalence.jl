@@ -19,7 +19,7 @@ end
 
 function _same_order(P,Q,limit)
     P.n == Q.n && P.labels == Q.labels || return false
-    P.sizes == Q.sizes && P.succ == Q.succ && return true
+    P.sizes == Q.sizes && (!isempty(P.sizes) || P.succ == Q.succ) && return true
     _refinement_limit(P.n,limit,"max_cells")
     for (A,B) in ((P,Q),(Q,P))
         valid = true
@@ -55,6 +55,11 @@ function _same_region(P,a,b,limit)
         return all(i -> _fringe_contains(P,b,i),a.generators) &&
                all(i -> _fringe_contains(P,a,i),b.generators)
     end
+    P.n == 0 && return true
+    (a.kind === :empty || b.kind === :empty) && return false
+    # A full region can also be written using the extrema of the poset.
+    fixed_a,fixed_b = _fixed_region(P,a),_fixed_region(P,b)
+    (fixed_a || fixed_b) && return fixed_a && fixed_b
     _refinement_limit(P.n,limit,"max_cells")
     return all(_fringe_contains(P,a,i) == _fringe_contains(P,b,i) for i in 1:P.n)
 end
@@ -80,8 +85,12 @@ function _same_records(d,e,limit)
     _fenc_ready(d)
     _fenc_ready(e)
     d.bytes !== nothing && d.bytes == e.bytes && return true
+    return d.diagram === e.diagram && _same_classifier(d,e,limit) && _same_fenc_diagram(d,e,limit)
+end
+
+function _same_classifier(d,e,limit)
     d.field == e.field && d.domain == e.domain && d.parameters == e.parameters &&
-        d.target == e.target && d.classifier == e.classifier && d.diagram == e.diagram || return false
+        d.target == e.target && d.classifier == e.classifier || return false
     if d.domain === :finite
         _same_order(d.source,e.source,limit) || return false
     else
@@ -95,7 +104,7 @@ function _same_records(d,e,limit)
         length(d.cases)==length(e.cases) &&
         all(a.label == b.label && _same_expression(a.predicate,b.predicate) for (a,b) in zip(d.cases,e.cases)) ||
         return false
-    return _same_fenc_diagram(d,e,limit)
+    return true
 end
 
 # On pullbacks only arrows actually witnessed on the source impose equations.
@@ -236,7 +245,7 @@ function _auxiliary(witness,limit)
     return nothing
 end
 
-function _check_comparison(a,b,mode,witness,max_regions,max_cells,fail;lookup=nothing)
+function _check_comparison(a,b,mode,witness,max_regions,max_cells,fail;lookup=nothing,plan=nothing)
     _fenc_cell_budget(max_cells)
     max_regions === nothing || (max_regions isa Int && max_regions > 0) ||
         _fenc_error("expected a positive max_regions or nothing")
@@ -251,29 +260,31 @@ function _check_comparison(a,b,mode,witness,max_regions,max_cells,fail;lookup=no
                 _fenc_error("expected only labels and/or bases")
         end
         any(isnothing,values(witness)) && _fenc_error("a witness cannot contain nothing")
+        plan === nothing && (plan = _comparison_plan(a,b,mode,witness,max_cells;automatic=false))
         x,y = _comparison_file(a),_comparison_file(b)
-        if mode === :stored
+        if plan.route === :stored
             isempty(witness) || _fenc_error("stored comparisons do not take witnesses")
             x !== nothing && y !== nothing || _fenc_error("stored comparison requires original Fenc documents")
             _same_records(x,y,max_cells) || throw(_ComparisonObstruction("the stored encoding data differ"))
-        elseif isempty(witness) && x !== nothing && y !== nothing && _same_records(x,y,max_cells)
-            # Identical records establish the identity witness even on huge targets.
-        elseif isempty(witness) && _quotient_identity(x,y,mode)
-            # The common presentation gives the same basis at every grade.
-        elseif isempty(witness) && x !== nothing && y !== nothing &&
-               x.diagram === y.diagram === :constant &&
-               (mode === :pullback || (mode === :coarsening && _fenc_size(y) == 1))
-            # Every arrow is the identity. For a singleton target the
-            # assignment is unique, even when the original grid is huge.
-            _fenc_ready(x)
-            _fenc_ready(y)
+        elseif plan.route in (:records,:quotient)
+            # Record equality or a common quotient with identical cell bases.
+        elseif plan.route === :constant
             _common_source(x,y)
-            x.domain === :finite && _finite_joint(x.source,y.source,max_cells)
+            if x.domain === :finite && !_same_order(x.source,y.source,max_cells)
+                _finite_joint(x.source,y.source,max_cells)
+            end
             x.field == y.field || _fenc_error("different coefficient fields")
-            if mode === :coarsening ? _fenc_size(x) > 0 : x.domain !== :finite || x.source.n > 0
-                x.data == y.data || throw(_ComparisonObstruction("different constant dimensions"))
+            if mode === :pullback ? (x.domain !== :finite || x.source.n > 0) : _fenc_size(x) > 0
+                first(plan.data) == last(plan.data) ||
+                    throw(_ComparisonObstruction("different constant dimensions"))
             end
         else
+            if plan.route === :chain
+                equal,x,y = _fenc_call(() -> _chain_comparison(x,y,plan.data,mode,max_cells))
+                equal && return _serialization_report(mode,true;status=:verified)
+                # Only pullback comparisons may replace the target chains.
+                mode === :pullback && ((a,b) = (x,y))
+            end
             A,B = _comparison_encoding(a,max_regions),_comparison_encoding(b,max_regions)
             if mode !== :pullback
                 n,m = nvertices(A.P),nvertices(B.P)
@@ -288,12 +299,8 @@ function _check_comparison(a,b,mode,witness,max_regions,max_cells,fail;lookup=no
                 _quotient_grid(y) && (B = reclassify(B;classifier=:joins,max_cells))
             end
             auxiliary = _auxiliary(witness,max_regions)
-            pi = B.pi isa CompiledEncoding ? B.pi.pi : B.pi
-            # A direct postcomposition proves factorization on every grade,
-            # including when the classifier's domain has no finite subdivision.
-            direct = mode === :coarsening && A.pi !== nothing && pi isa Encoding.PostcomposedEncodingMap &&
-                     pi.pi0 === A.pi && get(witness,:labels,pi.pi_of_q) == pi.pi_of_q
-            part = if direct
+            # A direct postcomposition proves factorization on every grade.
+            part = if plan.route === :direct
                 _check_refinement_input(A)
                 _check_refinement_input(B)
                 (labels=_Cell[],)
@@ -327,20 +334,23 @@ function _comparison_report(a,b,mode,witness,fail,max_regions,max_cells,on_limit
     max_regions === nothing || (max_regions isa Int && max_regions>0) ||
         _fenc_error("expected a positive max_regions or nothing")
     method = mode === :stored ? :stored : witness === (;) ? :identity : :supplied
+    route = :undetermined
     try
-        if witness === (;)
-            path = _automatic_identification(a,b,mode,max_regions,max_cells)
-            path === nothing || return _serialization_report(mode,true;status=:verified,method=path.method)
+        plan = _comparison_plan(a,b,mode,witness,max_cells)
+        route = plan.route
+        if route in (:retained,:quotient)
+            path = _automatic_identification(a,b,mode,max_regions,max_cells;plan)
+            return _serialization_report(mode,true;status=:verified,method=path.method,route)
         end
-        report = _check_comparison(a,b,mode,witness,max_regions,max_cells,fail)
-        return (;report...,method)
+        report = _check_comparison(a,b,mode,witness,max_regions,max_cells,fail;plan)
+        return (;report...,method,route)
     catch err
         if err isa UnsupportedFenc && on_limit === :report && !fail
-            return _serialization_report(mode,false;status=:inconclusive,method=:undetermined,
+            return _serialization_report(mode,false;status=:inconclusive,method=:undetermined,route,
                                          issues=[sprint(showerror,err)])
         end
         (fail || !(err isa ArgumentError)) && rethrow()
-        return _serialization_report(mode,false;status=:rejected,method,issues=[sprint(showerror,err)])
+        return _serialization_report(mode,false;status=:rejected,method,route,issues=[sprint(showerror,err)])
     end
 end
 
@@ -361,7 +371,8 @@ An omitted pullback witness uses a retained identification, then the transport
 of a shared quotient, then identity coordinates. Explicit witnesses always
 take precedence. Use `:stored` for records, including names and basis choices.
 
-Read `.method` for the choice and `.status` for the conclusion. A verified
+Read `.method` for the choice of witness, `.route` for the computation
+selected by `encoding_requirements` and `.status` for the conclusion. A verified
 comparison has `:verified`. A failed candidate has `:rejected` unless there
 is a proof of impossibility in the requested mode (`:obstruction`).
 Unsupported operations and exhausted budgets raise `UnsupportedFenc`.
@@ -382,8 +393,10 @@ on the original target. Supply `witness=(labels=g, bases=B)`, where g maps
 original vertices to coarse vertices and B carries the original bases to
 the new ones. With no witness, use the retained identification when
 available. A quotient on cells can also supply the assignment and transport
-to joins or a contraction on the same grid. Otherwise a direct postcomposition
-remembers g and omitted bases mean identity matrices. The status and
+to joins or a contraction on the same grid. A constant diagram admits a
+single label. On a chain the active rows and columns of a Fringe diagram
+determine a coarsening into intervals. A direct postcomposition remembers g.
+Omitted bases otherwise mean identity matrices. The status and
 `on_limit` options follow `check_encoding_equivalence`. No minimality is claimed.
 """
 function check_coarsening(A,B;witness=(;),throw::Bool=false,max_regions=10_000,

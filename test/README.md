@@ -487,6 +487,16 @@ A release candidate must pass each workflow.
     and on products with polynomial cases. Preserve grade order and bounds.
 14. Find grades in disconnected fibers and intersections, decide emptiness
     at exact boundaries and reject unrealized pairs in lazy refinements.
+15. Compare, coarsen and reopen constant diagrams written as constants,
+    identity matrices or Fringe presentations. Reduce a Fringe presentation
+    on a chain of 200 billion vertices at changes of its active rows and
+    columns. Check the maps against an independently specified diagram.
+16. Check that inspection and execution select the same comparison route
+    for retained, independent and supplied identifications, including
+    when the budget is exhausted.
+17. Predict which generator coordinates and identification steps survive
+    in a Fenc file and in the companion. Check both by reopening them,
+    including a transformation whose final diagram omits the quotient.
 
 ## Release candidate verification
 

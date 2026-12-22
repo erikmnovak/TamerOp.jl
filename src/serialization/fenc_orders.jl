@@ -280,6 +280,13 @@ function _fenc_same_map(A,B)
     if A isa _FringeMatrix && B isa _FringeMatrix && A.form === B.form
         return size(A)==size(B) && A.values==B.values
     end
+    # Never compare every zero of a structured identity with a sparse
+    # matrix when verifying a presentation in a different representation.
+    if A isa _FringeMatrix && A.form === :identity
+        return size(A)==size(B) && _identity_arrow(B)
+    elseif B isa _FringeMatrix && B.form === :identity
+        return size(A)==size(B) && _identity_arrow(A)
+    end
     return A == B
 end
 

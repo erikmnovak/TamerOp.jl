@@ -9,8 +9,12 @@
 - [Comparisons](FENC.md#verify-a-proposed-identification) recover contractions
   from independent files. Reports distinguish a failed witness from a
   proof that no witness exists. An optional report records resource limits.
-- Constant Fenc diagrams reduce to one label without expanding the target.
-  [Classifier fibers](FENC.md#which-grades-have-a-given-label) support
+- [Coarsening](FENC.md#save-a-coarsened-encoding) recognizes constant
+  diagrams written using identity matrices or fixed Fringe supports.
+  On a chain, a Fringe diagram needs only the intervals between changes
+  of its active rows and columns. `encoding_requirements` reports the
+  comparison route and which coordinates survive saving.
+- [Classifier fibers](FENC.md#which-grades-have-a-given-label) support
   membership, intersection and exact witnesses. Lazy refinements check
   that each queried pair occurs.
 

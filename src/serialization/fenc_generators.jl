@@ -2,6 +2,30 @@
 # modulo the active relations, then transports to the requested basis.
 const _PresentedEncoding = Union{FencDocument,EncodingResult,EncodingIdentification}
 
+_has_generators(d) = d !== nothing && d.diagram === :quotient
+
+# A Fenc file keeps the last diagram. Only a quotient supplies the
+# generator coordinates on its own. An arbitrary intervening change of
+# basis needs the original endpoint and the maps in the companion.
+function _saving_requirements(enc)
+    d = _original_fenc(enc)
+    root = enc
+    canonical = true
+    while root.link isa _EncodingStep
+        canonical &= root.link.mode === :quotient
+        root = root.link.previous
+    end
+    generators = _has_generators(_original_fenc(root))
+    original = generators && canonical && _has_generators(d)
+    steps = enc.link !== nothing
+    implicit_step = _has_generators(d) && d.target === :image
+    return (;generator_coordinates=generators,
+        fenc=(;generator_coordinates=original,quotient=_has_generators(d),
+              cell_transport=implicit_step,retains_steps=false),
+        companion=(;generator_coordinates=generators,retains_steps=steps || implicit_step),
+        companion_for_coordinates=generators && !original,companion_for_steps=steps)
+end
+
 function _generator_context(obj,x)
     t = if obj isa EncodingIdentification
         obj
@@ -10,7 +34,7 @@ function _generator_context(obj,x)
     end
     src = t === nothing ? obj : identification_source(t)
     d = _comparison_file(src)
-    d !== nothing && d.diagram === :quotient ||
+    _has_generators(d) ||
         _fenc_limit("generator coordinates require a retained planar quotient presentation")
     return (;doc=_fenc_ready(d),cell=_cell_coordinates(d,x),path=t)
 end

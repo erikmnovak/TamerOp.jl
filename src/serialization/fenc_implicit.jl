@@ -67,52 +67,23 @@ function encoding_representative(enc::EncodingResult,vertex::Integer;kw...)
     return encoding_representative(encoding_fiber(enc,vertex;kw...))
 end
 
-# A constant diagram has identity maps on all comparisons, including
-# comparisons not witnessed on the source. The unique map to a point
-# therefore works even when the source is disconnected or has unused labels.
-function _constant_diagram(enc)
-    d = _original_fenc(enc)
-    return d !== nothing && d.diagram === :constant
-end
-function _coarsen_constant(enc)
-    d = _original_fenc(enc)
-    buf = IOBuffer()
-    println(buf,d.domain === :real ? "fenc" : "fenc $(d.domain)")
-    println(buf,_fenc_field(d.field))
-    if d.domain === :finite
-        _fenc_write_finite_source(buf,d.source)
-        println(buf,"target\nvertices 1\nrelations 0\nclassifier table")
-        println(buf,d.source.n == 0 ? "labels ()" : "labels 1*$(d.source.n)")
-    else
-        if d.domain === :product
-            for (name,axis) in zip(d.parameters,d.source)
-                _fenc_write_parameter(buf,name,axis)
-            end
-        else
-            println(buf,"parameters ",join(d.parameters,' '))
-        end
-        println(buf,"target cells\nclassifier cuts")
-        for name in d.parameters
-            println(buf,"axis ",name)
-        end
-    end
-    println(buf,"diagram constant ",d.data)
-    coarse = _fenc_result(read_fenc(seekstart(buf));max_regions=enc.M.limit)
-    return _with_link(coarse,_EncodingStep(enc,:coarsening,(;)))
-end
-
 """
-    encoding_requirements(enc)
+    encoding_requirements(enc; method=:auto)
 
 Inspect the size and available computation paths before expanding an encoding.
 `source_cells` counts cells before assignment, when known. `max_regions`
-is the active Fenc diagram limit. `within_limit` only checks this count,
-not the storage needed by the spaces and maps. The coarsening path is
-`:constant_grid`, `:constant`, `:joins`, `:fringe` or `:module`. For a product of chains,
-`local_betti` indicates that the local formula applies, subject to the
-size of each predecessor cube.
+is the active Fenc diagram limit. `within_limit` checks the vertex count.
+The coarsening path is `:constant_grid`, `:constant`, `:chain`, `:joins`,
+`:fringe` or `:module`. For constant and chain reductions, `coarsened_vertices`
+gives the resulting size. For a product of chains, `local_betti` indicates
+that the local formula applies, subject to the size of each predecessor cube.
+
+Inspect `serialization.fenc` and `serialization.companion` for the original
+generator coordinates and steps retained on reopening. These describe the
+contents of successful writes. Field, classifier and size limits still apply.
 """
-function encoding_requirements(enc::EncodingResult)
+function encoding_requirements(enc::EncodingResult;method::Symbol=:auto)
+    method in (:auto,:uptight) || _fenc_error("expected method=:auto or :uptight")
     n = nvertices(enc.P)
     limit = enc.M isa _FencModule ? enc.M.limit : nothing
     pi = _refinement_base(enc.pi)
@@ -125,15 +96,16 @@ function encoding_requirements(enc::EncodingResult)
     elseif pi isa Encoding.EncodingMap
         nvertices(pi.Q)
     end
-    doc = _original_fenc(enc)
-    coarsening = _constant_diagram(enc) ? (doc.target === :cells ? :constant_grid : :constant) :
-        _quotient_grid(doc) ? :joins :
-        enc.H !== nothing && !(enc.M isa _FencModule) ? :fringe : :module
+    plan = _coarsening_plan(enc,method)
+    coarsening = plan.route
     expanded = coarsening === :module ? n : 0
+    coarsened_vertices = plan.dimension !== nothing ? 1 :
+        plan.blocks !== nothing ? length(plan.blocks.ends) : nothing
     return (;source_cells=cells, target_vertices=n,max_regions=limit,
         coarsening_expansion=expanded, coarsening_within_limit=limit === nothing || expanded <= limit,
         within_limit=limit === nothing || n <= limit,materialized=_module_materialized(enc.M),
-        coarsening,local_betti=enc.P isa Union{ProductOfChainsPoset,GridPoset},
+        coarsening,coarsened_vertices,serialization=_saving_requirements(enc),
+        local_betti=enc.P isa Union{ProductOfChainsPoset,GridPoset},
         original_fenc=_original_fenc(enc) !== nothing)
 end
 
@@ -215,21 +187,25 @@ function reclassify(enc::EncodingResult;classifier::Symbol,contractions=nothing,
 end
 
 """
-    encoding_requirements(A,B; max_regions=10_000, max_cells=250_000)
+    encoding_requirements(A,B; mode=:pullback, witness=(;),
+                          max_regions=10_000, max_cells=250_000)
 
-Inspect bounds before a comparison. The pair count and the cell count
-are upper bounds, not predictions of how many labels a traversal visits.
-A shared quotient can certify pullback equivalence from its presentation.
+Inspect the route selected by comparison with these inputs and options.
+Use `mode=:coarsening` for `check_coarsening`. The default `:pullback` reports
+the route in both `route` and `pullback`. The cell and pair counts bound an
+explicit refinement even when a retained identification or direct argument
+avoids that computation. Inspection does not verify the identification.
 """
-function encoding_requirements(A::EncodingResult,B::EncodingResult;
+function encoding_requirements(A::EncodingResult,B::EncodingResult;mode=:pullback,witness=(;),
                                max_regions=10_000,max_cells=_FENC_MAX_CELLS)
+    mode in (:pullback,:encoding,:coarsening,:stored) || _fenc_error("unknown comparison mode")
+    witness isa NamedTuple || _fenc_error("a witness must be a named tuple")
     _fenc_cell_budget(max_cells)
     max_regions === nothing || (max_regions isa Int && max_regions>0) ||
         _fenc_error("expected a positive max_regions or nothing")
     a,b = _refinement_partition(A),_refinement_partition(B)
     _common_source(a,b)
-    d,e = _original_fenc(A),_original_fenc(B)
-    direct = _same_quotient(d,e)
+    route = _comparison_plan(A,B,mode,witness,max_cells).route
     cells = if a.domain === :finite
         big(a.source.n)
     elseif a.classifier !== :regions && b.classifier !== :regions
@@ -237,7 +213,8 @@ function encoding_requirements(A::EncodingResult,B::EncodingResult;
     end
     bound = big(nvertices(A.P))*nvertices(B.P)
     pairs = isnothing(cells) ? bound : min(bound,cells)
-    return (;pullback=direct ? :quotient : :partition, cells_upper_bound=cells,
+    return (;mode,route,pullback=mode === :pullback ? route : nothing,
+            cells_upper_bound=cells,
             pairs_upper_bound=pairs, order_bits_upper_bound=pairs^2,
             max_regions,max_cells,lazy_joint=true)
 end

@@ -28,7 +28,7 @@
         prefix(n,order) = "fenc finite\nfield Q\nvertices $n\nrelations $order\n" *
             "target source\nclassifier identity\ndiagram matrices\n"
         # Squaring this dimension would wrap the entry count to zero.
-        for n in (2, 1 << (Sys.WORD_SIZE ÷ 2))
+        for n in (2, 1 << div(Sys.WORD_SIZE, 2))
             arrow(form) = encode(read_fenc(IOBuffer(prefix(2,"chain") *
                 "dimensions $n*2\nmaps 1\nmap 1 2\nmatrix $form\n")))
             a,b = arrow("constant 0"),arrow("constant 1")

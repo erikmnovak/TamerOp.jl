@@ -291,8 +291,8 @@ let
     cells = independently_reopen(TOA.reclassify(contracted;classifier=:cuts))
     x = (1,0)
     @testset "Presentation generators and encoded coordinates" begin
-        # The active relation is e₂ = 2e₁. In the last cell the basis is
-        # e₁ and in its representative it is e₂. The lift uses free rows.
+        # The active relation is e2 = 2e1. In the last cell the basis is
+        # e1 and in its representative it is e2. The lift uses free rows.
         @test TOA.active_generators(doc,(0,0)) == [2]
         @test isempty(TOA.active_relations(doc,(0,0)))
         @test TOA.coordinates(cells,x,[3,4]) == [11]

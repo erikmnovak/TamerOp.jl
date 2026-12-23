@@ -4107,6 +4107,22 @@ end
     end
 end
 
+@testset "Box projections keep rational representatives with floating directions" begin
+    # The middle cell has no Float64 point strictly between its two cuts.
+    cuts = [PLB.BoxUpset([1.0]), PLB.BoxUpset([nextfloat(1.0)])]
+    P, _, pi = PLB.encode_fringe_boxes(cuts, PLB.BoxDownset[], TO.EncodingOptions())
+    midpoint = 1 + QQ(1, big(2)^53)
+    dirs = [(1.0,), (0.1,)]
+    for threads in (false, true)
+        arr = Inv.projected_arrangement(pi; Q=P, dirs, threads)
+        @test Inv.check_projected_arrangement(arr).valid
+        for (pr, (d,)) in zip(Inv.projections(arr), dirs)
+            @test Inv.projection_direction(pr) == [QQ(d)]
+            @test Inv.projection_values(pr) == QQ(d) * midpoint .* (0:3)
+        end
+    end
+end
+
 @testset "Exported invariant utility APIs: direct correctness coverage" begin
     # ------------------------------------------------------------------
     # Region-label / support utilities
@@ -4940,6 +4956,12 @@ end
                 @test witness.exact_distance == 5scale/4
                 @test F2D.check_matching_result_2d(witness).valid
                 @test F2D.slice_query(witness).weight * F2D.matching_witness(witness).distance == 5scale/4
+                invalid = deepcopy(witness)
+                assignment = F2D.matching_witness(invalid)
+                assignment.a_to_b[1] = length(assignment.points_b) + 1
+                report = F2D.check_matching_result_2d(invalid)
+                @test !report.valid && any(occursin("Invalid witness index", msg) for msg in report.issues)
+                @test_throws ArgumentError F2D.check_matching_result_2d(invalid; throw=true)
                 @test isapprox(TO.Workflow.matching_distance_exact_2d(encM,encN;
                     opts,cache=session,normalize_dirs=normalization,weight),
                     expected;rtol=1e-13,atol=0)

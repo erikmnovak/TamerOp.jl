@@ -90,7 +90,6 @@ import ..SliceInvariants: SliceBarcodesResult, nslices,
 @inline _resolve_box(pi, box) = (box === :auto ? window_box(pi) : box)
 @inline _invariants_module() = getfield(parentmodule(@__MODULE__), :Invariants)
 @inline _region_poset(pi; kwargs...) = getfield(_invariants_module(), :region_poset)(pi; kwargs...)
-@inline _region_values(pi, f; kwargs...) = getfield(_invariants_module(), :region_values)(pi, f; kwargs...)
 @inline _nregions_encoding(pi) = getfield(_invariants_module(), :_nregions_encoding)(pi)
 
 # -----------------------------------------------------------------------------
@@ -3563,27 +3562,28 @@ function projected_arrangement(pi::PLikeEncodingMap;
                                                    include_axes=include_axes,
                                                    normalize=normalize))
 
-    T = _projection_type(Iterators.flatten(dirs), _sample_type(pi))
+    # A map can accept floating samples while storing exact representatives.
+    # Choose one arithmetic for all regions before computing any dot product.
+    reps = representatives(pi)
+    reps === nothing && throw(ArgumentError("projected_arrangement requires region representatives"))
+    source = _projection_type(Iterators.flatten(reps), _sample_type(pi))
+    T = _projection_type(Iterators.flatten(dirs), source)
     typed_dirs = [T[_grade_convert(T, v) for v in dir] for dir in dirs]
     for d in typed_dirs
         length(d) == dimension(pi) || throw(ArgumentError("projection direction dimension mismatch"))
         check_projected_direction(d; throw=true)
     end
+    function project(dir::Vector{S}) where {S}
+        vals = S[_dot(dir, x) for x in reps]
+        return only(projections(projected_arrangement(Qposet, vals; enforce_monotone, dir)))
+    end
     arrs = Vector{ProjectedArrangement1D{typeof(Qposet),T}}(undef, length(typed_dirs))
     if threads && Threads.nthreads() > 1
         Threads.@threads for j in eachindex(typed_dirs)
-            local dir, vals, tmp
-            dir = typed_dirs[j]
-            vals = _region_values(pi, x -> _dot(dir, x))
-            tmp = projected_arrangement(Qposet, vals; enforce_monotone=enforce_monotone, dir=dir)
-            arrs[j] = tmp.projections[1]
+            arrs[j] = project(typed_dirs[j])
         end
     else
-        for (j,dir) in enumerate(typed_dirs)
-            vals = _region_values(pi, x -> _dot(dir, x))
-            tmp = projected_arrangement(Qposet, vals; enforce_monotone=enforce_monotone, dir=dir)
-            arrs[j] = tmp.projections[1]
-        end
+        map!(project, arrs, typed_dirs)
     end
     return ProjectedArrangement(Qposet, arrs)
 end

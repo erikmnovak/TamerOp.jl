@@ -2851,7 +2851,9 @@ end
     landscape = public_api.persistence_landscape(original;dim=0,essential=:drop,tgrid=grid,kmax=2)
     @test public_api.Advanced.landscape_values(landscape)[:,3] == [1.0,1.0]
     silhouette = public_api.persistence_silhouette(original;dim=0,essential=:drop,tgrid=grid)
-    @test silhouette[3] == 1.0 && silhouette[5] == 0.6
+    @test silhouette[3] == 1.0
+    # At t=2 only the longer bar contributes, with normalized weight 3/5.
+    @test isapprox(silhouette[5], 3/5; atol=eps(3/5), rtol=0)
     statistics = public_api.barcode_summary(original;dim=0,essential=:drop)
     @test statistics.n_intervals == 2 && statistics.total_persistence == 5.0
     @test isapprox(public_api.barcode_entropy(original;dim=0,essential=:drop,normalize=false),

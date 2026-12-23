@@ -38,8 +38,10 @@
         M = MD.PModule{QQ}(P,[1,2],Dict((1,2)=>ones(QQ,2,1)))
         grid(axis, sign=1) = RES.EncodingResult(P,M,EC.GridEncodingMap(P,(axis,);orientation=(sign,)))
         h = 1//(big(2)^400)
-        a,b = setprecision(BigFloat,512) do
-            BigFloat(1+h), BigFloat(1+2h)
+        # Compare the reversed coordinate to a stored value too. Comparing
+        # BigFloat with a rational can round at the working precision.
+        a,b,negative_a = setprecision(BigFloat,512) do
+            BigFloat(1+h), BigFloat(1+2h), BigFloat(-(1+h))
         end
         L,R = grid([zero(a),a]),grid([zero(b),b])
         setprecision(BigFloat,256) do
@@ -82,7 +84,7 @@
             @test (a,) in TOA.encoding_fiber(descending,1)
             @test TOA.dim_at(descending,(a,)) == 1
             @test rank_map(descending,(a,),(1,)) == 1
-            @test EC.representatives(grid([zero(a),a],-1).pi)[2] == (-(1+h),)
+            @test EC.representatives(grid([zero(a),a],-1).pi)[2] == (negative_a,)
         end
     end
 

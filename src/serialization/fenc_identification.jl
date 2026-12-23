@@ -57,6 +57,12 @@ end
 
 function _checked_step(previous,next,mode,witness,reversed,max_regions,max_cells)
     a,b = reversed ? (next,previous) : (previous,next)
+    # The classifier objects that prove a direct factorization are separate
+    # after reopening. Keep the assignment together with the checked bases.
+    if mode === :coarsening && !haskey(witness,:labels)
+        labels = _direct_assignment(a,b)
+        labels === nothing || (witness = (;witness...,labels))
+    end
     keys = if mode === :pullback && haskey(witness,:bases)
         haskey(witness,:refinement) ? Dict{Int,Int}() : Dict{_Cell,Int}()
     end
@@ -226,8 +232,9 @@ function transport(t::EncodingIdentification,x,v::AbstractVector)
     return B isa _FringeMatrix && B.form === :identity ? u : B*u
 end
 
-function _retained_path(a,b,limit)
+function _retained_path(a,b,limit;records=true)
     path = EncodingResult[]
+    a === b && return EncodingIdentification(b,path)
     while b.link isa _EncodingStep
         push!(path,b)
         b = b.link.previous
@@ -235,6 +242,7 @@ function _retained_path(a,b,limit)
         # automorphism. Prefer the actual input object when available.
         a === b && return EncodingIdentification(b,reverse!(path))
     end
+    records || return nothing
     for (i,e) in enumerate(path)
         prev = e.link.previous
         _same_endpoint(a,prev,limit) && return EncodingIdentification(prev,reverse!(resize!(path,i)))
@@ -245,19 +253,27 @@ end
 # Pullback identifications may be traversed in either direction. Two
 # independent transformations of the same input also determine a path.
 function _pullback_path(a,b,limit)
-    if b isa EncodingResult && b.link !== nothing
+    from_left = a isa EncodingResult && a.link isa _EncodingStep
+    from_right = b isa EncodingResult && b.link isa _EncodingStep
+    if from_left && from_right
+        # An automorphism leaves the records unchanged. Look for the actual
+        # ancestor in either direction, then transport through the input.
+        forward = _retained_path(a,b,limit;records=false)
+        forward === nothing || return forward
+        backward = _retained_path(b,a,limit;records=false)
+        backward === nothing || return inv(backward)
+        left,right = identification(a),identification(b)
+        if _same_endpoint(left.source,right.source,limit)
+            return compose_identifications(inv(left),right)
+        end
+    end
+    if from_right
         forward = _retained_path(a,b,limit)
         forward === nothing || return forward
     end
-    if a isa EncodingResult && a.link !== nothing
+    if from_left
         backward = _retained_path(b,a,limit)
         backward === nothing || return inv(backward)
-        if b isa EncodingResult && b.link !== nothing
-            left,right = identification(a),identification(b)
-            if _same_endpoint(left.source,right.source,limit)
-                return compose_identifications(inv(left),right)
-            end
-        end
     end
     return nothing
 end
@@ -315,10 +331,9 @@ function _comparison_plan(a,b,mode,witness,limit;automatic=true)
         end
     end
     if mode === :coarsening && a isa EncodingResult && b isa EncodingResult && witness isa NamedTuple
-        pi = b.pi isa CompiledEncoding ? b.pi.pi : b.pi
-        if pi isa Encoding.PostcomposedEncodingMap && pi.pi0 === a.pi &&
-           get(witness,:labels,pi.pi_of_q) == pi.pi_of_q
-            return plan(:direct)
+        labels = _direct_assignment(a,b)
+        if labels !== nothing && get(witness,:labels,labels) == labels
+            return plan(:direct,labels)
         end
     end
     return plan(:partition)

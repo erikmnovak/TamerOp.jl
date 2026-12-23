@@ -9,11 +9,16 @@ _has_generators(d) = d !== nothing && d.diagram in (:quotient,:fringe)
 function _keeps_generators(e)
     s = e.link
     s.mode === :quotient && return true
-    s.mode === :coarsening && isempty(s.witness) || return false
     a,b = _original_fenc(s.previous),_original_fenc(e)
-    a !== nothing && b !== nothing && a.diagram === b.diagram === :fringe || return false
+    _has_generators(a) && _has_generators(b) || return false
+    # Identical records retain the original columns only when transport
+    # acts as the identity in those bases.
+    matrices = get(s.witness,:grades,get(s.witness,:bases,()))
+    all(_identity_arrow,matrices) || return false
+    _same_records(a,b,_FENC_MAX_CELLS) && return true
+    s.mode === :coarsening && isempty(s.witness) && a.diagram === b.diagram === :fringe ||
+        return false
     x,y = s.reversed ? (b,a) : (a,b)
-    x.bytes == y.bytes && return true
     blocks = _fringe_blocks(x)
     blocks !== nothing && blocks.vertices == _fenc_size(y) || return false
     # A verified coarsening can also lead to a different presentation

@@ -39,6 +39,16 @@ let
             saved = roundtrip(t)
             @test TOA.identification_matrix(saved,1)==L
             @test TOA.check_coarsening(a,TOA.identification_target(saved)).valid
+            # Direct postcomposition supplies the label assignment in memory.
+            # The reader has only the two documents and the saved witness.
+            for witness in ((bases=(L,R),), (labels=[1,1],bases=(L,R)))
+                u = TOA.identification(a,b;mode=:coarsening,witness)
+                reopened = roundtrip(u)
+                @test TOA.check_identification(reopened).valid
+                @test TOA.identification_matrix(reopened,1) == L
+                @test TOA.identification_matrix(reopened,2) == R
+                @test TOA.transport(roundtrip(inv(u)),2,TOA.transport(u,2,[1])) == [one(eltype(R))]
+            end
             @test_throws DimensionMismatch TOA.transport(t,1,[1,2])
         end
     end
@@ -786,6 +796,11 @@ let
         @test route(huge_cells,huge_image,:quotient;tight...).valid
         @test route(arrow(2),arrow(2),:records;tight...).valid
         @test route(arrow(2),arrow(2),:stored;mode=:stored).valid
+        @test route(arrow(2),cells,:stored;mode=:stored).status === :obstruction
+        stored = TOA.encoding_requirements(cells,arrow(2);mode=:stored)
+        @test stored.cells_upper_bound === stored.pairs_upper_bound === stored.order_bits_upper_bound === nothing
+        @test !stored.lazy_joint
+        @test_throws ArgumentError TOA.encoding_requirements(arrow(2),cells;mode=:pullback)
         @test route(arrow(2),arrow(3),:partition).status === :rejected
         @test route(arrow(2),arrow(3),:partition;tight...).status === :inconclusive
         @test route(arrow(2),arrow(3),:partition;witness=(bases=([2;;],[3;;]),)).valid
@@ -820,6 +835,10 @@ let
         end
         @test inspect_save(cells,true,false).fenc.quotient
         @test inspect_save(contracted,true,false).fenc.cell_transport
+        for mode in (:encoding,:pullback)
+            same = TOA.identification(cells,independently_reopen(cells);mode)
+            @test !inspect_save(TOA.identification_target(same),true,true).companion_for_coordinates
+        end
         via_joins = coarsen(cells)
         @test !inspect_save(via_joins,true,true).companion_for_coordinates
         via_matrices = coarsen(via_joins)
@@ -1090,6 +1109,28 @@ let
             matrix dense
             2 1
             """)
+        # The two maps have identical endpoint records but carry a generator
+        # to different coordinates. Match that generator through the input.
+        change(e,k) = TOA.identification_target(TOA.identification(e,independently_reopen(e);
+            witness=(bases=([k;;],[k;;]),)))
+        b,c = change(a,2),change(a,3)
+        @test TOA.coordinates(b,1,[1,0]) == [2]
+        @test TOA.coordinates(c,1,[1,0]) == [3]
+        @test TOA.encoding_requirements(b).serialization.companion_for_coordinates
+        for (l,r,u,v) in ((b,b,2,2),(b,c,2,3),(c,b,3,2),(b,change(b,3),2,6))
+            path = TOA.identification(l,r)
+            @test TOA.identification_source(path) === l
+            @test TOA.transport(path,1,[u]) == [v]
+            @test TOA.transport(roundtrip(path),2,[u]) == [v]
+            @test TOA.transport(TOA.identification(r,l),1,[v]) == [u]
+        end
+        for mode in (:pullback,:encoding)
+            same = TOA.identification_target(TOA.identification(a,independently_reopen(a);mode))
+            report = TOA.encoding_requirements(same).serialization
+            @test report.fenc.generator_coordinates && !report.companion_for_coordinates
+            @test report.companion_for_steps
+            @test TOA.coordinates(independently_reopen(same),2,[3,4]) == [5]
+        end
         m = TOA.identification(a,arrow(2);witness=(bases=([3;;],[6;;]),))
         for e in (m,roundtrip(m),TOA.identification_target(roundtrip(m)))
             @test TOA.coordinates(e,1,[3,4]) == [15]

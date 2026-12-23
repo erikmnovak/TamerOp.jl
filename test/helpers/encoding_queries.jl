@@ -368,14 +368,19 @@
         left = EN.EncodingMap(Q,e.P,[1,1,4])
         right = EN.EncodingMap(Q,full.P,[1,2,4])
         joint = C.joint_encoding(left,right)
-        for other in (full, RES.EncodingResult(full.P,M,full.pi))
-            pair = C.translated_modules(W.common_refinement(e,other,joint))
+        # Use the diamond diagrams on the three grades that define this
+        # joint image. The original classifiers on the plane cannot factor through it.
+        @test_throws ArgumentError W.common_refinement(e,full,joint)
+        first_input = RES.EncodingResult(e.P,e.M,left)
+        second_input = RES.EncodingResult(full.P,full.M,right)
+        for other in (second_input, RES.EncodingResult(full.P,M,right))
+            pair = C.translated_modules(W.common_refinement(first_input,other,joint))
             @test MD.structure_map(pair.left;source=1,target=2)==[1;;]
             @test MD.structure_map(pair.left;source=2,target=3)==[1;1;;]
             @test MD.structure_map(pair.right;source=1,target=2)==[1;1;;]
             @test MD.structure_map(pair.right;source=1,target=3)==[1;1;;]
         end
-        comparison = V.visual_spec(joint;sources=(e,full),pair=(2,3))
+        comparison = V.visual_spec(joint;sources=(first_input,second_input),pair=(2,3))
         @test V.check_visual_spec(comparison).valid
         @test first(comparison.metadata.selected_maps).matrix == [1;1;;]
         @test [t.label for t in comparison.panels[2].metadata.pick_targets] == [1,4]

@@ -958,6 +958,7 @@ end
 dimension(::_FiniteFringeMap) = nothing
 EncodingCore._classifier_size(pi::_FiniteFringeMap) = pi.order.n
 EncodingCore._supports_representatives(::_FiniteFringeMap) = true
+Serialization._finite_identity_order(pi::_FiniteFringeMap) = pi.order
 representatives(pi::_FiniteFringeMap) = Serialization._fenc_finite_grades(pi.order,1:pi.order.n)
 Serialization._single_representative(pi::_FiniteFringeMap,v) =
     Serialization._finite_representative(pi.order,v)

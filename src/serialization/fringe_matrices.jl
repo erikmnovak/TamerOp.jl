@@ -6,6 +6,24 @@ struct _FringeMatrix{K} <: AbstractMatrix{K}
     values::Vector{K}
 end
 Base.size(A::_FringeMatrix) = A.shape
+# Each axis fits in Int even when the number of entries does not.
+Base.length(A::_FringeMatrix) = Base.checked_mul(size(A)...)
+Base.isempty(A::_FringeMatrix) = any(iszero, size(A))
+
+function Base.:(==)(A::_FringeMatrix, B::_FringeMatrix)
+    size(A) == size(B) || return false
+    isempty(A) && return true
+    A.form === B.form && return A.values == B.values
+    if A.form === :constant || B.form === :constant
+        C,D = A.form === :constant ? (A,B) : (B,A)
+        size(C) == (1,1) && return only(C.values) == D[1,1]
+        # A larger rectangle has an off-diagonal entry.
+        return iszero(only(C.values)) && all(iszero,D.values)
+    end
+    # One is the identity and the other is diagonal.
+    return all(isone, A.form === :diagonal ? A.values : B.values)
+end
+
 function Base.getindex(A::_FringeMatrix{K}, i::Int, j::Int) where K
     @boundscheck checkbounds(A, i, j)
     A.form === :constant && return A.values[1]

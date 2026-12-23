@@ -101,6 +101,9 @@ function encoding_requirements(enc::EncodingResult;method::Symbol=:auto,max_cell
         prod(big,pi.sizes)
     elseif pi isa Encoding.EncodingMap
         nvertices(pi.Q)
+    else
+        order = _finite_identity_order(pi)
+        order === nothing ? nothing : order.n
     end
     plan = _coarsening_plan(enc,method)
     coarsening = plan.route
@@ -206,7 +209,9 @@ Inspect the route selected by comparison with these inputs and options.
 Use `mode=:coarsening` for `check_coarsening`. The default `:pullback` reports
 the route in both `route` and `pullback`. The cell and pair counts bound an
 explicit refinement even when a retained identification or direct argument
-avoids that computation. Inspection does not verify the identification.
+avoids that computation. Stored comparison reads the records even when
+the sources differ. Its refinement bounds are `nothing` and `lazy_joint`
+is false. Inspection does not verify the identification.
 """
 function encoding_requirements(A::EncodingResult,B::EncodingResult;mode=:pullback,witness=(;),
                                max_regions=10_000,max_cells=_FENC_MAX_CELLS)
@@ -215,9 +220,14 @@ function encoding_requirements(A::EncodingResult,B::EncodingResult;mode=:pullbac
     _fenc_cell_budget(max_cells)
     max_regions === nothing || (max_regions isa Int && max_regions>0) ||
         _fenc_error("expected a positive max_regions or nothing")
+    route = _comparison_plan(A,B,mode,witness,max_cells).route
+    if route === :stored
+        return (;mode,route,pullback=nothing,cells_upper_bound=nothing,
+                pairs_upper_bound=nothing,order_bits_upper_bound=nothing,
+                max_regions,max_cells,lazy_joint=false)
+    end
     a,b = _refinement_partition(A),_refinement_partition(B)
     _common_source(a,b)
-    route = _comparison_plan(A,B,mode,witness,max_cells).route
     cells = if a.domain === :finite
         big(a.source.n)
     elseif a.classifier !== :regions && b.classifier !== :regions

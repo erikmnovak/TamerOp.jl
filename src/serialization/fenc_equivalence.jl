@@ -140,6 +140,11 @@ function _source_arrows(part,ids,limit)
     return ((a,b) for (a,bs) in P.succ for b in unique(bs))
 end
 
+function _direct_assignment(a,b)
+    pi = b.pi isa CompiledEncoding ? b.pi.pi : b.pi
+    return pi isa Encoding.PostcomposedEncodingMap && pi.pi0 === a.pi ? pi.pi_of_q : nothing
+end
+
 function _comparison_pairs(A,B,part,mode,assignment,max_cells)
     if mode === :pullback
         assignment === nothing || _fenc_error("pullback witnesses use realized pairs, not a label assignment")
@@ -158,14 +163,8 @@ function _comparison_pairs(A,B,part,mode,assignment,max_cells)
     end
     n,m = nvertices(A.P),nvertices(B.P)
     if assignment === nothing
-        if mode === :coarsening
-            pi = B.pi isa CompiledEncoding ? B.pi.pi : B.pi
-            pi isa Encoding.PostcomposedEncodingMap && pi.pi0 === A.pi ||
-                _fenc_error("supply the coarsening assignment in witness.labels")
-            assignment = pi.pi_of_q
-        else
-            assignment = 1:n
-        end
+        mode === :coarsening && _fenc_error("supply the coarsening assignment in witness.labels")
+        assignment = 1:n
     end
     assignment isa Union{AbstractVector,Tuple} && length(assignment)==n &&
         all(i -> i isa Integer && !(i isa Bool) && 1<=i<=m,assignment) ||
@@ -310,8 +309,8 @@ function _check_comparison(a,b,mode,witness,max_regions,max_cells,fail;lookup=no
             else
                 _fenc_call(() -> _realized_partition(A,B;max_regions,max_cells,auxiliary))
             end
-            pairs,edges = _fenc_call(() ->
-                _comparison_pairs(A,B,part,mode,get(witness,:labels,nothing),max_cells))
+            labels = get(witness,:labels,plan.route === :direct ? plan.data : nothing)
+            pairs,edges = _fenc_call(() -> _comparison_pairs(A,B,part,mode,labels,max_cells))
             _verify_squares(A,B,pairs,edges,get(witness,:grades,get(witness,:bases,nothing)),mode)
             if lookup !== nothing
                 ids = auxiliary === nothing ? pairs : sort!(unique(last.(part.labels)))

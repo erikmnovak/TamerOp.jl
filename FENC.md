@@ -419,9 +419,14 @@ $T_x:M(x)\to N(\pi(x))$. They are invertible and satisfy
 $T_y M(x\le y)=N(\pi(x)\le\pi(y)) T_x$. After coarsening by $g$ the
 new map is $B_{\pi(x)}T_x$. Use `A.identification(result)` to recover all
 retained steps, or `A.compose_identifications(f,g)` to apply $f$ followed
-by $g$ when the intermediate encodings agree in their chosen bases. Pullback checks
-can follow a retained identification backwards or compare two results
-through their common input.
+by $g$ when the intermediate encodings agree in their chosen bases.
+
+Suppose two results retain maps $U_x$ and $V_x$ from the same input.
+To carry a vector from the first result to the second, `A.identification`
+uses $V_x U_x^{-1}$. For example, if the original vector has coordinates
+$2$ and $3$ in the two results, transport sends $2$ to $3$ even when the
+two diagrams have identical records.
+
 The companion uses the fields supported by Fenc. A standalone encoding
 starts in its own coordinates unless a quotient supplies the original cell
 bases. To relate an independent module, supply its encoding and a witness.
@@ -952,13 +957,17 @@ look for a retained identification. For two independently opened quotients
 of the same presentation they can recover the transport through the cells,
 including the factor of $1/2$ above. Otherwise they try identity coordinates.
 Coarsening also requires a monotone assignment. For example, a grid
-determines its contraction on the same cells. Supplying a witness always
-selects that witness. Stored comparisons take no witness.
+determines its contraction on the same cells. When a direct postcomposition
+supplies the assignment, the companion saves it alongside the bases.
+Supplying a witness always selects that witness. Stored comparisons take no witness.
 
 For two encodings, `A.encoding_requirements(left,right;mode,witness).route`
 predicts the `.route` of the comparison with those same options. Supply
 `mode=:coarsening` for `A.check_coarsening`. Inspection defaults to
 `:pullback`, while `A.check_encoding_equivalence` defaults to `:encoding`.
+The `:stored` route compares records even when the source domains differ.
+It needs no common refinement, so the refinement bounds are `nothing`
+and `lazy_joint` is false.
 
 | Route | Computation |
 | --- | --- |

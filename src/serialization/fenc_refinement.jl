@@ -8,9 +8,14 @@ function _refinement_base(pi)
     return pi
 end
 
+# A native identity classifier can expose its finite order directly.
+_finite_identity_order(pi) = nothing
+
 function _refinement_partition(enc)
     pi = _refinement_base(enc.pi)
     pi isa _FencMap && return pi.doc
+    order = _finite_identity_order(pi)
+    order === nothing || return (;domain=:finite, source=order)
     if pi isa Encoding.EncodingMap
         return (;domain=:finite, source=_fringe_order(first(_fringe_export_order(pi.Q)),:strict))
     elseif pi isa GridEncodingMap

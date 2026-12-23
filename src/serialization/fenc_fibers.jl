@@ -98,6 +98,7 @@ end
 
 function _fiber_runs(pi,v)
     base,ranges = _base_fiber(pi,v)
+    _finite_identity_order(base) === nothing || return ranges
     base isa Encoding.EncodingMap && return _label_preimage(base.pi_of_q,ranges)
     base isa _FencMap || return nothing
     d = base.doc
@@ -127,7 +128,7 @@ function describe(f::EncodingFiber)
     runs = _fiber_runs(f.input.pi,f.vertex)
     if runs !== nothing
         pi = _refinement_base(f.input.pi)
-        order = pi isa Encoding.EncodingMap || pi.doc.domain === :finite ? :grades : :cells
+        order = pi isa _FencMap && pi.doc.domain !== :finite ? :cells : :grades
         return (;h...,representation=:runs,order,ranges=runs)
     end
     d = _refinement_partition(f.input)
@@ -287,7 +288,7 @@ function _fiber_point(f::EncodingFiber)
         return _cut_fiber_point(left,right,a,b,f.max_cells)
     end
     pi = _refinement_base(f.input.pi)
-    if pi isa Union{GridEncodingMap,Encoding.EncodingMap} ||
+    if pi isa Union{GridEncodingMap,Encoding.EncodingMap} || _finite_identity_order(pi) !== nothing ||
        pi isa _FencMap && pi.doc.classifier !== :regions
         return _single_representative(f.input.pi,f.vertex)
     end

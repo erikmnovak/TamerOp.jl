@@ -170,7 +170,7 @@ end
 @inline function _packed_total_multiplicity(pb::PackedBarcode)
     s = 0
     @inbounds for m in pb.mults
-        s += m
+        s = Base.checked_add(s, m)
     end
     return s
 end

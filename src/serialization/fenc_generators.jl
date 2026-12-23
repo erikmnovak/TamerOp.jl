@@ -121,7 +121,7 @@ function _generator_vector(F,v,n)
     K = coeff_type(F)
     all(x -> x isa Union{Integer,Rational,K},v) ||
         _fenc_error("use exact coefficients in the presentation field")
-    return K[coerce(F,x) for x in v]
+    return K[_fenc_coefficient(F,x) for x in v]
 end
 
 function _apply_change(B,v)

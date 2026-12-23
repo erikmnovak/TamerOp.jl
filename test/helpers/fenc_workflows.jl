@@ -53,6 +53,63 @@ let
         end
     end
 
+    @testset "Rational comparison preserves the supplied entries" begin
+        e = workflow_encoding("""
+            fenc finite
+            field Q
+            vertices 1
+            relations 0
+            target source
+            classifier identity
+            diagram constant 2
+            """)
+        # All four entries are exact in Float64. Rounding the last row
+        # independently can destroy the dependence between the columns.
+        B = [1.0 3.0; 1e16 3e16]
+        @test QQ.(B)*[3,-1] == [0,0]
+        for C in (B,QQ.(B)), mode in (:encoding,:pullback)
+            witness = (bases=[C],)
+            @test TOA.check_encoding_equivalence(e,e;mode,witness).status === :rejected
+            @test_throws ArgumentError TOA.identification(e,e;mode,witness)
+        end
+        @test TOA.transport(TOA.identification(e),1,B[2,:]) == QQ.(B[2,:])
+        B[2,2] = nextfloat(B[2,2])
+        t = TOA.identification(e,e;witness=(bases=[B],))
+        for u in (t,roundtrip(t))
+            @test TOA.identification_matrix(u,1) == QQ.(B)
+            @test TOA.transport(u,1,[3,-1]) == [0,-4]
+            @test TOA.transport(inv(u),1,[0,-4]) == [3,-1]
+        end
+        a = arrow(1)
+        @test !TOA.check_encoding_equivalence(a,a;witness=(bases=([1;;],[nextfloat(1.);;]),)).valid
+        @test TOA.transport(TOA.identification(a),1,[0.1]) == [QQ(0.1)]
+        @test_throws ArgumentError TOA.transport(TOA.identification(arrow(1;field="Fp 3")),1,[1.0])
+    end
+
+    @testset "Nonfinite entries cannot be field coefficients" begin
+        e = workflow_encoding("""
+            fenc
+            field Q
+            parameters x y
+            target cells
+            classifier cuts
+            axis x
+            axis y
+            diagram quotient
+            generators 1
+            1 1
+            relations 0
+            """)
+        for value in (1//0,-1//0,Inf,NaN)
+            witness = (bases=[[value;;]],)
+            @test TOA.check_encoding_equivalence(e,e;witness).status === :rejected
+            @test_throws ArgumentError TOA.check_encoding_equivalence(e,e;witness,throw=true)
+            @test_throws ArgumentError TOA.transport(TOA.identification(e),(0,0),[value])
+            @test_throws ArgumentError TOA.coordinates(e,(0,0),[value])
+            @test_throws ArgumentError TOA.representative(e,(0,0),[value])
+        end
+    end
+
     @testset "Successive transformations and inverse" begin
         a = arrow(2)
         b = coarsen(a)

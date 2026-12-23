@@ -3,7 +3,7 @@
 function _oriented_slice_direction(pi, direction)
     orientation = _source_directions(pi)
     length(direction) == length(orientation) || throw(ArgumentError("slice direction dimension mismatch"))
-    oriented = [orientation[i]*direction[i] for i in eachindex(direction)]
+    oriented = [_orient(orientation[i],direction[i]) for i in eachindex(direction)]
     all(isfinite, oriented) && all(>=(0), oriented) && any(>(0), oriented) || throw(ArgumentError(
         "slice direction must be nonzero and monotone in the encoding's coordinate orientation"))
     return oriented
@@ -131,7 +131,8 @@ function _exact_sampled_chain(::Type{T}, pi, x0, dir, opts;
     lower !== nothing && upper !== nothing && lower > upper && return Int[], T[]
     if ts === nothing
         lower !== nothing && upper !== nothing || throw(ArgumentError("slice_chain needs finite tmin/tmax or a clipping box"))
-        times = if axes !== nothing && any(a -> a.integer,axes)
+        # A stationary integer coordinate constrains the offset alone.
+        times = if axes !== nothing && any(i -> axes[i].integer && !iszero(d[i]), eachindex(d))
             # Integer directions and offsets give a lattice line at integer times.
             start, stop = ceil(BigInt, lower), floor(BigInt, upper)
             start > stop && return Int[], T[]

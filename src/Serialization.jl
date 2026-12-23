@@ -46,7 +46,7 @@ import ..FieldLinAlg
 import ..ChangeOfPosets
 import ..DerivedFunctors: basis, coordinates, representative
 import Nemo
-using ..ExactReals: AlgebraicReal
+using ..ExactReals: AlgebraicReal, _binary_rational
 
 import ..CoreModules
 import ..DataTypes

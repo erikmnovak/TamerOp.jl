@@ -20,7 +20,7 @@ using JSON3
 using ..CoreModules: _foreach_workchunk, EncodingCache, AbstractCoeffField, RegionPosetCachePayload,
                      AbstractSlicePlanCache, _StructuralCacheKey, _structural_cache_key
 using ..Options: InvariantOptions
-using ..EncodingCore: _source_directions, _sample_type, _sampling_bounds, _grade_axes, _outside_window
+using ..EncodingCore: _source_directions, _sample_type, _sampling_bounds, _grade_axes, _outside_window, _orient
 using ..EncodingCore: PLikeEncodingMap, CompiledEncoding, GridEncodingMap, locate, locate_many!, axes_from_encoding, dimension, representatives
 using Statistics: mean
 using ..Stats: _wilson_interval
@@ -948,6 +948,8 @@ end
 # Julia promotes rational and floating operands to a floating type before
 # subtraction. Convert the finite float to its exact binary fraction instead.
 @inline _endpoint_difference(a, b) = a - b
+@inline _endpoint_difference(a::Union{Float16,Float32}, b::Union{Float16,Float32}) =
+    Float64(a) - Float64(b)
 @inline _endpoint_difference(a::Rational, b::AbstractFloat) =
     isfinite(b) ? a - _binary_rational(b) : -b
 @inline _endpoint_difference(a::AbstractFloat, b::Rational) = -_endpoint_difference(b, a)
@@ -967,20 +969,20 @@ function _point_distance(a::Tuple{<:Real,<:Real}, b::Tuple{<:Real,<:Real}, q::Re
 end
 
 function _diag_distance(a::Tuple{<:Real,<:Real}, q::Real)
-    d = _wasserstein_float_cost(abs(_endpoint_difference(a[2], a[1])))
-    if q == Inf
-        value = d / 2
-        iszero(d) || value > 0 || throw(ArgumentError("diagonal cost underflows Float64; rescale coordinates"))
-        return value
-    elseif q == 2
-        value = d / sqrt(2)
-        iszero(d) || value > 0 || throw(ArgumentError("diagonal cost underflows Float64; rescale coordinates"))
-        return value
-    elseif q == 1
-        return d
+    width = abs(_endpoint_difference(a[2], a[1]))
+    q == 1 && return _wasserstein_float_cost(width)
+    q == Inf || q == 2 || error("_diag_distance: supported q are 1, 2, Inf")
+    # A finite distance can fit even when the full width does not. Keep
+    # the ordinary formula for small widths to avoid halving subnormals.
+    d = Float64(width)
+    value = if isfinite(d)
+        q == Inf ? d / 2 : d / sqrt(2)
     else
-        error("_diag_distance: supported q are 1, 2, Inf")
+        radius = Float64(_diag_cost(a))
+        q == Inf ? radius : radius * sqrt(2)
     end
+    iszero(width) || value > 0 || throw(ArgumentError("diagonal cost underflows Float64; rescale coordinates"))
+    return _wasserstein_float_cost(value)
 end
 
 function _hungarian(cost::Matrix{Float64})
@@ -1752,7 +1754,7 @@ end
 @inline function _diag_cost(p::Tuple{<:Real,<:Real})
     b, d = p
     (!isfinite(b) || !isfinite(d)) && return Inf
-    width = d - b
+    width = _endpoint_difference(d,b)
     return !isfinite(width) && isfinite(b) && isfinite(d) ? d / 2 - b / 2 : width / 2
 end
 
@@ -3101,7 +3103,10 @@ function persistence_landscape(
     # Simultaneous events may be retained in the barcode. Empty intervals
     # have no tent and must not set the limits of an inferred grid.
     if tgrid === nothing
-        pts = filter(p -> first(p) != last(p),pts)
+        pts = filter(pts) do p
+            _check_metric_interval(p)
+            first(p) != last(p)
+        end
         if isempty(pts)
             tg = Float64[0.0, 1.0]
         else
@@ -3252,7 +3257,7 @@ function _barcode_bounds_birth_death(bar)
     bmin = Inf
     dmax = -Inf
     pmax = 0.0
-    n = 0
+    n = zero(widen(Int))
     for (bd, mult) in bar
         iszero(_barcode_multiplicity(mult)) && continue
         b0, d0 = bd
@@ -3262,7 +3267,7 @@ function _barcode_bounds_birth_death(bar)
         bmin = min(bmin, b)
         dmax = max(dmax, d)
         pmax = max(pmax, d - b)
-        n += mult
+        n += Int(mult)
     end
     if bmin == Inf
         # Empty barcode: choose a harmless default.
@@ -3283,6 +3288,12 @@ end
 @inline _numerical_feature_scalar(x::Union{AlgebraicReal,Rational}) = Float64(x)
 @inline _feature_coordinate(x) = x
 @inline _feature_coordinate(x::Union{Integer,Rational}) = AlgebraicReal(x)
+@inline _feature_coordinate(x::Union{Float16,Float32}) = Float64(x)
+
+@inline function _feature_midpoint(b,d)
+    s = b + d
+    return isfinite(s) ? s / 2 : b / 2 + d / 2
+end
 
 function _finite_feature_interval(b,d)
     isfinite(b) && isfinite(d) ||
@@ -3294,33 +3305,51 @@ end
 @inline _persistence_length(b,d) = _numerical_feature_scalar(_feature_coordinate(d) - _feature_coordinate(b))
 @inline _persistence_length(b::Integer,d::Integer) = Float64(big(d)-big(b))
 
-# A common factor cancels in normalized silhouettes and probabilities.
-# Divide before exponentiation to avoid squaring very small or large lengths.
-function _persistence_scale(bar, weighting, p)
-    weighting === :persistence || return 1.0
-    scale = p < 0 ? Inf : 0.0
-    for ((b,d), mult) in bar
-        iszero(_barcode_multiplicity(mult)) && continue
-        _finite_feature_interval(b,d)
-        d > b || continue
-        h = _persistence_length(b,d)
-        scale = p < 0 ? min(scale,h) : max(scale,h)
-    end
-    return isfinite(scale) && scale > 0 ? scale : 1.0
+function _include_interval(bd, mult, keep_diagonal)
+    iszero(_barcode_multiplicity(mult)) && return false
+    _finite_feature_interval(bd...)
+    return keep_diagonal || bd[2] > bd[1]
 end
 
-function _interval_weight(weighting, b::Real, d::Real; p::Real=1, scale=1.0)::Float64
+function _weight_base(weighting, b, d)
+    weighting === :none && return 1.0
     if weighting isa Function
-        return float(weighting(b, d))
+        w = weighting(b,d)
+        isfinite(w) || throw(ArgumentError("interval weights must be finite"))
+        a = Float64(w)
+        return !isfinite(a) || (iszero(a) && !iszero(w)) ? BigFloat(w) : a
     end
-    if weighting == :none
-        return 1.0
-    elseif weighting == :persistence
-        pers = _persistence_length(b,d)
-        pers < 0 && return 0.0
-        return (pers/scale)^_numerical_feature_scalar(float(p))
+    weighting === :persistence || throw(ArgumentError("unknown interval weighting $weighting"))
+    h = _persistence_length(b,d)
+    if !isfinite(h) || (iszero(h) && b < d)
+        width = _feature_coordinate(d) - _feature_coordinate(b)
+        return isfinite(width) ? BigFloat(width) : BigFloat(d) - BigFloat(b)
+    end
+    return h
+end
+
+# A common scale cancels in an image norm or a probability distribution.
+# Remove it before exponentiation and multiplication by the multiplicity.
+# Evaluate user weights once per interval, with the original endpoint types.
+function _weighted_intervals(bar, weighting, p; normalize, keep_diagonal=false)
+    entries = [(bd, Int(m), _weight_base(weighting, bd...)) for (bd,m) in bar
+               if _include_interval(bd, m, keep_diagonal)]
+    power = weighting === :persistence ? _numerical_feature_scalar(float(p)) : 1.0
+    scale = if !normalize || isempty(entries)
+        1.0
+    elseif power < 0
+        minimum(last, entries)
     else
-        error("_interval_weight: unknown weighting $(weighting); supported: :none, :persistence, or a function")
+        maximum(e -> abs(last(e)), entries)
+    end
+    iszero(scale) && (scale = 1.0)
+    return map(entries) do (bd,m,w)
+        r = w / scale
+        # A fractional power can bring an extreme ratio back into range.
+        if !isfinite(r) || (iszero(r) && !iszero(w))
+            r = BigFloat(w) / BigFloat(scale)
+        end
+        (bd, m, Float64(power == 1 ? r : r^power))
     end
 end
 
@@ -3350,16 +3379,13 @@ end
     return abs2(_numerical_feature_scalar(_endpoint_difference(x,c) / sigma))
 end
 
-function _image_term(bd, mult, coords, weighting, p)
-    _finite_feature_interval(bd...)
+function _image_term(bd, mult, w, coords)
     b, d = _feature_coordinate(bd[1]), _feature_coordinate(bd[2])
     x, y = coords === :birth_persistence ? (b, d-b) :
            coords === :birth_death ? (b, d) :
-           coords === :midlife_persistence ? ((b+d)/2, d-b) :
+           coords === :midlife_persistence ? (_feature_midpoint(b,d), d-b) :
            throw(ArgumentError("unknown coords=$coords"))
-    # User weights see the original endpoints, without a change of type.
-    a, z = weighting isa Function ? bd : (b,d)
-    return x, y, mult * _interval_weight(weighting, a, z; p)
+    return x, y, mult * w
 end
 
 """
@@ -3377,7 +3403,8 @@ Keywords:
   the supplied coordinates at their original precision.
 - `sigma`: finite positive Gaussian bandwidth.
 - `coords`: `:birth_persistence` (default), `:birth_death` or `:midlife_persistence`.
-- `weighting`: `:persistence` (default), `:none`, or a function `(b,d)->w`.
+- `weighting`: `:persistence` (default), `:none`, or a function `(b,d)->w`
+  returning a finite weight.
 - `p`: exponent used when `weighting=:persistence`.
 - `normalize`: `:none` (default), `:l1`, `:l2`, or `:max`.
 
@@ -3400,7 +3427,8 @@ function persistence_image(bar;
         throw(ArgumentError("persistence_image needs a finite positive bandwidth"))
     _check_barcode(bar)
     xg, yg = _image_grid(xgrid), _image_grid(ygrid)
-    terms = [_image_term(bd, mult, coords, weighting, p) for (bd, mult) in bar if !iszero(mult)]
+    weights = _weighted_intervals(bar, weighting, p; normalize=normalize !== :none, keep_diagonal=true)
+    terms = [_image_term(bd, m, w, coords) for (bd, m, w) in weights]
 
     if !differentiable
         pixels = zeros(Float64, length(yg), length(xg))
@@ -3490,29 +3518,21 @@ function persistence_silhouette(
 )::Vector{Float64}
     tg = _clean_tgrid(tgrid)
     out = zeros(Float64, length(tg))
-    denom = 0.0
-    scale = normalize ? _persistence_scale(bar, weighting, p) : 1.0
-
-    for (bd, mult) in bar
-        iszero(_barcode_multiplicity(mult)) && continue
-        b0, d0 = bd
-        _finite_feature_interval(b0,d0)
-        b = _feature_coordinate(b0)
-        d = _feature_coordinate(d0)
-        d > b || continue
-
-        w = float(mult) * _interval_weight(weighting, b0, d0; p, scale)
+    weights = _weighted_intervals(bar, weighting, p; normalize)
+    denom = normalize ? sum(m*w for (_,m,w) in weights; init=0.0) : 1.0
+    # Keep the sum of the coefficients at most one. Scaling by a power
+    # of two postpones rounding the division until after summing the tents.
+    scale = denom > 1 ? nextpow(2.0, denom) : 1.0
+    for (bd, mult, weight) in weights
+        b, d = _feature_coordinate(bd[1]), _feature_coordinate(bd[2])
+        w = (mult * weight) / scale
         w == 0.0 && continue
-
-        denom += w
         for it in eachindex(tg)
             out[it] += w * _tent_value(b, d, tg[it])
         end
     end
 
-    if normalize && denom > 0.0
-        out ./= denom
-    end
+    denom > 0 && denom != scale && (out ./= denom / scale)
     return out
 end
 
@@ -3525,8 +3545,8 @@ We interpret the barcode as a multiset of intervals. Each interval gets a
 nonnegative weight `w_i` (by default, persistence^p). We normalize to a
 probability distribution and return Shannon entropy.
 
-- `normalize=true` divides by `log(n_intervals)` (common in the literature),
-  yielding values in [0, 1] when there are at least 2 intervals.
+- `normalize=true` divides by the logarithm of the number of intervals of
+  positive length, counting multiplicities even when a weight is zero.
 - `base` must be finite, positive and different from one. The default uses
   the natural logarithm.
 """
@@ -3541,31 +3561,20 @@ function barcode_entropy(
     isfinite(base) && base > 0 && base != 1 ||
         throw(ArgumentError("entropy base must be positive, finite and different from one"))
 
+    weights = _weighted_intervals(bar, weighting, p; normalize=true)
     tot = 0.0
-    n = 0
-    ws = Vector{Tuple{Float64, Int}}()
-    scale = _persistence_scale(bar, weighting, p)
-
-    for (bd, mult) in bar
-        iszero(_barcode_multiplicity(mult)) && continue
-        b, d = bd
-        _finite_feature_interval(b,d)
-        d > b || continue
-
-        w = _interval_weight(weighting, b, d; p, scale)
-        w = max(w, 0.0)
-        w == 0.0 && continue
-
-        push!(ws, (w, mult))
-        tot += w * float(mult)
+    n = zero(widen(Int))
+    for (_, mult, w) in weights
         n += mult
+        tot += mult * max(w, 0.0)
     end
 
     (tot > 0.0 && n > 0) || return 0.0
 
     invlogbase = 1.0 / log(base)
     H = 0.0
-    for (w, mult) in ws
+    for (_, mult, w) in weights
+        w > 0 || continue
         p_i = w / tot
         iszero(p_i) && continue
         H -= float(mult) * p_i * (log(p_i) * invlogbase)
@@ -3584,7 +3593,8 @@ Summary statistics for a 1D barcode. Intended for quick diagnostics and
 lightweight ML features.
 
 Returns a NamedTuple with fields:
-- `n_intervals`
+- `n_intervals` counts intervals of positive length with multiplicity.
+  The count uses `widen(Int)` so a compact barcode can exceed `typemax(Int)`.
 - `total_persistence`
 - `max_persistence`
 - `mean_persistence`
@@ -3592,7 +3602,8 @@ Returns a NamedTuple with fields:
 - `entropy`
 """
 function barcode_summary(bar; normalize_entropy::Bool=true)
-    n = 0
+    # Both the number of stored pairs and each multiplicity fit in Int.
+    n = zero(widen(Int))
     total = 0.0
     maxp = 0.0
     l2p = 0.0
@@ -3604,13 +3615,17 @@ function barcode_summary(bar; normalize_entropy::Bool=true)
         d > b || continue
 
         pers = _persistence_length(b,d)
-        n += mult
+        n += Int(mult)
         total += float(mult) * pers
         maxp = max(maxp, pers)
         l2p = hypot(l2p, sqrt(float(mult)) * pers)
     end
 
     meanp = (n > 0) ? (total / float(n)) : 0.0
+    if isinf(total) && isfinite(maxp)
+        meanp = sum((m / float(n)) * _persistence_length(b,d)
+                    for ((b,d),m) in bar if m > 0 && d > b)
+    end
     ent = barcode_entropy(bar; normalize=normalize_entropy)
 
     return (n_intervals=n,

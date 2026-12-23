@@ -129,6 +129,39 @@
         @test !isempty(first(S.slice_chain(pi, x, [1,1], OPT.InvariantOptions(); ts=0:1)))
     end
 
+    @testset "Only moving lattice coordinates constrain the sample times" begin
+        e = encode(read_fenc(IOBuffer("""
+            fenc product
+            field Q
+            parameter x integer
+            parameter y real
+            target cells
+            classifier cuts
+            axis x
+            axis y >= 1/2
+            diagram constant 1
+            """)))
+        window = OPT.InvariantOptions(box=([0,1//4],[0,3//4]))
+        for z in (e,coarsen(e),reopen(e)), cache in (nothing, CM.SessionCache())
+            req = (;x=[0,0],d=[0,1],cache)
+            @test line(z,nothing;req...,tmin=1//4,tmax=3//4,nsteps=3) ==
+                  line(z,1//4:1//4:3//4;req...) == Dict((1//4,1)=>1)
+            @test line(z,nothing;req...,tmin=0,tmax=1,nsteps=3,opts=window) == Dict((1//4,1)=>1)
+            @test line(z,nothing;req...,tmin=0,tmax=1,nsteps=5) == Dict((0,5//4)=>1)
+        end
+        @test_throws ArgumentError line(e,nothing;x=[1//2,0],d=[0,1],tmin=0,tmax=1,nsteps=3)
+        @test line(e,nothing;x=[0,0],d=[1,0],tmin=0,tmax=1,nsteps=5) == Dict((0,2)=>1)
+    end
+
+    @testset "Direction checks at integer limits" begin
+        e = chain_encoding([0,1],1;sign=-1)
+        pi = encoding_map(e)
+        @test !S.check_slice_direction(pi,[UInt(1)]).valid
+        @test_throws ArgumentError line(e,0:1;d=[UInt(1)])
+        @test S.check_slice_direction(pi,[typemin(Int)]).valid
+        @test line(e,0:1;d=[typemin(Int)]) == Dict((0,2)=>1)
+    end
+
     @testset "Exact thresholds and reversed axes" begin
         P = FF.ProductOfChainsPoset((2,2))
         p = EC.GridEncodingMap(P, ([0,1//10],[0.0,1.0]))

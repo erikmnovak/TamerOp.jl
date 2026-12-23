@@ -180,7 +180,19 @@ function _comparison_pairs(A,B,part,mode,assignment,max_cells)
     return collect(zip(1:n,g)), Encoding._assignment_checks(A.P)
 end
 
-_basis_matrix(F,C) = coeff_type(F)[coerce(F,C[r,c]) for r in axes(C,1), c in axes(C,2)]
+# Approximating each entry independently can turn a singular matrix into
+# an invertible one. Use the stored value for both matrices and vectors.
+function _fenc_coefficient(F,x)
+    x isa FpElem && return coerce(F,x)
+    x isa Union{Integer,Rational,AbstractFloat} && isfinite(x) ||
+        _fenc_error("expected a finite coefficient in the diagram field")
+    F isa QQField && x isa AbstractFloat && return _binary_rational(x)
+    y = coerce(F,x)
+    y isa AbstractFloat && !isfinite(y) && _fenc_error("coefficient exceeds the range of the field")
+    return y
+end
+
+_basis_matrix(F,C) = coeff_type(F)[_fenc_coefficient(F,C[r,c]) for r in axes(C,1), c in axes(C,2)]
 
 # A failed square only rejects its proposed bases. Different dimensions or
 # ranks at grades, however, rule out every possible change of basis.
@@ -364,6 +376,8 @@ Verify a proposed identification of two finite encodings or Fenc documents.
 In `:encoding` mode, `witness.labels[i]` is the vertex corresponding to i
 and `witness.bases[i]` carries coordinates at i into that space. Omitting
 either means identity. All labels, including unused labels, must correspond.
+Coefficients must be finite. Over the rationals, a floating point entry
+denotes its exact stored value.
 In `:pullback` mode supply only bases, in lexicographic order of realized
 label pairs. Alternatively supply `(grades=W,)` in the original finite
 source order, or `(refinement=R,bases=W)` with one matrix per attained

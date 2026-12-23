@@ -533,7 +533,10 @@ from floating point times even when their numeric values agree. For example,
 `1 + 2.0^(-55)` rounds to `1.0`, while `1 + 1//(2^55)` is strictly greater
 than one.
 
-On an integer axis every sampled coordinate must be integral. For a lattice
+On an integer axis every sampled coordinate must be integral. If all
+integer coordinates are constant along the line, the sampling times can
+vary continuously. For example, the line $(0,t)$ on $\mathbb Z\times\mathbb R$
+admits the three uniform samples $1/4,1/2,3/4$. For a lattice
 line, `slice_barcodes` accepts `kmin=a, kmax_param=b` as shorthand for
 `ts=a:b`. Choose one way to specify the times. The lattice bounds cannot
 be combined with `ts`, `tmin` or `tmax`.
@@ -946,6 +949,9 @@ documents or encodings. Read `.valid` and `.issues` on the result.
 In `:encoding` mode, use `witness=(labels=g, bases=B)`. Vertex $i$
 corresponds to $g(i)$ and $B_i$ carries coordinates from the left space
 into the right one. Each matrix must be invertible over the common field.
+Basis matrices and vectors passed to `A.transport` require finite entries.
+Over the rationals, a floating point entry denotes its exact binary value.
+Use `1//10` for one tenth since `0.1` denotes a nearby rational.
 For every generating arrow $i\le j$, the check is
 $B_j L_{ij}=R_{g(i),g(j)}B_i$. For example, maps given by the scalars
 2 and 3 on a chain of two vertices commute with the changes of basis

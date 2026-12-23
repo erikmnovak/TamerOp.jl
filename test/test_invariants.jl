@@ -1555,6 +1555,11 @@ end
 end
 
 @testset "Landscape knots and comparison grids" begin
+    for tgrid in (nothing,0:1), endpoint in (-Inf,Inf)
+        @test_throws ArgumentError SI.persistence_landscape([(endpoint,endpoint)];tgrid)
+        @test_throws ArgumentError SI.persistence_landscape(Dict((endpoint,endpoint)=>1);tgrid)
+    end
+    @test SI.persistence_landscape([(1.,1.)]).tgrid == [0.,1.]
     bar = Dict((0,4)=>1)
     pl = SI.persistence_landscape(bar; kmax=1, tgrid=[3.,1.,2.,1.])
     @test pl.tgrid == [1.,2.,3.]
@@ -3785,6 +3790,76 @@ end
 end
 
 @testset "Persistence image arithmetic and input checks" begin
+    @testset "Midpoints use the precision of the image" begin
+        for differentiable in (false,true), (a,b,x) in (
+                (Float16(2048),Float16(2050),2049.0),
+                (100000000f0,100000008f0,100000004.0),
+                (1.1e308,1.2e308,1.1e308/2 + 1.2e308/2))
+            img = SI.persistence_image(Dict((a,b)=>1); coords=:midlife_persistence,
+                weighting=:none, sigma=0.1, xgrid=[x], ygrid=[Float64(b)-Float64(a)], differentiable)
+            @test only(img.values) == 1
+        end
+    end
+
+    @testset "Normalized weights and multiplicities" begin
+        @test SI.persistence_silhouette(Dict((0.,1e308)=>4); tgrid=[0.,5e307,1e308]) == [0.,5e307,0.]
+        @test SI.barcode_summary(Dict((0.,1e308)=>4)).mean_persistence == 1e308
+        bar = Dict((0.,2.)=>2)
+        w = (a,b) -> 1e308
+        @test SI.persistence_silhouette(bar; tgrid=0:2, weighting=w) == [0.,1.,0.]
+        @test SI.persistence_silhouette(bar; tgrid=0:2, normalize=false) == [0.,4.,0.]
+        @test SI.barcode_entropy(bar; weighting=w) ≈ 1
+        @test SI.barcode_entropy(bar; weighting=w, normalize=false) ≈ log(2)
+        for w0 in (big(10)^400, 1//big(10)^400)
+            @test SI.barcode_entropy(bar; weighting=(a,b)->w0) ≈ 1
+        end
+        @test_throws ArgumentError SI.barcode_entropy(bar; weighting=(a,b)->Inf)
+        # Even when a ratio of lengths exceeds Float64 range, its power
+        # can be significant in the probability distribution.
+        extremes = Dict((0.,1e-200)=>1, (0.,1e200)=>1)
+        h = -sum(q*log(q) for q in (1/11,10/11))
+        for p in (-1/400,1/400)
+            @test SI.barcode_entropy(extremes; normalize=false,p) ≈ h
+        end
+
+        tiny = Dict((0.,1.)=>2, (0.,1e-200)=>1)
+        @test SI.barcode_entropy(tiny; p=2, normalize=false) ≈ log(2)
+        @test SI.barcode_entropy(tiny; p=2) ≈ log(2)/log(3)
+        partly_zero = Dict((0,1)=>1, (1,2)=>2, (2,2)=>5, (3,4)=>0)
+        @test SI.barcode_entropy(partly_zero; weighting=(a,b)->a) ≈ log(2)/log(3)
+        @test SI.barcode_entropy(partly_zero; weighting=(a,b)->0.) == 0.
+
+        for differentiable in (false,true), normalize in (:max,:l1,:l2)
+            kwargs = (; xgrid=[0.], ygrid=[2.], normalize, differentiable)
+            @test only(SI.persistence_image(bar; kwargs..., weighting=w).values) == 1.
+            for d in (1e-200,1e200), p in (2,-2)
+                # Centers are far apart in units of sigma. Only the ratio
+                # of the two weights survives normalization.
+                pair = Dict((0.,d)=>1, (0.,2d)=>2)
+                img = SI.persistence_image(pair; xgrid=[0.], ygrid=[d,2d],
+                    sigma=d/100, p, normalize, differentiable)
+                raw = [1.,2*2.0^p]
+                scale = normalize === :max ? maximum(raw) : normalize === :l1 ? sum(raw) : norm(raw)
+                @test vec(img.values) ≈ raw ./ scale
+                single = SI.persistence_image(Dict((0.,d)=>1); xgrid=[0.], ygrid=[d],
+                                              p, normalize, differentiable)
+                @test only(single.values) == 1.
+            end
+        end
+    end
+
+    @testset "Compact barcodes count without expansion" begin
+        large = Dict((0,1)=>typemax(Int), (1,2)=>1)
+        packed = IC.PackedIndexBarcode([IC.EndpointPair(0,1), IC.EndpointPair(1,2)], [typemax(Int),1])
+        for bar in (large,packed)
+            s = SI.barcode_summary(bar)
+            @test s.n_intervals == big(typemax(Int)) + 1
+            @test s.mean_persistence == 1
+            @test s.entropy ≈ 1
+        end
+        @test_throws OverflowError IC.total_multiplicity(packed)
+    end
+
     k = Int64(1) << 53
     exact = Dict((k+1,k+2)=>1)
     for differentiable in (true,false), xgrid in ([k,k+1],[k+1,k+4])
@@ -3931,6 +4006,18 @@ end
 @testset "PD distance backends" begin
     Inv = TO.Invariants
     Random.seed!(1234)
+
+    # The full width overflows but the distance to the diagonal fits.
+    empty_bar = Tuple{Float64,Float64}[]
+    for backend in (:hungarian,:auction)
+        for a in (1e308,big(10)^308,Float32(3e38))
+            bars = [(-a,a)]
+            @test SI.wasserstein_distance(bars,empty_bar;p=1,q=Inf,backend) == Float64(a)
+            @test SI.wasserstein_distance(empty_bar,bars;p=1,q=2,backend) ≈ Float64(a)*sqrt(2)
+        end
+        @test_throws ArgumentError SI.wasserstein_distance([(-1e308,1e308)],empty_bar;p=1,q=1,backend)
+        @test_throws ArgumentError SI.wasserstein_distance([(-1e308,1e308)],empty_bar;p=2,backend)
+    end
 
     function rand_barcode(n::Int)
         pts = Dict{Tuple{Float64,Float64},Int}()

@@ -223,12 +223,16 @@ function identification_matrix(t::EncodingIdentification,x)
     return C isa _FringeMatrix ? C : copy(C)
 end
 
-"""Apply an identification to a column vector at grade `x`. Use `inv(t)` for the reverse map."""
+"""
+Apply an identification to a column vector at grade `x`. Use `inv(t)` for
+the reverse map. Entries must be finite. Over the rationals, floating
+point entries retain their exact stored values.
+"""
 function transport(t::EncodingIdentification,x,v::AbstractVector)
     F = Results._coefficient_field(t.source)
     B = identification_matrix(t,x)
     length(v)==size(B,2) || throw(DimensionMismatch("expected $(size(B,2)) coordinates"))
-    u = coeff_type(F)[coerce(F,w) for w in v]
+    u = coeff_type(F)[_fenc_coefficient(F,w) for w in v]
     return B isa _FringeMatrix && B.form === :identity ? u : B*u
 end
 

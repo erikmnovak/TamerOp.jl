@@ -1565,6 +1565,19 @@ end
     @test pl.tgrid == [1.,2.,3.]
     @test [SI.landscape_value(pl,1,t) for t in 0:4] == [0.,1.,2.,1.,0.]
     @test SI.landscape_value(pl,1,0; extrapolate=true) == 1.
+    for (x,edge) in ((1 - 1//(Int64(1)<<55),1.), (3 + 1//(Int64(1)<<55),3.))
+        @test Float64(x) == edge
+        @test SI.landscape_value(pl,1,x) == 0.
+        @test SI.landscape_value(pl,1,x;extrapolate=true) == 1.
+    end
+    wide = SI.persistence_landscape([(0.,1.5e308)]; tgrid=[-1e308,1e308], kmax=1)
+    @test SI.check_persistence_landscape(wide).valid
+    @test isapprox(SI.landscape_value(wide,1,0.),2.5e307)
+    @test isapprox(SI.landscape_value(wide,1,9e307),4.75e307)
+    n = Int64(1)<<53
+    narrow = SI.persistence_landscape(Dict((n,n+4)=>1); tgrid=[n,n+2], kmax=1)
+    @test SI.landscape_value(narrow,1,n+1) == 1.
+    @test SI.offset_weight((Float64(n),n+1),:length) == 1.
     @test_throws ArgumentError SI.landscape_value(pl,1,NaN)
     for tg in ([3.], [3.,3.], [2.,NaN], [0.,Inf], Float64[])
         @test_throws ArgumentError SI.persistence_landscape(bar; tgrid=tg)
@@ -3799,6 +3812,51 @@ end
                 weighting=:none, sigma=0.1, xgrid=[x], ygrid=[Float64(b)-Float64(a)], differentiable)
             @test only(img.values) == 1
         end
+        n = Int64(1)<<53
+        for differentiable in (true,false)
+            # Both endpoints have exact Float64 representations, but their midpoint does not.
+            for x in (n,Float64(n))
+                img = SI.persistence_image(Dict((x,x+2)=>1); coords=:midlife_persistence,
+                    weighting=:none, sigma=0.1, xgrid=[n+1], ygrid=[2], differentiable)
+                @test only(img.values) == 1
+            end
+            img = SI.persistence_image(Dict((1.,nextfloat(1.))=>1); coords=:midlife_persistence,
+                weighting=:none, sigma=2.0^-56, xgrid=[1+1//(Int64(1)<<53)], ygrid=[eps()], differentiable)
+            @test only(img.values) == 1
+        end
+    end
+
+    @testset "Normalize contributions at the sampled pixels" begin
+        far = Dict((0.,1e-200)=>1,(1e200,2e200)=>1)
+        tail = Dict((0.,1.)=>1,(1000.,2000.)=>1)
+        for differentiable in (false,true), normalize in (:max,:l1,:l2)
+            for (bar,x,y,sigma) in ((far,0.,1e-200,0.1),(tail,0.3855,1.,0.01))
+                kwargs = (; xgrid=[x], ygrid=[y], sigma, differentiable)
+                @test only(SI.persistence_image(bar;kwargs...).values) > 0
+                @test only(SI.persistence_image(bar;kwargs..., normalize).values) == 1
+            end
+            # The distant term is negligible. The other two pixel values
+            # have ratio exp(-1/2), irrespective of the largest weight.
+            kwargs = (; xgrid=[0.,0.1], ygrid=[1e-200], sigma=0.1, differentiable, normalize)
+            raw = [1., exp(-0.5)]
+            scale = normalize === :max ? 1. : normalize === :l1 ? sum(raw) : norm(raw)
+            for threads in (false,true)
+                img = SI.persistence_image(far; kwargs..., threads)
+                @test isapprox(vec(img.values), raw ./ scale)
+                signed = SI.persistence_image(far; kwargs..., threads, weighting=(b,d)->b==0 ? -1e-200 : 1e200)
+                @test isapprox(vec(signed.values), -raw ./ scale)
+                @test iszero(SI.persistence_image(far; kwargs..., threads, weighting=(b,d)->0.).values)
+            end
+            # Every unnormalized Gaussian underflows here. The nearest
+            # pixel and the relative weights still determine the image.
+            tiny = SI.persistence_image(Dict((0.,1.)=>1); xgrid=[1.,2.],ygrid=[1.],
+                                        sigma=1e-200,normalize,differentiable)
+            @test tiny.values == [1. 0.]
+            shifted = SI.persistence_image(Dict((0.,1.)=>1,(1.,2.)=>2);
+                xgrid=[0.,1.],ygrid=[1e10],sigma=0.1,normalize,differentiable)
+            normfactor = normalize === :max ? 2. : normalize === :l1 ? 3. : sqrt(5.)
+            @test isapprox(shifted.values,[1. 2.] ./ normfactor)
+        end
     end
 
     @testset "Normalized weights and multiplicities" begin
@@ -3808,10 +3866,10 @@ end
         w = (a,b) -> 1e308
         @test SI.persistence_silhouette(bar; tgrid=0:2, weighting=w) == [0.,1.,0.]
         @test SI.persistence_silhouette(bar; tgrid=0:2, normalize=false) == [0.,4.,0.]
-        @test SI.barcode_entropy(bar; weighting=w) ≈ 1
-        @test SI.barcode_entropy(bar; weighting=w, normalize=false) ≈ log(2)
+        @test isapprox(SI.barcode_entropy(bar; weighting=w), 1)
+        @test isapprox(SI.barcode_entropy(bar; weighting=w, normalize=false), log(2))
         for w0 in (big(10)^400, 1//big(10)^400)
-            @test SI.barcode_entropy(bar; weighting=(a,b)->w0) ≈ 1
+            @test isapprox(SI.barcode_entropy(bar; weighting=(a,b)->w0), 1)
         end
         @test_throws ArgumentError SI.barcode_entropy(bar; weighting=(a,b)->Inf)
         # Even when a ratio of lengths exceeds Float64 range, its power
@@ -3819,14 +3877,14 @@ end
         extremes = Dict((0.,1e-200)=>1, (0.,1e200)=>1)
         h = -sum(q*log(q) for q in (1/11,10/11))
         for p in (-1/400,1/400)
-            @test SI.barcode_entropy(extremes; normalize=false,p) ≈ h
+            @test isapprox(SI.barcode_entropy(extremes; normalize=false,p), h)
         end
 
         tiny = Dict((0.,1.)=>2, (0.,1e-200)=>1)
-        @test SI.barcode_entropy(tiny; p=2, normalize=false) ≈ log(2)
-        @test SI.barcode_entropy(tiny; p=2) ≈ log(2)/log(3)
+        @test isapprox(SI.barcode_entropy(tiny; p=2, normalize=false), log(2))
+        @test isapprox(SI.barcode_entropy(tiny; p=2), log(2)/log(3))
         partly_zero = Dict((0,1)=>1, (1,2)=>2, (2,2)=>5, (3,4)=>0)
-        @test SI.barcode_entropy(partly_zero; weighting=(a,b)->a) ≈ log(2)/log(3)
+        @test isapprox(SI.barcode_entropy(partly_zero; weighting=(a,b)->a), log(2)/log(3))
         @test SI.barcode_entropy(partly_zero; weighting=(a,b)->0.) == 0.
 
         for differentiable in (false,true), normalize in (:max,:l1,:l2)
@@ -3840,7 +3898,7 @@ end
                     sigma=d/100, p, normalize, differentiable)
                 raw = [1.,2*2.0^p]
                 scale = normalize === :max ? maximum(raw) : normalize === :l1 ? sum(raw) : norm(raw)
-                @test vec(img.values) ≈ raw ./ scale
+                @test isapprox(vec(img.values), raw ./ scale)
                 single = SI.persistence_image(Dict((0.,d)=>1); xgrid=[0.], ygrid=[d],
                                               p, normalize, differentiable)
                 @test only(single.values) == 1.
@@ -3855,7 +3913,7 @@ end
             s = SI.barcode_summary(bar)
             @test s.n_intervals == big(typemax(Int)) + 1
             @test s.mean_persistence == 1
-            @test s.entropy ≈ 1
+            @test isapprox(s.entropy, 1)
         end
         @test_throws OverflowError IC.total_multiplicity(packed)
     end
@@ -4013,7 +4071,7 @@ end
         for a in (1e308,big(10)^308,Float32(3e38))
             bars = [(-a,a)]
             @test SI.wasserstein_distance(bars,empty_bar;p=1,q=Inf,backend) == Float64(a)
-            @test SI.wasserstein_distance(empty_bar,bars;p=1,q=2,backend) ≈ Float64(a)*sqrt(2)
+            @test isapprox(SI.wasserstein_distance(empty_bar,bars;p=1,q=2,backend), Float64(a)*sqrt(2))
         end
         @test_throws ArgumentError SI.wasserstein_distance([(-1e308,1e308)],empty_bar;p=1,q=1,backend)
         @test_throws ArgumentError SI.wasserstein_distance([(-1e308,1e308)],empty_bar;p=2,backend)

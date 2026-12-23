@@ -33,6 +33,59 @@
         return d
     end
 
+    @testset "Stored cuts and queries survive a change in working precision" begin
+        P = FF.ProductOfChainsPoset((2,))
+        M = MD.PModule{QQ}(P,[1,2],Dict((1,2)=>ones(QQ,2,1)))
+        grid(axis, sign=1) = RES.EncodingResult(P,M,EC.GridEncodingMap(P,(axis,);orientation=(sign,)))
+        h = 1//(big(2)^400)
+        a,b = setprecision(BigFloat,512) do
+            BigFloat(1+h), BigFloat(1+2h)
+        end
+        L,R = grid([zero(a),a]),grid([zero(b),b])
+        setprecision(BigFloat,256) do
+            # At a the dimensions differ, so no isomorphism can exist.
+            j = TOA.joint_encoding(L,R)
+            lazy = TOA.joint_encoding(L,R;lazy=true)
+            @test FF.nvertices(common_poset(j)) == 3
+            @test TOA.check_joint_encoding(j,L,R).valid
+            proj = projection_maps(j)
+            l,r = encode(saved_grid(L)),encode(saved_grid(R))
+            for (x,pair) in ((1,(1,1)),(a,(2,1)),(b,(2,2)))
+                i = TOA.locate(encoding_map(j),(x,))
+                @test (TOA.locate(proj.left,i),TOA.locate(proj.right,i)) == pair
+                @test TOA.locate(encoding_map(lazy),(x,)) == pair
+                @test (TOA.dim_at(L,(x,)),TOA.dim_at(R,(x,))) == pair
+                @test (TOA.dim_at(l,(x,)),TOA.dim_at(r,(x,))) == pair
+            end
+            @test TOA.check_encoding_equivalence(L,R;mode=:pullback).status == :obstruction
+            @test TOA.check_encoding_equivalence(L,R;mode=:encoding).status == :rejected
+            for (left,right) in ((L,R),(R,L))
+                @test !TOA.check_coarsening(left,right;witness=(labels=[1,2],)).valid
+                @test_throws ArgumentError TOA.identification(left,right)
+            end
+
+            doc = read_fenc(IOBuffer("fenc\nfield Q\nparameters t\ntarget cells\nclassifier cuts\naxis t > 1\ndiagram matrices\ndimensions 0 1\nmaps 0\n"))
+            e = encode(doc)
+            @test TOA.locate(doc,(a,)) == 2
+            @test TOA.dim_at(e,(a,)) == 1
+            @test !TOA.check_rank_query_points(encoding_map(e),(a,),(1,)).valid
+            @test_throws ArgumentError rank_map(doc,(a,),(1,))
+            @test_throws ArgumentError rank_map(e,(a,),(1,))
+            bars = slice_barcodes(e; directions=[[1]], offsets=[[0]], ts=[1,a])
+            @test only(bars.barcodes) == Dict((1+h,1+2h)=>1)
+            domain(s) = read_fenc(IOBuffer("fenc product\nfield Q\nparameter t $s\ntarget cells\nclassifier cuts\naxis t\ndiagram constant 1\n"))
+            @test_throws ArgumentError TOA.locate(domain("integer"),(a,))
+            @test_throws ArgumentError TOA.locate(domain("real [0,1]"),(a,))
+            @test TOA.locate(domain("real (1,2]"),(a,)) == 1
+
+            descending = grid([-2.,-1.],-1)
+            @test (a,) in TOA.encoding_fiber(descending,1)
+            @test TOA.dim_at(descending,(a,)) == 1
+            @test rank_map(descending,(a,),(1,)) == 1
+            @test EC.representatives(grid([zero(a),a],-1).pi)[2] == (-(1+h),)
+        end
+    end
+
     @testset "Ingestion" begin
         pc = DT.PointCloud([[0.0],[1.0],[3.0]])
         graph = DT.GraphData(3,[(1,2),(2,3)])

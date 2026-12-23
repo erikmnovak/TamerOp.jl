@@ -642,8 +642,13 @@ end
 # Extend a length-m vector of parameter values to length m+1 by adding one extra endpoint.
 # This lets us encode half-open intervals [birth, death) with death == m+1.
 function _checked_slice_values(values; extend=true)
-    values isa AbstractVector{<:Real} && all(isfinite, values) && issorted(values) ||
+    values isa AbstractVector{<:Real} && all(isfinite, values) && issorted(values; lt=(<)) ||
         throw(ArgumentError("slice values must be a nondecreasing vector of finite real numbers"))
+    T = eltype(values)
+    if extend && !isconcretetype(T) && T <: Union{Integer,Rational}
+        # An abstract or union element type has no single machine range.
+        return T <: Integer ? BigInt[x for x in values] : Rational{BigInt}[x for x in values]
+    end
     # Widen before both the subtraction and the addition. Keep the
     # original type if it can represent the result.
     if extend && !isempty(values) && eltype(values) <: Base.BitInteger
@@ -685,7 +690,7 @@ end
     a = m == 1 ? b : values[end-1]
     tail = if T <: Base.BitInteger
         _next_sample(widen(a),widen(b))
-    elseif T <: Rational{<:Base.BitInteger}
+    elseif a isa Union{Integer,Rational} && b isa Union{Integer,Rational}
         _next_sample(big(a),big(b))
     else
         _next_sample(a,b)
@@ -953,6 +958,9 @@ end
 @inline _endpoint_difference(a::Rational, b::AbstractFloat) =
     isfinite(b) ? a - _binary_rational(b) : -b
 @inline _endpoint_difference(a::AbstractFloat, b::Rational) = -_endpoint_difference(b, a)
+@inline _endpoint_difference(a::Integer, b::AbstractFloat) =
+    _wide_slice_integer(a) ? _endpoint_difference(big(a)//1,b) : Float64(a) - b
+@inline _endpoint_difference(a::AbstractFloat, b::Integer) = -_endpoint_difference(b, a)
 
 function _point_distance(a::Tuple{<:Real,<:Real}, b::Tuple{<:Real,<:Real}, q::Real)
     dx = _wasserstein_float_cost(abs(_endpoint_difference(a[1], b[1])))
@@ -1940,7 +1948,8 @@ function _bottleneck_points(A::AbstractVector{Tuple{T,T}},
         all(p -> all(isfinite, p), A) && all(p -> all(isfinite, p), B) ?
             E : Union{E,Float64}
     else
-        promote_type(typeof(zero(T) / 2), typeof(zero(S) / 2))
+        # A diagonal cost can be half the smallest positive input float.
+        promote_type(Float64, typeof(zero(T) / 2), typeof(zero(S) / 2))
     end
     z = algebraic || rational ? zero(E) : zero(C)
     m, n = length(A), length(B)
@@ -2072,21 +2081,8 @@ matching_wasserstein_distance(barA, barB; p::Real=2, q::Real=1, kwargs...)::Floa
 function _direction_weight(dir::Union{AbstractVector,NTuple{N,<:Real}}; scheme::Symbol=:lesnick_l1)::Float64 where {N}
     if scheme == :none
         return 1.0
-    elseif scheme == :lesnick_l1
-        # Normalize to L1 = 1 and take min coordinate.
-        s = 0.0
-        for x in dir
-            x < 0 && error("direction_weight: expected nonnegative direction entries")
-            s += float(x)
-        end
-        s == 0.0 && error("direction_weight: zero direction vector")
-        mn = Inf
-        for x in dir
-            mn = min(mn, float(x) / s)
-        end
-        return float(mn)
-    elseif scheme == :lesnick_linf
-        # Normalize so max = 1 and take min coordinate.
+    elseif scheme == :lesnick_l1 || scheme == :lesnick_linf
+        # Divide by the maximum before summing to keep finite directions in range.
         mx = 0.0
         for x in dir
             x < 0 && error("direction_weight: expected nonnegative direction entries")
@@ -2094,10 +2090,13 @@ function _direction_weight(dir::Union{AbstractVector,NTuple{N,<:Real}}; scheme::
         end
         mx == 0.0 && error("direction_weight: zero direction vector")
         mn = Inf
+        s = 0.0
         for x in dir
-            mn = min(mn, float(x) / mx)
+            r = float(x) / mx
+            mn = min(mn, r)
+            scheme == :lesnick_l1 && (s += r)
         end
-        return float(mn)
+        return scheme == :lesnick_l1 ? mn / s : mn
     else
         error("direction_weight: unknown scheme $scheme")
     end
@@ -2160,7 +2159,11 @@ Weight for an *interval* of offsets (used for arrangement-cell weighting).
     if spec === :none || spec === :uniform
         return 1.0
     elseif spec === :length
-        return Float64(interval[2] - interval[1])
+        a,b = interval
+        if a isa Union{Integer,Rational} && b isa Union{Integer,Rational}
+            return Float64(big(b) - big(a))
+        end
+        return Float64(_endpoint_difference(b,a))
     elseif spec isa Function
         return Float64(spec(interval))
     elseif spec isa Real
@@ -3018,35 +3021,35 @@ If `extrapolate=true`, it clamps to the nearest endpoint value.
 """
 function landscape_value(pl::PersistenceLandscape1D, k::Int, t::Real; extrapolate::Bool=false)::Float64
     1 <= k <= size(pl.values, 1) || error("landscape_value: k out of range")
-    tt = float(t)
-    isnan(tt) && throw(ArgumentError("landscape evaluation time cannot be NaN"))
+    isnan(t) && throw(ArgumentError("landscape evaluation time cannot be NaN"))
     tg = pl.tgrid
     nt = length(tg)
 
     if nt == 0
         return 0.0
     elseif nt == 1
-        return extrapolate || tt == tg[1] ? pl.values[k, 1] : 0.0
+        return extrapolate || t == tg[1] ? pl.values[k, 1] : 0.0
     end
 
-    # Outside the sampled window.
-    if tt < tg[1]
+    # Rounding an exact query can put it on the wrong side of a knot.
+    if t < tg[1]
         return extrapolate ? pl.values[k, 1] : 0.0
-    elseif tt > tg[end]
+    elseif t > tg[end]
         return extrapolate ? pl.values[k, end] : 0.0
-    elseif tt == tg[end]
+    elseif t == tg[end]
         return pl.values[k, end]
     end
 
-    # Find i with tg[i] <= tt < tg[i+1].
-    i = searchsortedlast(tg, tt; lt=(<))
+    i = searchsortedlast(tg, t; lt=(<))
     t0 = tg[i]
     t1 = tg[i + 1]
     v0 = pl.values[k, i]
     v1 = pl.values[k, i + 1]
 
-    # Linear interpolation (t0 < t1 is guaranteed by construction).
-    alpha = (tt - t0) / (t1 - t0)
+    # Halving both differences avoids an infinite span across zero.
+    span = t1 - t0
+    alpha = isfinite(span) ? _endpoint_difference(t,t0) / span :
+            (t / 2 - t0 / 2) / (t1 / 2 - t0 / 2)
     return (1.0 - alpha) * v0 + alpha * v1
 end
 
@@ -3290,7 +3293,11 @@ end
 @inline _feature_coordinate(x::Union{Integer,Rational}) = AlgebraicReal(x)
 @inline _feature_coordinate(x::Union{Float16,Float32}) = Float64(x)
 
-@inline function _feature_midpoint(b,d)
+@inline function _feature_midpoint(b,d,grid)
+    # An exact pixel can lie halfway between consecutive floating endpoints.
+    if !(eltype(grid) <: Base.IEEEFloat) && b isa AbstractFloat && d isa AbstractFloat
+        return (_binary_rational(b) + _binary_rational(d)) / 2
+    end
     s = b + d
     return isfinite(s) ? s / 2 : b / 2 + d / 2
 end
@@ -3328,13 +3335,17 @@ function _weight_base(weighting, b, d)
     return h
 end
 
-# A common scale cancels in an image norm or a probability distribution.
-# Remove it before exponentiation and multiplication by the multiplicity.
 # Evaluate user weights once per interval, with the original endpoint types.
-function _weighted_intervals(bar, weighting, p; normalize, keep_diagonal=false)
+function _interval_weights(bar, weighting, p; keep_diagonal=false)
     entries = [(bd, Int(m), _weight_base(weighting, bd...)) for (bd,m) in bar
                if _include_interval(bd, m, keep_diagonal)]
     power = weighting === :persistence ? _numerical_feature_scalar(float(p)) : 1.0
+    return entries, power
+end
+
+# A common scale cancels in an average or a probability distribution.
+function _weighted_intervals(bar, weighting, p; normalize)
+    entries, power = _interval_weights(bar, weighting, p)
     scale = if !normalize || isempty(entries)
         1.0
     elseif power < 0
@@ -3353,39 +3364,82 @@ function _weighted_intervals(bar, weighting, p; normalize, keep_diagonal=false)
     end
 end
 
-# Normalize a Float64 matrix in-place.
-function _normalize_matrix!(A::AbstractMatrix{Float64}, mode::Symbol)
-    mode == :none && return A
-    if mode == :l1
-        s = sum(abs.(A))
-        s > 0 && (A ./= s)
-    elseif mode == :l2
-        s = norm(A)
-        s > 0 && (A ./= s)
-    elseif mode == :max
-        m = maximum(A)
-        m > 0 && (A ./= m)
-    else
-        error("_normalize_matrix!: normalize must be :none, :l1, :l2, or :max")
-    end
-    return A
+function _image_scale(A, mode)
+    mode === :none && return 0.0
+    mode === :l1 && return sum(abs, A)
+    mode === :l2 && return norm(A)
+    mode === :max && return maximum(abs, A)
+    throw(ArgumentError("normalize must be :none, :l1, :l2, or :max"))
 end
 
 # Keep exact inputs through the displacement. Scale before squaring so neither
 # machine integer pixels nor the square of the bandwidth can overflow.
 @inline function _image_squared_offset(x, center, sigma)
-    # A floating birth can still be one unit away from a large integral center.
-    c = x isa AbstractFloat && _wide_slice_integer(center) ? big(center)//1 : center
-    return abs2(_numerical_feature_scalar(_endpoint_difference(x,c) / sigma))
+    return abs2(_numerical_feature_scalar(_endpoint_difference(x,center) / sigma))
 end
 
-function _image_term(bd, mult, w, coords)
+function _image_term(bd, mult, w, power, coords, xgrid, normalized)
     b, d = _feature_coordinate(bd[1]), _feature_coordinate(bd[2])
     x, y = coords === :birth_persistence ? (b, d-b) :
            coords === :birth_death ? (b, d) :
-           coords === :midlife_persistence ? (_feature_midpoint(b,d), d-b) :
+           coords === :midlife_persistence ? (_feature_midpoint(b,d,xgrid), d-b) :
            throw(ArgumentError("unknown coords=$coords"))
-    return x, y, mult * w
+    if !normalized
+        return x, y, mult * Float64(power == 1 ? w : w^power), 0.0
+    end
+    # Separate the sign for user weights. A zero power gives unit weight.
+    iszero(power) && return x, y, 1.0, log(mult)
+    iszero(w) && return x, y, 0.0, -Inf
+    return x, y, Float64(sign(w)), log(mult) + Float64(power * log(abs(w)))
+end
+
+@inline _image_exponent(logw, dx2, dy2) = logw - dx2 / 2 - dy2 / 2
+
+# A large weight can belong to a Gaussian far outside the image. Shift by
+# the largest contribution on the grid before exponentiation. The two
+# closest coordinates minimize squared distance independently.
+function _image_log_peak(terms, xgrid, ygrid, offset)
+    return maximum(terms) do (x,y,_,logw)
+        dx2 = minimum(t -> offset(x,t), xgrid)
+        dy2 = minimum(t -> offset(y,t), ygrid)
+        _image_exponent(logw,dx2,dy2)
+    end
+end
+
+function _image_samples(terms, xg, yg, sigma, normalized)
+    offset(x,t) = _image_squared_offset(x,t,sigma)
+    normalized && any(t -> !iszero(t[3]), terms) || return terms,xg,yg,offset,0.0
+    peak = _image_log_peak(terms,xg,yg,offset)
+    peak >= log(floatmin(Float64)) && return terms,xg,yg,offset,peak
+
+    # The whole grid lies in the tails. An overflowing squared distance or
+    # a very large common exponent can erase differences between pixels.
+    # Subtract the common exponent exactly before rounding for exp.
+    exact(x) = x isa AlgebraicReal ? x : _binary_rational(x)
+    s = exact(sigma)
+    distance(x,t) = abs2((x-t)/s)
+    xs,ys = map(exact,xg),map(exact,yg)
+    data = [(exact(x),exact(y),w,exact(l)) for (x,y,w,l) in terms if !iszero(w)]
+    return data,xs,ys,distance,_image_log_peak(data,xs,ys,distance)
+end
+
+function _image_pixels(terms, xg, yg, offset, peak; differentiable, threads)
+    kernel(l,dx2,dy2) = exp(_numerical_feature_scalar(_image_exponent(l,dx2,dy2) - peak))
+    if differentiable
+        # Keep the differentiable calculation free of array mutation.
+        return [sum((w * kernel(l,offset(x,xi),offset(y,yi)) for (x,y,w,l) in terms);
+                    init=0.0) for yi in yg, xi in xg]
+    end
+    pixels = zeros(Float64,length(yg),length(xg))
+    _foreach_workchunk(length(xg); threads) do work, _
+        for ix in work, (x,y,w,l) in terms
+            dx2 = offset(x,xg[ix])
+            for iy in eachindex(yg)
+                pixels[iy,ix] += w * kernel(l,dx2,offset(y,yg[iy]))
+            end
+        end
+    end
+    return pixels
 end
 
 """
@@ -3427,36 +3481,15 @@ function persistence_image(bar;
         throw(ArgumentError("persistence_image needs a finite positive bandwidth"))
     _check_barcode(bar)
     xg, yg = _image_grid(xgrid), _image_grid(ygrid)
-    weights = _weighted_intervals(bar, weighting, p; normalize=normalize !== :none, keep_diagonal=true)
-    terms = [_image_term(bd, m, w, coords) for (bd, m, w) in weights]
-
-    if !differentiable
-        pixels = zeros(Float64, length(yg), length(xg))
-        _foreach_workchunk(length(xg); threads) do work, _
-            for ix in work, (x, y, w) in terms
-                dx2 = _image_squared_offset(x, xg[ix], sigma)
-                for iy in eachindex(yg)
-                    dy2 = _image_squared_offset(y, yg[iy], sigma)
-                    pixels[iy,ix] += w * exp(-0.5 * (dx2 + dy2))
-                end
-            end
-        end
-        _normalize_matrix!(pixels, normalize)
-        return PersistenceImage1D(xg, yg, pixels)
+    weights, power = _interval_weights(bar, weighting, p; keep_diagonal=true)
+    normalized = normalize !== :none
+    terms = [_image_term(bd,m,w,power,coords,xg,normalized) for (bd,m,w) in weights]
+    samples = _image_samples(terms,xg,yg,sigma,normalized)
+    img = _image_pixels(samples...; differentiable,threads)
+    scale = _image_scale(img,normalize)
+    if scale > 0
+        differentiable ? (img = img ./ scale) : (img ./= scale)
     end
-
-    # Keep the differentiable calculation free of array mutation.
-    img = [sum((w * exp(-0.5 * (_image_squared_offset(x, xi, sigma) +
-                                _image_squared_offset(y, yi, sigma)))
-                for (x, y, w) in terms); init=0.0) for yi in yg, xi in xg]
-
-    # Use the same scaled Euclidean norm as the mutating path.
-    scale = normalize == :none ? 0.0 :
-            normalize == :l1 ? sum(abs, img) :
-            normalize == :l2 ? norm(img) :
-            normalize == :max ? maximum(abs, img) :
-            error("unknown normalize=$normalize")
-    img = scale > 0 ? img ./ scale : img
 
     return PersistenceImage1D(xg, yg, img)
 end
@@ -5560,7 +5593,7 @@ function check_slice_specs(slices; throw::Bool=false)
             allunique(ch[i] for i in eachindex(ch) if i == firstindex(ch) || ch[i] != ch[i-1]) ||
                 push!(issues, "slice $idx returns to an earlier label.")
             times = values(specs[idx])
-            times === nothing || issorted(times) || push!(issues, "slice $idx times are not nondecreasing.")
+            times === nothing || issorted(times; lt=(<)) || push!(issues, "slice $idx times are not nondecreasing.")
         end
     end
     value_modes = isempty(specs) ? () : Tuple(unique(values(spec) === nothing ? :index :
@@ -6374,7 +6407,7 @@ end
 # Determine one storage type after extending the times of each slice. A
 # single last step may require wider integers than any of the input times.
 function _batch_endpoint_type(slices, ::Type{T}) where T
-    T <: Union{Base.BitInteger,Rational{<:Base.BitInteger}} || return T
+    T <: Union{Integer,Rational} || return T
     for spec in slices
         times = spec.values
         if length(times) == length(spec.chain)

@@ -160,6 +160,22 @@
         @test_throws ArgumentError line(e,0:1;d=[UInt(1)])
         @test S.check_slice_direction(pi,[typemin(Int)]).valid
         @test line(e,0:1;d=[typemin(Int)]) == Dict((0,2)=>1)
+        @test S.offset_weight((Int8(-120),Int8(120)),:length) == 240.
+        @test S.offset_weight((typemin(Int),typemax(Int)),:length) == Float64(big(typemax(Int))-typemin(Int))
+    end
+
+    @testset "Direction weights are invariant under rescaling" begin
+        P = FF.ProductOfChainsPoset((2,2))
+        pi = EC.GridEncodingMap(P,([0.,1.],[0.,1.]))
+        maps = Dict(edge=>ones(QQ,1,1) for edge in ((1,2),(1,3),(2,4),(3,4)))
+        e = RES.EncodingResult(P,MD.PModule{QQ}(P,ones(Int,4),maps),pi)
+        for a in (1.,1e308), normalize_weights in (true,false)
+            r = slice_barcodes(e; directions=[[a,a]],offsets=[[0.,0.]],ts=[0.,1.],
+                               direction_weight=:lesnick_l1,normalize_weights)
+            @test only(r.weights) == (normalize_weights ? 1.0 : 0.5)
+        end
+        @test isapprox(S.direction_weight([1e308,9e307],:lesnick_l1),9/19)
+        @test S.direction_weight([1e308,5e307],:lesnick_linf) == 0.5
     end
 
     @testset "Exact thresholds and reversed axes" begin
@@ -294,6 +310,40 @@
                 spec = IC.SliceSpec([1,2];values=vs)
                 bar = only(S.slice_barcodes(chain_encoding([0,1]).M,[spec];packed,threads).barcodes)
                 @test asdict(bar) == Dict((big(first(vs)),stop)=>1)
+            end
+        end
+    end
+
+    @testset "Signed zeros and abstract endpoint types" begin
+        P = FF.ProductOfChainsPoset((2,))
+        M = MD.PModule{QQ}(P,[1,2],Dict((1,2)=>ones(QQ,2,1)))
+        for times in ([-0.,0.],[0.,-0.],[-0.,-0.])
+            @test S.slice_barcode(M,[1,2]; values=times) == Dict((0.,1.)=>2)
+            @test S.check_slice_specs([(chain=[1,2],values=times)]).valid
+        end
+        n = typemax(Int)
+        t = big(n)+1
+        for vs in (Integer[n-1,n],Union{Int,BigInt}[n-1,n],Real[n-1,n],Rational[(n-1)//1,n//1])
+            expected = Dict((big(n)-1,t)=>1,(big(n),t)=>1)
+            @test S.slice_barcode(M,[1,2]; values=vs) == expected
+            @test only(S.slice_barcodes(M,[IC.SliceSpec([1,2];values=vs)]).barcodes) == expected
+        end
+    end
+
+    @testset "Packing preserves distances to the empty diagram" begin
+        L = chain_encoding([0.,1.])
+        R = RES.EncodingResult(L.P,MD.PModule{QQ}(L.P,[0,1],Dict((1,2)=>zeros(QQ,1,0))),L.pi)
+        function bar(e,times,packed)
+            r = slice_barcodes(e; directions=[[1.]], offsets=[[0.]],ts=[0.],values=times,packed)
+            return r.barcodes[1,1]
+        end
+        for vs in (Float16[0,nextfloat(Float16(0))],Float32[0,nextfloat(0f0)],Float16[1/16,1024])
+            radius = (Float64(last(vs))-Float64(first(vs)))/2
+            for packed in (false,true)
+                a,b = bar(L,vs,packed),bar(R,vs,packed)
+                @test S.bottleneck_distance(a,b) == radius > 0
+                @test S.bottleneck_matching(b,a).distance == radius
+                @test S.wasserstein_distance(a,b;p=Inf) == radius
             end
         end
     end

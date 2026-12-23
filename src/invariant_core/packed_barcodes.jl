@@ -290,12 +290,15 @@ end
     return PackedBarcode{T}(pairs, mults)
 end
 
+# Dictionary keys distinguish -0.0 from 0.0, though they denote the same time.
+@inline _barcode_time(x) = x isa AbstractFloat && iszero(x) ? zero(x) : x
+
 @inline function _barcode_from_packed(pb::PackedBarcode{T}) where {T<:Real}
     out = Dict{Tuple{T,T}, Int}()
     sizehint!(out, length(pb.pairs))
     @inbounds for i in eachindex(pb.pairs)
         p = pb.pairs[i]
-        key = (p.b, p.d)
+        key = (_barcode_time(p.b), _barcode_time(p.d))
         out[key] = get(out, key, 0) + pb.mults[i]
     end
     return out
@@ -309,7 +312,7 @@ end
     sizehint!(out, length(pb.pairs))
     @inbounds for i in eachindex(pb.pairs)
         p = pb.pairs[i]
-        key = (Float64(vals[p.b]), Float64(vals[p.d]))
+        key = (_barcode_time(Float64(vals[p.b])), _barcode_time(Float64(vals[p.d])))
         out[key] = get(out, key, 0) + pb.mults[i]
     end
     return out

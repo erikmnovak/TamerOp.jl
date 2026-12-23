@@ -31,8 +31,13 @@ struct _GradeAxis
 end
 
 _grade_value(x::AlgebraicReal) = x
-_grade_value(x::Real) = QQ(x)
+_grade_value(x::Real) = _grade_convert(QQ, x)
 _orient(direction, x) = direction == 1 ? x : -x
+function _orient(direction, x::BigFloat)
+    direction == 1 && return x
+    # Julia rounds even unary negation at the working precision.
+    return setprecision(() -> -x, BigFloat, precision(x))
+end
 _orient(direction, x::Rational{<:Base.BitInteger}) = direction == 1 ? x : -QQ(x)
 function _orient(direction, x::Base.BitInteger)
     direction == 1 && return x

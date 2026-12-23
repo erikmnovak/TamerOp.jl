@@ -57,6 +57,30 @@ function _inspection_browser_ended(client)
     B.isclosed(client) || B.isclosed(root) || root.status===B.SOFT_CLOSED
 end
 
+# Drawing can yield while the browser delivers the next input. Suppress only
+# the callbacks from the task copying the committed selection to the controls.
+function _inspection_control_bindings(observers, closed, closing)
+    writer = Ref{Union{Nothing,Task}}(nothing)
+    function listen(action, observable)
+        push!(observers, WGLMakie.Makie.on(observable) do value
+            closed[] || closing[] || writer[] === current_task() || action(value)
+            nothing
+        end)
+    end
+    function mirror(observable, value)
+        isequal(observable[], value) && return nothing
+        previous = writer[]
+        writer[] = current_task()
+        try
+            observable[] = value
+        finally
+            writer[] = previous
+        end
+        nothing
+    end
+    listen, mirror
+end
+
 # A server refresh updates the thumb without echoing a synthetic user request.
 # Bonito's two-observable Slider also sends index->value updates from the
 # browser, which can otherwise replace an exact event with a rounded tick.

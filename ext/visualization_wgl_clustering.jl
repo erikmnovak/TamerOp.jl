@@ -24,11 +24,7 @@ function _render_clustering_inspector(spec;display=:inline,figure=nothing,size=n
     close_button=B.Button("Close inspector";id="$dom_id-close",disabled,style=cs)
     slider=_inspection_range(1:length(s.object.diameters);id="$dom_id-diameter-slider",disabled,var"aria-label"="Diameter event",style=cs)
     degree_slider=_inspection_range(0:s.object.npoints-1;id="$dom_id-degree-slider",disabled,var"aria-label"="Minimum neighbors",style=cs)
-    function listen(f,o)
-        push!(observers,M.on(o) do v
-            closed[] || updating[] || f(v);nothing
-        end)
-    end
+    listen, mirror = _inspection_control_bindings(observers, closed, closing)
     function commit(f)
         closed[] && return false
         try;f();error_text[]="";true
@@ -82,6 +78,12 @@ function _render_clustering_inspector(spec;display=:inline,figure=nothing,size=n
         (VIZ.inspection_summary(s).closed || _inspection_browser_ended(browser_client[])) && return dispose()
         snap=VIZ.inspection_snapshot(s);state=VIZ.inspection_selection(s);updating[]=true
         try
+            mirror(diameter.value, string(state.diameter))
+            mirror(neighbors.value, string(state.neighbors))
+            mirror(min_size.value, string(state.min_size))
+            mirror(persistence.value, replace(string(state.min_persistence), "//" => "/"))
+            mirror(slider.value, max(1, searchsortedlast(s.object.diameters, state.diameter)))
+            mirror(degree_slider.value, state.neighbors)
             hover_text[]=""
             old=fig[];panels=filter(p->get(p.metadata,:panel_style,nothing)!==:text_only,snap.panels)
             drawing=VIZ.VisualizationSpec(:clustering_live;panels,metadata=(;panel_columns=2,figure_size=(1150,950)))
@@ -113,9 +115,6 @@ function _render_clustering_inspector(spec;display=:inline,figure=nothing,size=n
             end
             targets[]=NamedTuple[]
             for (i,p) in enumerate(panels),t in get(p.metadata,:pick_targets,());push!(targets[],merge(t,(;axis_index=i)));end
-            diameter.value[]=string(state.diameter);neighbors.value[]=string(state.neighbors)
-            min_size.value[]=string(state.min_size);persistence.value[]=replace(string(state.min_persistence),"//"=>"/")
-            slider.value[]=max(1,searchsortedlast(s.object.diameters,state.diameter));degree_slider.value[]=state.neighbors
             status_text[]="$(length(snap.metadata.clusters)) clusters, $(length(snap.metadata.noise)) noise points. Labels: $(snap.metadata.labels)"
             readout[]=_inspection_dom_readout(VIZ.VisualizationSpec(:clustering_readout;panels=filter(p->get(p.metadata,:panel_style,nothing)===:text_only,snap.panels));style)
             if !reused

@@ -24,11 +24,7 @@ function _render_end_curve_inspector(spec;display=:inline,figure=nothing,size=no
     x_slider=_inspection_range(s.object.origin[1]:s.object.origin[1]+s.object.shape[1];id="$dom_id-x-slider",disabled,var"aria-label"="Lattice x",style=cs)
     y_slider=_inspection_range(s.object.origin[2]:s.object.origin[2]+s.object.shape[2];id="$dom_id-y-slider",disabled,var"aria-label"="Lattice y",style=cs)
     degree=_inspection_range(0:2;id="$dom_id-degree",disabled,var"aria-label"="Betti degree",style=cs)
-    function listen(f,o)
-        push!(observers,M.on(o) do v
-            closed[] || updating[] || f(v);nothing
-        end)
-    end
+    listen, mirror = _inspection_control_bindings(observers, closed, closing)
     function commit(f)
         closed[] && return false
         try;f();error_text[]="";true
@@ -88,6 +84,14 @@ function _render_end_curve_inspector(spec;display=:inline,figure=nothing,size=no
         (VIZ.inspection_summary(s).closed || _inspection_browser_ended(browser_client[])) && return dispose()
         snap=VIZ.inspection_snapshot(s);state=VIZ.inspection_selection(s);updating[]=true
         try
+            mirror(kind.option_index, state.kind === :birth ? 1 : 2)
+            mirror(curve.value, string(state.curve))
+            mirror(point_x.value, string(state.point[1]))
+            mirror(point_y.value, string(state.point[2]))
+            mirror(show_betti.value, state.show_betti)
+            mirror(x_slider.value, state.point[1])
+            mirror(y_slider.value, state.point[2])
+            mirror(degree.value, state.betti_degree)
             hover_text[]=""
             old=fig[];panels=filter(p->!(get(p.metadata,:panel_style,nothing) in (:text_only,:matrix)),snap.panels)
             drawing=VIZ.VisualizationSpec(:end_curve_live;panels,metadata=(;panel_columns=2,figure_size=(1200,550)))
@@ -119,9 +123,6 @@ function _render_end_curve_inspector(spec;display=:inline,figure=nothing,size=no
             end
             targets[]=NamedTuple[]
             for (i,p) in enumerate(panels),t in get(p.metadata,:pick_targets,());push!(targets[],merge(t,(;axis_index=i)));end
-            kind.option_index[]=state.kind===:birth ? 1 : 2;curve.value[]=string(state.curve)
-            point_x.value[]=string(state.point[1]);point_y.value[]=string(state.point[2]);show_betti.value[]=state.show_betti
-            x_slider.value[]=state.point[1];y_slider.value[]=state.point[2];degree.value[]=state.betti_degree
             status_text[]="$(state.kind) curve $(state.curve); lattice point $(state.point)."
             readout[]=_inspection_dom_readout(VIZ.VisualizationSpec(:end_curve_readout;panels=filter(p->get(p.metadata,:panel_style,nothing) in (:text_only,:matrix),snap.panels));style)
             if !reused

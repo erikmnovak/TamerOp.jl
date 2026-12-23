@@ -205,7 +205,12 @@ end
             ui.controls.source.value[]="99";ui.controls.apply.value[]=true;wait(s.requests.task)
             @test occursin("source interval",ui.error_text[])
             @test V.inspection_selection(s).source_interval==1
-            V.reset_inspection!(s);V.select_inspection!(s;compressed=true)
+            V.reset_inspection!(s)
+            V.select_inspection!(s;row=4,source_interval=0,target_interval=0,compressed=true)
+            check_slider_during_refresh(M,ui,ui.controls.column_slider,1,4)
+            @test V.inspection_selection(s).column==4
+            @test ui.controls.column.value[]=="4"
+            @test V.inspection_snapshot(s).metadata.active_source==(1,)
             @test ui.figure[]===original && ui.rebuild_count[]==1 && ui.update_count[]>=3
             ui.dispose();@test isempty(ui.observers) && isempty(ui.pointer_observers)
             V.reset_inspection!(s)

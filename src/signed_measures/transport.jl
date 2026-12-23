@@ -20,7 +20,7 @@ _transport_bound(n,b,label) = n<=b || throw(ArgumentError("signed-measure $label
 function _transport_rational(x)
     (x isa Union{Integer,Rational,AbstractFloat} && isfinite(x)) ||
         throw(ArgumentError("signed measures require finite integer, rational or floating coordinates and weights"))
-    return _TransportQ(x)
+    return _binary_rational(x)
 end
 function _transport_scale(scale,N)
     s=scale===nothing ? ones(_TransportQ,N) : _transport_rational.(collect(scale))

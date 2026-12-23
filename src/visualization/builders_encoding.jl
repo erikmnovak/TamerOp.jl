@@ -459,7 +459,7 @@ function _visual_spec(pi::_GeometricEncoding2D,
                     pi isa PLEncodingMapBoxes ? (:pl_boxes, "Box encoding") :
                     pi isa ZnEncodingMap ? (:zn_encoding_map, "Integer encoding") : (:pl_encoding_map, "Polyhedral encoding")
     subtitle = geometry.geometry_kind === :nearest_lattice_tiles ?
-        "integer fibers shown as nearest-lattice tiles; ties use round-to-even" :
+        "integer axes use nearest-lattice tiles with ties rounded to even" :
         "solid: included edge; dashed: excluded edge; dotted: viewing-window edge; open circles: excluded vertices"
     isempty(warnings) || (subtitle *= " | Exact-coordinate readout available; display rounding detected.")
     ids = geometry.region_ids

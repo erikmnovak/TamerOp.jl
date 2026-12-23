@@ -1,8 +1,8 @@
 # Write the original records when no conversion was requested.
 """
     write_fenc(path_or_io, doc)
-    write_fenc(path_or_io, enc)
-    write_fenc(path_or_io, S; classifier=:joins)
+    write_fenc(path_or_io, enc; max_cells=250_000)
+    write_fenc(path_or_io, S; classifier=:joins, contractions=nothing, max_cells=250_000)
 
 Write a validated encoding. A document retains its original choices.
 After `coarsen` the writer saves the new diagram and composes the original
@@ -11,12 +11,16 @@ tables and cuts and changes the labels of polynomial cases. A native
 grid keeps its source intervals, coordinate directions and exact thresholds.
 The last coordinate advances fastest in the file. Compare grades when vertex
 numbers differ. Writing a planar SCC2020 presentation directly uses the
-whole plane with `:joins` or `:cuts`. Writing `encode(S)` keeps its window.
+whole plane with `:joins`, `:cuts` or supplied `:collapse` rectangles.
+Writing `encode(S)` keeps its window.
+An implicit native grid without a quotient is queried one vertex and cover
+at a time. Its explicit export needs at most `max_cells` vertices unless
+the limit is set to `nothing`. The file is buffered for validation.
 """
 function write_fenc(io::IO,d::FencDocument)
     d.validated || check_fenc(d;throw=true)
     if d.bytes === nothing
-        _fenc_write_quotient(io,d.field,d.classifier,d.axes,d.data)
+        _fenc_write_quotient(io,d)
     else
         write(io,d.bytes)
     end
@@ -33,7 +37,7 @@ end
 # Constructing an encoding in memory never requires a detour through text.
 function _fenc_scc_data(S,cl)
     DataTypes.parameter_dim(S) == 2 || _fenc_error("a quotient presentation requires two parameters")
-    cl in (:joins,:cuts) || _fenc_error("expected classifier=:joins or :cuts")
+    cl in (:joins,:cuts,:collapse) || _fenc_error("expected classifier=:joins, :cuts or :collapse")
     k = length(S.ranks)==2 ? 1 : length(S.ranks)==3 && first(S.ranks)==0 ? 2 :
         _fenc_error("expected an SCC2020 presentation with ranks r g or r g 0")
     length(S.grades[k]) == S.ranks[k] || _fenc_error("generator grades are required")
@@ -48,23 +52,70 @@ function _fenc_scc_data(S,cl)
     return axes,q
 end
 
-function _fenc_from_scc(S,cl)
+function _fenc_contractions(steps,sizes)
+    applicable(iterate,steps) || _fenc_error("expected a collection of contraction rectangles")
+    boxes = _FencStepBox[]
+    for record in steps
+        record isa Tuple && length(record) == 3 ||
+            _fenc_error("expected (direction, xspan, yspan) for each contraction")
+        axis,x,y = record
+        dir = axis === :x ? 1 : axis === :y ? 2 : _fenc_error("expected :x or :y")
+        for (span,n) in zip((x,y),sizes)
+            span isa AbstractUnitRange{<:Integer} && !(eltype(span) <: Bool) &&
+                1 <= first(span) <= last(span) <= n ||
+                _fenc_error("expected a nonempty range of cell indices in 1:$n")
+        end
+        push!(boxes,(dir,(first(x),last(x),first(y),last(y))))
+    end
+    return boxes
+end
+
+function _fenc_from_scc(S,cl; contractions=nothing, max_cells=_FENC_MAX_CELLS)
+    _fenc_cell_budget(max_cells)
+    (cl === :collapse) == (contractions !== nothing) ||
+        _fenc_error("supply contractions exactly when classifier=:collapse")
     axes,q = _fenc_scc_data(S,cl)
-    grid = _fenc_grid([axis.size for axis in axes])
-    joined = cl === :joins
-    return FencDocument(S.field, :real, ["x","y"], fill(_GradeAxis(),2), joined ? :image : :cells,
-                        joined ? nothing : grid, String[], cl, axes, _Assignment[],
-                        _FencCase[], :quotient, q, joined ? _fenc_joins(q) : nothing,
+    sizes = [axis.size for axis in axes]
+    grid = _fenc_grid(sizes)
+    boxes = cl === :collapse ? _fenc_contractions(contractions,sizes) : _FencStepBox[]
+    index = cl === :collapse ? _fenc_collapse(q,boxes,sizes,S.field,max_cells) :
+            cl === :joins ? _fenc_joins(q) : nothing
+    return FencDocument(S.field, :real, ["x","y"], fill(_GradeAxis(),2), cl === :cuts ? :cells : :image,
+                        cl === :cuts ? grid : nothing, String[], cl, axes, _Assignment[],
+                        _FencCase[], boxes, :quotient, q, index,
                         nothing, true)
 end
 
-function _fenc_write_quotient(io,F,cl,axes,q)
-    println(io,"fenc\n",_fenc_field(F),"\nparameters x y\n")
-    println(io,cl===:joins ? "target image\nclassifier joins" : "target cells\nclassifier cuts")
-    for i in 1:2
-        _fenc_write_axis(io,("x","y")[i],axes[i].values)
+function _fenc_write_quotient(io,d)
+    println(io,d.domain === :real ? "fenc" : "fenc $(d.domain)")
+    println(io,_fenc_field(d.field))
+    if d.domain === :product
+        for (name,axis) in zip(d.parameters,d.source)
+            _fenc_write_parameter(io,name,axis)
+        end
+    else
+        println(io,"parameters ",join(d.parameters,' '))
     end
-    return _fenc_write_columns(io, q)
+    println(io,"\ntarget ",d.target,"\nclassifier ",d.classifier)
+    for i in 1:2
+        a = d.axes[i]
+        direction = d.source[i].direction
+        if d.source[i].integer && any(a.written_strict)
+            values = [a.values[j] - Int(a.written_strict[j]) for j in eachindex(a.values)]
+            _fenc_write_axis(io,d.parameters[i],values,a.written_strict; direction)
+        elseif iszero(a.step) && !any(a.strict) && eltype(a.values) === QQ
+            _fenc_write_axis(io,d.parameters[i],a.values; direction)
+        else
+            _fenc_write_axis(io,d.parameters[i],a; direction)
+        end
+    end
+    if d.classifier === :collapse
+        println(io,"contracts ",length(d.contractions))
+        for (dir,(a,b,l,r)) in d.contractions
+            println(io,d.parameters[dir]," ",a,"..",b," ",l,"..",r)
+        end
+    end
+    return _fenc_write_columns(io, d.data)
 end
 
 function _fenc_write_columns(io, q)
@@ -82,10 +133,10 @@ function _fenc_write_columns(io, q)
     end
     return nothing
 end
-function write_fenc(io::IO,S::SCC2020;classifier::Symbol=:joins)
+function write_fenc(io::IO,S::SCC2020;classifier::Symbol=:joins,contractions=nothing,max_cells=_FENC_MAX_CELLS)
     check_scc(S;throw=true)
-    axes,q = _fenc_scc_data(S,classifier)
-    return _fenc_write_quotient(io,S.field,classifier,axes,q)
+    d = _fenc_call(() -> _fenc_from_scc(S,classifier;contractions,max_cells))
+    return write_fenc(io,d)
 end
 
 _fenc_coordinate_text(x::QQ) = _fringe_text(x)
@@ -165,10 +216,11 @@ end
 # Edges and dimensions use file order. Translate both endpoints only when
 # retrieving a native matrix, so a permutation never changes its bases.
 function _fenc_write_maps(io,M,edges; ids=eachindex(M.dims))
-    dims = view(M.dims, ids)
+    dims = M isa PModule ? view(M.dims, ids) : [Modules.dim_at(M,i) for i in ids]
+    F = Results._coefficient_field(M)
     arrow(a,b) = Modules.structure_map(M; source=ids[a],target=ids[b])
     if !isempty(dims) && all(==(first(dims)),dims) &&
-            all(e -> arrow(e...) == _fenc_identity(M.field,first(dims)), edges)
+            all(e -> _fenc_same_map(arrow(e...),_fenc_identity(F,first(dims))), edges)
         println(io,"diagram constant ",first(dims))
         return
     end
@@ -217,7 +269,8 @@ end
 function write_fenc(io::IO,M::Union{PModule,FringeModule})
     return _fenc_call(() -> _fenc_explicit(io,M,nothing,nothing))
 end
-function write_fenc(io::IO,enc::EncodingResult)
+function write_fenc(io::IO,enc::EncodingResult;max_cells=_FENC_MAX_CELLS)
+    _fenc_cell_budget(max_cells)
     original = _original_fenc(enc)
     original === nothing || return write_fenc(io,original)
     pi=enc.pi
@@ -232,12 +285,13 @@ function write_fenc(io::IO,enc::EncodingResult)
     grid = EncodingCore._grid_classifier(pi)
     if grid isa GridEncodingMap
         _fenc_check_grid(grid, enc.P)
-        if _fenc_cell_target(grid)
-            q = _fenc_grid_quotient(enc.M, grid, enc.presentation)
-            q === nothing || return _fenc_call(() -> _fenc_window_quotient(io, grid, q))
-        end
-        if !_module_materialized(enc.M) && nvertices(enc.P) > _FENC_MAX_CELLS
-            _fenc_limit("materialize the grid explicitly before exporting more than $_FENC_MAX_CELLS vertices")
+        _result_payload_poset(enc.M) === enc.P || _fenc_error("module and encoding have different targets")
+        if !_module_materialized(enc.M)
+            max_cells === nothing || nvertices(enc.P) <= max_cells ||
+                _fenc_limit("explicit grid export exceeds max_cells=$max_cells")
+            if enc.M isa Modules._ImplicitDiagram && _fenc_cell_target(grid)
+                return _fenc_call(() -> _fenc_window_matrices(io,grid,enc.M))
+            end
         end
     end
     M = materialize_module(enc.M)
@@ -318,18 +372,22 @@ end
 
 function _fenc_window_matrices(io, pi, M)
     buf = IOBuffer()
-    _fenc_write_window(buf, M.field, pi, () -> println(buf,"\ntarget cells"))
-    edges = _fringe_grid_edges(collect(reverse(pi.sizes)), length(M.dims))
+    _fenc_write_window(buf, Results._coefficient_field(M), pi, () -> println(buf,"\ntarget cells"))
+    edges = _fringe_grid_edges(collect(reverse(pi.sizes)), nvertices(pi.P))
     _fenc_write_maps(buf, M, edges; ids=_fenc_native_ids(pi))
     write_fenc(io, read_fenc(seekstart(buf)))
 end
 
-_fenc_grid_quotient(M, pi, presentation) = nothing
-function _fenc_window_quotient(io, pi, data)
-    buf = IOBuffer()
-    _fenc_write_window(buf, data.field, pi, () -> println(buf,"\ntarget cells"))
-    _fenc_write_columns(buf, data.quotient)
-    write_fenc(io, read_fenc(seekstart(buf)))
+# The least coordinate is the closed lower bound of the window. Each
+# subsequent coordinate starts a new cell. The cached native classifier
+# retains its original vertex numbering and poset.
+function _fenc_window_quotient(pi::GridEncodingMap{2},F,q,limit)
+    source = collect(EncodingCore._grade_axes(pi))
+    axes = [_FencAxis(c[2:end],falses(length(c)-1),zero(QQ),length(c)) for c in pi.coords]
+    d = FencDocument(F,:product,["x1","x2"],source,:cells,_fenc_grid(collect(pi.sizes)),
+                     String[],:cuts,axes,_Assignment[],_FencCase[],_FencStepBox[],
+                     :quotient,q,nothing,nothing,true)
+    return _FencModule(d,pi,pi.P,limit,nothing,ReentrantLock())
 end
 
 # Dense tables already hold every label. Read them through a view in file

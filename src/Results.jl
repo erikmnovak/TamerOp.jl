@@ -189,6 +189,9 @@ function _check_result_encoding!(issues, P, pi)
     return nothing
 end
 
+# An optional link to the preceding encoding, independent of user metadata.
+abstract type _EncodingLink end
+
 """
     EncodingResult(P, M, pi; H=nothing, presentation=nothing,
                   opts=EncodingOptions(), backend=opts.backend, meta=NamedTuple())
@@ -225,6 +228,7 @@ struct EncodingResult{PType,MType,PiType,HType,PresType,MetaType}
     opts::EncodingOptions
     backend::Symbol
     meta::MetaType
+    link::Union{Nothing,_EncodingLink}
 end
 
 EncodingResult(P, M, pi;
@@ -232,8 +236,8 @@ EncodingResult(P, M, pi;
                presentation=nothing,
                opts::EncodingOptions=EncodingOptions(),
                backend::Symbol=opts.backend,
-               meta=NamedTuple()) =
-    EncodingResult(P, M, pi, H, presentation, opts, backend, meta)
+               meta=NamedTuple(), link=nothing) =
+    EncodingResult(P, M, pi, H, presentation, opts, backend, meta, link)
 
 _coefficient_field(enc::EncodingResult) = _coefficient_field(enc.M)
 
@@ -896,6 +900,7 @@ function _result_describe(enc::EncodingResult)
         backend=enc.backend,
         has_cohomology=enc.H !== nothing,
         has_presentation=enc.presentation !== nothing,
+        has_identification_step=enc.link !== nothing,
         module_dims=dims,
         materialized=_module_materialized(enc.M),
         field=_coefficient_field(enc.M),

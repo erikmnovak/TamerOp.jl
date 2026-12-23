@@ -43,8 +43,10 @@ using SHA
 using SparseArrays
 using LinearAlgebra: Diagonal
 import ..FieldLinAlg
+import ..ChangeOfPosets
+import ..DerivedFunctors: basis, coordinates, representative
 import Nemo
-using ..ExactReals: AlgebraicReal
+using ..ExactReals: AlgebraicReal, _binary_rational
 
 import ..CoreModules
 import ..DataTypes
@@ -101,6 +103,17 @@ include("serialization/fenc_collapse.jl")
 include("serialization/fenc_queries.jl")
 include("serialization/fenc_classifiers.jl")
 include("serialization/fenc_export.jl")
+include("serialization/fenc_transport.jl")
+include("serialization/fenc_refinement.jl")
+include("serialization/fenc_grid_reductions.jl")
+include("serialization/fenc_reductions.jl")
+include("serialization/fenc_equivalence.jl")
+include("serialization/fenc_implicit.jl")
+include("serialization/fenc_identification.jl")
+include("serialization/fenc_identification_io.jl")
+include("serialization/fenc_generators.jl")
+include("serialization/fenc_fiber_models.jl")
+include("serialization/fenc_fibers.jl")
 include("serialization/external_cas.jl")
 include("serialization/owned_mppi.jl")
 include("serialization/owned_persistence.jl")

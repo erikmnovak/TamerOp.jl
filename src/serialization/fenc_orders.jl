@@ -142,15 +142,20 @@ function _fenc_smt_bound(io, name, x::AlgebraicReal)
         iszero(c) || print(io, " (* $(_fenc_smt_number(c)) (^ $name $k))")
     end
     print(io, ")))")
+    lo,hi = _fenc_isolate(x,roots,i)
+    l, h = _fenc_smt_bound(io, name, lo), _fenc_smt_bound(io, name, hi)
+    print(io, "(assert (< $l $name))(assert (< $name $h))")
+    return name
+end
+
+function _fenc_isolate(x,roots,i)
     scale = big(2)
     while true
         k = floor(BigInt, x * scale)
         lo, hi = k // scale, (k+1) // scale
         if (i == 1 || AlgebraicReal(roots[i-1]) <= lo) &&
            (i == length(roots) || AlgebraicReal(roots[i+1]) >= hi)
-            l, h = _fenc_smt_bound(io, name, lo), _fenc_smt_bound(io, name, hi)
-            print(io, "(assert (< $l $name))(assert (< $name $h))")
-            return name
+            return lo,hi
         end
         scale *= scale
     end
@@ -271,9 +276,15 @@ function _fenc_product(A,B)
 end
 
 function _fenc_same_map(A,B)
-    isempty(A) && return size(A) == size(B)
-    if A isa _FringeMatrix && B isa _FringeMatrix && A.form === B.form
-        return size(A)==size(B) && A.values==B.values
+    size(A) == size(B) || return false
+    any(iszero,size(A)) && return true
+    A isa _FringeMatrix && B isa _FringeMatrix && return A == B
+    # Never compare every zero of a structured identity with a sparse
+    # matrix when verifying a presentation in a different representation.
+    if A isa _FringeMatrix && A.form === :identity
+        return _identity_arrow(B)
+    elseif B isa _FringeMatrix && B.form === :identity
+        return _identity_arrow(A)
     end
     return A == B
 end

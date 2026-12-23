@@ -25,6 +25,15 @@
             P = encoding_poset(enc)
             report = TOA.check_poset(P; throw=true)
             @test report.valid && report.nvertices == e["size"]
+            for (cell,rows) in get(e,"transport",[])
+                a = TOA.cell_transport(doc,cell)
+                @test a == TOA.cell_transport(enc,Tuple(cell))
+                @test size(a.matrix) == (length(rows), length(rows))
+                @test all(a.matrix[i,j] == CM.coerce(TOA.field(doc),scalar(rows[i][j]))
+                          for i in axes(a.matrix,1), j in axes(a.matrix,2))
+                @test TOA.cell_transport(doc,a.representative).matrix ==
+                    TOA.structure_map(doc;source=a.representative,target=a.representative)
+            end
             for (x,v,n) in e["at"]
                 p = grade(x)
                 @test TOA.locate(doc,p) == grade(v)

@@ -193,18 +193,23 @@ function _fenc_grid_rank(q::_FencQuotient{K},a,b) where K
     return r
 end
 
+# Substitute pivot generators in decreasing order. Each substitution
+# introduces only smaller indices, so the result uses the free generators.
+function _fenc_reduce!(v,pivots)
+    while true
+        u = maximum((t for t in keys(v) if haskey(pivots,t));init=0)
+        u == 0 && return v
+        _fenc_eliminate!(v,u,pivots[u])
+    end
+end
+
 function _fenc_grid_map(q::_FencQuotient{K},a,b) where K
     src = _fenc_basis(q,a)
     dst = a==b ? src : _fenc_basis(q,b)
     m,n=length(dst.free),length(src.free)
     I,J,V = Int[],Int[],K[]
     for (j,g) in enumerate(src.free)
-        v=Dict(g=>one(K))
-        while true
-            u = maximum((t for t in keys(v) if haskey(dst.pivots,t));init=0)
-            u==0 && break
-            _fenc_eliminate!(v,u,dst.pivots[u])
-        end
+        v=_fenc_reduce!(Dict(g=>one(K)),dst.pivots)
         for (t,c) in v
             push!(I,searchsortedfirst(dst.free,t))
             push!(J,j)

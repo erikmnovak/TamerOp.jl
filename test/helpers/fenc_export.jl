@@ -41,7 +41,8 @@
     @test only(panel.metadata.query_results).rank == 1
     @test_throws ArgumentError TOA.visual_spec(inv;kind=:rank_query_overlay,
         pair=((0,1),(1,0)),box=([-2,-2],[2,2]))
-    @test_throws TOA.UnsupportedFenc read_fenc(IOBuffer(inputs["plane/detour.fenc"]); max_cells=1)
+    detour = read_fenc(IOBuffer(inputs["plane/detour.fenc"]);max_cells=1)
+    @test TOA.cell_transport(detour,(3,1)).representative == (1,2)
     syntax = read_fenc(IOBuffer(inputs["finite/bridge.fenc"]); validation=:syntax)
     @test !describe(syntax).validated
     @test TOA.check_fenc(syntax).valid

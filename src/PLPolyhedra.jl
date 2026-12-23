@@ -25,7 +25,8 @@ using ..CoreModules: coeff_type, coerce
 using ..Stats: _wilson_interval
 using Random
 
-import ..EncodingCore: locate, locate_many!, locate_many, dimension, representatives, axes_from_encoding, _classifier_size
+import ..EncodingCore: locate, locate_many!, locate_many, dimension, representatives, axes_from_encoding, _classifier_size,
+                       _rank_grade, _check_grade_coordinates
 import ..RegionGeometry: region_weights_exact, region_weights, region_volume, region_bbox, region_diameter,
                          region_facet_count, region_vertex_count, region_adjacency,
                          region_boundary_measure, region_boundary_measure_breakdown, 
@@ -1627,6 +1628,7 @@ function PLEncodingMap(n::Int,
 end
 
 dimension(pi::PLEncodingMap) = pi.n
+_rank_grade(pi::PLEncodingMap, x) = _check_grade_coordinates(x, ntuple(_ -> false, pi.n))
 _classifier_size(pi::PLEncodingMap) = length(pi.regions)
 representatives(pi::PLEncodingMap) = pi.witnesses
 

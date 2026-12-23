@@ -450,6 +450,62 @@ fields with multiple worker threads:
 julia --project=. --threads=4 test/runtests.jl --file=test_encoding.jl --prefix='A16 Kan maps respect module-owned caches on equal posets' --fields=QQ,F2,F3,F5,Real64
 ```
 
+## Finite encoding release requirements
+
+The [workflow tests](helpers/fenc_workflows.jl) run with the data pipeline
+owner. To run just these requirements from the package root, use
+
+```sh
+julia --project=. test/runtests.jl --file=test_data_pipeline.jl --prefix="Fenc release requirements"
+```
+
+A release candidate must pass each workflow.
+
+1. Coarsen an invertible arrow with a nonidentity matrix. Verify that
+   the recovered coordinate changes commute with the original arrow.
+2. Compose successive transformations and invert the result. Recover
+   coordinates across a contraction with a known factor of one half.
+3. Save and reopen the identification in a [fresh process](helpers/fenc_reopen.jl).
+   Recover the original and final encodings and verify both transports.
+4. Reject corrupted matrices, an altered arrow and an unknown format version.
+5. Reject an internally valid joint classifier supplied for the wrong inputs.
+6. Accept separate changes of basis on disconnected parts of one fiber.
+7. Construct, inspect, transform, compare and reopen a nonconstant quotient
+   with 200 billion cells while leaving its diagram implicit.
+8. Compare different partitions of the same presentation exactly and detect
+   a changed coefficient.
+9. Report exhausted budgets as `UnsupportedFenc`, separately from rejection
+   of a proposed identification.
+10. Reduce vectors in the original generators and lift them back. Verify the
+    difference modulo the active relations, including after a change of basis.
+11. Compare independently reopened quotients using their contraction maps.
+    Check that an explicit witness takes precedence. Distinguish a rejected
+    candidate, an obstruction and an inconclusive report.
+12. Verify transport, maps and reopening with 250 billion cells and 200
+    billion contracted labels. Both diagrams must stay implicit.
+13. Coarsen constant diagrams on finite orders of up to 200 billion vertices
+    and on products with polynomial cases. Preserve grade order and bounds.
+14. Find grades in disconnected fibers and intersections, decide emptiness
+    at exact boundaries and reject unrealized pairs in lazy refinements.
+15. Compare, coarsen and reopen constant diagrams written as constants,
+    identity matrices or Fringe presentations. Reduce a Fringe presentation
+    on a chain of 200 billion vertices at changes of its active rows and
+    columns. Check the maps against an independently specified diagram.
+16. Check that inspection and execution select the same comparison route
+    for retained, independent and supplied identifications, including
+    when the budget is exhausted.
+17. Predict which generator coordinates and identification steps survive
+    in a Fenc file and in the companion. Check both by reopening them,
+    including a transformation whose final diagram omits the quotient.
+18. Coarsen a nonconstant Fringe presentation on a grid of 200 billion
+    cells without expanding the target. Preserve strict cuts and directions.
+    Check a product whose reduced target also exceeds 200 billion cells.
+19. Compare independent Fringe and quotient files on the same grid.
+    Reject a change of map that leaves every dimension unchanged.
+20. Convert original Fringe column coefficients into the encoded basis
+    and lift them modulo the kernel. Check these identities after a change
+    of basis, coarsening and reopening in a fresh Julia process.
+
 ## Release candidate verification
 
 `Release.yml` runs every maintained owner suite against one Git commit on Linux

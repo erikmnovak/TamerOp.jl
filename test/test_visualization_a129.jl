@@ -135,6 +135,10 @@ end
             @test occursin("neighbors",ui.error_text[])
             @test s.state.neighbors==0
             V.reset_inspection!(s)
+            check_slider_during_refresh(M,ui,ui.controls.degree_slider,3,0)
+            @test V.inspection_selection(s).neighbors==0
+            @test V.clustering_result(s).labels==(1,1,1,2,2,2,3)
+            V.reset_inspection!(s)
             @test ui.figure[]===original_figure && ui.rebuild_count[]==1
             @test ui.update_count[]>=2
             ui.dispose();@test isempty(ui.observers) && isempty(ui.pointer_observers)

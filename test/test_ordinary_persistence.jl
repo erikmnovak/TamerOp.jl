@@ -2711,6 +2711,9 @@ end
     @test OP.wasserstein_distance(a,b;dim=0)==1
     @test OP.analysis_barcode(a;dim=0,origin=huge,scale=2)==[(0,2)]
     @test OP.barcode_summary(a;dim=0).total_persistence==4
+    image=OP.persistence_image(a;dim=0,xgrid=[huge,huge+1],ygrid=[4],sigma=1,weighting=:none)
+    @test image.xgrid==[huge,huge+1]
+    @test isapprox(image.values,[1.0 exp(-0.5)])
     @test_throws ArgumentError OP.persistence_landscape(a;dim=0)
     @test OP.persistence_landscape(a;dim=0,origin=huge,tgrid=[0.,2.,4.],kmax=1).values==[0. 2. 0.]
     tiny=OP.PersistenceDiagram([[(big(0)//1,1//huge)]],[Rational{BigInt}[]])
@@ -2848,7 +2851,9 @@ end
     landscape = public_api.persistence_landscape(original;dim=0,essential=:drop,tgrid=grid,kmax=2)
     @test public_api.Advanced.landscape_values(landscape)[:,3] == [1.0,1.0]
     silhouette = public_api.persistence_silhouette(original;dim=0,essential=:drop,tgrid=grid)
-    @test silhouette[3] == 1.0 && silhouette[5] == 0.6
+    @test silhouette[3] == 1.0
+    # At t=2 only the longer bar contributes, with normalized weight 3/5.
+    @test isapprox(silhouette[5], 3/5; atol=eps(3/5), rtol=0)
     statistics = public_api.barcode_summary(original;dim=0,essential=:drop)
     @test statistics.n_intervals == 2 && statistics.total_persistence == 5.0
     @test isapprox(public_api.barcode_entropy(original;dim=0,essential=:drop,normalize=false),

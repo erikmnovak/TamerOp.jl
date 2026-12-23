@@ -2,6 +2,98 @@
 
 ## Unreleased
 
+- [Generator coordinates](FENC.md#work-in-the-original-generators) reduce
+  and lift vectors in planar quotients and in the
+  [original Fringe columns](FENC.md#work-in-the-original-fringe-columns),
+  including after changes of basis and reopening a saved identification.
+  The default SCC2020 window keeps the planar presentation even after
+  materialization.
+- [Comparisons](FENC.md#verify-a-proposed-identification) recover contractions
+  from independent files. Reports distinguish a failed witness from a
+  proof that no witness exists. An optional report records resource limits.
+- [Coarsening](FENC.md#save-a-coarsened-encoding) recognizes constant
+  diagrams written using identity matrices or fixed Fringe supports.
+  On a [product of chains](FENC.md#reduce-a-product-of-chains), a Fringe
+  diagram retains the thresholds where its rows and columns can change.
+  `encoding_requirements` reports the reduced grid sizes, the comparison
+  route and which coordinates survive saving.
+- [Classifier fibers](FENC.md#which-grades-have-a-given-label) support
+  membership, intersection and exact witnesses. Lazy refinements check
+  that each queried pair occurs.
+
+- [Coordinate transport](FENC.md#keep-coordinates-through-a-transformation)
+  follows changes of basis through coarsening and refinement. The optional
+  companion saves verified identifications, including separate matrices
+  on disconnected parts of a fiber.
+- Supplied joint classifiers must factor both inputs. A lazy joint view
+  answers selected queries without listing the realized pairs.
+  [Planar quotients](FENC.md#work-with-a-large-quotient) can change classifiers
+  and compare their active generators and relations directly.
+
+- [Planar presentations](FENC.md#supply-contractions) accept contractions
+  supplied by the caller. `TamerOp.Advanced.cell_transport` recovers the
+  change of basis from a cell to its representative.
+- `common_refinement(A,B; realized=true)` uses only label pairs attained
+  on the common source. The [comparison operations](FENC.md#compare-encodings)
+  verify supplied label assignments and changes of basis.
+- Implicit encodings support indexed representatives and inspection of
+  expansion limits. Selected Betti queries on grids retain the local
+  computation with a session cache. Constant Fenc grids coarsen directly
+  to one label. Native grids can be written by querying their cover maps.
+- A landscape kernel chooses its grid from the slice endpoints. Each
+  module has the same feature vector across comparisons on those slices.
+- Projected barcodes retain exact grades. Comparisons require a shared
+  arrangement and coefficient field. Editing the directions of a result
+  or the coordinates and weights returned by plan accessors leaves cached
+  queries unchanged.
+- Sliced distances distinguish the unweighted maximum (`:maximum`) from
+  the weighted maximum (`:max`). At `agg_p=Inf`, a power mean takes the
+  largest distance with positive weight. Disabling normalization preserves
+  the supplied weights in integrals.
+- Sampling and signed measures preserve the stored precision of
+  `BigFloat` coordinates. Continuous degree zero persistence retains
+  finite event times when a subtraction overflows.
+- Slice images keep exact pixel centers and use death coordinates for
+  the vertical range in birth and death plots. Normalized silhouettes,
+  entropy, lifetime norms and Gaussian kernels handle extreme scales.
+- Wasserstein distances check the auction assignment against a lower bound
+  and use the Hungarian algorithm when the gap is too large. Diagrams with
+  `BigFloat` endpoints retain their precision through subtraction.
+- Slice batches preserve exact endpoints when times have different types
+  or the final step exceeds the range of a machine integer. Editing a
+  returned barcode or its slice coordinates leaves cached results intact.
+- Landscapes use line times for their evaluation grid. Comparisons check
+  the order of geometric slices. At `p=Inf` the distance takes the maximum
+  over all slices with positive weight.
+- Persistence images retain the supplied pixel coordinates. Images,
+  silhouettes, entropy and barcode summaries require finite endpoints.
+  A clipping box requests sampled persistence for degree zero, including
+  when `box=:auto`.
+- [Sampled barcodes and distances](FENC.md#sample-a-line) use the same
+  arithmetic with and without a cache. Slice plans distinguish exact times
+  from floating point times, honor lattice bounds and clip to the requested
+  window. Uniform sampling evaluates the specified endpoints. Continuous
+  H₀ preserves integer grades and essential bars when packing the
+  result, normalizing the direction or checking strictness.
+- Mixed grids retain rational and integer cuts. Reversed axes keep their
+  signs in representatives and landscapes. Plots of integer grids place
+  boundaries halfway between neighboring grades.
+- Bottleneck and Wasserstein distances preserve differences between large
+  integer endpoints and between rational and floating point endpoints.
+  Barcode distances and features reject negative multiplicities.
+- Landscapes preserve the supplied lattice step and use explicit samples
+  without inferring an extra clipping box. Interpolation includes both ends
+  of the evaluation grid. Direct comparisons require identical grids.
+- Persistence images use a finite positive bandwidth and avoid overflow
+  when squaring integer distances. An empty barcode gives a zero image
+  with either differentiation setting.
+- Dimension and rank queries reject nonfinite grades on polyhedral encodings.
+- `mma_decomposition` accepts slice overrides for `strict` and `box`.
+  Invariant callbacks skip signatures with missing required keywords.
+- In three or more dimensions, automatic slice directions use a fixed
+  seed to sample large grids of candidates without enumerating them.
+  Supply explicit directions to reproduce an earlier selection.
+
 - `write_fenc` preserves the order and boundary points of a grid with
   reversed chains, including after coarsening. Finite assignments can serve
   directly as classifiers. Validation checks their orders and targets.

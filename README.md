@@ -179,7 +179,8 @@ enc = encode(doc)
 
 The matrix has two columns for the two classes at `(1, 1)` and one row
 for their common class at `(2, 1)`. These queries leave the rest of the
-diagram implicit.
+diagram implicit. You can also [express a vector in the original generators](FENC.md#work-in-the-original-generators)
+or [find the grades with a given label](FENC.md#which-grades-have-a-given-label).
 
 For an encoding you have already computed, use `write_fenc(path, enc)`.
 For a [native grid](FENC.md#save-a-native-grid) this preserves the source

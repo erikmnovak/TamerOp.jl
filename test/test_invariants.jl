@@ -54,6 +54,28 @@ end
     end
 end
 
+@testset "Wasserstein assignment near the diagonal of the cost matrix" begin
+    S = TamerOp.SliceInvariants
+    for backend in (:auction,:hungarian)
+        @test_throws ArgumentError S.wasserstein_distance([(0.,1e-200)],Tuple{Float64,Float64}[];
+                                                          p=BigFloat(2),backend)
+    end
+    # Each point's nearest neighbor is its translate. The resulting lower
+    # bound is attained by matching like indices, on either side of the
+    # automatic solver threshold. Deleting a bar is much more expensive.
+    for n in (15,16), (step,life,p) in ((1.,1e9,2),(2.0^-30,1.,2),(2.0^-16,1.,4))
+        a = [(i*step, life+i*step) for i in 1:n]
+        b = [(x+step/4,y+step/4) for (x,y) in a]
+        expected = n^(1/p)*step/4
+        for backend in (:auto,:auction,:hungarian)
+            @test S.wasserstein_distance(a,a; p,backend) == 0
+            @test S.wasserstein_distance(a,reverse(a); p,backend) == 0
+            @test isapprox(S.wasserstein_distance(a,b; p,backend), expected; rtol=1e-12)
+            @test isapprox(S.wasserstein_distance(b,a; p,backend), expected; rtol=1e-12)
+        end
+    end
+end
+
 @testset "A79 packed barcode grid indexing" begin
     B = IC.PackedFloatBarcode
     flat = [B([IC.EndpointPair(Float64(i), Float64(i + 1))], [1]) for i in 1:4]
@@ -735,8 +757,11 @@ end
     @test length(cacheM.packed_plan_barcodes) == 1
     data_plan_run = Inv.run_invariants(plan1, cacheM, Inv.SliceBarcodesTask(; packed=true, threads=false))
     data_plan_run2 = Inv.run_invariants(plan1, cacheM, Inv.SliceBarcodesTask(; packed=true, threads=false))
-    @test data_plan_run.barcodes === data_plan.barcodes
-    @test data_plan_run2.barcodes === data_plan.barcodes
+    # The module reuses a single computation, but the returned storage is mutable.
+    @test length(cacheM.packed_plan_barcodes) == 1
+    @test data_plan_run.barcodes !== data_plan.barcodes
+    @test data_plan_run2.barcodes[1,1].mults !== data_plan.barcodes[1,1].mults
+    @test data_plan_run2.barcodes[1,1].pairs !== data_plan.barcodes[1,1].pairs
     @test SI._barcode_from_packed(data_plan_run.barcodes[1, 1]) ==
           SI._barcode_from_packed(data_plan.barcodes[1, 1])
 
@@ -1140,7 +1165,8 @@ end
     @test_throws ArgumentError SI.check_slice_request(pi, [0.0], [1.0], bad_opts; throw=true)
 
     @test SI.check_slice_specs(specs).valid
-    bad_specs = [TO.SliceSpec([1, 1]; values=[0.0, 1.0], weight=1.0)]
+    @test SI.check_slice_specs([TO.SliceSpec([1, 1]; values=[0.0, 1.0], weight=1.0)]).valid
+    bad_specs = [TO.SliceSpec([1, 1]; values=[1.0, 0.0], weight=1.0)]
     @test !SI.check_slice_specs(bad_specs).valid
     @test_throws ArgumentError SI.check_slice_specs(bad_specs; throw=true)
 
@@ -1526,6 +1552,58 @@ end
     # Integer directions are useful for Z^2 encodings.
     dirsZ = Inv.sample_directions_2d(max_den=3; normalize=:none)
     @test any(d -> d == (1, 1), dirsZ)
+end
+
+@testset "Landscape knots and comparison grids" begin
+    for tgrid in (nothing,0:1), endpoint in (-Inf,Inf)
+        @test_throws ArgumentError SI.persistence_landscape([(endpoint,endpoint)];tgrid)
+        @test_throws ArgumentError SI.persistence_landscape(Dict((endpoint,endpoint)=>1);tgrid)
+    end
+    @test SI.persistence_landscape([(1.,1.)]).tgrid == [0.,1.]
+    bar = Dict((0,4)=>1)
+    pl = SI.persistence_landscape(bar; kmax=1, tgrid=[3.,1.,2.,1.])
+    @test pl.tgrid == [1.,2.,3.]
+    @test [SI.landscape_value(pl,1,t) for t in 0:4] == [0.,1.,2.,1.,0.]
+    @test SI.landscape_value(pl,1,0; extrapolate=true) == 1.
+    for (x,edge) in ((1 - 1//(Int64(1)<<55),1.), (3 + 1//(Int64(1)<<55),3.))
+        @test Float64(x) == edge
+        @test SI.landscape_value(pl,1,x) == 0.
+        @test SI.landscape_value(pl,1,x;extrapolate=true) == 1.
+    end
+    wide = SI.persistence_landscape([(0.,1.5e308)]; tgrid=[-1e308,1e308], kmax=1)
+    @test SI.check_persistence_landscape(wide).valid
+    @test isapprox(SI.landscape_value(wide,1,0.),2.5e307)
+    @test isapprox(SI.landscape_value(wide,1,9e307),4.75e307)
+    n = Int64(1)<<53
+    narrow = SI.persistence_landscape(Dict((n,n+4)=>1); tgrid=[n,n+2], kmax=1)
+    @test SI.landscape_value(narrow,1,n+1) == 1.
+    @test SI.offset_weight((Float64(n),n+1),:length) == 1.
+    @test_throws ArgumentError SI.landscape_value(pl,1,NaN)
+    for tg in ([3.], [3.,3.], [2.,NaN], [0.,Inf], Float64[])
+        @test_throws ArgumentError SI.persistence_landscape(bar; tgrid=tg)
+    end
+    bad_bar = Dict((0,4)=>-1)
+    @test_throws ArgumentError SI.persistence_landscape(bad_bar; tgrid=[0,1])
+    @test_throws ArgumentError SI.persistence_silhouette(bad_bar; tgrid=[0,1])
+    @test_throws ArgumentError SI.barcode_entropy(bad_bar)
+    @test_throws ArgumentError SI.barcode_summary(bad_bar)
+
+    # These grids differ by less than 1e-12 but one has four times the width.
+    h = 2.0^-48
+    landscape(g,v) = TO.MPLandscape(1,g,reshape(v,1,1,1,:),ones(1,1),[[1.]],[[0.]])
+    l = landscape([1-h,1+h],fill(1-h,2))
+    r = landscape([1-4h,1+4h],fill(4h,2))
+    @test TO.check_mp_landscape(l).valid && TO.check_mp_landscape(r).valid
+    for f in (Inv.mp_landscape_distance, Inv.mp_landscape_inner_product)
+        @test_throws ArgumentError f(l,r)
+        @test_throws ArgumentError f(r,l)
+    end
+    for bad in (landscape([0.,1.,2.],[1.,1.]), landscape([0.,Inf],[1.,1.]),
+                landscape([0.,1.],[-1.,0.]),
+                TO.MPLandscape(2,[0.,1.],reshape([0.,1.,1.,1.],1,1,2,2),ones(1,1),[[1.]],[[0.]]))
+        @test !TO.check_mp_landscape(bad).valid
+        @test_throws ArgumentError TO.check_mp_landscape(bad; throw=true)
+    end
 end
 
 @testset "Multiparameter persistence landscapes" begin
@@ -3724,6 +3802,164 @@ end
     @test TO.describe(out).kind == :signed_measure_decomposition
 end
 
+@testset "Persistence image arithmetic and input checks" begin
+    @testset "Midpoints use the precision of the image" begin
+        for differentiable in (false,true), (a,b,x) in (
+                (Float16(2048),Float16(2050),2049.0),
+                (100000000f0,100000008f0,100000004.0),
+                (1.1e308,1.2e308,1.1e308/2 + 1.2e308/2))
+            img = SI.persistence_image(Dict((a,b)=>1); coords=:midlife_persistence,
+                weighting=:none, sigma=0.1, xgrid=[x], ygrid=[Float64(b)-Float64(a)], differentiable)
+            @test only(img.values) == 1
+        end
+        n = Int64(1)<<53
+        for differentiable in (true,false)
+            # Both endpoints have exact Float64 representations, but their midpoint does not.
+            for x in (n,Float64(n))
+                img = SI.persistence_image(Dict((x,x+2)=>1); coords=:midlife_persistence,
+                    weighting=:none, sigma=0.1, xgrid=[n+1], ygrid=[2], differentiable)
+                @test only(img.values) == 1
+            end
+            img = SI.persistence_image(Dict((1.,nextfloat(1.))=>1); coords=:midlife_persistence,
+                weighting=:none, sigma=2.0^-56, xgrid=[1+1//(Int64(1)<<53)], ygrid=[eps()], differentiable)
+            @test only(img.values) == 1
+        end
+    end
+
+    @testset "Normalize contributions at the sampled pixels" begin
+        far = Dict((0.,1e-200)=>1,(1e200,2e200)=>1)
+        tail = Dict((0.,1.)=>1,(1000.,2000.)=>1)
+        for differentiable in (false,true), normalize in (:max,:l1,:l2)
+            for (bar,x,y,sigma) in ((far,0.,1e-200,0.1),(tail,0.3855,1.,0.01))
+                kwargs = (; xgrid=[x], ygrid=[y], sigma, differentiable)
+                @test only(SI.persistence_image(bar;kwargs...).values) > 0
+                @test only(SI.persistence_image(bar;kwargs..., normalize).values) == 1
+            end
+            # The distant term is negligible. The other two pixel values
+            # have ratio exp(-1/2), irrespective of the largest weight.
+            kwargs = (; xgrid=[0.,0.1], ygrid=[1e-200], sigma=0.1, differentiable, normalize)
+            raw = [1., exp(-0.5)]
+            scale = normalize === :max ? 1. : normalize === :l1 ? sum(raw) : norm(raw)
+            for threads in (false,true)
+                img = SI.persistence_image(far; kwargs..., threads)
+                @test isapprox(vec(img.values), raw ./ scale)
+                signed = SI.persistence_image(far; kwargs..., threads, weighting=(b,d)->b==0 ? -1e-200 : 1e200)
+                @test isapprox(vec(signed.values), -raw ./ scale)
+                @test iszero(SI.persistence_image(far; kwargs..., threads, weighting=(b,d)->0.).values)
+            end
+            # Every unnormalized Gaussian underflows here. The nearest
+            # pixel and the relative weights still determine the image.
+            tiny = SI.persistence_image(Dict((0.,1.)=>1); xgrid=[1.,2.],ygrid=[1.],
+                                        sigma=1e-200,normalize,differentiable)
+            @test tiny.values == [1. 0.]
+            shifted = SI.persistence_image(Dict((0.,1.)=>1,(1.,2.)=>2);
+                xgrid=[0.,1.],ygrid=[1e10],sigma=0.1,normalize,differentiable)
+            normfactor = normalize === :max ? 2. : normalize === :l1 ? 3. : sqrt(5.)
+            @test isapprox(shifted.values,[1. 2.] ./ normfactor)
+        end
+    end
+
+    @testset "Normalized weights and multiplicities" begin
+        @test SI.persistence_silhouette(Dict((0.,1e308)=>4); tgrid=[0.,5e307,1e308]) == [0.,5e307,0.]
+        @test SI.barcode_summary(Dict((0.,1e308)=>4)).mean_persistence == 1e308
+        bar = Dict((0.,2.)=>2)
+        w = (a,b) -> 1e308
+        @test SI.persistence_silhouette(bar; tgrid=0:2, weighting=w) == [0.,1.,0.]
+        @test SI.persistence_silhouette(bar; tgrid=0:2, normalize=false) == [0.,4.,0.]
+        @test isapprox(SI.barcode_entropy(bar; weighting=w), 1)
+        @test isapprox(SI.barcode_entropy(bar; weighting=w, normalize=false), log(2))
+        for w0 in (big(10)^400, 1//big(10)^400)
+            @test isapprox(SI.barcode_entropy(bar; weighting=(a,b)->w0), 1)
+        end
+        @test_throws ArgumentError SI.barcode_entropy(bar; weighting=(a,b)->Inf)
+        # Even when a ratio of lengths exceeds Float64 range, its power
+        # can be significant in the probability distribution.
+        extremes = Dict((0.,1e-200)=>1, (0.,1e200)=>1)
+        h = -sum(q*log(q) for q in (1/11,10/11))
+        for p in (-1/400,1/400)
+            @test isapprox(SI.barcode_entropy(extremes; normalize=false,p), h)
+        end
+
+        tiny = Dict((0.,1.)=>2, (0.,1e-200)=>1)
+        @test isapprox(SI.barcode_entropy(tiny; p=2, normalize=false), log(2))
+        @test isapprox(SI.barcode_entropy(tiny; p=2), log(2)/log(3))
+        partly_zero = Dict((0,1)=>1, (1,2)=>2, (2,2)=>5, (3,4)=>0)
+        @test isapprox(SI.barcode_entropy(partly_zero; weighting=(a,b)->a), log(2)/log(3))
+        @test SI.barcode_entropy(partly_zero; weighting=(a,b)->0.) == 0.
+
+        for differentiable in (false,true), normalize in (:max,:l1,:l2)
+            kwargs = (; xgrid=[0.], ygrid=[2.], normalize, differentiable)
+            @test only(SI.persistence_image(bar; kwargs..., weighting=w).values) == 1.
+            for d in (1e-200,1e200), p in (2,-2)
+                # Centers are far apart in units of sigma. Only the ratio
+                # of the two weights survives normalization.
+                pair = Dict((0.,d)=>1, (0.,2d)=>2)
+                img = SI.persistence_image(pair; xgrid=[0.], ygrid=[d,2d],
+                    sigma=d/100, p, normalize, differentiable)
+                raw = [1.,2*2.0^p]
+                scale = normalize === :max ? maximum(raw) : normalize === :l1 ? sum(raw) : norm(raw)
+                @test isapprox(vec(img.values), raw ./ scale)
+                single = SI.persistence_image(Dict((0.,d)=>1); xgrid=[0.], ygrid=[d],
+                                              p, normalize, differentiable)
+                @test only(single.values) == 1.
+            end
+        end
+    end
+
+    @testset "Compact barcodes count without expansion" begin
+        large = Dict((0,1)=>typemax(Int), (1,2)=>1)
+        packed = IC.PackedIndexBarcode([IC.EndpointPair(0,1), IC.EndpointPair(1,2)], [typemax(Int),1])
+        for bar in (large,packed)
+            s = SI.barcode_summary(bar)
+            @test s.n_intervals == big(typemax(Int)) + 1
+            @test s.mean_persistence == 1
+            @test isapprox(s.entropy, 1)
+        end
+        @test_throws OverflowError IC.total_multiplicity(packed)
+    end
+
+    k = Int64(1) << 53
+    exact = Dict((k+1,k+2)=>1)
+    for differentiable in (true,false), xgrid in ([k,k+1],[k+1,k+4])
+        image(x) = SI.persistence_image(exact; xgrid=x, ygrid=[1,2], sigma=0.1, differentiable)
+        pi = image(xgrid)
+        @test SI.check_persistence_image(pi).valid
+        @test pi.xgrid == xgrid
+        @test pi.values == image(pi.xgrid).values
+        @test pi.values[1,findfirst(==(k+1),xgrid)] == 1
+    end
+    mixed = SI.persistence_image(Dict((Float64(k),Float64(k+2))=>1);
+                                 xgrid=[k,k+1],ygrid=[2],sigma=0.1,weighting=:none)
+    @test mixed.values[1,1] == 1
+    @test mixed.values[1,2] < 1e-20
+    for xgrid in (Float64[],[1.,1.],[2.,1.],[NaN],[Inf])
+        @test_throws ArgumentError SI.persistence_image(exact; xgrid)
+    end
+    narrow = Dict((Int8(-128),Int8(127))=>2)
+    @test SI.barcode_summary(narrow) == SI.barcode_summary(Dict((-128,127)=>2))
+    @test SI.barcode_summary(Dict((typemin(Int),0)=>2)).total_persistence == 2.0^64
+    @test SI.barcode_entropy(narrow) == 1.
+    for base in (1.,Inf,NaN,-1.)
+        @test_throws ArgumentError SI.barcode_entropy(narrow; base)
+    end
+    w = (a::Int,b::Int) -> 1.
+    short = Dict((1,3)=>1)
+    @test SI.persistence_silhouette(short; tgrid=0:4, weighting=w) == [0.,0.,1.,0.,0.]
+    @test SI.persistence_image(short; xgrid=0:4, ygrid=1:2, weighting=w).values[2,2] == 1.
+    bar = Dict((0,1)=>1)
+    grids = (; xgrid=[0,Int64(1)<<32], ygrid=[1,65])
+    for differentiable in (true,false), threads in (true,false)
+        # Squaring 2^32 in Int64 would wrap and create a second peak.
+        kwargs = (; grids..., sigma=1.0, differentiable, threads)
+        @test SI.persistence_image(bar; kwargs...).values == [1. 0.; 0. 0.]
+        @test SI.persistence_image(empty(bar); kwargs...).values == zeros(2,2)
+        @test_throws ArgumentError SI.persistence_image(Dict((0,1)=>-1); kwargs...)
+    end
+    for sigma in (0.0,-1.0,Inf,NaN)
+        @test_throws ArgumentError SI.persistence_image(bar; grids..., sigma)
+    end
+end
+
 @testset "Projected distances and differentiable feature maps" begin
     Inv = TO.Invariants
     IR = TO.IndicatorResolutions
@@ -3829,6 +4065,18 @@ end
     Inv = TO.Invariants
     Random.seed!(1234)
 
+    # The full width overflows but the distance to the diagonal fits.
+    empty_bar = Tuple{Float64,Float64}[]
+    for backend in (:hungarian,:auction)
+        for a in (1e308,big(10)^308,Float32(3e38))
+            bars = [(-a,a)]
+            @test SI.wasserstein_distance(bars,empty_bar;p=1,q=Inf,backend) == Float64(a)
+            @test isapprox(SI.wasserstein_distance(empty_bar,bars;p=1,q=2,backend), Float64(a)*sqrt(2))
+        end
+        @test_throws ArgumentError SI.wasserstein_distance([(-1e308,1e308)],empty_bar;p=1,q=1,backend)
+        @test_throws ArgumentError SI.wasserstein_distance([(-1e308,1e308)],empty_bar;p=2,backend)
+    end
+
     function rand_barcode(n::Int)
         pts = Dict{Tuple{Float64,Float64},Int}()
         for _ in 1:n
@@ -3845,7 +4093,7 @@ end
         b2 = rand_barcode(n2)
         d_h = Inv.wasserstein_distance(b1, b2; p=2, q=2, backend=:hungarian)
         d_a = Inv.wasserstein_distance(b1, b2; p=2, q=2, backend=:auction)
-        @test isapprox(d_h, d_a; atol=0.3, rtol=0.3)
+        @test isapprox(d_h, d_a; atol=0, rtol=1e-12)
     end
 
     b1 = rand_barcode(5)
@@ -4001,6 +4249,22 @@ end
         end
     else
         @test pi isa PLB.PLEncodingMapBoxes
+    end
+end
+
+@testset "Box projections keep rational representatives with floating directions" begin
+    # The middle cell has no Float64 point strictly between its two cuts.
+    cuts = [PLB.BoxUpset([1.0]), PLB.BoxUpset([nextfloat(1.0)])]
+    P, _, pi = PLB.encode_fringe_boxes(cuts, PLB.BoxDownset[], TO.EncodingOptions())
+    midpoint = 1 + QQ(1, big(2)^53)
+    dirs = [(1.0,), (0.1,)]
+    for threads in (false, true)
+        arr = Inv.projected_arrangement(pi; Q=P, dirs, threads)
+        @test Inv.check_projected_arrangement(arr).valid
+        for (pr, (d,)) in zip(Inv.projections(arr), dirs)
+            @test Inv.projection_direction(pr) == [QQ(d)]
+            @test Inv.projection_values(pr) == QQ(d) * midpoint .* (0:3)
+        end
     end
 end
 
@@ -4837,6 +5101,12 @@ end
                 @test witness.exact_distance == 5scale/4
                 @test F2D.check_matching_result_2d(witness).valid
                 @test F2D.slice_query(witness).weight * F2D.matching_witness(witness).distance == 5scale/4
+                invalid = deepcopy(witness)
+                assignment = F2D.matching_witness(invalid)
+                assignment.a_to_b[1] = length(assignment.points_b) + 1
+                report = F2D.check_matching_result_2d(invalid)
+                @test !report.valid && any(occursin("Invalid witness index", msg) for msg in report.issues)
+                @test_throws ArgumentError F2D.check_matching_result_2d(invalid; throw=true)
                 @test isapprox(TO.Workflow.matching_distance_exact_2d(encM,encN;
                     opts,cache=session,normalize_dirs=normalization,weight),
                     expected;rtol=1e-13,atol=0)

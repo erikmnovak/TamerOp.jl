@@ -170,7 +170,7 @@ end
 @inline function _packed_total_multiplicity(pb::PackedBarcode)
     s = 0
     @inbounds for m in pb.mults
-        s += m
+        s = Base.checked_add(s, m)
     end
     return s
 end
@@ -196,14 +196,12 @@ end
     return out
 end
 
-function _pack_index_barcode(bc::IndexBarcode)::PackedIndexBarcode
+function PackedBarcode{T}(bc) where {T<:Real}
     n = length(bc)
-    pairs = Vector{EndpointPair{Int}}(undef, n)
+    pairs = Vector{EndpointPair{T}}(undef, n)
     mults = Vector{Int}(undef, n)
-    i = 0
-    for ((b, d), m) in bc
-        i += 1
-        pairs[i] = EndpointPair{Int}(b, d)
+    for (i, ((b, d), m)) in enumerate(bc)
+        pairs[i] = EndpointPair{T}(b, d)
         mults[i] = Int(m)
     end
     if n > 1
@@ -211,26 +209,11 @@ function _pack_index_barcode(bc::IndexBarcode)::PackedIndexBarcode
         pairs = pairs[ord]
         mults = mults[ord]
     end
-    return PackedIndexBarcode(pairs, mults)
+    return PackedBarcode{T}(pairs, mults)
 end
 
-function _pack_float_barcode(bc)::PackedFloatBarcode
-    n = length(bc)
-    pairs = Vector{EndpointPair{Float64}}(undef, n)
-    mults = Vector{Int}(undef, n)
-    i = 0
-    for ((b, d), m) in bc
-        i += 1
-        pairs[i] = EndpointPair{Float64}(float(b), float(d))
-        mults[i] = Int(m)
-    end
-    if n > 1
-        ord = sortperm(pairs; by = p -> (p.b, p.d))
-        pairs = pairs[ord]
-        mults = mults[ord]
-    end
-    return PackedFloatBarcode(pairs, mults)
-end
+_pack_index_barcode(bc::IndexBarcode) = PackedIndexBarcode(bc)
+_pack_float_barcode(bc) = PackedFloatBarcode(bc)
 
 @inline function _points_from_packed!(out::Vector{Tuple{Float64,Float64}}, pb::PackedFloatBarcode)
     empty!(out)
@@ -307,12 +290,15 @@ end
     return PackedBarcode{T}(pairs, mults)
 end
 
+# Dictionary keys distinguish -0.0 from 0.0, though they denote the same time.
+@inline _barcode_time(x) = x isa AbstractFloat && iszero(x) ? zero(x) : x
+
 @inline function _barcode_from_packed(pb::PackedBarcode{T}) where {T<:Real}
     out = Dict{Tuple{T,T}, Int}()
     sizehint!(out, length(pb.pairs))
     @inbounds for i in eachindex(pb.pairs)
         p = pb.pairs[i]
-        key = (p.b, p.d)
+        key = (_barcode_time(p.b), _barcode_time(p.d))
         out[key] = get(out, key, 0) + pb.mults[i]
     end
     return out
@@ -326,7 +312,7 @@ end
     sizehint!(out, length(pb.pairs))
     @inbounds for i in eachindex(pb.pairs)
         p = pb.pairs[i]
-        key = (Float64(vals[p.b]), Float64(vals[p.d]))
+        key = (_barcode_time(Float64(vals[p.b])), _barcode_time(Float64(vals[p.d])))
         out[key] = get(out, key, 0) + pb.mults[i]
     end
     return out

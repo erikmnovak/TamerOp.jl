@@ -1,15 +1,7 @@
 # Degree-aware adapters; all matching and feature mathematics stays in SliceInvariants.
 
 _analysis_coordinate(::Type{E}, x::Real) where {E} = E(x)
-# Julia's rational conversion/rationalize can round BigFloat intermediates at
-# ambient precision. Read its integer significand and binary exponent directly,
-# as Base does for exact numerical comparison, without global precision changes.
-function _analysis_coordinate(::Type{E}, x::BigFloat) where {E}
-    significand, exponent, sign = Base.decompose(x)
-    value = exponent >= 0 ? ((sign*significand)<<exponent)//big(1) :
-                            (sign*significand)//(big(1)<<(-exponent))
-    return E(value)
-end
+_analysis_coordinate(::Type{E}, x::BigFloat) where {E} = E(_binary_rational(x))
 
 """
     analysis_barcode(diagram; dim, essential=:error, essential_cap=nothing, origin=0, scale=1)
@@ -177,8 +169,8 @@ function persistence_image(diag::PersistenceDiagram;dim::Integer,essential::Symb
     coords in (:birth_persistence,:birth_death,:midlife_persistence) || throw(ArgumentError("invalid image coordinates"))
     normalize in (:none,:l1,:l2,:max) || throw(ArgumentError("invalid image normalization"))
     bars = _analysis_finite(diag,dim,essential,essential_cap,origin,scale)
-    result = persistence_image(_analysis_counts(bars);xgrid=_analysis_grid(xgrid,"xgrid"),
-        ygrid=_analysis_grid(ygrid,"ygrid"),sigma,coords,weighting,p,normalize,differentiable,threads)
+    result = persistence_image(_analysis_counts(bars);xgrid,ygrid,sigma,coords,weighting,p,
+        normalize,differentiable,threads)
     all(isfinite,result.values) || throw(ArgumentError("image values exceed Float64 range; rescale"))
     return result
 end

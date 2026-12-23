@@ -958,7 +958,10 @@ end
 dimension(::_FiniteFringeMap) = nothing
 EncodingCore._classifier_size(pi::_FiniteFringeMap) = pi.order.n
 EncodingCore._supports_representatives(::_FiniteFringeMap) = true
+Serialization._finite_identity_order(pi::_FiniteFringeMap) = pi.order
 representatives(pi::_FiniteFringeMap) = Serialization._fenc_finite_grades(pi.order,1:pi.order.n)
+Serialization._single_representative(pi::_FiniteFringeMap,v) =
+    Serialization._finite_representative(pi.order,v)
 axes_from_encoding(::_FiniteFringeMap) = nothing
 locate(pi::_FiniteFringeMap, x) = Serialization._fringe_grade(pi.order, x)
 _source_precedes(pi::_FiniteFringeMap, x, y) =
@@ -1002,6 +1005,7 @@ struct _FringeEncodingMap <: AbstractPLikeEncodingMap
 end
 
 dimension(pi::_FringeEncodingMap) = pi.n
+Serialization._single_representative(::_FringeEncodingMap,v) = nothing
 EncodingCore._sample_type(::_FringeEncodingMap) = QQ
 EncodingCore._classifier_size(pi::_FringeEncodingMap) = length(pi.labels)
 
@@ -1225,12 +1229,19 @@ end
 # Coarsening / compression of finite encodings
 
 """
-    coarsen(enc::EncodingResult; method=:uptight, cache=:auto) -> EncodingResult
+    coarsen(enc::EncodingResult; method=:auto, max_cells=250_000, cache=:auto) -> EncodingResult
 
-Construct the full finite module and use its fringe presentation to build
-an uptight encoding. Push the presentation along the resulting assignment
-`g` and rebuild the diagram on the new poset. The only method is `:uptight`.
-For a Fenc input, the expansion limit applies to the original target.
+Use a fringe presentation to build an uptight encoding. Push the presentation
+along the resulting assignment `g` and rebuild the diagram on the new poset.
+Fenc diagrams with a constant dimension and identity cover maps reduce
+to one label when this follows from the records. With `method=:auto`,
+a Fringe diagram on a product of chains uses intervals along each axis
+with fixed active rows and columns. A cell classifier keeps only the
+required cuts. For an explicit table, `max_cells` limits new runs in
+the assignment. Use `nothing` to allow a larger table.
+A planar quotient on cells uses the joins of generator and relation
+grades. Otherwise the fringe construction may require the full diagram.
+Use `Advanced.encoding_requirements(enc; method)` to inspect this choice.
 
 If `enc` has a classifier `pi`, the result assigns grade `x` to
 `g(locate(pi, x))`. Membership and order still refer to the original
@@ -1259,13 +1270,24 @@ julia> TamerOp.describe(TamerOp.coarsen(enc)).kind
 ```
 """
 function coarsen(enc::EncodingResult;
-                 method::Symbol = :uptight,
+                 method::Symbol = :auto,
+                 max_cells=Serialization._FENC_MAX_CELLS,
                  cache=:auto)
+    Serialization._fenc_cell_budget(max_cells)
     session_cache = _resolve_workflow_session_cache(cache)
-    method === :uptight || error("coarsen: unsupported method=$method. Currently only :uptight is supported.")
-    M0 = materialize_module(enc.M)
-    H = _workflow_computational_fringe(enc)
-    H === nothing && (H = fringe_presentation(M0))
+    method in (:auto,:uptight) || error("coarsen: unsupported method=$method")
+    plan = Serialization._coarsening_plan(enc,method)
+    if plan.route in (:constant,:constant_grid,:chain,:grid)
+        return Serialization._reduce_diagram(enc,plan;max_cells)
+    elseif plan.route === :joins
+        return Serialization.reclassify(enc;classifier=:joins)
+    end
+    H = plan.route === :fringe ? enc.H : nothing
+    embedding = nothing
+    if H === nothing
+        H,embedding = IndicatorResolutions._fringe_presentation_scalar(
+            materialize_module(enc.M);with_embedding=true)
+    end
 
     # 1) Compute coarsening map pi : (old P) -> (new P2)
     upt = build_uptight_encoding_from_fringe(H)
@@ -1275,13 +1297,14 @@ function coarsen(enc::EncodingResult;
     H2 = pushforward_fringe_along_encoding(H, pi)
 
     # 3) Rebuild pmodule on the coarsened region poset
-    M2 = pmodule_from_fringe(H2)
+    M2,witness = IndicatorResolutions._coarsened_image(H2,pi.pi_of_q,embedding)
 
     # 4) Postcompose old ambient classifier with the coarsening map
     pi2c = _workflow_postcomposed_classifier(enc, pi, session_cache)
 
     return EncodingResult(pi.P, M2, pi2c;
         H = H2,
+        link = Serialization._EncodingStep(enc,:coarsening,witness),
         presentation = enc.presentation,
         opts = enc.opts,
         backend = enc.backend,
@@ -1385,18 +1408,20 @@ presentation(enc::EncodingResult) = enc.presentation
 # -----------------------------------------------------------------------------
 
 """
-    common_refinement(A::EncodingResult, B::EncodingResult; cache=:auto, kwargs...) -> CommonRefinementTranslationResult
+    common_refinement(A::EncodingResult, B::EncodingResult; realized=false,
+                      max_regions=10_000, max_cells=250_000, cache=:auto, kwargs...)
 
 Translate two encoded modules to a common refinement poset and return the typed
 change-of-poset result from `ChangeOfPosets`.
 
-The two-argument operation uses an abstract Cartesian product (or the shared
-finite poset when already equal). It does not inspect the ambient classifiers
-to remove unrealized pairs and does not establish encoding-invariance of Ext
-or Tor. For classifiers with a common finite source, construct
-`joint_encoding(pi1, pi2)` and pass that result as a third argument to use the
-realized joint image. General continuous classifier intersection is not
-inferred by this operation.
+The default uses an abstract Cartesian product or the shared finite poset
+when already equal. Use `realized=true` for encodings on a common source
+to restrict both diagrams to the label pairs attained at some grade.
+`max_regions` bounds these pairs and `max_cells` limits refinement work.
+Use `encoding_map(result)` and `TamerOp.Advanced.translated_encodings(result)`
+to retain the common classifier. With `realized=true, lazy=true`, query pairs
+at individual grades without listing the joint image. The induced product order can
+add comparisons. This operation gives no invariance claim for Ext or Tor.
 
 This is the workflow entrypoint for "put these two encoded objects on one
 finite poset so I can inspect the translated pair". The returned
@@ -1414,22 +1439,42 @@ Cache contract
 - `cache=sc::SessionCache` reuses common-refinement translation plans across
   repeated calls.
 """
-function common_refinement(A::EncodingResult, B::EncodingResult; cache=:auto, kwargs...)
+function common_refinement(A::EncodingResult, B::EncodingResult; cache=:auto,
+                           realized::Bool=false, lazy::Bool=false, max_regions=10_000,
+                           max_cells=250_000, kwargs...)
+    lazy && !realized && throw(ArgumentError("lazy refinement requires realized=true"))
+    if realized
+        joint = ChangeOfPosets.joint_encoding(A,B;max_regions,max_cells,lazy)
+        if lazy
+            isempty(kwargs) || throw(ArgumentError("unexpected options for lazy refinement"))
+            return joint
+        end
+        return _translate_joint(A,B,joint,cache;kwargs...)
+    end
     session_cache = _resolve_workflow_session_cache(cache)
     return ChangeOfPosets.encode_pmodules_to_common_poset(
         pmodule(A),
         pmodule(B);
-        session_cache=session_cache,
-        kwargs...,
+        session_cache=session_cache, kwargs...,
     )
 end
 
 function common_refinement(A::EncodingResult, B::EncodingResult,
                            joint::ChangeOfPosets.JointEncodingResult;
-                           cache=:auto, check::Bool=true)
+                           cache=:auto, check::Bool=true, max_regions=10_000, max_cells=250_000)
+    check && ChangeOfPosets.check_joint_encoding(joint,A,B;throw=true,max_regions,max_cells)
+    return _translate_joint(A,B,joint,cache;check=false)
+end
+
+function _translate_joint(A,B,joint,cache;check::Bool=true)
     session_cache = _resolve_workflow_session_cache(cache)
-    return ChangeOfPosets.encode_pmodules_to_common_poset(
-        _query_diagram(A), _query_diagram(B), joint; session_cache=session_cache, check=check)
+    r = ChangeOfPosets.encode_pmodules_to_common_poset(
+        _query_diagram(A), _query_diagram(B), joint; session_cache, check)
+    translated(enc,M) = EncodingResult(r.P,M,joint.pi; opts=enc.opts,backend=enc.backend,
+        link=Serialization._EncodingStep(enc,:pullback,(;)))
+    encodings = (left=translated(A,r.Ms[1]),right=translated(B,r.Ms[2]))
+    return ChangeOfPosets.CommonRefinementTranslationResult(r.P,r.Ms,r.pi1,r.pi2,
+                                                            r.refinement,encodings)
 end
 
 # Workflow owns these root bindings. Preserve the owner-native module and
@@ -1632,8 +1677,8 @@ a projective resolution without inspecting resolution internals directly.
 
 Workflow policy
 - `vertices=[v1, v2, ...]` selects columns in the supplied order. With
-  `cache=:auto`, grid encodings use local Koszul queries when supported;
-  other posets retain the full-resolution route. Unpadded selected tables
+  `cache=:auto` or an implicit diagram, grids use local Koszul queries
+  when supported. Other posets use a full resolution. Unpadded selected tables
   trim their own trailing zero rows,
 - on `EncodingResult`, this builds or reuses a projective resolution through
   [`resolve`](@ref) when a specialized query is unavailable,
@@ -1682,7 +1727,10 @@ function betti_table(enc::EncodingResult;
     if vertices !== nothing
         ids = DerivedFunctors._betti_vertices(enc.P, vertices)
         pad_to === nothing || pad_to >= 0 || throw(ArgumentError("betti_table: pad_to must be nonnegative"))
-        cache === :auto && return DerivedFunctors.betti_table(enc.M; vertices=ids, opts, pad_to)
+        if cache === :auto || enc.M isa Modules._ImplicitDiagram
+            _resolve_workflow_session_cache(cache)
+            return DerivedFunctors.betti_table(enc.M; vertices=ids, opts, pad_to)
+        end
         # An explicit session retains the full resolution for subsequent Ext
         # and resolution tasks, as for the existing unselected workflow.
         res = resolve(enc; kind=:projective, opts, cache)
@@ -2542,7 +2590,7 @@ Base.@constprop :none Base.@noinline Base.@nospecializeinfer function _try_invar
     # Inspect the callable's outer signature before invoking it. A MethodError
     # from inside an applicable invariant is a user computation failure, not a
     # request to try another signature and possibly produce a different value.
-    hasmethod(f, Tuple{map(typeof, args)...}, keys(kwargs)) || return false, nothing
+    _accepts_invariant_call(f, Tuple{map(typeof, args)...}, kwargs) || return false, nothing
     return true, f(args...; kwargs...)
 end
 
@@ -2558,6 +2606,11 @@ function _missing_invariant_keyword(method, kwargs)
         name isa QuoteNode && !haskey(kwargs, name.value) && return true
     end
     return false
+end
+
+function _accepts_invariant_call(f, signature, kwargs)
+    hasmethod(f, signature, keys(kwargs)) || return false
+    return !_missing_invariant_keyword(which(f, signature), kwargs)
 end
 
 # Leave generic callbacks to the usual dimensions-first dispatch.
@@ -2576,15 +2629,14 @@ function _call_invariant(f, enc::EncodingResult, opts::InvariantOptions; kwargs.
     ok && return v
     ok, v = _direct_invariant_call(f, enc; kwargs...)
     ok && return v
-    names = keys(kwargs)
     with_map = Tuple{Vector{Int},typeof(enc.pi)}
-    if hasmethod(f, with_map, (:opts, names...))
+    if _accepts_invariant_call(f, with_map, (; opts, kwargs...))
         return f(module_dims(enc.M), enc.pi; opts, kwargs...)
-    elseif hasmethod(f, with_map, names)
+    elseif _accepts_invariant_call(f, with_map, kwargs)
         return f(module_dims(enc.M), enc.pi; kwargs...)
-    elseif hasmethod(f, Tuple{Vector{Int},typeof(opts)}, names)
+    elseif _accepts_invariant_call(f, Tuple{Vector{Int},typeof(opts)}, kwargs)
         return f(module_dims(enc.M), opts; kwargs...)
-    elseif hasmethod(f, Tuple{Vector{Int}}, names)
+    elseif _accepts_invariant_call(f, Tuple{Vector{Int}}, kwargs)
         return f(module_dims(enc.M); kwargs...)
     end
     ok, v = _try_invariant_call(f, enc, opts; kwargs...)
@@ -3549,10 +3601,14 @@ Encoding-first exact path
   computed directly from the encoded filtration events instead of first
   materializing a `PModule`.
 - This exact line-persistence route preserves zero-length bars when the query
-  is given by explicit `directions` and basepoint `offsets`.
-- Explicit `ts` (or `tmin`/`tmax`/`nsteps`) instead requests sampled persistence
-  on the encoded grid. Lazy H0 queries retain the ordinary sampled endpoint
-  and deduplication conventions without materializing the full module.
+  is given by explicit `directions` and basepoint `offsets`. Direction normalization
+  rescales the line parameter before computing events. Strictness alone does
+  not request a sampled barcode.
+- Sample times, time bounds, a step count or a clipping box request sampled
+  persistence on the encoded grid. In particular, `box=:auto` and its
+  inferred window give the same sampled result. Omit these arguments for
+  continuous H0. Sampled H0 uses the usual endpoint and deduplication
+  conventions without materializing the full module.
 - For implicit diagrams, sampled barcodes use ranks between the selected
   labels. Repeated labels can be dropped without changing the final endpoint.
   Sample times must be nondecreasing and directions must follow the source
@@ -3594,6 +3650,11 @@ end
     mp_landscape(enc::EncodingResult; opts=InvariantOptions(), cache=:auto, kwargs...)
 
 Compute the multiparameter landscape of an [`EncodingResult`](@ref).
+Use `ts` for persistence samples and `tgrid` for evaluating the landscape.
+The default evaluation grid spans `ts`. With neither grid supplied, it spans
+the intersections of the lines with the source window in line time.
+An explicit `opts.box` clips the samples. Directions on integer axes retain
+their supplied step. Directions on a real domain have unit L1 norm.
 
 Cache contract
 - `cache=:auto` uses a one-shot slice-plan cache,
@@ -3618,7 +3679,7 @@ function mp_landscape(enc::EncodingResult;
         cache=session_cache,
         directions=req.directions,
         offsets=req.offsets,
-        normalize_dirs=:none,
+        normalize_dirs=req.normalize_dirs,
         direction_weight=req.direction_weight,
         offset_weights=nothing,
         normalize_weights=req.normalize_weights,

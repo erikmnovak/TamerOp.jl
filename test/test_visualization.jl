@@ -2013,6 +2013,37 @@ end
     @test_throws ArgumentError VIZ.visual_spec(pi; kind=:query_overlay, point=(0, NaN))
 end
 
+@testset "Integer grid geometry covers the grades in each tile" begin
+    V = TamerOp.Visualization
+    e = encode(read_fenc(IOBuffer("""
+        fenc product
+        field Q
+        parameter x integer [0,inf)
+        parameter y integer [0,inf)
+        target cells
+        classifier cuts
+        axis x >= 3
+        axis y >= 3
+        diagram constant 1
+        """)))
+    pair = ((1,1),(2,2))
+    v = V.visual_spec(e; kind=:rank_query_overlay, pair, box=([0,0],[3,3]))
+    @test V.check_visual_spec(v).valid
+    r = only(v.metadata.query_results)
+    @test (r.source_region,r.target_region,r.rank) == (1,1,1)
+    tile = only(c for c in v.metadata.geometry.components if c.region_id == 1 && c.dimension == 2)
+    @test Set(tile.vertices) == Set([(0,0),(5//2,0),(5//2,5//2),(0,5//2)])
+
+    # Only the descending integer axis has a half-step shift.
+    P = TamerOp.FiniteFringe.ProductOfChainsPoset((2,2))
+    pi = EC.GridEncodingMap(P, ([0,3],[0,3]); orientation=(-1,1), integer_axes=(true,false))
+    spec = V.visual_spec(pi; kind=:regions, box=([-3,0],[0,3]))
+    mixed = only(c for c in spec.metadata.geometry.components if c.region_id == 1 && c.dimension == 2)
+    @test Set(mixed.vertices) == Set([(-5//2,0),(0,0),(0,3),(-5//2,3)])
+    @test V._visual_locate(pi, (-5//2,11//4)) == 1
+    @test V._visual_locate(pi, (-11//4,11//4)) == 2
+end
+
 @testset "A82 grid fibers follow grades orientation and viewport" begin
     VIZ = TamerOp.Visualization
     EC = TamerOp.EncodingCore

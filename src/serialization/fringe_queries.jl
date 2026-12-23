@@ -19,7 +19,7 @@ function _fringe_coordinates(n, x, lattice)
         return x
     end
     all(t -> t isa Real && isfinite(t), x) || _fringe_error("expected finite real coordinates")
-    return map(t -> t isa AlgebraicReal ? t : QQ(t), x)
+    return map(_grade_value, x)
 end
 
 function _fringe_pair(d, spec, x, y)

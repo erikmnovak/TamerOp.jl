@@ -24,11 +24,7 @@ function _render_graphcode_inspector(spec;display=:inline,figure=nothing,size=no
     close_button=B.Button("Close inspector";id="$dom_id-close",disabled,style=cs)
     row_slider=_inspection_range(1:length(s.object.y);id="$dom_id-row-slider",disabled,var"aria-label"="Barcode row",style=cs)
     column_slider=_inspection_range(1:length(s.object.x);id="$dom_id-column-slider",disabled,var"aria-label"="Grid column",style=cs)
-    function listen(f,o)
-        push!(observers,M.on(o) do v
-            closed[] || updating[] || f(v);nothing
-        end)
-    end
+    listen, mirror = _inspection_control_bindings(observers, closed, closing)
     function commit(f)
         closed[] && return false
         try;f();error_text[]="";true
@@ -88,6 +84,14 @@ function _render_graphcode_inspector(spec;display=:inline,figure=nothing,size=no
         (VIZ.inspection_summary(s).closed || _inspection_browser_ended(browser_client[])) && return dispose()
         snap=VIZ.inspection_snapshot(s);state=VIZ.inspection_selection(s);updating[]=true
         try
+            mirror(row_input.value, string(state.row))
+            mirror(source.value, string(state.source_interval))
+            mirror(target.value, string(state.target_interval))
+            mirror(column.value, string(state.column))
+            mirror(component.value, string(state.component))
+            mirror(compression.value, state.compressed)
+            mirror(row_slider.value, state.row)
+            mirror(column_slider.value, state.column)
             hover_text[]=""
             old=fig[];panels=filter(p->!(get(p.metadata,:panel_style,nothing) in (:text_only,:matrix)),snap.panels)
             drawing=VIZ.VisualizationSpec(:graphcode_live;panels,metadata=(;panel_columns=1,figure_size=(1150,snap.metadata.chart_height)))
@@ -119,9 +123,6 @@ function _render_graphcode_inspector(spec;display=:inline,figure=nothing,size=no
             end
             targets[]=NamedTuple[]
             for (i,p) in enumerate(panels),t in get(p.metadata,:pick_targets,());push!(targets[],merge(t,(;axis_index=i)));end
-            row_input.value[]=string(state.row);source.value[]=string(state.source_interval);target.value[]=string(state.target_interval)
-            column.value[]=string(state.column);component.value[]=string(state.component);compression.value[]=state.compressed
-            row_slider.value[]=state.row;column_slider.value[]=state.column
             status_text[]="Row $(state.row), column $(state.column). Selected coefficient: $(snap.metadata.coefficient)."
             readout[]=_inspection_dom_readout(VIZ.VisualizationSpec(:graphcode_readout;panels=filter(p->get(p.metadata,:panel_style,nothing) in (:text_only,:matrix),snap.panels));style)
             if !reused

@@ -38,7 +38,7 @@ Contributor note
 module EncodingCore
 
 using ..CoreModules: QQ, EncodingCache, SessionCache, _encoding_cache!, _WORKFLOW_ENCODING_CACHE_KEY
-using ..ExactReals: AlgebraicReal
+using ..ExactReals: AlgebraicReal, _grade_convert
 
 include("encoding_core/grade_domains.jl")
 
@@ -677,7 +677,12 @@ function GridEncodingMap(P, coords::NTuple{N,AbstractVector};
                          integer_axes::NTuple{N,Bool}=ntuple(_ -> false, N)) where {N}
     N > 0 || throw(ArgumentError("GridEncodingMap: expected at least one axis."))
     T = promote_type(map(eltype, coords)...)
-    coords = map(a -> a isa Vector{T} ? a : collect(T, a), coords)
+    # A floating axis must not move a cut supplied on an exact axis. QQ
+    # also represents the actual binary value of a finite floating cut.
+    if T <: AbstractFloat && any(a -> eltype(a) <: Union{Integer,Rational}, coords)
+        T = QQ
+    end
+    coords = map(a -> a isa Vector{T} ? a : T[_grade_convert(T, x) for x in a], coords)
     sizes = map(length, coords)
     total = foldl(Base.checked_mul, sizes; init=1)
     vertices = _grid_vertex_count(P)
@@ -699,7 +704,7 @@ _sample_type(pi) = nothing
 _sample_type(pi::CompiledEncoding) = _sample_type(pi.pi)
 function _sample_type(pi::GridEncodingMap)
     any(a -> eltype(a) <: AlgebraicReal, pi.coords) && return AlgebraicReal
-    any(pi.integer_axes) || any(a -> eltype(a) <: Union{Integer,Rational}, pi.coords) ? QQ : nothing
+    any(pi.integer_axes) || any(a -> eltype(a) <: Union{Integer,Rational,BigFloat}, pi.coords) ? QQ : nothing
 end
 
 # Infer a finite sampling window from the source, without enumerating the
@@ -929,7 +934,12 @@ function representatives(pi::GridEncodingMap{N,T}) where {N,T}
         pi.orientation[i] == -1 && !isempty(pi.coords[i]) &&
             (T <: Unsigned || first(pi.coords[i]) == typemin(T))
     end
-    return _GridRepresentatives{N,wide ? BigInt : T,typeof(pi)}(pi)
+    R = if T <: Rational && -1 in pi.orientation
+        QQ
+    else
+        wide ? BigInt : T
+    end
+    return _GridRepresentatives{N,R,typeof(pi)}(pi)
 end
 
 """

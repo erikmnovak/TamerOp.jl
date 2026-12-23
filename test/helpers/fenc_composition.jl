@@ -102,6 +102,33 @@
         @test TOA.dim_at(saved,(0,1)) == 1
     end
 
+    @testset "Fibers of finite Fringe classifiers" begin
+        for (order,grades) in (("vertices p q r\nrelations 2\np q\nq r", ["p","q","r"]),
+                               ("vertices 3\nrelations chain", 1:3))
+            e = encode(read_fringe(IOBuffer("fringe finite\nfield Q\n$order\n" *
+                "region A = true\ncolumns A\nrows A\nmatrix identity\n")))
+            saved,_ = reopen(e,grades)
+            @test TOA.encoding_requirements(e).source_cells == 3
+            for (i,x) in enumerate(grades)
+                f = TOA.encoding_fiber(e,i)
+                @test TOA.encoding_representative(f) == x
+                @test x in f
+                @test describe(f).order === :grades && describe(f).ranges == [i:i]
+            end
+            for other in (e,saved)
+                view = TOA.joint_encoding(e,other;lazy=true)
+                @test TOA.is_realized(view,(2,2))
+                @test !TOA.is_realized(view,(2,3))
+                @test TOA.encoding_representative(TOA.encoding_fiber(view,(2,2))) == grades[2]
+            end
+            coarse = coarsen(e)
+            @test TOA.encoding_representative(coarse,1) == first(grades)
+            @test describe(TOA.encoding_fiber(coarse,1)).ranges == [1:3]
+            joint = TOA.joint_encoding(coarse,e;lazy=true)
+            @test TOA.encoding_representative(TOA.encoding_fiber(joint,(1,3))) == last(grades)
+        end
+    end
+
     @testset "Named grades and empty fibers" begin
         e = coarsen(example("finite/bridge"))
         saved,text = reopen(e,["p","q","r","s"])

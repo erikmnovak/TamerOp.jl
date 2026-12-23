@@ -18,7 +18,7 @@ using ..CoreModules: _foreach_workchunk, EncodingCache, AbstractCoeffField, Regi
                      AbstractSlicePlanCache
 using ..Options: InvariantOptions
 import ..DataTypes: bounding_box
-using ..EncodingCore: PLikeEncodingMap, CompiledEncoding, locate, axes_from_encoding, dimension, representatives
+using ..EncodingCore: PLikeEncodingMap, CompiledEncoding, locate, axes_from_encoding, dimension, representatives, _source_directions, _grade_axes
 using Statistics: mean
 using ..Stats: _wilson_interval
 using ..Encoding: EncodingMap
@@ -38,7 +38,7 @@ using ..FieldLinAlg
 using ..InvariantCore: SliceSpec, RankQueryCache,
                        _unwrap_compiled,
                        _default_strict, _default_threads, _drop_keys,
-                       orthant_directions, _normalize_dir,
+                       _normalize_dir,
                        _selection_kwargs_from_opts, _axes_kwargs_from_opts,
                        _eye, rank_map,
                        RANK_INVARIANT_MEMO_THRESHOLD, RECTANGLE_LOC_LINEAR_CACHE_THRESHOLD,
@@ -60,12 +60,13 @@ import ..Serialization: save_mpp_decomposition_json, load_mpp_decomposition_json
 import ..Modules: PModule, map_leq, CoverCache, _get_cover_cache
 import ..IndicatorResolutions: pmodule_from_fringe
 import ..ZnEncoding: ZnEncodingMap
-import ..SliceInvariants: collect_slices, CompiledSlicePlan, SliceBarcodesResult, slice_barcode, slice_barcodes,
+import ..SliceInvariants: _distance_gaussian, collect_slices, CompiledSlicePlan, SliceBarcodesResult, slice_barcode, slice_barcodes,
                           _slice_barcode_packed, _bottleneck_matching_points,
                           _slice_barcode_packed_with_workspace, _slice_endpoints,
                           _persistence_landscape_values!,
-                          _clean_tgrid, _plan_idx, compile_slices, default_offsets, uniform2d,
-                          encoding_box,
+                          _clean_tgrid, _plan_idx, compile_slices, default_directions, default_offsets, uniform2d,
+                          encoding_box, _line_param_range_in_box_nd, _normalize_slice_direction,
+                          _slice_scalar, _check_slice_coordinates, _check_slice_weights, _prepare_slice_weights!,
                           landscape_grid, landscape_values, landscape_layers, feature_dimension,
                           image_xgrid, image_ygrid, image_values, image_shape,
                           slice_weights, slice_directions, slice_offsets
@@ -1775,13 +1776,24 @@ function check_mp_landscape(L::MPLandscape; throw::Bool=false)
     nd = ndirections(L)
     no = noffsets(L)
 
-    _mppi_is_strictly_increasing(tg) || push!(errors, "tgrid must be strictly increasing with length >= 2")
+    all(isfinite, tg) && _mppi_is_strictly_increasing(tg) ||
+        push!(errors, "tgrid must be finite and strictly increasing with length >= 2")
+    size(vals, 4) == length(tg) || push!(errors, "values fourth dimension must equal the grid length")
     landscape_layers(L) > 0 || push!(errors, "kmax must be positive")
     size(vals, 3) == landscape_layers(L) || push!(errors, "values third dimension must equal kmax")
     size(W) == (nd, no) || push!(errors, "weights shape must equal (ndirections, noffsets)")
     length(slice_directions(L)) == nd || push!(errors, "directions length must equal ndirections")
     length(slice_offsets(L)) == no || push!(errors, "offsets length must equal noffsets")
     all(isfinite, vals) || push!(errors, "values must contain only finite entries")
+    all(>=(0), vals) || push!(errors, "landscape heights must be nonnegative")
+    for k in 2:size(vals, 3)
+        above = selectdim(vals, 3, k-1)
+        below = selectdim(vals, 3, k)
+        if any(i -> below[i] > above[i], eachindex(above, below))
+            push!(errors, "landscape layers must be pointwise nonincreasing")
+            break
+        end
+    end
     all(isfinite, W) || push!(errors, "weights must contain only finite entries")
     all(w -> w >= 0.0, W) || push!(errors, "weights must be nonnegative")
 
@@ -1803,17 +1815,33 @@ function _trapz(tg::Vector{Float64}, f::AbstractVector{Float64})::Float64
     return s
 end
 
-# Internal: choose weights according to a policy.
-function _combine_weights(LA::MPLandscape, LB::MPLandscape, mode::Symbol)::Matrix{Float64}
+# Integrating on just the left grid breaks symmetry even for nearby knots.
+function _landscape_comparison_weights(LA::MPLandscape, LB::MPLandscape, mode::Symbol)
+    LA.kmax == LB.kmax && size(LA.values) == size(LB.values) ||
+        throw(ArgumentError("landscape values must have the same dimensions"))
+    LA.tgrid == LB.tgrid && length(LA.tgrid) == size(LA.values, 4) ||
+        throw(ArgumentError("landscape comparisons need a common evaluation grid"))
+    size(LA.weights) == size(LB.weights) == (ndirections(LA), noffsets(LA)) ||
+        throw(ArgumentError("expected one weight per slice"))
+    # Explicit chains can label corresponding spaces differently. Geometric
+    # families carry actual coordinates, so their order can be checked.
+    explicit_a = eltype(LA.directions) <: SliceSpec
+    explicit_b = eltype(LB.directions) <: SliceSpec
+    (explicit_a && explicit_b) ||
+        (!explicit_a && !explicit_b && LA.directions == LB.directions && LA.offsets == LB.offsets) ||
+        throw(ArgumentError("geometric landscapes need the same directions and offsets in the same order"))
+    _check_slice_weights(LA.weights)
+    _check_slice_weights(LB.weights)
     if mode == :check
+        LA.weights == LB.weights && return LA.weights
         maximum(abs.(LA.weights .- LB.weights)) < 1e-12 || error("mp_landscape_*: weight mismatch between inputs")
-        return LA.weights
+        return min.(LA.weights, LB.weights) .+ 0.5 .* abs.(LA.weights .- LB.weights)
     elseif mode == :left
         return LA.weights
     elseif mode == :right
         return LB.weights
     elseif mode == :average
-        return 0.5 .* (LA.weights .+ LB.weights)
+        return min.(LA.weights, LB.weights) .+ 0.5 .* abs.(LA.weights .- LB.weights)
     else
         error("_combine_weights: mode must be :check, :left, :right, or :average")
     end
@@ -1851,8 +1879,10 @@ The geometric version builds chains via `slice_chain`, computes 1D barcodes via
 
 Remarks for Z^n
 ---------------
-For `pi::ZnEncodingMap`, prefer passing an explicit discrete parameter grid via
-`ts=...`, for example `ts=0:50`.
+For an encoding with integer axes, give a lattice direction and integer
+sample times, for example `directions=[[1,1]]` and `ts=0:50`. The step
+keeps its supplied length. Without `ts`, the compiler chooses integer times
+between the endpoints of the evaluation grid.
 
 Contract notes
 --------------
@@ -1861,8 +1891,11 @@ Contract notes
 - Use `pi` when you want the owner to build geometric slices from directions and
   offsets automatically.
 - `tgrid` is the common real evaluation grid for the resulting 1D landscapes.
-- `ts` is the discrete parameter grid used only for `ZnEncodingMap` slicing;
-  it does not replace `tgrid`.
+  By default it spans the supplied sample times. If both grids are omitted,
+  the outermost times at which the lines meet the source window set the bounds.
+- `ts` specifies when to sample the module. On real axes it defaults to
+  `tgrid` and directions have unit L1 norm. An explicit box clips these
+  samples. Supplying all sample times does not imply an automatic window.
 - `directions` and `offsets` parameterize the slice family in the source
   geometry. They are part of the mathematical definition of the finite
   landscape family, not low-level performance knobs.
@@ -1897,6 +1930,7 @@ function mp_landscape(
     normalize_weights::Bool=true
 )::MPLandscape where {K}
     _ = default_weight
+    kmax > 0 || throw(ArgumentError("mp_landscape: kmax must be positive"))
     tg = _clean_tgrid(tgrid)
     nt = length(tg)
 
@@ -1923,11 +1957,7 @@ function mp_landscape(
         W[i, 1] = float(spec.weight)
     end
 
-    if normalize_weights
-        s = sum(W)
-        s > 0 || error("mp_landscape: total slice weight is zero")
-        W ./= s
-    end
+    _prepare_slice_weights!(W,normalize_weights)
 
     return MPLandscape(kmax, tg, vals, W, dirs, offs)
 end
@@ -1941,6 +1971,7 @@ function mp_landscape(
     normalize_weights::Bool=true
 )::MPLandscape where {K}
     _ = default_weight
+    kmax > 0 || throw(ArgumentError("mp_landscape: kmax must be positive"))
     tg = _clean_tgrid(tgrid)
     nt = length(tg)
 
@@ -1967,11 +1998,7 @@ function mp_landscape(
         W[i, 1] = float(spec.weight)
     end
 
-    if normalize_weights
-        s = sum(W)
-        s > 0 || error("mp_landscape: total slice weight is zero")
-        W ./= s
-    end
+    _prepare_slice_weights!(W,normalize_weights)
 
     return MPLandscape(kmax, tg, vals, W, dirs, offs)
 end
@@ -1982,6 +2009,28 @@ function mp_landscape(
     kwargs...
 ) where {K}
     return mp_landscape(M, [chain]; kwargs...)
+end
+
+# A grid of source coordinates is not generally a grid of line parameters.
+# Take the envelope of the times when the requested lines meet the box.
+function _landscape_time_bounds(pi,opts,dirs,offs,normalization)
+    box = encoding_box(pi,opts; margin=0)
+    T = something(_slice_scalar(pi,nothing,dirs,offs,nothing,nothing,box,nothing),Float64)
+    bounds = (T[first(box)...],T[last(box)...])
+    _check_slice_coordinates(pi,dirs,offs)
+    lower,upper = Inf,-Inf
+    for raw in dirs
+        direction = _normalize_slice_direction(T[raw...],normalization)
+        for offset in offs
+            a,b = _line_param_range_in_box_nd(T[offset...],direction,bounds)
+            a <= b || continue
+            a < lower && (lower = a)
+            upper < b && (upper = b)
+        end
+    end
+    isfinite(lower) && isfinite(upper) && lower <= upper ||
+        throw(ArgumentError("no finite line window found, supply tgrid"))
+    return lower,upper
 end
 
 function _mp_landscape_slice_request(
@@ -2011,7 +2060,8 @@ function _mp_landscape_slice_request(
     end
 
     strict0 = opts.strict === nothing ? true : opts.strict
-    box_kw = opts.box === nothing ? (pi isa PLikeEncodingMap ? :auto : nothing) : opts.box
+    infer_window = ts === nothing && tgrid === nothing && (tmin === nothing || tmax === nothing)
+    box_kw = opts.box === nothing && infer_window && pi isa PLikeEncodingMap ? :auto : opts.box
     opts_chain = InvariantOptions(
         axes = opts.axes,
         axes_policy = opts.axes_policy,
@@ -2024,14 +2074,32 @@ function _mp_landscape_slice_request(
 
     forward = _drop_keys(kwargs_nt, (:ts,))
 
-    d = dimension(pi)
-    dirs_in = directions === nothing ? orthant_directions(d) : orthant_directions(d, directions)
+    # Normalizing an integer step such as (1,1) would leave the lattice.
+    axes = _grade_axes(pi)
+    lattice = axes !== nothing && any(a -> a.integer, axes)
+    dirs_in = directions === nothing ? [_source_directions(pi)] : directions
 
-    if tmin === nothing || tmax === nothing || offsets === nothing
-        lo, hi = encoding_box(pi, opts_chain)
-        tmin === nothing && (tmin = -minimum(abs.(vcat(lo, hi))))
-        tmax === nothing && (tmax = maximum(abs.(vcat(lo, hi))))
-        offsets === nothing && (offsets = default_offsets(pi, opts_chain))
+    normalization = get(forward,:normalize_dirs,lattice ? :none : :L1)
+    if dirs_in === :auto
+        dirs_in = default_directions(pi; n_dirs=get(forward,:n_dirs,16),
+            max_den=get(forward,:max_den,8), include_axes=get(forward,:include_axes,false),
+            normalize=normalization)
+    end
+    if offsets === nothing || offsets === :auto
+        offsets = default_offsets(pi, opts_chain; n_offsets=get(forward,:n_offsets,9),
+                                  margin=get(forward,:offset_margin,0.05))
+    end
+    if tgrid === nothing && (tmin === nothing || tmax === nothing)
+        lo, hi = if ts === nothing
+            _landscape_time_bounds(pi,opts_chain,dirs_in,offsets,normalization)
+        else
+            isempty(ts) && throw(ArgumentError("empty sample times require an explicit evaluation grid"))
+            extrema(ts)
+        end
+        tmin === nothing && (tmin = lo)
+        if tmax === nothing
+            tmax = hi != lo ? hi : hi isa Union{Integer,Rational} ? big(hi) + 1 : hi + one(hi)
+        end
     end
 
     tg = tgrid === nothing ? collect(LinRange(tmin, tmax, n_t)) : collect(tgrid)
@@ -2043,12 +2111,19 @@ function _mp_landscape_slice_request(
         error("mp_landscape: unknown direction_weight mode $(direction_weight)")
     end
     threads0 = opts.threads === nothing ? (Threads.nthreads() > 1) : opts.threads
-    ts_arg = ts === nothing ? tg : ts
+    if ts === nothing && lattice
+        isempty(tg) && throw(ArgumentError("tgrid must not be empty"))
+        lo, hi = extrema(tg)
+        forward = merge((; tmin=lo, tmax=hi, nsteps=n_t), forward)
+    elseif ts === nothing
+        ts = tg
+    end
 
     return (
         ;
         opts_chain,
         directions = dirs_in,
+        normalize_dirs = normalization,
         offsets,
         kmax = Int(kmax),
         tgrid = tg,
@@ -2056,7 +2131,7 @@ function _mp_landscape_slice_request(
         normalize_weights,
         drop_unknown,
         dedup,
-        ts = ts_arg,
+        ts,
         threads = threads0,
         forward,
     )
@@ -2093,11 +2168,7 @@ function _mp_landscape_from_slice_barcodes(
         end
     end
 
-    if normalize_weights
-        s = sum(W)
-        s > 0 || error("mp_landscape: total slice weight is zero")
-        W ./= s
-    end
+    _prepare_slice_weights!(W,normalize_weights)
 
     return MPLandscape(kk, tg, vals, W, copy(slice_directions(result)), copy(slice_offsets(result)))
 end
@@ -2143,7 +2214,7 @@ function mp_landscape(
         req.opts_chain;
         directions = req.directions,
         offsets = req.offsets,
-        normalize_dirs = :none,
+        normalize_dirs = req.normalize_dirs,
         direction_weight = req.direction_weight,
         offset_weights = nothing,
         normalize_weights = req.normalize_weights,
@@ -2182,10 +2253,15 @@ Compute an L^p distance between multiparameter persistence landscapes.
   provided slice data (explicit `slices` or geometric `pi`) and then compared.
 
 The integral in the t-parameter is approximated by the trapezoidal rule on the
-common grid stored in the landscape object(s). The sum over k is truncated at
-the stored `kmax`.
+common grid stored in the landscape objects. The two grids must agree
+exactly, since their successive differences are the integration weights.
+Both landscapes must have the same number of layers. Geometric slices must
+have the same directions and offsets in the same order. Explicit chains are
+paired by position, since the two modules may use different labels.
 
-`p` may be any positive real number or `Inf`.
+For finite positive `p`, each slice weight multiplies its integral before
+taking the p-th root. For `p=Inf`, the distance is the largest absolute
+difference over slices with positive weight.
 
 Use the object form when landscapes are already built. Use the module forms when
 you want the owner to construct comparable landscapes from the same slice family
@@ -2197,50 +2273,41 @@ function mp_landscape_distance(
     p::Real=2,
     weight_mode::Symbol=:check
 )::Float64
-    LA.kmax == LB.kmax || error("mp_landscape_distance: kmax mismatch")
-    size(LA.values) == size(LB.values) || error("mp_landscape_distance: values array shape mismatch")
-    length(LA.tgrid) == length(LB.tgrid) || error("mp_landscape_distance: tgrid length mismatch")
-    maximum(abs.(LA.tgrid .- LB.tgrid)) < 1e-12 || error("mp_landscape_distance: tgrid mismatch")
-
-    W = _combine_weights(LA, LB, weight_mode)
+    W = _landscape_comparison_weights(LA, LB, weight_mode)
 
     nd, no, kmax, nt = size(LA.values)
     tg = LA.tgrid
-    pp = float(p)
-
-    if isinf(pp)
-        best = 0.0
-        for i in 1:nd, j in 1:no
-            w = W[i, j]
-            for k in 1:kmax
-                dv = maximum(abs.(view(LA.values, i, j, k, :) .- view(LB.values, i, j, k, :)))
-                best = max(best, w * dv)
-            end
-        end
-        return best
-    end
-
-    pp > 0 || error("mp_landscape_distance: p must be > 0")
-    acc = 0.0
-
+    p > 0 || throw(ArgumentError("mp_landscape_distance: p must be positive"))
+    # The weights are masses, so only the support matters at infinity.
+    # For finite p, divide by the largest difference before taking powers.
+    scale = 0.0
     for i in 1:nd, j in 1:no
-        w = W[i, j]
-        w == 0.0 && continue
-
-        for k in 1:kmax
-            # Integrate |lambda_M - lambda_N|^p over t using trapezoid rule.
-            s = 0.0
-            for it in 1:nt-1
-                dt = tg[it + 1] - tg[it]
-                a1 = abs(LA.values[i, j, k, it] - LB.values[i, j, k, it])
-                a2 = abs(LA.values[i, j, k, it + 1] - LB.values[i, j, k, it + 1])
-                s += 0.5 * (a1^pp + a2^pp) * dt
-            end
-            acc += w * s
+        iszero(W[i,j]) && continue
+        for k in 1:kmax, it in 1:nt
+            scale = max(scale, abs(LA.values[i,j,k,it] - LB.values[i,j,k,it]))
         end
     end
+    (isinf(p) || iszero(scale)) && return scale
 
-    return acc^(1 / pp)
+    pp = float(p)
+    acc = 0.0
+    for i in 1:nd, j in 1:no
+        w = W[i,j]
+        iszero(w) && continue
+        for k in 1:kmax
+            prev = abs(LA.values[i,j,k,1] - LB.values[i,j,k,1]) / scale
+            prev = prev^pp
+            for it in 2:nt
+                next = (abs(LA.values[i,j,k,it] - LB.values[i,j,k,it]) / scale)^pp
+                acc += 0.5 * (prev + next) * (tg[it] - tg[it-1]) * w
+                prev = next
+            end
+        end
+    end
+    result = scale * acc^(1 / pp)
+    isfinite(result) && result > 0 ||
+        throw(ArgumentError("landscape distance exceeds the numerical range, rescale weights or times"))
+    return result
 end
 
 function mp_landscape_distance(
@@ -2281,19 +2348,15 @@ Approximate the L^2 inner product between two multiparameter persistence landsca
 with the integral approximated by the trapezoidal rule on the common grid and
 with slice weights applied.
 
-This is the linear-kernel building block for landscape-based comparisons.
+Geometric slices must agree in direction, offset and order. Explicit chains
+are paired by position.
 """
 function mp_landscape_inner_product(
     LA::MPLandscape,
     LB::MPLandscape;
     weight_mode::Symbol=:check
 )::Float64
-    LA.kmax == LB.kmax || error("mp_landscape_inner_product: kmax mismatch")
-    size(LA.values) == size(LB.values) || error("mp_landscape_inner_product: values array shape mismatch")
-    length(LA.tgrid) == length(LB.tgrid) || error("mp_landscape_inner_product: tgrid length mismatch")
-    maximum(abs.(LA.tgrid .- LB.tgrid)) < 1e-12 || error("mp_landscape_inner_product: tgrid mismatch")
-
-    W = _combine_weights(LA, LB, weight_mode)
+    W = _landscape_comparison_weights(LA, LB, weight_mode)
 
     nd, no, kmax, nt = size(LA.values)
     tg = LA.tgrid
@@ -2363,9 +2426,8 @@ function mp_landscape_kernel(
     if kind == :gaussian
         if gamma === nothing
             sigma > 0 || error("mp_landscape_kernel: sigma must be > 0")
-            gamma = 1.0 / (2.0 * float(sigma)^2)
         end
-        return exp(-float(gamma) * d^2)
+        return _distance_gaussian(d, sigma, gamma)
     elseif kind == :laplacian
         sigma > 0 || error("mp_landscape_kernel: sigma must be > 0")
         return exp(-d / float(sigma))
@@ -2480,13 +2542,9 @@ function mp_landscape(
     end
 
     W = copy(plan.weights)
-    if normalize_weights
-        s = sum(W)
-        s > 0 || error("mp_landscape(plan): total slice weight is zero")
-        W ./= s
-    end
+    _prepare_slice_weights!(W,normalize_weights)
 
-    return MPLandscape(kk, tg, vals, W, copy(plan.dirs), copy(plan.offs))
+    return MPLandscape(kk, tg, vals, W, copy.(plan.dirs), copy.(plan.offs))
 end
 
 include("ambient_landscapes.jl")

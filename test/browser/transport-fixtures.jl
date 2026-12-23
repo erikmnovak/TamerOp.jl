@@ -9,7 +9,9 @@ function _transport_browser_session()
     coarse=A.EncodingMap(P,rightP,[1,1,2,2]);joint=A.joint_encoding(fine,coarse)
     left=TamerOp.EncodingResult(P,M,A.GridEncodingMap(P,([0,1],[0,1])))
     right=TamerOp.EncodingResult(rightP,N,A.GridEncodingMap(rightP,([0],[0,1])))
-    result=TamerOp.common_refinement(left,right,joint);mods=A.translated_modules(result)
+    # The joint map has four source vertices. The planar grids supply the point queries.
+    result=A.encode_pmodules_to_common_poset(M,N,joint)
+    mods=A.translated_modules(result)
     f=A.PMorphism(mods.left,mods.right,[ones(QQ,1,1) for _ in 1:4])
     V.inspection_session(result;sources=(left,right),joint,comparison=f,box=((-1,-1),(2,2)))
 end

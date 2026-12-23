@@ -75,8 +75,8 @@ function _persistence_image_long_columntable(t::FEA.PersistenceImageLongTable)
     ny = length(PI.ygrid)
     n = nx * ny
     id = Vector{String}(undef, n)
-    x = Vector{Float64}(undef, n)
-    y = Vector{Float64}(undef, n)
+    x = similar(PI.xgrid,n)
+    y = similar(PI.ygrid,n)
     value = Vector{Float64}(undef, n)
     k = 1
     @inbounds for ix in 1:nx

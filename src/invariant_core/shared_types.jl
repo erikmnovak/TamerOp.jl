@@ -74,7 +74,8 @@ function SliceSpec(chain::AbstractVector{<:Integer}; values=nothing, weight::Rea
     if values === nothing
         return SliceSpec{Float64,Nothing}(c, nothing, w)
     elseif values isa AbstractVector{<:Integer}
-        return SliceSpec{Float64,Vector{Int}}(c, Int[values...], w)
+        T = all(x -> typemin(Int) <= x <= typemax(Int), values) ? Int : BigInt
+        return SliceSpec{Float64,Vector{T}}(c, T[values...], w)
     elseif values isa AbstractVector{<:Real}
         v = collect(values)
         return SliceSpec{Float64,typeof(v)}(c, v, w)

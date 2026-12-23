@@ -93,6 +93,10 @@ end
         @eval import Tables
         @test Base.get_extension(TamerOp, :TamerOpTablesExt) !== nothing
         @test Tables.columntable(fs) == (id=["a", "b"], x=[1.0, 3.0], y=[2.0, 5.0])
+        k = Int64(1) << 53
+        image = TamerOp.SliceInvariants.persistence_image(Dict((k,k+1)=>1);
+            xgrid=[k,k+1],ygrid=[1])
+        @test Tables.columntable(image).x == [k,k+1]
     end
 end
 

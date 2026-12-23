@@ -222,6 +222,9 @@ end
             @test occursin("curve",ui.error_text[])
             @test V.inspection_selection(s).curve==0
             V.reset_inspection!(s);V.select_inspection!(s;kind=:death,curve=1)
+            check_slider_during_refresh(M,ui,ui.controls.x_slider,0,1)
+            @test V.inspection_selection(s).point==(1,4)
+            @test V.inspection_snapshot(s).metadata.point.zero_halo
             @test ui.figure[]===original && ui.rebuild_count[]==1 && ui.update_count[]>=3
             ui.dispose();@test isempty(ui.observers) && isempty(ui.pointer_observers)
             V.reset_inspection!(s)

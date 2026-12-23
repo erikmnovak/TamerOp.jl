@@ -78,9 +78,9 @@ function check_matching_result_2d(r::MatchingDistanceResult2D; throw::Bool=false
             for (points,indices,other,reverse) in ((w.points_a,w.a_to_b,w.points_b,w.b_to_a),
                                                   (w.points_b,w.b_to_a,w.points_a,w.a_to_b))
                 for (i,j) in enumerate(indices)
-                    owner._check_bottleneck_interval(points[i])
+                    owner._check_metric_interval(points[i])
                     lower<=points[i][1]<=points[i][2]<=upper || push!(issues,"A witness interval leaves the clipped line window.")
-                    0<=j<=length(other) || throw(ArgumentError("Invalid witness index."))
+                    0<=j<=length(other) || Base.throw(ArgumentError("Invalid witness index."))
                     j==0 || reverse[j]==i || push!(issues,"Assignment maps are not inverse.")
                     cost=max(cost,j==0 ? owner._diag_cost(points[i]) : owner._linf_dist(points[i],other[j]))
                 end

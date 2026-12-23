@@ -19,6 +19,18 @@ const AC = TamerOp.AbelianCategories
     include("helpers/encoding_queries.jl")
 end
 
+@testset "Slice grades and distances" begin
+    include("helpers/slice_grades.jl")
+end
+
+@testset "Fenc release requirements" begin
+    include("helpers/fenc_workflows.jl")
+end
+
+@testset "Fenc construction and refinement" begin
+    include("helpers/fenc_refinement.jl")
+end
+
 @testset "Fenc files and encodings" begin
     include("helpers/fenc.jl")
     include("helpers/fenc_export.jl")
@@ -2572,8 +2584,10 @@ end
     @test rank_map(enc, (1, 1), (2, 1)) == 1
     @test rank_map(enc, (1, 1), (5, 5)) == 0
     @test rank_map(enc, (-1, 0), (2, 1); opts=TOA.InvariantOptions(strict=false)) == 0
+    @test TOA.active_generators(enc,(1,1)) == [1,2]
+    @test TOA.active_relations(enc,(2,1)) == [1]
+    @test TOA.encoding_requirements(enc).coarsening === :joins
     @test !describe(enc).materialized
-    @test all(isnothing, enc.M.lazy.active_by_dim)
     @test dimensions(enc) == [0, 1, 1, 1, 1, 2, 1, 0]
     M = encoding_module(enc)
     @test M.dims == dimensions(enc)
@@ -4199,10 +4213,35 @@ with_fields(FIELDS_FULL) do field
         continuous = TamerOp.slice_barcodes(enc; opts=opts,
             directions=[[1.0]], offsets=[[0.0]])
         @test continuous.barcodes[1, 1] == Dict((0.0, 1.0) => 1, (0.0, Inf) => 1)
+        continuous_packed = TamerOp.slice_barcodes(enc; opts=opts,
+            directions=[[1.0]], offsets=[[0.0]], packed=true)
+        @test Dict(only(continuous_packed.barcodes)) == only(continuous.barcodes)
+        @test enc.M.cached_module === nothing
+        for mode in (:L1, :Linf)
+            exact = TamerOp.slice_barcodes(enc; directions=[[1.0],[2.0]], offsets=[[0.0]],
+                normalize_dirs=mode, threads=true)
+            @test all(==(only(continuous.barcodes)), exact.barcodes)
+        end
+        strict = TamerOp.slice_barcodes(enc; directions=[[1.0]], offsets=[[0.0]],
+            opts=OPT.InvariantOptions(strict=true))
+        @test strict.barcodes == continuous.barcodes
+        @test enc.M.cached_module === nothing
         normalized = TamerOp.slice_barcodes(enc; opts=opts,
             directions=[[2.0]], offsets=[[0.0]], normalize_dirs=:L1,
             ts=samples, dedup=false)
         @test normalized.barcodes == sampled.barcodes
+
+        # Translating both the filtration and the basepoint preserves the merge time.
+        for k in (Int64(1) << 53, big(1) << 53)
+            shifted = DT.GradedComplex([Int[1,2],Int[1]], [B], [(k,), (k,), (k+1,)])
+            z = TamerOp.encode(shifted, OPT.FiltrationSpec(kind=:graded);
+                degree=0, field, stage=:encoding_result)
+            bars = TamerOp.slice_barcodes(z; directions=[[1],[2]], offsets=[[k]],
+                packed=true, threads=true).barcodes
+            @test Dict(bars[1,1]) == only(continuous.barcodes)
+            @test Dict(bars[2,1]) == Dict((0,1//2)=>1, (0,Inf)=>1)
+            @test z.M.cached_module === nothing
+        end
 
         # Explicit coarsening puts the edge in the grid cell born at zero.
         coarse_spec = OPT.FiltrationSpec(kind=:graded, axes=([0.0, 2.0],))
@@ -8181,6 +8220,11 @@ end
                                                cache=nothing)
                 @test only(slices.barcodes) == expected_bars
                 @test length(only(slices.barcodes)) == 3
+                packed = TamerOp.slice_barcodes(enc; directions=[[1],[2]], offsets=[[0]],
+                                                packed=true, threads, cache=nothing)
+                @test Dict(packed.barcodes[1,1]) == expected_bars
+                @test Dict(packed.barcodes[2,1]) ==
+                    Dict((AR(0), a/2) => 1, (AR(0), b/2) => 1, (AR(0), Inf) => 1)
             end
             @test enc.M.cached_module === nothing
             measure = TamerOp.rank_signed_measure(enc; cache=nothing)

@@ -7,7 +7,11 @@ async function settled(page){
   await expect.poll(async()=>(await state(page)).summary.listener_errors).toEqual([]);
 }
 async function changed(page,suffix){
-  await settled(page);const r=(await state(page)).summary.revision;await keyboardActivate(control(page,suffix));
+  await settled(page);
+  const button=control(page,suffix);
+  await expect(button).toBeEnabled();
+  const r=(await state(page)).summary.revision;
+  await keyboardActivate(button);
   await expect.poll(async()=>(await state(page)).summary.revision,{timeout:120_000}).toBeGreaterThan(r);
   await expect(control(page,'error')).toBeEmpty();await settled(page);
 }
@@ -40,8 +44,11 @@ test('A91 source memberships, merge nodes, exact endpoints and linked lifecycle'
   expect((await state(page)).selected.vertices).toEqual([1,2,3]);
   await expect(control(page,'readout')).toContainText('source edge (1, 102)');await capture(page,info,'selected-source-merge');
   const r=(await state(page)).summary.revision;await edit(page,'scale','bad');await control(page,'apply-scale').click();
-  await expect(control(page,'error')).not.toBeEmpty();expect((await state(page)).summary.revision).toBe(r);
-  await edit(page,'component','999');await control(page,'select').click();await expect(control(page,'error')).not.toBeEmpty();
+  await expect(control(page,'error')).toContainText('Enter an integer, decimal');
+  expect((await state(page)).summary.revision).toBe(r);
+  await edit(page,'component','999');await control(page,'select').click();
+  // The scale error stays visible until Julia rejects the component selection.
+  await expect(control(page,'error')).toContainText('component must be a birth-vertex index');
   expect((await state(page)).summary.revision).toBe(r);
   await changed(page,'previous');expect((await state(page)).summary.components).toBe(2);expect((await state(page)).selection.event).toBeNull();
   await changed(page,'next');expect((await state(page)).summary.components).toBe(1);

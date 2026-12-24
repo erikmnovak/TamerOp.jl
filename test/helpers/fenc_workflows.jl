@@ -23,6 +23,34 @@ let
         """)
     end
 
+    @testset "Requirements and lazy comparisons use the same source and field" begin
+        finite(vertices,relations; field="Q") = workflow_encoding("""
+            fenc finite
+            field $field
+            vertices $vertices
+            relations $relations
+            target source
+            classifier identity
+            diagram constant 1
+            """)
+        chain = finite("3","chain")
+        edges = "2\np q\nq r"
+        named = finite("p q r",edges)
+        other = finite("3","chain";field="Fp 2")
+        for (a,b) in ((chain,finite("4","chain")), (chain,finite("3","0")),
+                      (chain,named), (named,finite("p q s","2\np q\nq s")), (chain,other))
+            @test_throws ArgumentError TOA.encoding_requirements(a,b)
+            @test_throws ArgumentError common_refinement(a,b;realized=true,lazy=true)
+            @test !TOA.encoding_requirements(a,b;mode=:stored).lazy_joint
+        end
+        @test 1 in intersect(TOA.encoding_fiber(chain,1),TOA.encoding_fiber(other,1))
+        for (b,budget) in ((finite("p q r",edges),1), (finite("r q p",edges),3))
+            @test TOA.encoding_requirements(named,b;max_cells=budget).lazy_joint
+            joint = common_refinement(named,b;realized=true,lazy=true,max_cells=budget)
+            @test TOA.locate(encoding_map(joint),"p") == (1,TOA.locate(encoding_map(b),"p"))
+        end
+    end
+
     @testset "Transport through a nonidentity arrow" begin
         for field in ("Q","Fp 3","Fp 5")
             a = arrow(2;field)

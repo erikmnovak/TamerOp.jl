@@ -220,14 +220,13 @@ function encoding_requirements(A::EncodingResult,B::EncodingResult;mode=:pullbac
     _fenc_cell_budget(max_cells)
     max_regions === nothing || (max_regions isa Int && max_regions>0) ||
         _fenc_error("expected a positive max_regions or nothing")
-    route = _comparison_plan(A,B,mode,witness,max_cells).route
-    if route === :stored
-        return (;mode,route,pullback=nothing,cells_upper_bound=nothing,
+    if mode === :stored
+        return (;mode,route=:stored,pullback=nothing,cells_upper_bound=nothing,
                 pairs_upper_bound=nothing,order_bits_upper_bound=nothing,
                 max_regions,max_cells,lazy_joint=false)
     end
-    a,b = _refinement_partition(A),_refinement_partition(B)
-    _common_source(a,b)
+    a,b = _joint_partitions(A,B,max_cells)
+    route = _comparison_plan(A,B,mode,witness,max_cells).route
     cells = if a.domain === :finite
         big(a.source.n)
     elseif a.classifier !== :regions && b.classifier !== :regions

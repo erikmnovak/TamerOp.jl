@@ -282,13 +282,52 @@
         end
     end
 
+    @testset "Vector coordinates are checked by value in Fenc queries" begin
+        doc = read_fenc(IOBuffer(files["basic/lattice.fenc"]))
+        e = encode(doc)
+        pi, M = encoding_map(e), encoding_module(e)
+        x = Any[0]
+        @test TOA.locate(doc,x) == TOA.locate(pi,x) == 2
+        @test rank_map(e,x,x) == rank_map(M,pi,x,x) == 2
+        @test TOA.check_rank_query_points(pi,x,x).valid
+        for bad in (Any[false], Any[1//2], Any["0"])
+            @test_throws ArgumentError TOA.locate(doc,bad)
+            @test_throws ArgumentError TOA.locate(pi,bad)
+            @test !TOA.check_rank_query_points(pi,bad,bad).valid
+        end
+    end
+
     @testset "Lattice grades and samples at the edge of a window" begin
         face = FZ.Face(2,[false,true])
         lattice = encode(FZ.Flange{QQ}(2,[FZ.IndFlat(face,[0,0])],
                          [FZ.IndInj(face,[0,0])],ones(QQ,1,1)))
+        pi, M = encoding_map(lattice), encoding_module(lattice)
+        rq = IC.RankQueryCache(pi)
+        opts = OPT.InvariantOptions()
+        wide = big(2)^64
+        for p in ((Int32(0),0), (big(0),0), (0,UInt(0)), (wide,0), [-wide,big(0)])
+            @test Inv.rank_query(M,pi,p,p,opts;rq_cache=rq) ==
+                  Inv.rank_query(M,pi,p,p,opts) == Int(iszero(first(p)))
+        end
+        @test_throws ArgumentError Inv.rank_query(M,pi,(wide,0),(wide-1,0),opts;rq_cache=rq)
+        @test IC.loc_cache_size(rq) == 1
+        @test TOA.locate(pi,(0.25,0.0)) == TOA.locate(pi,(0,0))
         for e in (lattice,coarsen(lattice),reopen(lattice))
-            @test TOA.dim_at(e,(0,0)) == rank_map(e,(0,0),(0,0)) == 1
-            for p in ((0.25,0.0),[0.25,0.0])
+            classifier = encoding_map(e)
+            v = TOA.locate(classifier,(0,0))
+            f = TOA.encoding_fiber(e,v)
+            joint = common_refinement(e,e;realized=true,lazy=true)
+            both = intersect(f,f)
+            for p in ((0,0), (Int32(0),0), (big(0),0), (0,UInt(0)))
+                @test TOA.dim_at(e,p) == rank_map(e,p,p) == 1
+                @test TOA.check_rank_query_points(classifier,p,p).valid
+                @test p in f && p in both
+                @test TOA.locate(encoding_map(joint),p) == (v,v)
+            end
+            for p in ((0.25,0.0),[0.25,0.0],(true,false))
+                @test_throws ArgumentError p in f
+                @test_throws ArgumentError p in both
+                @test_throws ArgumentError TOA.locate(encoding_map(joint),p)
                 @test_throws ArgumentError TOA.dim_at(e,p)
                 @test_throws ArgumentError restricted_hilbert(encoding_module(e),encoding_map(e),p)
                 @test_throws ArgumentError TOA.structure_map(e,p,p)

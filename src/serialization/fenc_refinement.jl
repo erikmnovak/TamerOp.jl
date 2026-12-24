@@ -80,12 +80,10 @@ function _common_source(a,b)
     return a.source
 end
 
-function _finite_joint(Q,R,limit)
+function _check_finite_source(Q,R,limit)
     Q.n == R.n && (Q.labels === nothing) == (R.labels === nothing) ||
         _fenc_error("different finite sources")
-    Q.labels === nothing || _refinement_limit(Q.n,limit,"max_cells")
-    names = Q.labels === nothing ? nothing : _fenc_finite_grades(Q,1:Q.n)
-    if names !== nothing
+    if Q.labels !== nothing
         keys(Q.labels) == keys(R.labels) || _fenc_error("different finite grade names")
     end
     if Q.labels != R.labels || Q.sizes != R.sizes || Q.succ != R.succ
@@ -98,7 +96,7 @@ function _finite_joint(Q,R,limit)
             end
         end
     end
-    return names
+    return nothing
 end
 
 # Normalize parameter names by index. The parsed expressions already refer
@@ -219,7 +217,7 @@ function _realized_partition(A,B;max_regions,max_cells,auxiliary=nothing)
         _check_refinement_input(auxiliary)
         c = _refinement_partition(auxiliary)
         _common_source(a,c)
-        finite && _finite_joint(source,c.source,max_cells)
+        finite && _check_finite_source(source,c.source,max_cells)
     end
     inputs = extra ? (A,B,auxiliary) : (A,B)
     docs = extra ? (a,b,c) : (a,b)
@@ -246,7 +244,9 @@ function _realized_partition(A,B;max_regions,max_cells,auxiliary=nothing)
     end
     pair(x) = map(e -> EncodingCore.locate(e.pi,x),inputs)
     if finite
-        names = _finite_joint(source,b.source,max_cells)
+        _check_finite_source(source,b.source,max_cells)
+        source.labels === nothing || _refinement_limit(source.n,max_cells,"max_cells")
+        names = source.labels === nothing ? nothing : _fenc_finite_grades(source,1:source.n)
         if grades
             _refinement_limit(source.n,max_cells,"max_cells")
             _refinement_limit(source.n,max_regions,"max_regions")
@@ -401,21 +401,26 @@ struct LazyJointEncoding{L,R}
     right::R
     max_cells::Union{Nothing,Int}
 end
-function _lazy_joint(A,B,max_cells)
-    _fenc_cell_budget(max_cells)
+function _joint_partitions(A,B,max_cells)
     _check_refinement_input(A)
     _check_refinement_input(B)
     a,b = _refinement_partition(A),_refinement_partition(B)
     _common_source(a,b)
-    a.domain === :finite && _finite_joint(a.source,b.source,max_cells)
     if A isa EncodingResult && B isa EncodingResult
         Results._coefficient_field(A) == Results._coefficient_field(B) ||
             _fenc_error("different coefficient fields")
     end
+    a.domain === :finite && _check_finite_source(a.source,b.source,max_cells)
+    return a,b
+end
+function _lazy_joint(A,B,max_cells)
+    _fenc_cell_budget(max_cells)
+    _joint_partitions(A,B,max_cells)
     return LazyJointEncoding(A,B,max_cells)
 end
 EncodingCore.encoding_map(view::LazyJointEncoding) = view
-_joint_pair(view,x) = (EncodingCore.locate(view.left.pi,x),EncodingCore.locate(view.right.pi,x))
+_joint_pair(view,x) = (EncodingCore._rank_label(view.left.pi,x,true),
+                       EncodingCore._rank_label(view.right.pi,x,true))
 EncodingCore.locate(v::LazyJointEncoding,x) = _joint_pair(v,x)
 EncodingCore.locate(v::LazyJointEncoding,x::NTuple{N,<:Real}) where N = _joint_pair(v,x)
 EncodingCore.locate(v::LazyJointEncoding,x::AbstractVector) = _joint_pair(v,x)

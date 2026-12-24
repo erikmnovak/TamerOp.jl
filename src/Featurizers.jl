@@ -8325,8 +8325,8 @@ end
 """
     matching_distance(encA, encB; method=:auto, opts=InvariantOptions(), kwargs...)
 
-Distance between two encoded modules, assuming a common encoding map `pi` (as produced by
-`encode([A,B]; ...)` style common-encoding).
+Both modules must use the same poset and classifier. For two flanges
+`F` and `G`, construct them with `encA, encB = encode((F, G); backend=:zn)`.
 
 `method`:
 - `:auto` or `:approx`    uses `Invariants.matching_distance_approx`

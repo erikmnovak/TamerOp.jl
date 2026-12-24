@@ -264,7 +264,6 @@ Construct a one-step upset presentation over the ambient poset `P`.
 
 - `U0` and `U1` are expected to contain labels already attached to `P`.
 - The constructor does **not** close generator labels for you.
-- There are no legacy aliases and no hidden encode-vs-pmodule bridges here.
 - `field=...` is only for coefficient coercion; use `UpsetPresentation{K}(...)`
   when you want the coefficient type to be explicit in the call signature.
 
@@ -350,7 +349,6 @@ Construct a one-step downset copresentation over the ambient poset `P`.
 
 - `D0` and `D1` are expected to contain labels already attached to `P`.
 - The constructor does **not** close generator labels for you.
-- There are no legacy aliases and no hidden encode-vs-pmodule bridges here.
 - `field=...` is only for coefficient coercion; use
   `DownsetCopresentation{K}(...)` when you want the coefficient type to be
   explicit in the call signature.

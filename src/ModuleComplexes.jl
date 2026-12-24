@@ -2079,21 +2079,14 @@ end
 """
     _bases_from_injective_gens(gens) -> Vector{Int}
 
-Internal helper used by injective chain-map lifting.
-
-In the current codebase, `DerivedFunctors.InjectiveResolution.gens[b+1]` is already a
-flat `Vector{Int}` containing the *base vertices* (one per principal downset summand,
-with repetition).
-
-Older versions stored injective generators in a "gens_at" format:
-a vector indexed by vertices, where `gens_at[u]` was a list of generators based at `u`.
-
-This function accepts both layouts and returns the canonical flat list of base vertices.
+Return one base vertex per principal downset summand, with repetition.
+For an injective resolution, `gens[b+1]` already lists the base vertices
+in degree `b`. For generators grouped by vertex, repeat each vertex once
+per generator in its group.
 """
 function _bases_from_injective_gens(gens)::Vector{Int}
     isempty(gens) && return Int[]
 
-    # New format: already a flat list of base vertices.
     if gens isa Vector{Int}
         return gens
     end
@@ -2101,7 +2094,7 @@ function _bases_from_injective_gens(gens)::Vector{Int}
         return [Int(x) for x in gens]
     end
 
-    # Older format: gens[u] is iterable, with one entry per generator based at u.
+    # Each entry in gens[u] represents one generator based at u.
     bases = Int[]
     for u in 1:length(gens)
         for _ in gens[u]
@@ -3070,18 +3063,26 @@ Each helper returns the same structured summary as `describe(...)`, but under a
 subsystem-specific name that is easier to discover from notebook and REPL
 workflows.
 
-Typical cheap-first workflow
+Take the interval module `M` on its finite poset. The complex with a zero
+map from `M` in degree 0 to `M` in degree 1 has cohomology `M` in both
+degrees. Applying derived Hom into `M` reverses the degrees of the two
+copies.
+
 ```julia
-# After building modules M and N on the same finite poset:
-C = ModuleCochainComplex([M, M], [zero_morphism(M, M)]; tmin=0)
-module_complex_summary(C)
+using TamerOp
+import TamerOp.Advanced as A
+import TamerOp.PLBackend as B
 
-H0 = cohomology_module(C, 0)
-R = RHomComplex(C, N; maxlen=1)
-rhom_summary(R)
+enc = encode([B.BoxUpset([0.0])], [B.BoxDownset([1.0])]; backend=:pl_backend)
+M = encoding_module(enc)
+C = A.ModuleCochainComplex([M, M], [A.zero_morphism(M, M)]; tmin=0)
+@assert A.module_complex_summary(C).degree_range == 0:1
+H0 = A.cohomology_module(C, 0)
 
-HX = hyperExt(C, N; maxlen=1)
-hyperext_summary(HX)
+R = A.RHomComplex(C, M; maxlen=1)
+A.rhom_summary(R)
+HX = A.hyperExt(C, M; maxlen=1)
+@assert A.hyperext_summary(HX).nonzero_degrees == (-1, 0)
 ```
 """
 @inline module_complex_summary(C::ModuleCochainComplex) = describe(C)

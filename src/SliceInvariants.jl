@@ -2256,16 +2256,45 @@ Normalization:
 Examples
 --------
 
-R^2 / PL encodings:
+On the real plane, compare the unit square with the zero module. The
+sampled distance depends on the time grid along each line.
 
-    dirs = sample_directions_2d(max_den=5)
-    d = matching_distance_approx(M, N, pi; directions=dirs, offsets=[x0], tmin=0, tmax=1)
+```julia
+using TamerOp
+import TamerOp.Advanced as A
+import TamerOp.Invariants as I
 
-Z^2 encodings (integer directions and integer steps):
+enc = encode([A.BoxUpset([0.0, 0.0])], [A.BoxDownset([1.0, 1.0])]; backend=:pl_backend)
+M, pi = encoding_module(enc), encoding_map(enc)
+N = TamerOp.Modules.zero_pmodule(encoding_poset(enc))
+opts = A.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
 
-    dirsZ = sample_directions_2d(max_den=5, normalize=:none)
-    d = matching_distance_approx(M, N, pi; directions=dirsZ, offsets=[g0],
-                                 normalize_dirs=:none, ts=0:50)
+dirs = I.sample_directions_2d(max_den=5)
+d = I.matching_distance_approx(M, N, pi, opts; directions=dirs, offsets=[[0.0, 0.0]],
+                               tmin=-1.0, tmax=3.0, nsteps=65)
+@assert d > 0
+```
+
+On the integer lattice, keep the directions integral and take one step
+in the given direction per unit of time.
+
+```julia
+using TamerOp
+import TamerOp.FlangeZn as FZ
+import TamerOp.Invariants as I
+
+tau = FZ.face(2, [])
+F = FZ.Flange(2, [FZ.IndFlat(tau, [0, 0])], [FZ.IndInj(tau, [2, 2])],
+              reshape(TamerOp.QQ[1], 1, 1))
+enc = encode(F; backend=:zn)
+M, pi = encoding_module(enc), encoding_map(enc)
+N = TamerOp.Modules.zero_pmodule(encoding_poset(enc))
+
+dirs = I.sample_directions_2d(max_den=5, normalize=:none)
+d = I.matching_distance_approx(M, N, pi; directions=dirs, offsets=[(0, 0)],
+                               normalize_dirs=:none, ts=-1:3)
+@assert d == 0.75
+```
 """
 function sample_directions_2d(; max_den::Int=8, include_axes::Bool=false, normalize::Symbol=:L1)
     max_den >= 1 || error("sample_directions_2d: max_den must be >= 1")
@@ -5113,21 +5142,24 @@ feature arrays.
 
 ```julia
 using TamerOp
+import TamerOp.Advanced as A
 
-# Assume `pi` is an encoding map and `M`, `N` are modules on its region poset.
-opts = TamerOp.Advanced.InvariantOptions(box=([0.0], [3.0]))
+enc = encode([A.BoxUpset([0.0])], [A.BoxDownset([2.0])]; backend=:pl_backend)
+M, pi = encoding_module(enc), encoding_map(enc)
+N = TamerOp.Modules.zero_pmodule(encoding_poset(enc))
+opts = A.InvariantOptions(box=([0.0], [3.0]))
 
-plan = TamerOp.Advanced.compile_slice_plan(
+plan = A.compile_slice_plan(
     pi, opts; directions=[[1.0]], offsets=[[0.0], [1.0]], tmin=0.0, tmax=3.0, nsteps=33
 )
-cache = TamerOp.Advanced.module_cache(M)
-paircache = TamerOp.Advanced.module_cache(M, N)
+cache = A.module_cache(M)
+paircache = A.module_cache(M, N)
 
-TamerOp.describe(plan)
-TamerOp.Advanced.slice_plan_summary(plan)
-TamerOp.Advanced.run_invariants(plan, cache, TamerOp.Advanced.SliceBarcodesTask())
-TamerOp.Advanced.run_invariants(plan, paircache, TamerOp.Advanced.SliceDistanceTask())
-TamerOp.Advanced.slice_features(M, plan; featurizer=:landscape)
+describe(plan)
+A.slice_plan_summary(plan)
+A.run_invariants(plan, cache, A.SliceBarcodesTask())
+A.run_invariants(plan, paircache, A.SliceDistanceTask())
+A.slice_features(M, plan; featurizer=:landscape)
 ```
 """
 @inline landscape_summary(pl::PersistenceLandscape1D) = describe(pl)

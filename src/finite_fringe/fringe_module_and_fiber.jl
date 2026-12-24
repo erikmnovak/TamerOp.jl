@@ -492,9 +492,6 @@ Construct a finite-fringe module over the coefficient field `field`.
   type; this keeps examples mathematically explicit and avoids hidden defaults.
 - This constructor expects already-closed `Upset` and `Downset` objects. It
   does not close generator sets for you.
-- There are no legacy aliases and no hidden encode-vs-pmodule bridges on this
-  constructor path; it directly builds a fringe module from the supplied
-  presentation data.
 - For hand-built data, run `check_fringe_module(M)` after construction if you
   want a structured validation report.
 
@@ -579,8 +576,6 @@ Equivalently, the presentation matrix is the `1 x 1` matrix `[scalar]`.
   supports. If you start from generators, use `principal_upset`,
   `principal_downset`, `upset_from_generators`, or `downset_from_generators`
   first.
-- There are no legacy aliases and no hidden encode-vs-pmodule bridges here;
-  this constructor directly produces a fringe module.
 
 # Examples
 

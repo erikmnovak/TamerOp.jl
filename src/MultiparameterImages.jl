@@ -104,14 +104,18 @@ import ..Fibered2D: FiberedArrangement2D, FiberedBarcodeCache2D,
 A single slice line for the Carriere MPPI construction.
 
 This is the advanced line object stored inside an [`MPPDecomposition`](@ref).
-In the usual workflow you inspect it rather than constructing it yourself:
+To inspect the first line, extract it from the sampled tracks.
 
 ```julia
-decomp = mpp_decomposition(M, pi; N=8)
-line = first(line_specs(decomp))
-describe(line)
-mpp_line_spec_summary(line)
-check_mpp_line_spec(line)
+using TamerOp
+import TamerOp.Advanced as A
+
+enc = encode([A.BoxUpset([0.0, 0.0])], [A.BoxDownset([1.0, 1.0])]; backend=:pl_backend)
+opts = A.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
+decomp = mpp_decomposition(enc; opts, N=8)
+line = first(A.line_specs(decomp))
+@assert A.check_mpp_line_spec(line).valid
+A.mpp_line_spec_summary(line)
 ```
 
 Fields
@@ -175,12 +179,12 @@ end
 
 Owner-local summary alias for [`describe(line)`](@ref).
 
-Typical workflow:
-
 ```julia
-line = first(line_specs(decomp))
-mpp_line_spec_summary(line)
-check_mpp_line_spec(line)
+import TamerOp.Advanced as A
+
+line = A.MPPLineSpec([0.5, 0.5], 0.0, [0.0, 0.0], inv(sqrt(2.0)))
+@assert A.mpp_line_spec_summary(line).direction == [0.5, 0.5]
+A.mpp_line_spec_summary(line)
 ```
 """
 @inline mpp_line_spec_summary(line::MPPLineSpec) = describe(line)
@@ -212,11 +216,11 @@ end
 
 Validate a hand-built [`MPPLineSpec`](@ref).
 
-Typical workflow:
-
 ```julia
-line = first(line_specs(decomp))
-check_mpp_line_spec(line)
+import TamerOp.Advanced as A
+
+line = A.MPPLineSpec([0.5, 0.5], 0.0, [0.0, 0.0], inv(sqrt(2.0)))
+@assert A.check_mpp_line_spec(line).valid
 ```
 """
 function check_mpp_line_spec(line::MPPLineSpec; throw::Bool=false)
@@ -286,10 +290,14 @@ This is the canonical intermediate object for the multiparameter-image
 workflow:
 
 ```julia
-decomp = mpp_decomposition(M, pi; N=8, delta=:auto)
-describe(decomp)
-TamerOp.Advanced.mpp_decomposition_summary(decomp)
-TamerOp.Advanced.check_mpp_decomposition(decomp)
+using TamerOp
+import TamerOp.Advanced as A
+
+enc = encode([A.BoxUpset([0.0, 0.0])], [A.BoxDownset([1.0, 1.0])]; backend=:pl_backend)
+opts = A.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
+decomp = mpp_decomposition(enc; opts, N=8)
+@assert A.check_mpp_decomposition(decomp).valid
+@assert describe(decomp).nlines == 23
 img = TamerOp.Invariants.mpp_image(decomp; resolution=24, sigma=0.2)
 ```
 
@@ -335,10 +343,14 @@ This is the canonical image object returned by [`mpp_image`](@ref). The cheap
 workflow is:
 
 ```julia
-img = mpp_image(M, pi; resolution=24, sigma=0.2, N=8)
+using TamerOp
+import TamerOp.Advanced as A
+
+enc = encode([A.BoxUpset([0.0, 0.0])], [A.BoxDownset([1.0, 1.0])]; backend=:pl_backend)
+opts = A.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
+img = mpp_image(enc; opts, resolution=24, sigma=0.2, N=8)
+@assert A.check_mpp_image(img).valid
 describe(img)
-mpp_image_summary(img)
-check_mpp_image(img)
 ```
 
 Use [`mpp_image_distance`](@ref) and [`mpp_image_kernel`](@ref) for direct
@@ -496,12 +508,16 @@ end
 
 Owner-local summary alias for [`describe(decomp)`](@ref).
 
-Typical workflow:
-
 ```julia
-decomp = mpp_decomposition(M, pi; N=8)
-mpp_decomposition_summary(decomp)
-check_mpp_decomposition(decomp)
+using TamerOp
+import TamerOp.Advanced as A
+
+enc = encode([A.BoxUpset([0.0, 0.0])], [A.BoxDownset([1.0, 1.0])]; backend=:pl_backend)
+opts = A.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
+decomp = mpp_decomposition(enc; opts, N=8)
+info = mpp_decomposition_summary(decomp)
+@assert info.nlines == 23
+@assert info.box == opts.box
 ```
 """
 @inline mpp_decomposition_summary(decomp::MPPDecomposition) = describe(decomp)
@@ -548,12 +564,14 @@ end
 
 Owner-local summary alias for [`describe(img)`](@ref).
 
-Typical workflow:
-
 ```julia
-img = mpp_image(M, pi; resolution=24, sigma=0.2, N=8)
-mpp_image_summary(img)
-check_mpp_image(img)
+using TamerOp
+import TamerOp.Advanced as A
+
+enc = encode([A.BoxUpset([0.0, 0.0])], [A.BoxDownset([1.0, 1.0])]; backend=:pl_backend)
+opts = A.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
+img = mpp_image(enc; opts, resolution=24, sigma=0.2, N=8)
+@assert mpp_image_summary(img).image_shape == (24, 24)
 ```
 """
 @inline mpp_image_summary(img::MPPImage) = describe(img)
@@ -820,15 +838,20 @@ end
 
 Build sampled bottleneck tracks from a fibered barcode cache.
 
-This is the cheap-first entrypoint when you already have a
-[`FiberedBarcodeCache2D`](@ref). It builds only the geometric decomposition, not
-the final image. A typical staged workflow is:
+With a [`FiberedBarcodeCache2D`](@ref), you can compute and inspect the tracks
+before choosing a resolution and bandwidth for the image.
 
 ```julia
-cache = TamerOp.Advanced.fibered_barcode_cache_2d(M, pi; precompute=:barcodes)
+using TamerOp
+import TamerOp.Advanced as A
+
+enc = encode([A.BoxUpset([0.0, 0.0])], [A.BoxDownset([1.0, 1.0])]; backend=:pl_backend)
+opts = A.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
+M, pi = encoding_module(enc), encoding_map(enc)
+cache = A.fibered_barcode_cache_2d(M, pi, opts; precompute=:barcodes)
 decomp = TamerOp.Invariants.mpp_decomposition(cache; N=8, delta=:auto)
-TamerOp.Advanced.mpp_decomposition_summary(decomp)
 img = TamerOp.Invariants.mpp_image(decomp; resolution=24, sigma=0.2)
+@assert mpp_image_summary(img).nlines == mpp_decomposition_summary(decomp).nlines
 ```
 
 Keyword arguments
@@ -1131,12 +1154,15 @@ Keyword arguments
 - `segment_prune`: if true, use exact bounding-box pruning inside the nearest-segment search
   (this does not change the result; it only reduces work).
 
-Typical workflow:
-
 ```julia
-decomp = mpp_decomposition(M, pi; N=8)
+using TamerOp
+import TamerOp.Advanced as A
+
+enc = encode([A.BoxUpset([0.0, 0.0])], [A.BoxDownset([1.0, 1.0])]; backend=:pl_backend)
+opts = A.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
+decomp = mpp_decomposition(enc; opts, N=8)
 img = TamerOp.Invariants.mpp_image(decomp; resolution=24, sigma=0.2)
-TamerOp.Advanced.mpp_image_summary(img)
+mpp_image_summary(img)
 ```
 
 Use [`mpp_image_distance`](@ref) and [`mpp_image_kernel`](@ref) once images are
@@ -1385,14 +1411,18 @@ This wrapper:
 Opts usage:
 - `opts.box` and `opts.strict` control arrangement/windowing behavior.
 
-This is the canonical high-level entrypoint when you start from a module and
-encoding map. The decomposition-specific keywords `N`, `delta`, `q`, and
-`tie_break` are threaded through to the owner-level decomposition routine.
-
-Typical workflow:
+Pass `N`, `delta`, `q` and `tie_break` to control how the tracks are sampled
+and weighted. For `N=8` and `delta=:auto`, the two corner fans contribute
+seven lines each and the diagonal sweep contributes nine.
 
 ```julia
-decomp = mpp_decomposition(M, pi; N=8, delta=:auto)
+using TamerOp
+import TamerOp.Advanced as A
+
+enc = encode([A.BoxUpset([0.0, 0.0])], [A.BoxDownset([1.0, 1.0])]; backend=:pl_backend)
+opts = A.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
+M, pi = encoding_module(enc), encoding_map(enc)
+decomp = mpp_decomposition(M, pi; opts, N=8, delta=:auto)
 mpp_decomposition_summary(decomp)
 ```
 """
@@ -1425,11 +1455,16 @@ Compute the 2D MPP image for `M` over `pi` via a fibered cache.
 Opts usage:
 - `opts.box` and `opts.strict` control arrangement/windowing behavior.
 
-This is the canonical direct workflow when you want the final image and do not
-need to inspect the intermediate decomposition:
+To compute the image directly, supply the module and its classifier together.
 
 ```julia
-img = mpp_image(M, pi; resolution=24, sigma=0.2, N=8)
+using TamerOp
+import TamerOp.Advanced as A
+
+enc = encode([A.BoxUpset([0.0, 0.0])], [A.BoxDownset([1.0, 1.0])]; backend=:pl_backend)
+opts = A.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
+M, pi = encoding_module(enc), encoding_map(enc)
+img = mpp_image(M, pi; opts, resolution=24, sigma=0.2, N=8)
 mpp_image_summary(img)
 ```
 """
@@ -1548,13 +1583,17 @@ A sampled multiparameter persistence landscape.
 
 This object stores a finite family of one-parameter persistence landscapes,
 indexed by slice direction and offset, together with slice weights and a common
-evaluation grid. The cheap workflow is:
+evaluation grid. The example samples the diagonal through the origin.
 
 ```julia
-L = mp_landscape(M, pi; directions=dirs, offsets=offs, ts=0:40, kmax=3)
+using TamerOp
+import TamerOp.Advanced as A
+
+enc = encode([A.BoxUpset([0.0, 0.0])], [A.BoxDownset([1.0, 1.0])]; backend=:pl_backend)
+opts = A.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
+L = mp_landscape(enc; opts, directions=[(1, 1)], offsets=[(0, 0)], ts=-1:0.25:3, kmax=3)
+@assert A.check_mp_landscape(L).valid
 describe(L)
-mp_landscape_summary(L)
-check_mp_landscape(L)
 ```
 
 Use [`mp_landscape_distance`](@ref), [`mp_landscape_inner_product`](@ref), and
@@ -1611,12 +1650,15 @@ end
 
 Owner-local summary alias for [`describe(L)`](@ref).
 
-Typical workflow:
-
 ```julia
-L = mp_landscape(M, pi; directions=dirs, offsets=offs, ts=0:40, kmax=3)
-mp_landscape_summary(L)
-check_mp_landscape(L)
+using TamerOp
+import TamerOp.Advanced as A
+
+enc = encode([A.BoxUpset([0.0, 0.0])], [A.BoxDownset([1.0, 1.0])]; backend=:pl_backend)
+opts = A.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
+L = mp_landscape(enc; opts, directions=[(1, 1)], offsets=[(0, 0)], ts=-1:0.25:3, kmax=3)
+info = mp_landscape_summary(L)
+@assert (info.ndirections, info.noffsets, info.kmax) == (1, 1, 3)
 ```
 """
 @inline mp_landscape_summary(L::MPLandscape) = describe(L)
@@ -1682,11 +1724,14 @@ end
 
 Validate a hand-built [`MPPDecomposition`](@ref).
 
-Typical workflow:
-
 ```julia
-decomp = mpp_decomposition(M, pi; N=8)
-check_mpp_decomposition(decomp)
+using TamerOp
+import TamerOp.Advanced as A
+
+enc = encode([A.BoxUpset([0.0, 0.0])], [A.BoxDownset([1.0, 1.0])]; backend=:pl_backend)
+opts = A.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
+decomp = mpp_decomposition(enc; opts, N=8)
+@assert A.check_mpp_decomposition(decomp).valid
 ```
 """
 function check_mpp_decomposition(decomp::MPPDecomposition; throw::Bool=false)
@@ -1732,11 +1777,14 @@ end
 
 Validate a hand-built [`MPPImage`](@ref).
 
-Typical workflow:
-
 ```julia
-img = mpp_image(M, pi; resolution=24, sigma=0.2, N=8)
-check_mpp_image(img)
+using TamerOp
+import TamerOp.Advanced as A
+
+enc = encode([A.BoxUpset([0.0, 0.0])], [A.BoxDownset([1.0, 1.0])]; backend=:pl_backend)
+opts = A.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
+img = mpp_image(enc; opts, resolution=24, sigma=0.2, N=8)
+@assert A.check_mpp_image(img).valid
 ```
 """
 function check_mpp_image(img::MPPImage; throw::Bool=false)
@@ -1763,11 +1811,14 @@ end
 
 Validate a hand-built [`MPLandscape`](@ref).
 
-Typical workflow:
-
 ```julia
-L = mp_landscape(M, pi; directions=dirs, offsets=offs, ts=0:40, kmax=3)
-check_mp_landscape(L)
+using TamerOp
+import TamerOp.Advanced as A
+
+enc = encode([A.BoxUpset([0.0, 0.0])], [A.BoxDownset([1.0, 1.0])]; backend=:pl_backend)
+opts = A.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
+L = mp_landscape(enc; opts, directions=[(1, 1)], offsets=[(0, 0)], ts=-1:0.25:3, kmax=3)
+@assert A.check_mp_landscape(L).valid
 ```
 """
 function check_mp_landscape(L::MPLandscape; throw::Bool=false)
@@ -2403,12 +2454,19 @@ Supported kinds
 These are intended as practical building blocks for statistics and kernel
 methods using multiparameter persistence.
 
-Typical workflow:
-
 ```julia
-LM = mp_landscape(M, pi; directions=dirs, offsets=offs, ts=0:40)
-LN = mp_landscape(N, pi; directions=dirs, offsets=offs, ts=0:40)
-TamerOp.Invariants.mp_landscape_kernel(LM, LN; kind=:gaussian, sigma=1.0)
+using TamerOp
+import TamerOp.Advanced as A
+
+enc = encode([A.BoxUpset([0.0, 0.0])], [A.BoxDownset([1.0, 1.0])]; backend=:pl_backend)
+opts = A.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
+M, pi = encoding_module(enc), encoding_map(enc)
+N = TamerOp.Modules.zero_pmodule(encoding_poset(enc))
+slices = (; opts, directions=[(1, 1)], offsets=[(0, 0)], ts=-1:0.25:3)
+LM = mp_landscape(M, pi; slices...)
+LN = mp_landscape(N, pi; slices...)
+k = TamerOp.Invariants.mp_landscape_kernel(LM, LN; kind=:gaussian, sigma=1.0)
+@assert 0 < k < 1
 ```
 """
 function mp_landscape_kernel(

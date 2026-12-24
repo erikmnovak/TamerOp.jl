@@ -3674,10 +3674,17 @@ tuple, and the corresponding component names.
 Examples
 --------
 ```julia
+using TamerOp
+import TamerOp.FlangeZn as FZ
 import TamerOp.SignedMeasures as SM
 
-# For a module M on a lattice encoding with classifier pi and options opts,
-# select one diagonal slice through the origin.
+tau = FZ.face(2, [])
+F = FZ.Flange(2, [FZ.IndFlat(tau, [0, 0])], [FZ.IndInj(tau, [2, 2])],
+              reshape(TamerOp.QQ[1], 1, 1))
+enc = encode(F; backend=:zn)
+M, pi = encoding_module(enc), encoding_map(enc)
+opts = TamerOp.Advanced.InvariantOptions(box=([-1, -1], [3, 3]))
+
 slices = (; directions=[(1, 1)], offsets=[(0, 0)], ts=-1:3)
 out = SM.mma_decomposition(M, pi, opts; method=:all, slice_kwargs=slices)
 SM.component_names(out)

@@ -1326,12 +1326,6 @@ Special case (performance + usability):
   If P1 and P2 have identical leq matrices (even if they are different objects),
   this function rebases M2 onto P1 so that Hom works without blowing up to a product.
 
-Typical usage:
-    out = encode_pmodules_to_common_poset(M1, M2)
-    mods = translated_modules(out)
-    H = Hom(mods.left, mods.right)
-    d = dim(H)
-
 # Examples
 
 ```jldoctest
@@ -1366,6 +1360,11 @@ julia> TamerOp.describe(out).kind
 
 julia> CO.translated_modules(out).left.Q === CO.common_poset(out)
 true
+
+julia> mods = translated_modules(out);
+
+julia> TamerOp.Advanced.dim(TamerOp.Advanced.Hom(mods.left, mods.right))
+1
 ```
 """
 function encode_pmodules_to_common_poset(

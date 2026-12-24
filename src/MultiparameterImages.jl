@@ -2083,7 +2083,7 @@ function _mp_landscape_slice_request(
     if dirs_in === :auto
         dirs_in = default_directions(pi; n_dirs=get(forward,:n_dirs,16),
             max_den=get(forward,:max_den,8), include_axes=get(forward,:include_axes,false),
-            normalize=normalization)
+            normalize=:none)
     end
     if offsets === nothing || offsets === :auto
         offsets = default_offsets(pi, opts_chain; n_offsets=get(forward,:n_offsets,9),
@@ -2346,7 +2346,8 @@ Approximate the L^2 inner product between two multiparameter persistence landsca
     <LM, LN> = sum_k int LM_k(t) * LN_k(t) dt,
 
 with the integral approximated by the trapezoidal rule on the common grid and
-with slice weights applied.
+with slice weights applied. A positive result outside the range of `Float64`
+raises an `ArgumentError`.
 
 Geometric slices must agree in direction, offset and order. Explicit chains
 are paired by position.
@@ -2361,24 +2362,38 @@ function mp_landscape_inner_product(
     nd, no, kmax, nt = size(LA.values)
     tg = LA.tgrid
     acc = 0.0
+    extra = nothing
 
     for i in 1:nd, j in 1:no
         w = W[i, j]
         w == 0.0 && continue
 
-        for k in 1:kmax
-            s = 0.0
-            for it in 1:nt-1
-                dt = tg[it + 1] - tg[it]
-                a1 = LA.values[i, j, k, it] * LB.values[i, j, k, it]
-                a2 = LA.values[i, j, k, it + 1] * LB.values[i, j, k, it + 1]
-                s += 0.5 * (a1 + a2) * dt
+        # Each node contributes half the width of each adjacent interval.
+        # Skip zero heights before subtracting potentially distant endpoints.
+        for k in 1:kmax, it in 1:nt
+            x, y = LA.values[i,j,k,it], LB.values[i,j,k,it]
+            (iszero(x) || iszero(y)) && continue
+            lo, hi = tg[max(it-1,1)], tg[min(it+1,nt)]
+            height = x * y
+            area = height * (hi - lo)
+            term = 0.5 * (area * w)
+            if height >= floatmin(Float64) && area >= floatmin(Float64) &&
+                    floatmin(Float64) <= term <= floatmax(Float64)
+                acc += term
+            else
+                # A later factor can bring a product back into range. Sum
+                # these exceptional terms exactly before rounding to Float64.
+                R = Rational{BigInt}
+                value = R(x) * R(y) * (R(hi) - R(lo)) * R(w) / 2
+                extra = extra === nothing ? value : extra + value
             end
-            acc += w * s
         end
     end
 
-    return acc
+    result = extra === nothing ? acc : Float64(Rational{BigInt}(acc) + extra)
+    isfinite(result) && (result > 0 || extra === nothing || iszero(extra)) ||
+        throw(ArgumentError("landscape inner product exceeds the numerical range, rescale weights or times"))
+    return result
 end
 
 

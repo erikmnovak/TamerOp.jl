@@ -5719,11 +5719,13 @@ function compile_slice_plan(
     offs0 = offsets
 
     if dirs0 === :auto || dirs0 === nothing
+        # Normalize once, after choosing the arithmetic for the slice.
+        # Rounding 2/5 and 3/5 first can move a sample across a cut.
         dirs0 = default_directions(pi;
                                    n_dirs = n_dirs,
                                    max_den = max_den,
                                    include_axes = include_axes,
-                                   normalize = (normalize_dirs == :none ? :none : normalize_dirs))
+                                   normalize = :none)
     end
 
     haskey(slice_kwargs, :box) &&
@@ -6599,7 +6601,7 @@ function _prepare_geometric_slice_query(
             n_dirs = n_dirs,
             max_den = max_den,
             include_axes = include_axes,
-            normalize = (normalize_dirs == :none ? :none : normalize_dirs),
+            normalize = :none,
         )
     end
 

@@ -11,10 +11,13 @@
 | [Fenc](FENC.md) | A finite diagram and the classifier that assigns each grade a label | `read_fenc` | `write_fenc` |
 
 `inspect_data_file` reads the header and `load_data` recognizes all three
-formats. After editing a document, use `check_scc`, `check_fringe` or
-`check_fenc` in `TamerOp.Advanced` to validate it. For Fringe and Fenc,
-`rank_map(doc, p, q)` computes the rank between comparable grades directly
-from the document.
+formats. For Fringe and Fenc, `rank_map(doc, p, q)` computes the rank between
+comparable grades directly from the document.
+
+After editing an SCC2020 or Fringe document, use `check_scc` or `check_fringe`
+in `TamerOp.Advanced` to validate it. A Fenc document is read-only.
+`TamerOp.Advanced.check_fenc(doc)` checks the original records. To change
+those records, edit the file and read it again with `read_fenc`.
 
 - For SCC2020, `encode(S)` constructs the presented module and
   `encode(S; degree=k)` computes homology. Number boundary rows from 1

@@ -8335,6 +8335,12 @@ Distance between two encoded modules, assuming a common encoding map `pi` (as pr
   encodings in the finite `opts.box` window; essential bars are clipped at its
   boundary. Polyhedral and rounded lattice classifiers need a sampled method.
 
+The default method normalizes each direction to unit L1 norm. On the integer
+plane, a line through the origin with direction `(1,1)` therefore reaches
+`(1,1)` at time `2`. Automatic sampling uses even times on that line.
+If you supply `ts`, each time must give a lattice point. Use
+`normalize_dirs=:none` to measure time in steps of the supplied direction.
+
 The exact method requires matched normalization/weight choices
 `:L1`/`:lesnick_l1` or `:Linf`/`:lesnick_linf`. Its `max_candidates` budget
 throws on exhaustion; it never falls back to sampling.

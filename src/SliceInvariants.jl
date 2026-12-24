@@ -231,11 +231,14 @@ changes. On a descending axis its component is nonpositive. This condition
 applies even when two different grades have the same label.
 
 Supply finite, nondecreasing sample times in `ts` or specify `tmin`, `tmax`
-and a positive `nsteps`. The latter choice gives equally spaced samples on
-real axes, including both endpoints when there are at least two samples.
-On a Fenc lattice, automatic sampling chooses up to `nsteps` distinct integer
-times. Each sampled grade must have integral coordinates on the integer axes.
-Rational and algebraic Fenc samples retain their exact values.
+and a positive `nsteps`. When only real coordinates vary, automatic sampling
+spaces the times evenly and includes both endpoints for two or more samples.
+When an integer coordinate varies, it chooses up to `nsteps` distinct integer
+times. For an integral offset and rational direction, each denominator on
+an integer axis must divide the time. For example, `dir=[1//3,2//3]` from
+the origin on the integer plane admits multiples of three. Every sample,
+including each time supplied in `ts`, must give integral coordinates on
+the integer axes. Rational and algebraic Fenc samples retain their exact values.
 
 `opts.box` and `box2` clip the line to their intersection. A box can supply
 missing bounds. Use `opts.box=:auto` to infer a window from the classifier.
@@ -2260,8 +2263,9 @@ R^2 / PL encodings:
 
 Z^2 encodings (integer directions and integer steps):
 
-    dirsZ = sample_directions_2d(max_den=5; normalize=:none)
-    d = matching_distance_approx(M, N, pi; directions=dirsZ, offsets=[g0], kmin=0, kmax=50)
+    dirsZ = sample_directions_2d(max_den=5, normalize=:none)
+    d = matching_distance_approx(M, N, pi; directions=dirsZ, offsets=[g0],
+                                 normalize_dirs=:none, ts=0:50)
 """
 function sample_directions_2d(; max_den::Int=8, include_axes::Bool=false, normalize::Symbol=:L1)
     max_den >= 1 || error("sample_directions_2d: max_den must be >= 1")
@@ -2808,7 +2812,7 @@ Two ways to call this:
     matching_distance_approx(M, N, pi;
         directions=[v1,v2,...],
         offsets=[x01,x02,...],
-        tmin=..., tmax=..., nsteps=..., strict=true,
+        tmin=..., tmax=..., nsteps=..., opts=InvariantOptions(strict=true),
         weight=:lesnick_l1
     )
 
@@ -2820,7 +2824,8 @@ For each slice we:
 - take the maximum.
 
 Notes:
-- This is an approximation: increasing the number of sampled slices improves it.
+- The maximum depends on the sampled lines and the time grid on each line.
+  A coarse grid can miss a bar or extend its endpoint to the next sample.
 - The default `weight=:lesnick_l1` matches the common Lesnick-Wright style scaling
   in 2D after L1 normalization; set `weight=:none` to disable weighting.
 """

@@ -533,11 +533,16 @@ from floating point times even when their numeric values agree. For example,
 `1 + 2.0^(-55)` rounds to `1.0`, while `1 + 1//(2^55)` is strictly greater
 than one.
 
-On an integer axis every sampled coordinate must be integral. If all
-integer coordinates are constant along the line, the sampling times can
-vary continuously. For example, the line $(0,t)$ on $\mathbb Z\times\mathbb R$
-admits the three uniform samples $1/4,1/2,3/4$. For a lattice
-line, `slice_barcodes` accepts `kmin=a, kmax_param=b` as shorthand for
+On an integer axis every sampled coordinate must be integral. For example,
+`matching_distance` normalizes the direction `(1,2)` to `(1//3,2//3)` by
+default. Starting at the origin on the integer plane, the line reaches
+`(1,2)` at time `3`. Automatic sampling chooses multiples of three within
+the window. Explicit times such as `ts=0:3:12` use the same units.
+
+If all integer coordinates are constant along the line, the sampling times
+can vary continuously. For example, the line $(0,t)$ on $\mathbb Z\times\mathbb R$
+admits the three uniform samples $1/4,1/2,3/4$. For a lattice line,
+`slice_barcodes` accepts `kmin=a, kmax_param=b` as shorthand for
 `ts=a:b`. Choose one way to specify the times. The lattice bounds cannot
 be combined with `ts`, `tmin` or `tmax`.
 

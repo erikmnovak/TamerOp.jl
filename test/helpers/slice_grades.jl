@@ -129,6 +129,42 @@
         @test !isempty(first(S.slice_chain(pi, x, [1,1], OPT.InvariantOptions(); ts=0:1)))
     end
 
+    @testset "Matching distance on lattice rectangles" begin
+        face = FZ.face(2, [])
+        rectangle(a) = FZ.Flange{QQ}(2, [FZ.IndFlat(face,[a,a])],
+            [FZ.IndInj(face,[a+2,a+2])], ones(QQ,1,1))
+        m, n = encode((rectangle(0), rectangle(1)); backend=:zn)
+        # The maximum occurs on (3,4) and (4,3). From the origin the
+        # samples at 0 and 7 give [0,7) for m and no bar for n.
+        d = TamerOp.matching_distance(m,n)
+        @test d == (7/2)*(3/7)
+        @test TamerOp.matching_distance(n,m; method=:approx) == d
+        @test TamerOp.matching_distance(m,m) == 0
+
+        # On the L1 unit diagonal the bars are [0,6) and [2,8).
+        # Matching the two bars costs 2 and the direction has weight 1/2.
+        opts = OPT.InvariantOptions(box=([-1,-1],[4,4]), threads=false)
+        req = (; directions=[(1,1)], offsets=[(0,0)], opts)
+        for cache in (nothing, CM.SessionCache())
+            @test TamerOp.matching_distance(m,n; req..., cache, weight=:none) == 2
+            @test TamerOp.matching_distance(m,n; req..., cache) == 1
+            @test TamerOp.matching_distance(m,n; req..., cache, ts=-2:2:8) == 1
+            @test TamerOp.matching_distance(m,n; req..., cache, normalize_dirs=:none) == 1/2
+            @test_throws ArgumentError TamerOp.matching_distance(m,n; req..., cache, ts=0:1)
+        end
+        @test TamerOp.matching_distance(m,n; req..., directions=[(2,2)]) == 1
+        @test TamerOp.matching_distance(m,n; req..., directions=[(3,4)],
+            normalize_dirs=:Linf, weight=:lesnick_linf) == d
+        @test_throws ArgumentError TamerOp.matching_distance(m,n; req..., offsets=[(0,1//2)])
+
+        # Both denominators constrain t. Clip and subsample in multiples of 6.
+        for e in (m, reopen(m))
+            _, ts = S.slice_chain(encoding_map(e), [0,0], [1//2,1//3], OPT.InvariantOptions();
+                tmin=-7, tmax=13, nsteps=3, dedup=false)
+            @test ts == [-6,0,12]
+        end
+    end
+
     @testset "Only moving lattice coordinates constrain the sample times" begin
         e = encode(read_fenc(IOBuffer("""
             fenc product
@@ -151,6 +187,9 @@
         end
         @test_throws ArgumentError line(e,nothing;x=[1//2,0],d=[0,1],tmin=0,tmax=1,nsteps=3)
         @test line(e,nothing;x=[0,0],d=[1,0],tmin=0,tmax=1,nsteps=5) == Dict((0,2)=>1)
+        _, ts = S.slice_chain(encoding_map(e), [0,0], [1//2,1//3], OPT.InvariantOptions();
+            tmin=0, tmax=5, dedup=false)
+        @test ts == [0,2,4]
     end
 
     @testset "Direction checks at integer limits" begin

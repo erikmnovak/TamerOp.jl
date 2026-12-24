@@ -111,11 +111,11 @@ julia> FN = FZ.Flange(2,
 
 julia> encM, encN = TamerOp.encode((FM, FN); backend=:zn);
 
-julia> TamerOp.hom_dimension(encM, encN) >= 0
-true
+julia> TamerOp.hom_dimension(encM, encN)
+0
 
-julia> TamerOp.dim(TamerOp.ext(encM, encN; maxdeg=0), 0) >= 0
-true
+julia> TamerOp.Advanced.dim(TamerOp.ext(encM, encN; maxdeg=0), 0)
+0
 ```
 
 ```jldoctest
@@ -140,12 +140,14 @@ julia> const PLB = TamerOp.PLBackend;
 julia> enc = TamerOp.encode([PLB.BoxUpset([0.0])], [PLB.BoxDownset([2.0])];
                                  backend=:pl_backend);
 
-julia> bars = TamerOp.slice_barcodes(enc; opts=TamerOp.InvariantOptions(threads=false));
+julia> opts = TamerOp.Advanced.InvariantOptions(threads=false);
 
-julia> length(bars) >= 1
-true
+julia> bars = TamerOp.slice_barcodes(enc; opts, directions=[[1.0]], offsets=[[0.0]]);
 
-julia> TamerOp.describe(TamerOp.mp_landscape(enc; opts=TamerOp.InvariantOptions(threads=false))).kind
+julia> TamerOp.describe(bars).slice_count
+1
+
+julia> TamerOp.describe(TamerOp.mp_landscape(enc; opts)).kind
 :mp_landscape
 ```
 

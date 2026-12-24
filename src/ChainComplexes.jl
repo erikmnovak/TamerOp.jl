@@ -249,7 +249,9 @@ and whether the relevant lazy caches are populated. Use it for quick REPL or
 notebook inspection instead of reading storage fields directly.
 
 ```jldoctest
-julia> P = FF.FinitePoset(Bool[1 1; 0 1]);
+julia> using TamerOp
+
+julia> P = TamerOp.FiniteFringe.FinitePoset(Bool[1 1; 0 1]);
 
 julia> pi = TamerOp.Encoding.EncodingMap(P, P, [1, 2]);
 

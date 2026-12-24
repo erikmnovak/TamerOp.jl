@@ -3658,7 +3658,7 @@ Cheap/default path:
 using TamerOp
 
 PLP = TamerOp.PLPolyhedra
-opts = TamerOp.EncodingOptions(backend=:pl, max_regions=100)
+opts = TamerOp.Advanced.EncodingOptions(backend=:pl, max_regions=100)
 
 U = PLP.PLUpset(PLP.PolyUnion(1, [PLP.make_hpoly([-1.0], [0.0])]))
 D = PLP.PLDownset(PLP.PolyUnion(1, [PLP.make_hpoly([1.0], [1.0])]))

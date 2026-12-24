@@ -676,8 +676,7 @@ The stored matrix is normalized to a `BitMatrix` and the object carries a lazy
 ```jldoctest
 julia> using TamerOp
 
-julia> const FF = TamerOp.FiniteFringe
-Main.TamerOp.FiniteFringe
+julia> const FF = TamerOp.FiniteFringe;
 
 julia> P = FF.FinitePoset(Bool[1 1 1;
                               0 1 1;
@@ -686,8 +685,8 @@ julia> P = FF.FinitePoset(Bool[1 1 1;
 julia> describe(P).nvertices
 3
 
-julia> FF.support(FF.principal_upset(P, 2))
-[2, 3]
+julia> FF.support(FF.principal_upset(P, 2)) == [2, 3]
+true
 ```
 """
 struct FinitePoset <: AbstractPoset

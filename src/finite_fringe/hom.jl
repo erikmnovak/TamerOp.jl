@@ -1427,8 +1427,7 @@ between dense-index and sparse internal kernels.
 ```jldoctest
 julia> using TamerOp
 
-julia> const FF = TamerOp.FiniteFringe
-Main.TamerOp.FiniteFringe
+julia> const FF = TamerOp.FiniteFringe;
 
 julia> P = FF.FinitePoset(Bool[1 1 1;
                               0 1 1;
@@ -1437,7 +1436,7 @@ julia> P = FF.FinitePoset(Bool[1 1 1;
 julia> M = FF.one_by_one_fringe(P,
                                 FF.principal_upset(P, 2),
                                 FF.principal_downset(P, 2),
-                                1; field=QQField());
+                                1; field=TamerOp.CoreModules.QQField());
 
 julia> FF.hom_dimension(M, M)
 1

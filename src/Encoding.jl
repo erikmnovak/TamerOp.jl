@@ -65,13 +65,16 @@ finite encoding acts on.
 # Example workflow
 
 ```jldoctest
+julia> using TamerOp
+
 julia> P = TamerOp.FiniteFringe.FinitePoset(Bool[1 1; 0 1]);
 
 julia> U = [TamerOp.FiniteFringe.principal_upset(P, 1)];
 
 julia> D = [TamerOp.FiniteFringe.principal_downset(P, 2)];
 
-julia> M = TamerOp.FiniteFringe.FringeModule{TamerOp.QQ}(P, U, D, reshape(TamerOp.QQ[1], 1, 1); field=TamerOp.QQ);
+julia> M = TamerOp.FiniteFringe.FringeModule{TamerOp.QQ}(P, U, D, reshape(TamerOp.QQ[1], 1, 1);
+           field=TamerOp.CoreModules.QQField());
 
 julia> enc = TamerOp.Encoding.build_uptight_encoding_from_fringe(M);
 
@@ -194,6 +197,8 @@ relying on cache internals.
 # Examples
 
 ```jldoctest
+julia> using TamerOp
+
 julia> P = TamerOp.FiniteFringe.FinitePoset(Bool[1 1; 0 1]);
 
 julia> pi = TamerOp.Encoding.EncodingMap(P, P, [1, 2]);
@@ -348,6 +353,8 @@ uptight-region encodings derived from fringe modules.
 # Examples
 
 ```jldoctest
+julia> using TamerOp
+
 julia> P = TamerOp.FiniteFringe.FinitePoset(Bool[1 1; 0 1]);
 
 julia> U = [TamerOp.FiniteFringe.principal_upset(P, 1),
@@ -587,6 +594,8 @@ Set `throw=true` to raise an `ArgumentError` instead of returning an invalid
 report.
 
 ```jldoctest
+julia> using TamerOp
+
 julia> P = TamerOp.FiniteFringe.FinitePoset(Bool[1 1; 0 1]);
 
 julia> pi = TamerOp.Encoding.EncodingMap(P, P, [1, 2]);
@@ -632,6 +641,8 @@ Set `throw=true` to raise an `ArgumentError` instead of returning an invalid
 report.
 
 ```jldoctest
+julia> using TamerOp
+
 julia> P = TamerOp.FiniteFringe.FinitePoset(Bool[1 1; 0 1]);
 
 julia> Y = [TamerOp.FiniteFringe.principal_upset(P, 1),
@@ -1101,13 +1112,16 @@ attachment: it is the finite family used to define the uptight regions.
 materializes a `FinitePoset`.
 
 ```jldoctest
+julia> using TamerOp
+
 julia> P = TamerOp.FiniteFringe.FinitePoset(Bool[1 1; 0 1]);
 
 julia> U = [TamerOp.FiniteFringe.principal_upset(P, 1)];
 
 julia> D = [TamerOp.FiniteFringe.principal_downset(P, 2)];
 
-julia> M = TamerOp.FiniteFringe.FringeModule{TamerOp.QQ}(P, U, D, reshape(TamerOp.QQ[1], 1, 1); field=TamerOp.QQ);
+julia> M = TamerOp.FiniteFringe.FringeModule{TamerOp.QQ}(P, U, D, reshape(TamerOp.QQ[1], 1, 1);
+           field=TamerOp.CoreModules.QQField());
 
 julia> enc = TamerOp.Encoding.build_uptight_encoding_from_fringe(M);
 
@@ -1149,6 +1163,8 @@ labels returned as closed finite-fringe objects. Label translations are cached
 by identity through the finite encoding's internal label cache.
 
 ```jldoctest
+julia> using TamerOp
+
 julia> P = TamerOp.FiniteFringe.FinitePoset(Bool[1 1; 0 1]);
 
 julia> pi = TamerOp.Encoding.EncodingMap(P, P, [1, 2]);
@@ -1156,7 +1172,7 @@ julia> pi = TamerOp.Encoding.EncodingMap(P, P, [1, 2]);
 julia> H = TamerOp.FiniteFringe.one_by_one_fringe(P,
            TamerOp.FiniteFringe.principal_upset(P, 1),
            TamerOp.FiniteFringe.principal_downset(P, 2),
-           TamerOp.QQ(1); field=TamerOp.QQ);
+           TamerOp.QQ(1); field=TamerOp.CoreModules.QQField());
 
 julia> Hpb = TamerOp.Encoding.pullback_fringe_along_encoding(H, pi);
 

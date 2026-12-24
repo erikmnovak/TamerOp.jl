@@ -847,7 +847,7 @@ julia> const FF = TamerOp.FiniteFringe;
 
 julia> P1 = FF.FinitePoset(Bool[1 1; 0 1]);
 
-julia> P2 = FF.FinitePoset(Bool[1]);
+julia> P2 = FF.FinitePoset(Bool[1;;]);
 
 julia> out = CO.product_poset(P1, P2);
 
@@ -1347,7 +1347,7 @@ julia> field = TamerOp.CoreModules.QQField();
 
 julia> P1 = FF.FinitePoset(Bool[1 1; 0 1]);
 
-julia> P2 = FF.FinitePoset(Bool[1]);
+julia> P2 = FF.FinitePoset(Bool[1;;]);
 
 julia> M1 = IR.pmodule_from_fringe(FF.one_by_one_fringe(P1,
                                                        FF.principal_upset(P1, 1),
@@ -1539,7 +1539,7 @@ julia> field = TamerOp.CoreModules.QQField();
 
 julia> P1 = FF.FinitePoset(Bool[1 1; 0 1]);
 
-julia> P2 = FF.FinitePoset(Bool[1]);
+julia> P2 = FF.FinitePoset(Bool[1;;]);
 
 julia> M1 = IR.pmodule_from_fringe(FF.one_by_one_fringe(P1,
                                                        FF.principal_upset(P1, 1),
@@ -1556,8 +1556,8 @@ julia> H = TamerOp.ChangeOfPosets.hom_common_refinement(M1, M2);
 julia> TamerOp.describe(H).kind
 :common_refinement_hom_space
 
-julia> TamerOp.dim(H) >= 0
-true
+julia> TamerOp.Advanced.dim(H)
+1
 ```
 """
 mutable struct CommonRefinementHomSpace{K}
@@ -2349,7 +2349,7 @@ julia> const IR = TamerOp.IndicatorResolutions;
 
 julia> field = TamerOp.CoreModules.QQField();
 
-julia> P = FF.FinitePoset(Bool[1]);
+julia> P = FF.FinitePoset(Bool[1;;]);
 
 julia> Q = FF.FinitePoset(Bool[1 1; 0 1]);
 
@@ -3100,7 +3100,7 @@ julia> field = TamerOp.CoreModules.QQField();
 
 julia> Q = FF.FinitePoset(Bool[1 1; 0 1]);
 
-julia> P = FF.FinitePoset(Bool[1]);
+julia> P = FF.FinitePoset(Bool[1;;]);
 
 julia> pi = EN.EncodingMap(Q, P, [1, 1]);
 
@@ -3733,7 +3733,7 @@ julia> field = TamerOp.CoreModules.QQField();
 
 julia> Q = FF.FinitePoset(Bool[1 1; 0 1]);
 
-julia> P = FF.FinitePoset(Bool[1]);
+julia> P = FF.FinitePoset(Bool[1;;]);
 
 julia> pi = EN.EncodingMap(Q, P, [1, 1]);
 

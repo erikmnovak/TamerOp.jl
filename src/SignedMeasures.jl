@@ -569,14 +569,24 @@ Owner-local summary aliases for SignedMeasures notebooks and REPL workflows.
 Examples
 --------
 ```julia
-sb = rectangle_signed_barcode(M, pi; ...)
-rect_signed_barcode_summary(sb)
+using TamerOp
+import TamerOp.SignedMeasures as SM
+FZ = TamerOp.FlangeZn
+tau = FZ.face(2, [])
+F = FZ.Flange(2, [FZ.IndFlat(tau, [0, 0])], [FZ.IndInj(tau, [2, 2])],
+              reshape(TamerOp.QQ[1], 1, 1))
+enc = encode(F; backend=:zn)
+M, pi = encoding_module(enc), encoding_map(enc)
+opts = TamerOp.Advanced.InvariantOptions(box=([-1, -1], [3, 3]))
 
-pm = euler_signed_measure(M, pi, opts)
-point_signed_measure_summary(pm)
+sb = SM.rectangle_signed_barcode(M, pi, opts)
+SM.rect_signed_barcode_summary(sb)
+pm = SM.euler_signed_measure(M, pi, opts)
+SM.point_signed_measure_summary(pm)
 
-out = mma_decomposition(M, pi; method=:all, ...)
-signed_measure_decomposition_summary(out)
+slices = (; directions=[(1, 1)], offsets=[(0, 0)], ts=-1:3)
+out = SM.mma_decomposition(M, pi, opts; method=:all, slice_kwargs=slices)
+SM.signed_measure_decomposition_summary(out)
 ```
 """ signed_measure_summary
 @inline signed_measure_summary(x) = describe(x)
@@ -3664,9 +3674,14 @@ tuple, and the corresponding component names.
 Examples
 --------
 ```julia
-out = mma_decomposition(M, pi; method=:all, ...)
-component_names(out)
-components(out).rectangles
+import TamerOp.SignedMeasures as SM
+
+# For a module M on a lattice encoding with classifier pi and options opts,
+# select one diagonal slice through the origin.
+slices = (; directions=[(1, 1)], offsets=[(0, 0)], ts=-1:3)
+out = SM.mma_decomposition(M, pi, opts; method=:all, slice_kwargs=slices)
+SM.component_names(out)
+SM.components(out).rectangles
 ```
 """
 function components(result::SignedMeasureDecomposition)

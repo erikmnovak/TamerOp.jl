@@ -288,9 +288,9 @@ workflow:
 ```julia
 decomp = mpp_decomposition(M, pi; N=8, delta=:auto)
 describe(decomp)
-mpp_decomposition_summary(decomp)
-check_mpp_decomposition(decomp)
-img = mpp_image(decomp; resolution=24, sigma=0.2)
+TamerOp.Advanced.mpp_decomposition_summary(decomp)
+TamerOp.Advanced.check_mpp_decomposition(decomp)
+img = TamerOp.Invariants.mpp_image(decomp; resolution=24, sigma=0.2)
 ```
 
 Fields
@@ -825,10 +825,10 @@ This is the cheap-first entrypoint when you already have a
 the final image. A typical staged workflow is:
 
 ```julia
-cache = fibered_barcode_cache_2d(M, pi; precompute=:barcodes)
-decomp = mpp_decomposition(cache; N=8, delta=:auto)
-mpp_decomposition_summary(decomp)
-img = mpp_image(decomp; resolution=24, sigma=0.2)
+cache = TamerOp.Advanced.fibered_barcode_cache_2d(M, pi; precompute=:barcodes)
+decomp = TamerOp.Invariants.mpp_decomposition(cache; N=8, delta=:auto)
+TamerOp.Advanced.mpp_decomposition_summary(decomp)
+img = TamerOp.Invariants.mpp_image(decomp; resolution=24, sigma=0.2)
 ```
 
 Keyword arguments
@@ -1135,8 +1135,8 @@ Typical workflow:
 
 ```julia
 decomp = mpp_decomposition(M, pi; N=8)
-img = mpp_image(decomp; resolution=24, sigma=0.2)
-mpp_image_summary(img)
+img = TamerOp.Invariants.mpp_image(decomp; resolution=24, sigma=0.2)
+TamerOp.Advanced.mpp_image_summary(img)
 ```
 
 Use [`mpp_image_distance`](@ref) and [`mpp_image_kernel`](@ref) once images are
@@ -2405,7 +2405,7 @@ Typical workflow:
 ```julia
 LM = mp_landscape(M, pi; directions=dirs, offsets=offs, ts=0:40)
 LN = mp_landscape(N, pi; directions=dirs, offsets=offs, ts=0:40)
-mp_landscape_kernel(LM, LN; kind=:gaussian, sigma=1.0)
+TamerOp.Invariants.mp_landscape_kernel(LM, LN; kind=:gaussian, sigma=1.0)
 ```
 """
 function mp_landscape_kernel(

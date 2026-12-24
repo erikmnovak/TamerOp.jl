@@ -4706,7 +4706,7 @@ cacheM = TamerOp.Advanced.fibered_barcode_cache_2d(M, arr)
 cacheN = TamerOp.Advanced.fibered_barcode_cache_2d(N, arr)
 TamerOp.Advanced.fibered_cache_summary(cacheM)
 
-barres = TamerOp.slice_barcodes(cacheM; dirs=[(1.0, 1.0)], offsets=[0.0])
+barres = TamerOp.Invariants.slice_barcodes(cacheM; dirs=[(1.0, 1.0)], offsets=[0.0])
 fam = TamerOp.Advanced.fibered_slice_family_2d(arr)
 d = TamerOp.Advanced.matching_distance_sampled_2d(cacheM, cacheN; family=fam)
 

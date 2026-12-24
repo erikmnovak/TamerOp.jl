@@ -1373,6 +1373,7 @@ end
 
 """
     mpp_decomposition(M, pi, opts::InvariantOptions; kwargs...)
+    mpp_decomposition(M, pi; opts=InvariantOptions(), kwargs...)
 
 Build sampled 2D barcode tracks for `M` over `pi`.
 
@@ -1413,6 +1414,8 @@ function mpp_decomposition(
     return mpp_decomposition(cache; N=N, delta=delta, q=q, tie_break=tie_break)
 end
 
+mpp_decomposition(M::PModule{K}, pi::PLikeEncodingMap; opts::InvariantOptions=InvariantOptions(), kwargs...) where {K} =
+    mpp_decomposition(M, pi, opts; kwargs...)
 
 """
     mpp_image(M, pi, opts::InvariantOptions; kwargs...)

@@ -3527,6 +3527,30 @@ end
     @test TOA.SupportComponentsSummary === Inv.SupportComponentsSummary
 end
 
+@testset "MPPI: sampled tracks from a finite encoding" begin
+    enc = TamerOp.encode([PLB.BoxUpset([0.0, 0.0])], [PLB.BoxDownset([1.0, 1.0])];
+                         backend=:pl_backend, field)
+    @test TamerOp.encoding_module(enc).field == field
+    @test TamerOp.describe(TamerOp.mpp_decomposition(enc; N=8)).nlines == 23
+    opts = TOA.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
+    direct = TamerOp.mpp_decomposition(TamerOp.encoding_module(enc), TamerOp.encoding_map(enc);
+                                       opts, N=8)
+    wrapped = TamerOp.invariant(enc; which=:mpp_decomposition, opts, N=8, cache=TamerOp.SessionCache())
+    for tracks in (TamerOp.mpp_decomposition(enc; opts, N=8), wrapped.value)
+        @test TOA.check_mpp_decomposition(tracks).valid
+        @test tracks.box == opts.box
+        # Two fans of seven lines and a sweep of nine diagonals.
+        @test length(tracks.lines) == 23
+        @test tracks.lines == direct.lines
+        @test tracks.summands == direct.summands
+        @test tracks.weights == direct.weights
+        # The diagonal through the origin cuts the square from (0,0) to (1,1).
+        @test any(s -> all(x -> abs(x) < 1e-12, s.p) && all(x -> abs(x - 1) < 1e-12, s.q),
+                  Iterators.flatten(tracks.summands))
+    end
+    @test_throws ArgumentError TamerOp.mpp_decomposition(enc; N=1)
+end
+
 @testset "MPPI: cutoffs, pruning, serialization, and mma wrapper" begin
     IR = TO.IndicatorResolutions
     Inv = TO.Invariants

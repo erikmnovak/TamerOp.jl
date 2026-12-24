@@ -14,7 +14,7 @@ package, and read the workflow relevant to their question.
 From the user's Julia project directory, run:
 
 ```sh
-julia --project=. --startup-file=no -e 'import TamerOp; println("TamerOp ", pkgversion(TamerOp)); println(joinpath(pkgdir(TamerOp), "agent"))'
+julia --project=. --startup-file=no -e 'import Pkg; Pkg.status("TamerOp"); import TamerOp; println(joinpath(pkgdir(TamerOp), "agent"))'
 ```
 
 If the project is elsewhere, give its path to `--project`. Read `README.md` in
@@ -23,11 +23,9 @@ Use the installed function documentation when adapting a call.
 
 If Julia or TamerOp is unavailable, use the
 [public guide](https://www.tamerop.com/agents/index.html) to assess the task and
-follow its installation instructions in the user's chosen environment. An
-older installation may not contain `agent/README.md`; in that case inspect its
-docstrings and version before using examples from the current website. Keep an
-existing project environment and its package versions unless the task calls for
-changing them.
+follow its installation instructions in the user's chosen environment.
+Keep the project's environment and package versions unless the task calls
+for changing them.
 
 ## Choose the relevant workflow
 

@@ -273,6 +273,9 @@ then `write_fringe("module.fringe", H)`. This builds the finite module.
 A presentation can use rational coefficients or a prime field. The
 writer rejects numerical `RealField` coefficients. The real coordinates
 of a `PLFringe` describe grades, independently of its rational coefficients.
+For a rational `PLFringe`, `write_fringe` recovers each strict inequality
+from its stored bound and offset. It checks the column and row regions and
+every nonzero overlap before opening the destination file.
 
 ## Reading, checking and writing files
 
@@ -332,36 +335,3 @@ language or an unavailable geometric check raises
 `TamerOp.Advanced.UnsupportedFringe`. Lattice bounds are arbitrary integers
 for reading and direct queries. The native lattice encoding needs room
 for the bounds and their adjacent integer grades in Julia's `Int` type.
-
-## Existing PL fringe files
-
-If you construct a `PLFringe` in Julia, pass that object to `write_fringe`
-directly. If you have only a PL fringe JSON file from TamerOp 0.2.2, use
-two Julia sessions with the same Julia version and working directory.
-
-In the old environment, load the file and save a temporary local copy.
-
-```julia
-using TamerOp
-import Serialization
-
-f = TamerOp.Advanced.load_pl_fringe_json("old.json")
-Serialization.serialize("local-copy.jls", f)
-```
-
-In the new environment, read only the copy you created yourself. Julia's
-binary deserializer assumes trusted input.
-
-```julia
-using TamerOp
-import Serialization
-
-f = Serialization.deserialize("local-copy.jls")
-write_fringe("module.fringe", f)
-doc = read_fringe("module.fringe")
-@assert doc.matrix == f.Phi
-```
-
-The writer restores each strict inequality from its stored bound and
-offset. It checks the column and row regions and every nonzero overlap
-before opening the destination file.

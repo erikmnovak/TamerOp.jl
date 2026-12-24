@@ -3,7 +3,7 @@
 Toolkit for Algebraic Module Encodings over $\mathbb{R}^n$ and Other Posets.
 
 [Documentation](https://tamerop.com/) ·
-[Installation](https://tamerop.com/start/install.html) ·
+[Installation](#install-tamerop) ·
 [Using TamerOp](https://tamerop.com/collections/using.html) ·
 [Coding agents](agent/README.md) ·
 [Benchmark results](https://tamerop.com/benchmarks/index.html)
@@ -30,8 +30,12 @@ of them.
 
 ## Install TamerOp
 
-Use Julia 1.12 or a compatible later 1.x version. In Julia, create an environment
-for your work and install the latest version of TamerOp:
+Use Julia 1.12 or a later Julia 1.x release. The SCC2020, Fringe and Fenc
+examples on this page use `main` on GitHub. For a release from Julia's
+General registry, replace the last line below with `Pkg.add("TamerOp")`.
+
+At the Julia prompt, create a directory for your analysis and install
+TamerOp in its own environment.
 
 ```julia
 import Pkg
@@ -43,10 +47,23 @@ Pkg.activate(workdir)
 Pkg.add(url="https://github.com/erikmnovak/TamerOp.jl", rev="main")
 ```
 
-The environment's `Project.toml` and `Manifest.toml` record the packages and
-versions used by your analysis. Keep them with your code. The
-[installation guide](https://tamerop.com/start/install.html) explains Julia setup,
-reopening an environment, optional plotting packages and downloadable notebooks.
+Run `Pkg.status("TamerOp")` to check the source. For `main`, the output
+includes the repository URL and `#main`. The package manager also installs
+Z3, which TamerOp uses to check polynomial conditions on real grades.
+
+Keep `Project.toml` and `Manifest.toml` with your code. In a new Julia
+session, the following commands reopen the environment and restore the
+recorded package versions.
+
+```julia
+import Pkg
+cd(joinpath(homedir(), "tamerop-work"))
+Pkg.activate(".")
+Pkg.instantiate()
+```
+
+The [installation guide](https://tamerop.com/start/install.html) follows
+`main` and covers Julia setup, optional plotting packages and notebooks.
 
 ## Your first computation
 

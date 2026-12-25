@@ -202,14 +202,6 @@ end
 
 if field isa CM.QQField
 @testset "PL normalized performance envelopes (QQ)" begin
-    @inline function _median_elapsed(f::Function; reps::Int=5)
-        ts = Vector{Float64}(undef, reps)
-        for i in 1:reps
-            ts[i] = @elapsed f()
-        end
-        return sort(ts)[cld(reps, 2)]
-    end
-    @inline _ns_per_item(t::Float64, n::Int) = (t * 1.0e9) / max(1, n)
     strict_ci = get(ENV, "TAMER_STRICT_PERF_CI", "1") == "1"
 
     # PLBackend locate: compare fast vs verified with normalized ns/query envelopes.
@@ -219,30 +211,7 @@ if field isa CM.QQField
     _, _, pi_axis = PLB.encode_fringe_boxes(Ups, Downs, Phi)
 
     xs = range(-2.0, 7.0; length=12_000)
-    EC.locate(pi_axis, (0.5,); mode=:fast)      # warmup
-    EC.locate(pi_axis, (0.5,); mode=:verified)  # warmup
-
-    t_fast = _median_elapsed() do
-        s = 0
-        @inbounds for x in xs
-            s += EC.locate(pi_axis, (x,); mode=:fast)
-        end
-        @test s > 0
-    end
-    t_verified = _median_elapsed() do
-        s = 0
-        @inbounds for x in xs
-            s += EC.locate(pi_axis, (x,); mode=:verified)
-        end
-        @test s > 0
-    end
-    fast_ns = _ns_per_item(t_fast, length(xs))
-    verified_ns = _ns_per_item(t_verified, length(xs))
-    if strict_ci
-        @test fast_ns <= 1.15 * verified_ns + 10.0
-    else
-        @test fast_ns <= 1.3 * verified_ns + 20.0
-    end
+    _check_box_locate_budget(pi_axis, xs; strict_ci)
 
     # A retained cache should not penalize this small direct-scan workload.
     A1 = QQ[1 0; 0 1; -1 0; 0 -1]
@@ -273,11 +242,7 @@ if field isa CM.QQField
         () -> PLP.locate_many!(dest_cached, cache, X; threaded=false, mode=:fast))
     println("PL geometry cache timing guard: ", samples)
     @test dest_uncached == dest_cached
-    @test all(s -> s.compile_seconds == 0 && s.recompile_seconds == 0, samples.left)
-    @test all(s -> s.compile_seconds == 0 && s.recompile_seconds == 0, samples.right)
-    middle = cld(length(samples.left), 2)
-    uncached_ns = _ns_per_item(sort([s.seconds for s in samples.left])[middle], npts * samples.evals)
-    cached_ns = _ns_per_item(sort([s.seconds for s in samples.right])[middle], npts * samples.evals)
+    uncached_ns, cached_ns = _paired_query_ns(samples, npts)
     if strict_ci
         @test cached_ns <= 1.45 * uncached_ns + 25.0
     else

@@ -166,8 +166,24 @@ end
         a=V.visualize(s;backend=:wglmakie);b=V.visualize(s;backend=:wglmakie)
         ua=wgl._inspection_ui(a);ub=wgl._inspection_ui(b)
         @test V.inspection_summary(s).listener_count==2
-        V.select_inspection!(s;cells=Int[],details=:summary)
+        V.select_inspection!(s;cells=Int[],rule=:induced,details=:summary)
         @test occursin("selected",ua.status_text[]) && ua.status_text[]==ub.status_text[]
+        # Project the two corners into the current canvas, then use Makie's
+        # button events. The induced edge must reach both linked viewers.
+        M=wgl.WGLMakie.Makie
+        M.update_state_before_display!(ua.figure[])
+        scene=ua.axis[].scene
+        events=M.events(ua.figure[].scene)
+        for (point,action) in (((5.1,0.1),M.Mouse.press),((-1.1,-0.1),M.Mouse.release))
+            pixel=M.project(scene,M.Point2d(point))+minimum(M.viewport(scene)[])
+            events.mouseposition[]=Tuple(Float64.(pixel))
+            @test M.is_mouseinside(scene)
+            events.mousebutton[]=M.MouseButtonEvent(M.Mouse.left,action)
+        end
+        @test V.inspection_summary(s).selected==[1,2,4]
+        @test V.inspection_selection(s).cells==[1,2]
+        @test ua.controls.cells.value[]==ub.controls.cells.value[]=="1, 2"
+        @test isempty(V.inspection_summary(s).listener_errors)
         @test V.check_inspection_session(s).valid
         V.close_inspection!(s)
         @test ua.closed[] && ub.closed[]

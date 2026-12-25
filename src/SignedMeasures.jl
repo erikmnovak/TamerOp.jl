@@ -29,7 +29,8 @@ using ..CoreModules: _foreach_workchunk, EncodingCache, SessionCache, AbstractCo
 using ..Options: InvariantOptions
 using ..ExactReals: AlgebraicReal, _binary_rational
 using ..EncodingCore: PLikeEncodingMap, CompiledEncoding, GridEncodingMap,
-                      locate, axes_from_encoding, dimension, representatives
+                      locate, axes_from_encoding, dimension, representatives,
+                      _source_grid, _source_directions, _orient
 using Statistics: mean
 using ..Stats: _wilson_interval
 using ..Encoding: EncodingMap
@@ -727,113 +728,28 @@ end
 # Internal: in-place Mobius inversion on product of chains via iterated diffs
 # -----------------------------------------------------------------------------
 
-# Apply 1D "difference" operator along each axis in-place.
-# For 1D: w[i] <- f[i] - f[i-1] (with f[0]=0)
-# For ND: iterated differences gives the product-poset Mobius inversion.
+# Fix every coordinate except d. Fixing d instead would difference a
+# flattened hyperplane and introduce terms across the ends of its rows.
+function _chain_lines(A::AbstractArray{T,N}, d) where {T,N}
+    N == 1 && return (A,)
+    return eachslice(A; dims=ntuple(i -> i < d ? i : i+1, N-1))
+end
+
 function _mobius_inversion_product_chains!(w::AbstractArray)
-    N = ndims(w)
-    if N == 1
-        @inbounds for k in length(w):-1:2
-            w[k] -= w[k-1]
-        end
-        return w
-    end
-    for d in 1:N
-        # eachslice keeps dimension d and fixes all others, producing 1D views
-        for sl in eachslice(w; dims=d)
-            @inbounds for k in length(sl):-1:2
-                sl[k] -= sl[k-1]
-            end
+    for d in 1:ndims(w), line in _chain_lines(w,d)
+        @inbounds for i in lastindex(line):-1:firstindex(line)+1
+            line[i] = Base.checked_sub(line[i],line[i-1])
         end
     end
     return w
 end
 
-# Inverse of Mobius inversion: prefix sums along each axis in-place.
+_measure_add(x::Integer,y::Integer) = Base.checked_add(x,y)
+_measure_add(x,y) = x+y
 function _prefix_sum_product_chains!(f::AbstractArray)
-    N = ndims(f)
-    if N == 1
-        @inbounds for k in 2:length(f)
-            f[k] += f[k-1]
-        end
-        return f
-    end
-    for d in 1:N
-        for sl in eachslice(f; dims=d)
-            @inbounds for k in 2:length(sl)
-                sl[k] += sl[k-1]
-            end
-        end
-    end
-    return f
-end
-
-# -----------------------------------------------------------------------------
-# Mixed-orientation Mobius inversion on products of chains
-#
-# Rectangle signed barcodes live on "interval posets":
-# pairs (p,q) with p <= q, ordered by inclusion:
-#   (lo,hi) <= (p,q)  iff  lo <= p and q <= hi.
-#
-# This is a product of chains in the "lo/p" coordinates and REVERSED chains in
-# the "hi/q" coordinates.  Computationally, Mobius inversion is still just an
-# iterated 1D difference along each axis; reversed axes use a forward difference.
-# -----------------------------------------------------------------------------
-
-# In-place Mobius inversion on a product of chains where some axes are reversed.
-#
-# For a non-reversed axis:
-#   w[k] <- f[k] - f[k-1]  (with f[0] = 0)
-# For a reversed axis:
-#   w[k] <- f[k] - f[k+1]  (with f[end+1] = 0)
-#
-# This is the natural transform for interval-posets / rectangle measures.
-function _mobius_inversion_product_chains_mixed!(w::AbstractArray,
-                                                reverse_axis::NTuple{N,Bool}) where {N}
-    ndims(w) == N || error("_mobius_inversion_product_chains_mixed!: reverse_axis must have length ndims(w)")
-    for d in 1:N
-        if reverse_axis[d]
-            # Forward difference (uses the next entry).
-            for sl in eachslice(w; dims=d)
-                @inbounds for k in 1:(length(sl)-1)
-                    sl[k] -= sl[k+1]
-                end
-            end
-        else
-            # Backward difference (uses the previous entry).
-            for sl in eachslice(w; dims=d)
-                @inbounds for k in length(sl):-1:2
-                    sl[k] -= sl[k-1]
-                end
-            end
-        end
-    end
-    return w
-end
-
-# Inverse transform to `_mobius_inversion_product_chains_mixed!`:
-# in-place "mixed prefix sums".
-#
-# For a non-reversed axis:
-#   f[k] <- f[k] + f[k-1]  (prefix sum)
-# For a reversed axis:
-#   f[k] <- f[k] + f[k+1]  (reverse prefix sum / suffix sum)
-function _prefix_sum_product_chains_mixed!(f::AbstractArray,
-                                          reverse_axis::NTuple{N,Bool}) where {N}
-    ndims(f) == N || error("_prefix_sum_product_chains_mixed!: reverse_axis must have length ndims(f)")
-    for d in 1:N
-        if reverse_axis[d]
-            for sl in eachslice(f; dims=d)
-                @inbounds for k in (length(sl)-1):-1:1
-                    sl[k] += sl[k+1]
-                end
-            end
-        else
-            for sl in eachslice(f; dims=d)
-                @inbounds for k in 2:length(sl)
-                    sl[k] += sl[k-1]
-                end
-            end
+    for d in 1:ndims(f), line in _chain_lines(f,d)
+        @inbounds for i in firstindex(line)+1:lastindex(line)
+            line[i] = _measure_add(line[i],line[i-1])
         end
     end
     return f
@@ -888,6 +804,7 @@ Compute the Mobius inversion of `surface` on the product-of-chains grid given by
 
 - `surface` is an `N`-dimensional array of values on the grid.
 - `axes` is an `N`-tuple of coordinate vectors, whose lengths match `size(surface)`.
+- If a difference overflows, the calculation uses `BigInt` weights.
 
 Returns a `PointSignedMeasure` supported on grid points.
 
@@ -902,8 +819,15 @@ function point_signed_measure(surface::AbstractArray{<:Integer,N},
     size(surface) == ntuple(i -> length(ax[i]), N) ||
         throw(ArgumentError("axes lengths must match surface size"))
 
-    w = copy(surface)
-    _mobius_inversion_product_chains!(w)
+    # A mixed difference can exceed the range of every individual stalk.
+    # Retry from the original surface, since earlier lines changed in place.
+    w = try
+        # collect also makes immutable inputs such as ranges writable.
+        _mobius_inversion_product_chains!(eltype(surface) <: Signed ? collect(surface) : collect(BigInt,surface))
+    catch err
+        err isa OverflowError || rethrow()
+        _mobius_inversion_product_chains!(collect(BigInt,surface))
+    end
 
     inds = Vector{NTuple{N,Int}}()
     wts  = Vector{eltype(w)}()
@@ -921,32 +845,6 @@ function point_signed_measure(surface::AbstractArray{<:Integer,N},
     return PointSignedMeasure(ax, inds, wts)
 end
 
-function point_signed_measure(surface::AbstractArray{<:Integer,1},
-                              axes::NTuple{1,AbstractVector};
-                              drop_zeros::Bool=true)
-    ax1 = collect(axes[1])
-    length(surface) == length(ax1) ||
-        throw(ArgumentError("axes lengths must match surface size"))
-
-    inds = Vector{NTuple{1,Int}}()
-    wts = Vector{eltype(surface)}()
-    sizehint!(inds, length(surface))
-    sizehint!(wts, length(surface))
-
-    prev = zero(eltype(surface))
-    @inbounds for i in eachindex(ax1)
-        cur = surface[i]
-        wt = cur - prev
-        prev = cur
-        if !drop_zeros || wt != 0
-            push!(inds, (i,))
-            push!(wts, wt)
-        end
-    end
-
-    return PointSignedMeasure((ax1,), inds, wts)
-end
-
 """
     surface_from_point_signed_measure(pm)
 
@@ -956,13 +854,19 @@ This is the inverse operation to `point_signed_measure` (up to dropped zeros).
 """
 function surface_from_point_signed_measure(pm::PointSignedMeasure{N,T,W}) where {N,T,W}
     dims = ntuple(i -> length(pm.axes[i]), N)
-    f = zeros(Int, dims...)
-    @inbounds for i in 1:length(pm)
-        I = pm.inds[i]
-        f[I...] += pm.wts[i]
+    function reconstruct(::Type{K}) where K
+        f = zeros(K, dims...)
+        for (I,w) in zip(pm.inds,pm.wts)
+            f[I...] = _measure_add(f[I...],K(w))
+        end
+        return _prefix_sum_product_chains!(f)
     end
-    _prefix_sum_product_chains!(f)
-    return f
+    try
+        return reconstruct(W <: Integer ? promote_type(Int,W) : W)
+    catch err
+        err isa OverflowError && W <: Integer || rethrow()
+        return reconstruct(BigInt)
+    end
 end
 
 @inline _measure_numeric(x::Real) = float(x)
@@ -1211,7 +1115,7 @@ Compute the Euler characteristic surface of `obj` on a finite grid induced by
 
 The grid is chosen from `opts.axes`, `opts.axes_policy`, and
 `opts.max_axis_len` in the same way as the signed-measure helpers in this
-module. For `GridEncodingMap`, these grid axes use oriented coordinates,
+module. Grid and Fenc product axes use oriented coordinates,
 matching `axes_from_encoding(pi)`: a decreasing depth parameter `k` is indexed
 by `-k`. This differs from individual `locate(pi, x)` calls, which accept
 physical parameter coordinates and apply the orientation themselves.
@@ -1222,15 +1126,19 @@ function _euler_characteristic_surface_on_axes(chi_dims::AbstractVector{<:Intege
                                                use_threads::Bool) where {N}
     surf = zeros(Int, length.(ax)...)
     n = dimension(pi)
+    # A grid may store coordinates in a different order from its target.
+    grid = _source_grid(pi)
+    signs = grid === nothing ? _source_directions(pi) : grid.orientation
+    physical = ntuple(i -> signs[i] == 1 ? ax[i] : map(x -> _orient(-1,x),ax[i]), N)
     indices = CartesianIndices(size(surf))
     _foreach_workchunk(length(indices); threads=use_threads) do work, _
         local x, I, u
-        T = Union{map(eltype, ax)...}
+        T = Union{map(eltype, physical)...}
         x = Vector{T}(undef, n)
         for k in work
             I = indices[k]
             for i in 1:n
-                x[i] = ax[i][I[i]]
+                x[i] = physical[i][I[i]]
             end
             u = locate(pi, x)
             surf[I] = (u == 0) ? 0 : chi_dims[u]

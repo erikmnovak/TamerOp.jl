@@ -6632,6 +6632,86 @@ end
         (cache,sample_cache,box_cache,direction_cache,weight_cache))
 end
 
+@testset "Euler measures on products of chains" begin
+    rng = MersenneTwister(1203)
+    for shape in ((4,), (3,2), (2,2,2), (2,3,1,2)), trial in 1:4
+        f = trial == 1 ? ones(Int,shape) : rand(rng,0:7,shape)
+        ax = map(collect,axes(f))
+        pm = SM.point_signed_measure(f,ax;drop_zeros=false)
+        # Independent inclusion-exclusion over the immediate predecessor cube.
+        indices = vec(Tuple.(CartesianIndices(f)))
+        w = [sum((-1)^sum(p .- q)*f[q...] for q in indices if
+                 all(k -> 0 <= p[k]-q[k] <= 1,eachindex(p))) for p in indices]
+        @test Dict(zip(pm.inds,pm.wts)) == Dict(zip(indices,w))
+        @test SM.surface_from_point_signed_measure(SM.PointSignedMeasure(ax,indices,w)) == f
+    end
+    @test SM.point_signed_measure(1:3,(1:3,)).wts == [1,1,1]
+    prefix = SM.PointSignedMeasure(([0,1],),[(1,),(2,)],[typemax(Int),1])
+    @test SM.surface_from_point_signed_measure(prefix) == [typemax(Int),big(typemax(Int))+1]
+    @test SM.point_signed_measure(UInt8[1,0],([0,1],)).wts == [1,-1]
+    @test SM.point_signed_measure([typemin(Int),typemax(Int)],([0,1],)).wts ==
+        [big(typemin(Int)),big(typemax(Int))-typemin(Int)]
+
+    function product_measure(text;opts=OPT.InvariantOptions(threads=false))
+        TamerOp.euler_signed_measure(encode(read_fenc(IOBuffer("fenc product\nfield Q\n"*text)));opts)
+    end
+    cube = product_measure("""
+        parameter x real [0,inf)
+        parameter y real [0,inf)
+        parameter z real [0,inf)
+        target cells
+        classifier cuts
+        axis x >= 1
+        axis y >= 1
+        axis z >= 1
+        diagram constant 1
+        """)
+    @test cube.inds == [(1,1,1)] && cube.wts == [1]
+    @test SM.surface_from_point_signed_measure(cube) == ones(Int,2,2,2)
+
+    for threads in (false,true)
+        opts = OPT.InvariantOptions(;threads)
+        base = "target cells\nclassifier cuts\naxis t "
+        maps = "\ndiagram matrices\ndimensions 0 1 0\nmaps 0\n"
+        rev = "parameter t real [0,10] descending\n" * base * "<= 5 <= 3" * maps
+        m = product_measure(rev;opts)
+        @test SM.points(m) == [(-5,),(-3,)] && m.wts == [1,-1]
+        m = product_measure(rev;opts=OPT.InvariantOptions(;threads,axes=([-5,-3],),axes_policy=:as_given))
+        @test SM.surface_from_point_signed_measure(m) == [1,0]
+        single = product_measure("parameter t real\n" * base * ">= 0 > 0" * maps;opts)
+        @test SM.check_point_signed_measure(single).valid
+        @test SM.surface_from_point_signed_measure(single) == [0,1,0]
+        @test single.axes[1][2] == 0
+        onecell = product_measure("parameter t real (1,2)\n" * base * "\ndiagram constant 1\n";opts)
+        @test SM.check_point_signed_measure(onecell).valid
+        @test onecell.wts == [1] && 1 < only(only(onecell.axes)) < 2
+    end
+
+    # Compact zero maps allow very large stalks without a dense allocation.
+    n = typemax(Int) ÷ 2 + 11
+    wide = product_measure("""
+        parameter x real [0,inf)
+        parameter y real [0,inf)
+        target cells
+        classifier cuts
+        axis x >= 1
+        axis y >= 1
+        diagram matrices
+        dimensions 1 $n $n 1
+        maps 4
+        map 1 2
+        matrix constant 0
+        map 1 3
+        matrix constant 0
+        map 2 4
+        matrix constant 0
+        map 3 4
+        matrix constant 0
+        """)
+    @test wide.wts == [1,n-1,n-1,2-2big(n)]
+    @test SM.surface_from_point_signed_measure(wide) == [1 n; n 1]
+end
+
 @testset "A64 exact Euler queries and signed-measure coordinates" begin
     SM = TamerOp.SignedMeasures
     AR = TamerOp.ExactReals.AlgebraicReal

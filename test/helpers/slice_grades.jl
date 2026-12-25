@@ -125,7 +125,7 @@
             """)))
         a,b = TOA.translated_encodings(common_refinement(rectangle,empty_plane;realized=true))
         req = (; directions=:auto, offsets=[(0,0)], max_den=3, ts=[0,5,10])
-        # Only (2/5,3/5) meets [2,3) × [3,4) at t=5. The bar [5,10)
+        # Only (2/5,3/5) meets [2,3) x [3,4) at t=5. The bar [5,10)
         # costs 5/2 to match to the diagonal and has weight 2/5.
         raw = S.default_directions(encoding_map(a);max_den=3,normalize=:none)
         @test TamerOp.matching_distance(a,b;req...,directions=raw) == 1
@@ -426,8 +426,8 @@
                                 ([-1e160,0.],[0.,1e-160],1e160),
                                 ([-1.,0.],[-1e308,1e308],0.))
             L = land(flat;t,tg)
-            @test MI.mp_landscape_inner_product(L,L) ≈ expected
-            @test MI.mp_landscape_kernel(L,L;kind=:linear) ≈ expected
+            @test isapprox(MI.mp_landscape_inner_product(L,L), expected)
+            @test isapprox(MI.mp_landscape_kernel(L,L;kind=:linear), expected)
         end
         # Each endpoint has weight half the adjacent width. The middle
         # node contributes on both sides of this nonuniform grid.

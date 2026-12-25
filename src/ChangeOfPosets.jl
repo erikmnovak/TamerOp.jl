@@ -1377,104 +1377,79 @@ function encode_pmodules_to_common_poset(
     session_cache::Union{Nothing,SessionCache}=nothing,
 ) where {K}
     method == :product || throw(ArgumentError("encode_pmodules_to_common_poset: only method=:product is implemented."))
-    M1.field == M2.field || throw(ArgumentError("encode_pmodules_to_common_poset: coefficient fields must agree."))
-    P1 = M1.Q
-    P2 = M2.Q
-
-    # Already on the same poset object: nothing to do.
-    if P1 === P2
-        n = nvertices(P1)
-        id = collect(1:n)
-        pi1 = EncodingMap(P1, P1, id)
-        pi2 = EncodingMap(P1, P2, id)
-        return CommonRefinementTranslationResult(P1, (M1, M2), pi1, pi2, :same_poset)
+    _check_translation_fields(M1, M2)
+    P1, P2 = M1.Q, M2.Q
+    if P1 === P2 || (nvertices(P1) == nvertices(P2) && poset_equal(P1, P2))
+        ids = collect(1:nvertices(P1))
+        left = EncodingMap(P1, P1, ids)
+        right = EncodingMap(P1, P2, ids)
+        return _translate_projections(P1, left, right, M1, M2, :same_poset, session_cache)
     end
+    product = product_poset(P1, P2; check=check_poset, cache_cover_edges, use_cache, session_cache)
+    return _translate_projections(product.P, product.pi1, product.pi2, M1, M2,
+                                  :abstract_product, session_cache; check=check_poset)
+end
 
-    # Structural equality: same leq, different objects. Avoid P1 x P2 blowup.
-    if nvertices(P1) == nvertices(P2) && poset_equal(P1, P2)
-        n = nvertices(P1)
-        id = collect(1:n)
-        pi1 = EncodingMap(P1, P1, id)
-        pi2 = EncodingMap(P1, P2, id)
+function _check_translation_fields(M1, M2)
+    _coefficient_field(M1) == _coefficient_field(M2) ||
+        throw(ArgumentError("encode_pmodules_to_common_poset: coefficient fields must agree."))
+end
 
-        # Rebase M2 onto P1 (indices match because leq matrices match).
-        M2b = PModule{K}(P1, M2.dims, M2.edge_maps; field=M2.field)
-        return CommonRefinementTranslationResult(P1, (M1, M2b), pi1, pi2, :same_poset)
+# Target selection is separate from applying the projections. In particular,
+# equal targets need not imply equal classifiers on the original source.
+function _translate_projections(P, left, right, M1, M2, kind, session_cache; check=false)
+    left.Q === P && right.Q === P ||
+        throw(ArgumentError("the projections must have the common poset as their source"))
+    left.P === _query_poset(M1) && right.P === _query_poset(M2) ||
+        throw(ArgumentError("each diagram must live on the target of its projection"))
+
+    modules = if kind === :same_poset
+        (M1, _rebase_translation(M2, P))
+    elseif kind === :abstract_product && _has_product_kernel(P, left.P, right.P)
+        _translate_product(P, left, right, M1, M2, session_cache)
+    else
+        (restriction(left, M1; check, session_cache), restriction(right, M2; check, session_cache))
     end
+    return CommonRefinementTranslationResult(P, modules, left, right, kind)
+end
 
-    if method != :product
-        error("encode_pmodules_to_common_poset: only method=:product is implemented.")
+# The order and vertex numbering have already been compared.
+function _rebase_translation(M::PModule{K}, P) where {K}
+    M.Q === P && return M
+    return PModule{K}(P, M.dims, M.edge_maps; field=M.field)
+end
+
+function _has_product_kernel(P, P1, P2)
+    dense = P isa FinitePoset && P1 isa FinitePoset && P2 isa FinitePoset
+    return dense || (P isa ProductPoset && _CHANGE_OF_POSETS_USE_FUSED_PRODUCT_TRANSLATION[])
+end
+
+# Both product kernels share a cache policy. Keep either previously
+# translated module even when computing both pullbacks in one traversal.
+function _translate_product(P, left, right, M1, M2, session_cache)
+    structured = P isa ProductPoset
+    tags = structured ? (:pullback_product_structured_pr1, :pullback_product_structured_pr2) :
+                        (:pullback_product_pr1, :pullback_product_pr2)
+    cache1 = _translation_cache(session_cache, left)
+    cache2 = _translation_cache(session_cache, right)
+    key1 = _translation_module_key(tags[1], left, M1)
+    key2 = _translation_module_key(tags[2], right, M2)
+    A = _translation_cache_get(cache1, key1)
+    B = _translation_cache_get(cache2, key2)
+    A !== nothing && B !== nothing && return A, B
+
+    P1, P2 = left.P, right.P
+    if _CHANGE_OF_POSETS_USE_FUSED_PRODUCT_TRANSLATION[]
+        a, b = structured ? _build_product_projection_pair_structured(M1, M2, P) :
+                            _build_product_projection_pair_dense(M1, M2, P, P1, P2)
+    else
+        C1, C2 = cover_edges(P1), cover_edges(P2)
+        a = A === nothing ? _pullback_to_product_pr1(M1, P, P1, P2, C1, C2) : A
+        b = B === nothing ? _pullback_to_product_pr2(M2, P, P1, P2, C1, C2) : B
     end
-
-    prod = product_poset(P1, P2;
-                         check = check_poset,
-                         cache_cover_edges = cache_cover_edges,
-                         use_cache = use_cache,
-                         session_cache = session_cache)
-    P = prod.P
-    pi1 = prod.pi1
-    pi2 = prod.pi2
-
-    if _CHANGE_OF_POSETS_USE_FUSED_PRODUCT_TRANSLATION[] &&
-       P1 isa FinitePoset && P2 isa FinitePoset && P isa FinitePoset
-        cache1 = _translation_cache(session_cache, pi1)
-        cache2 = _translation_cache(session_cache, pi2)
-        key1 = _translation_module_key(:pullback_product_pr1, pi1, M1)
-        key2 = _translation_module_key(:pullback_product_pr2, pi2, M2)
-        M1p = _translation_cache_get(cache1, key1)
-        M2p = _translation_cache_get(cache2, key2)
-        if M1p === nothing || M2p === nothing
-            M1pb, M2pb = _build_product_projection_pair_dense(M1, M2, P, P1, P2)
-            M1p === nothing && _translation_cache_set!(cache1, key1, M1pb)
-            M2p === nothing && _translation_cache_set!(cache2, key2, M2pb)
-            M1p = M1p === nothing ? M1pb : M1p
-            M2p = M2p === nothing ? M2pb : M2p
-        end
-        return CommonRefinementTranslationResult(P, (M1p, M2p), pi1, pi2, :abstract_product)
-    end
-
-    if _CHANGE_OF_POSETS_USE_FUSED_PRODUCT_TRANSLATION[] && P isa ProductPoset
-        cache1 = _translation_cache(session_cache, pi1)
-        cache2 = _translation_cache(session_cache, pi2)
-        key1 = _translation_module_key(:pullback_product_structured_pr1, pi1, M1)
-        key2 = _translation_module_key(:pullback_product_structured_pr2, pi2, M2)
-        M1p = _translation_cache_get(cache1, key1)
-        M2p = _translation_cache_get(cache2, key2)
-        if M1p === nothing || M2p === nothing
-            M1pb, M2pb = _build_product_projection_pair_structured(M1, M2, P)
-            M1p === nothing && _translation_cache_set!(cache1, key1, M1pb)
-            M2p === nothing && _translation_cache_set!(cache2, key2, M2pb)
-            M1p = M1p === nothing ? M1pb : M1p
-            M2p = M2p === nothing ? M2pb : M2p
-        end
-        return CommonRefinementTranslationResult(P, (M1p, M2p), pi1, pi2, :abstract_product)
-    end
-
-    if P1 isa FinitePoset && P2 isa FinitePoset && P isa FinitePoset
-        # Dense fallback when fused product translation is disabled.
-        C1 = cover_edges(P1)
-        C2 = cover_edges(P2)
-        cache1 = _translation_cache(session_cache, pi1)
-        cache2 = _translation_cache(session_cache, pi2)
-        key1 = _translation_module_key(:pullback_product_pr1, pi1, M1)
-        key2 = _translation_module_key(:pullback_product_pr2, pi2, M2)
-        M1p = _translation_cache_get(cache1, key1)
-        if M1p === nothing
-            M1p = _pullback_to_product_pr1(M1, P, P1, P2, C1, C2)
-            _translation_cache_set!(cache1, key1, M1p)
-        end
-        M2p = _translation_cache_get(cache2, key2)
-        if M2p === nothing
-            M2p = _pullback_to_product_pr2(M2, P, P1, P2, C1, C2)
-            _translation_cache_set!(cache2, key2, M2p)
-        end
-        return CommonRefinementTranslationResult(P, (M1p, M2p), pi1, pi2, :abstract_product)
-    end
-
-    M1p = pullback(pi1, M1; check = check_poset, session_cache=session_cache)
-    M2p = pullback(pi2, M2; check = check_poset, session_cache=session_cache)
-
-    return CommonRefinementTranslationResult(P, (M1p, M2p), pi1, pi2, :abstract_product)
+    A === nothing && (A = _translation_cache_set!(cache1, key1, a))
+    B === nothing && (B = _translation_cache_set!(cache2, key2, b))
+    return A, B
 end
 
 """
@@ -1492,14 +1467,9 @@ function encode_pmodules_to_common_poset(M1::_QueryDiagram, M2::_QueryDiagram,
                                        check::Bool=true,
                                        session_cache::Union{Nothing,SessionCache}=nothing)
     check && check_joint_encoding(joint; throw=true)
-    _coefficient_field(M1) == _coefficient_field(M2) ||
-        throw(ArgumentError("encode_pmodules_to_common_poset: coefficient fields must agree."))
-    _query_poset(M1) === joint.pi1.P && _query_poset(M2) === joint.pi2.P ||
-        throw(ArgumentError("encode_pmodules_to_common_poset: modules must live on the joint classifier targets."))
-    M1p = restriction(joint.pi1, M1; check=false, session_cache=session_cache)
-    M2p = restriction(joint.pi2, M2; check=false, session_cache=session_cache)
-    return CommonRefinementTranslationResult(common_poset(joint), (M1p, M2p),
-                                             joint.pi1, joint.pi2, :realized_joint_image)
+    _check_translation_fields(M1, M2)
+    return _translate_projections(common_poset(joint), joint.pi1, joint.pi2, M1, M2,
+                                  :realized_joint_image, session_cache)
 end
 
 """

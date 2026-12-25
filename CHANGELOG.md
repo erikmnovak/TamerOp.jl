@@ -1,31 +1,37 @@
 # Changelog
 
-## Unreleased
+## 0.2.3 (unreleased)
 
-### Presentations and finite encodings
+### From a `.fringe` presentation to a `.fenc` encoding
+
+TamerOp now reads, checks and writes [Fringe presentations](FRINGE.md)
+and [finite encodings](FENC.md). In a `.fringe` file, regions specify
+which rows and columns of a matrix are present at each grade. The column
+span of the resulting submatrix gives the space there. A `.fenc` file
+stores the spaces and maps on a finite poset of labels together with the
+rule that assigns each original grade its label. This rule is the
+**classifier**.
+
+The [README example](README.md#start-with-a-fringe-presentation) represents
+the interval `[0, 2)` by a Fringe document `doc`. Save its encoding with
+`write_fenc("interval.fenc", encode(doc))`. After reopening the file with
+`saved = read_fenc("interval.fenc")`, you can still ask about the original
+grades. The class born at 0 survives to 3/2, so
+`rank_map(saved, (0,), (3//2,))` returns 1. At the open endpoint,
+`rank_map(saved, (0,), (2,))` returns 0.
+
+`inspect_data_file` reads the header and `load_data` selects a reader from
+the file name. For Fringe and Fenc, `rank_map(doc, p, q)` computes the rank
+between comparable grades directly from the document.
 
 | Format | What the file records | Read | Write |
 | --- | --- | --- | --- |
-| [SCC2020](SCC2020.md) | A graded presentation or chain complex | `read_scc` | `write_scc` |
 | [Fringe](FRINGE.md) | A matrix with regions for its rows and columns | `read_fringe` | `write_fringe` |
 | [Fenc](FENC.md) | A finite diagram and the classifier that assigns each grade a label | `read_fenc` | `write_fenc` |
+| [SCC2020](SCC2020.md) | A graded presentation or chain complex | `read_scc` | `write_scc` |
 
-`inspect_data_file` reads the header and `load_data` recognizes all three
-formats. For Fringe and Fenc, `rank_map(doc, p, q)` computes the rank between
-comparable grades directly from the document.
-
-After editing an SCC2020 or Fringe document, use `check_scc` or `check_fringe`
-in `TamerOp.Advanced` to validate it. A Fenc document is read-only.
-`TamerOp.Advanced.check_fenc(doc)` checks the original records. To change
-those records, edit the file and read it again with `read_fenc`.
-
-- For SCC2020, `encode(S)` constructs the presented module and
-  `encode(S; degree=k)` computes homology. Number boundary rows from 1
-  within each block. The default coefficient field is F₂. For a
-  [planar presentation](FENC.md#start-with-a-planar-presentation), the
-  default grid starts at the first threshold on each axis. Choose
-  `classifier=:cuts` or `classifier=:joins` to cover the whole plane.
-- `encode` accepts PolynomialQQ, Flange and Finite presentations.
+- `encode` accepts PolynomialQQ, Flange and Finite presentations. Julia
+  installs Z3 to check polynomial conditions on real grades.
   RestrictedAnalytic files support reading and writing in syntax mode
   (`validation=:syntax`) only.
   [Fringe files](FRINGE.md#reading-checking-and-writing-files) can group
@@ -33,14 +39,29 @@ those records, edit the file and read it again with `read_fenc`.
   without listing every entry. For a diagonal presentation on a chain,
   dimension and rank queries use the interval endpoints.
 - `TamerOp.Advanced.fringe_presentation(enc)` constructs a presentation
-  of the module on the finite target. To keep the original grades and
-  their assignment to labels, use
+  of the module on the finite target. To keep the classifier as well, use
   [`write_fenc(path, enc)`](FENC.md#write-an-encoding) and reopen with
   `encode(read_fenc(path))`. Fenc preserves source intervals, axis
   directions and exact cuts, including algebraic thresholds. Keep the
   filtration and construction choices separately.
+- For SCC2020, `encode(S)` constructs the presented module and
+  `encode(S; degree=k)` computes homology. Number boundary rows from 1
+  within each block. The default coefficient field is F₂. For a
+  [planar presentation](FENC.md#start-with-a-planar-presentation), the
+  default grid starts at the first threshold on each axis. Choose
+  `classifier=:cuts` or `classifier=:joins` to cover the whole plane.
+- After editing an SCC2020 or Fringe document, use `check_scc` or
+  `check_fringe` in `TamerOp.Advanced` to validate it. A Fenc document is
+  read-only. `TamerOp.Advanced.check_fenc(doc)` checks the original records.
+  To change those records, edit the file and read it again with `read_fenc`.
 
 ### Queries on large encodings
+
+In the [grid example](FENC.md#reduce-a-product-of-chains), a `.fenc` file
+describes a grid of 200 billion cells. Its Fringe presentation has one
+column, active exactly when both coordinates are at least 1. TamerOp can
+coarsen the grid to four rectangles and check the resulting maps without
+constructing the full diagram.
 
 - `rank_map` and the `TamerOp.Advanced` operations `dim_at` and `structure_map`
   accept [grades or target labels](FENC.md#query-an-encoding) without
@@ -83,6 +104,10 @@ those records, edit the file and read it again with `read_fenc`.
   leaves other choices open. An obstruction rules them all out. With
   `on_limit=:report`, an unsupported check or an exhausted budget gives an
   inconclusive result.
+- For `RealField`, TamerOp checks the equations for a change of basis
+  using the exact binary values of the stored entries. To transport
+  vectors back, the basis matrices must also be invertible at the chosen
+  numerical tolerance.
 - [Transport vectors](FENC.md#keep-coordinates-through-a-transformation)
   through coarsening and refinement. Disconnected parts of a fiber can
   use different changes of basis. Reduce and lift vectors in the
@@ -94,6 +119,14 @@ those records, edit the file and read it again with `read_fenc`.
 
 ### Slices, distances and numerical corrections
 
+- On a lattice, [`matching_distance`](FENC.md#sample-a-line) keeps the
+  time parameter of the normalized line. For the direction `(1, 2)`
+  from the origin, the normalized direction is `(1//3, 2//3)`. The
+  first positive time at a lattice point is 3. Automatic sampling also
+  accounts for the starting point of a translated line.
+- Euler and rank measures follow the order of the original grades, including
+  on descending axes. Möbius inversion and reconstruction use `BigInt`
+  when a difference or prefix sum exceeds the range of a machine integer.
 - [Sampled slices](FENC.md#sample-a-line) respect exact thresholds, integer
   bounds, reversed axes and both endpoints of the requested window.
   Removing repeated labels preserves the final endpoint. Cached and direct
@@ -125,6 +158,14 @@ those records, edit the file and read it again with `read_fenc`.
   images. Images, silhouettes, entropy and barcode summaries require finite
   endpoints. Normalization, lifetime norms and Gaussian kernels handle
   extreme scales.
+
+### Julia help and the browser viewer
+
+- The finite encoding examples in Julia help now construct their inputs
+  and import the operations they use. The examples for `Workflow` and
+  `encode` are visible at the Julia prompt.
+- The relative persistence viewer uses the positions where you press and
+  release the mouse to select cells, even during a quick drag.
 
 ## 0.2.2 (2026-12-14)
 

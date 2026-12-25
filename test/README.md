@@ -534,16 +534,21 @@ requires every group and the separate installed-package workflow to pass on the
 same candidate. A later source change requires revalidating affected checks and
 a final unchanged candidate; a configured workflow alone is not evidence.
 
-Some owner suites include timing guards. The integer-grid box-cache and
-polyhedral batch-cache comparisons warm both variants, alternate their order,
-collect unused objects before each paired sample, and record the raw samples.
-Both polyhedral cache guards share a measurement helper: nine pairs of sixteen
-calls, with the complete timing wrapper warmed first. They retain elapsed time,
-allocation, collection and compilation counters, and require samples without
-compilation. Collections within a batch remain measured. These checks compare
-repeated queries with preparation retained; cache construction is outside the
-timer. Interpret these bounds within the recorded machine, Julia version
-and thread configuration; retain and investigate timing failures alongside
+The timing guards for the integer grid box cache, box lookup and polyhedral
+batch queries warm both variants, alternate their order, collect unused
+objects before each pair and record the raw samples.
+
+For box lookup, the tests compare the labels returned by `:fast` and
+`:verified` at every point. For polyhedral batches, they compare results
+with and without a retained cache. Both comparisons use nine pairs of
+sixteen scans after warming the complete timing wrapper. They record
+elapsed time, allocations, garbage collection and compilation, and require
+samples without compilation. The tests compare median times per point.
+Cache construction and checks of the returned labels run outside the timer.
+Collections during a scan count toward its time.
+
+Interpret the bounds in the context of the recorded machine, Julia version
+and thread configuration. Retain and investigate timing failures alongside
 mathematical assertions.
 
 To reproduce a complete core run locally, use a clean candidate checkout and

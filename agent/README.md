@@ -52,26 +52,31 @@ with `rank_map(enc, x, y)` to avoid constructing maps at every grade.
 
 ## Work in the analysis environment
 
-Use Julia from the directory containing the analysis's `Project.toml`. The
-`--project=.` option selects that environment, while `--startup-file=no` makes
-the command independent of personal Julia startup code:
+For an existing analysis, run this command in the directory containing
+`Project.toml`. It selects that environment, skips personal Julia startup code
+and reports the package source and the path to the installed guide.
 
 ```sh
-julia --startup-file=no --project=. -e 'import TamerOp; println("TamerOp ", Base.pkgversion(TamerOp)); println("Project: ", Base.active_project()); println("Guide: ", joinpath(pkgdir(TamerOp), "agent", "README.md"))'
+julia --startup-file=no --project=. -e 'import Pkg; Pkg.status("TamerOp"); import TamerOp; println("Project: ", Base.active_project()); println("Guide: ", joinpath(pkgdir(TamerOp), "agent", "README.md"))'
 ```
 
-This locates the guide accompanying the installed code. For an existing
-analysis, retain its selected package version. The website follows the latest
-TamerOp sources; local function documentation describes the installed version.
-If an older installation has no `agent` directory, use its local operation help
-and the corresponding repository revision, or update the package when that is
-part of the user's task.
+Keep the project's selected version. An installation from `main` shows
+the repository URL and `#main`. If the packages are missing, run
+`julia --startup-file=no --project=. -e 'import Pkg; Pkg.instantiate()'`
+to restore them from the manifest.
 
-For a new analysis, create its directory and run the following there to install
-the latest TamerOp:
+For a new analysis, create a directory and run the installation command
+there. Use `main` for the SCC2020, Fringe and Fenc examples in the
+[README](../README.md#install-tamerop).
 
 ```sh
 julia --startup-file=no --project=. -e 'import Pkg; Pkg.add(url="https://github.com/erikmnovak/TamerOp.jl", rev="main")'
+```
+
+For the registered release, use this command instead.
+
+```sh
+julia --startup-file=no --project=. -e 'import Pkg; Pkg.add("TamerOp")'
 ```
 
 Keep the resulting `Project.toml` and `Manifest.toml` with the analysis. If Julia

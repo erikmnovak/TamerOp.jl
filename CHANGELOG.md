@@ -2,172 +2,129 @@
 
 ## Unreleased
 
-- [Generator coordinates](FENC.md#work-in-the-original-generators) reduce
-  and lift vectors in planar quotients and in the
-  [original Fringe columns](FENC.md#work-in-the-original-fringe-columns),
-  including after changes of basis and reopening a saved identification.
-  The default SCC2020 window keeps the planar presentation even after
-  materialization.
-- [Comparisons](FENC.md#verify-a-proposed-identification) recover contractions
-  from independent files. Reports distinguish a failed witness from a
-  proof that no witness exists. An optional report records resource limits.
-- [Coarsening](FENC.md#save-a-coarsened-encoding) recognizes constant
-  diagrams written using identity matrices or fixed Fringe supports.
-  On a [product of chains](FENC.md#reduce-a-product-of-chains), a Fringe
-  diagram retains the thresholds where its rows and columns can change.
-  `encoding_requirements` reports the reduced grid sizes, the comparison
-  route and which coordinates survive saving.
-- [Classifier fibers](FENC.md#which-grades-have-a-given-label) support
-  membership, intersection and exact witnesses. Lazy refinements check
-  that each queried pair occurs.
+### Presentations and finite encodings
 
-- [Coordinate transport](FENC.md#keep-coordinates-through-a-transformation)
-  follows changes of basis through coarsening and refinement. The optional
-  companion saves verified identifications, including separate matrices
-  on disconnected parts of a fiber.
-- Supplied joint classifiers must factor both inputs. A lazy joint view
-  answers selected queries without listing the realized pairs.
-  [Planar quotients](FENC.md#work-with-a-large-quotient) can change classifiers
-  and compare their active generators and relations directly.
+| Format | What the file records | Read | Write |
+| --- | --- | --- | --- |
+| [SCC2020](SCC2020.md) | A graded presentation or chain complex | `read_scc` | `write_scc` |
+| [Fringe](FRINGE.md) | A matrix with regions for its rows and columns | `read_fringe` | `write_fringe` |
+| [Fenc](FENC.md) | A finite diagram and the classifier that assigns each grade a label | `read_fenc` | `write_fenc` |
 
-- [Planar presentations](FENC.md#supply-contractions) accept contractions
-  supplied by the caller. `TamerOp.Advanced.cell_transport` recovers the
+`inspect_data_file` reads the header and `load_data` recognizes all three
+formats. For Fringe and Fenc, `rank_map(doc, p, q)` computes the rank between
+comparable grades directly from the document.
+
+After editing an SCC2020 or Fringe document, use `check_scc` or `check_fringe`
+in `TamerOp.Advanced` to validate it. A Fenc document is read-only.
+`TamerOp.Advanced.check_fenc(doc)` checks the original records. To change
+those records, edit the file and read it again with `read_fenc`.
+
+- For SCC2020, `encode(S)` constructs the presented module and
+  `encode(S; degree=k)` computes homology. Number boundary rows from 1
+  within each block. The default coefficient field is F₂. For a
+  [planar presentation](FENC.md#start-with-a-planar-presentation), the
+  default grid starts at the first threshold on each axis. Choose
+  `classifier=:cuts` or `classifier=:joins` to cover the whole plane.
+- `encode` accepts PolynomialQQ, Flange and Finite presentations.
+  RestrictedAnalytic files support reading and writing in syntax mode
+  (`validation=:syntax`) only.
+  [Fringe files](FRINGE.md#reading-checking-and-writing-files) can group
+  repeated regions and describe chains, grids and structured matrices
+  without listing every entry. For a diagonal presentation on a chain,
+  dimension and rank queries use the interval endpoints.
+- `TamerOp.Advanced.fringe_presentation(enc)` constructs a presentation
+  of the module on the finite target. To keep the original grades and
+  their assignment to labels, use
+  [`write_fenc(path, enc)`](FENC.md#write-an-encoding) and reopen with
+  `encode(read_fenc(path))`. Fenc preserves source intervals, axis
+  directions and exact cuts, including algebraic thresholds. Keep the
+  filtration and construction choices separately.
+
+### Queries on large encodings
+
+- `rank_map` and the `TamerOp.Advanced` operations `dim_at` and `structure_map`
+  accept [grades or target labels](FENC.md#query-an-encoding) without
+  expanding the diagram. `describe(enc).field` reports the coefficient field.
+- Rank queries check the order of the original grades even when both grades
+  have the same label. With `opts=TamerOp.Advanced.InvariantOptions(strict=false)`,
+  `rank_map` returns zero outside the window of a native grid or a grid
+  reopened from Fenc. Dimension and rank queries on polyhedral encodings
+  reject nonfinite grades.
+- A [classifier fiber](FENC.md#which-grades-have-a-given-label) consists of
+  the grades with a given label. Test membership, intersect fibers or find
+  a representative grade for one label at a time.
+- Restrictions retain maps that pass through omitted vertices. Barcodes,
+  generalized rank, multirank, Jordan type, interval summaries and selected
+  Betti columns can use just the relevant part of an implicit diagram.
+  [Saved views](FENC.md#inspect-a-selection) retain selected bases and can
+  reopen the supports of a stored finite Fringe presentation.
+- `TamerOp.Advanced.encoding_requirements` reports expansion limits,
+  reduced grid sizes and the method a comparison would use. Full order
+  matrices and cover graphs respect `max_regions` on grids and quotients.
+
+### Transformations and comparisons
+
+- [`coarsen`](FENC.md#save-a-coarsened-encoding) composes label assignments
+  even when some labels are unused or no representatives are supplied.
+  Constant grids can reduce to a single label. On a
+  [product of chains](FENC.md#reduce-a-product-of-chains), a Fringe diagram
+  keeps the thresholds where its active rows or columns can change.
+- For a [planar quotient](FENC.md#supply-contractions), supply contractions
+  between cells and use `TamerOp.Advanced.cell_transport` to recover the
   change of basis from a cell to its representative.
-- `common_refinement(A,B; realized=true)` uses only label pairs attained
-  on the common source. The [comparison operations](FENC.md#compare-encodings)
-  verify supplied label assignments and changes of basis.
-- Implicit encodings support indexed representatives and inspection of
-  expansion limits. Selected Betti queries on grids retain the local
-  computation with a session cache. Constant Fenc grids coarsen directly
-  to one label. Native grids can be written by querying their cover maps.
-- A landscape kernel chooses its grid from the slice endpoints. Each
-  module has the same feature vector across comparisons on those slices.
-- Projected barcodes retain exact grades. Comparisons require a shared
-  arrangement and coefficient field. Editing the directions of a result
-  or the coordinates and weights returned by plan accessors leaves cached
-  queries unchanged.
-- Sliced distances distinguish the unweighted maximum (`:maximum`) from
-  the weighted maximum (`:max`). At `agg_p=Inf`, a power mean takes the
-  largest distance with positive weight. Disabling normalization preserves
-  the supplied weights in integrals.
-- Sampling and signed measures preserve the stored precision of
-  `BigFloat` coordinates. Continuous degree zero persistence retains
-  finite event times when a subtraction overflows.
-- Slice images keep exact pixel centers and use death coordinates for
-  the vertical range in birth and death plots. Normalized silhouettes,
-  entropy, lifetime norms and Gaussian kernels handle extreme scales.
-- Wasserstein distances check the auction assignment against a lower bound
-  and use the Hungarian algorithm when the gap is too large. Diagrams with
-  `BigFloat` endpoints retain their precision through subtraction.
-- Slice batches preserve exact endpoints when times have different types
-  or the final step exceeds the range of a machine integer. Editing a
-  returned barcode or its slice coordinates leaves cached results intact.
-- Landscapes use line times for their evaluation grid. Comparisons check
-  the order of geometric slices. At `p=Inf` the distance takes the maximum
-  over all slices with positive weight.
-- Persistence images retain the supplied pixel coordinates. Images,
-  silhouettes, entropy and barcode summaries require finite endpoints.
-  A clipping box requests sampled persistence for degree zero, including
-  when `box=:auto`.
-- [Sampled barcodes and distances](FENC.md#sample-a-line) use the same
-  arithmetic with and without a cache. Slice plans distinguish exact times
-  from floating point times, honor lattice bounds and clip to the requested
-  window. Uniform sampling evaluates the specified endpoints. Continuous
-  H₀ preserves integer grades and essential bars when packing the
-  result, normalizing the direction or checking strictness.
-- Mixed grids retain rational and integer cuts. Reversed axes keep their
-  signs in representatives and landscapes. Plots of integer grids place
-  boundaries halfway between neighboring grades.
+- [`common_refinement(A, B; realized=true)`](FENC.md#compare-encodings)
+  keeps just the label pairs attained on the common source. A lazy view
+  checks each requested pair without listing them all. A supplied joint
+  classifier must determine both input classifiers.
+- [Compare encodings](FENC.md#verify-a-proposed-identification) as stored
+  records, as finite diagrams with classifiers or as modules on the
+  original grades. For quotients of the same planar presentation, TamerOp
+  can recover changes of basis from independent files. A rejected candidate
+  leaves other choices open. An obstruction rules them all out. With
+  `on_limit=:report`, an unsupported check or an exhausted budget gives an
+  inconclusive result.
+- [Transport vectors](FENC.md#keep-coordinates-through-a-transformation)
+  through coarsening and refinement. Disconnected parts of a fiber can
+  use different changes of basis. Reduce and lift vectors in the
+  [original generators](FENC.md#work-in-the-original-generators) or
+  [Fringe columns](FENC.md#work-in-the-original-fringe-columns).
+  In `TamerOp.Advanced`, `encoding_requirements(enc).serialization` reports
+  which coordinates a Fenc file retains. Use `write_identification` and
+  `read_identification` to keep the entire sequence of transformations.
+
+### Slices, distances and numerical corrections
+
+- [Sampled slices](FENC.md#sample-a-line) respect exact thresholds, integer
+  bounds, reversed axes and both endpoints of the requested window.
+  Removing repeated labels preserves the final endpoint. Cached and direct
+  queries use the same arithmetic. Editing a returned barcode, direction
+  or weight leaves cached results unchanged.
+- Continuous H₀ preserves essential bars and exact integer grades. Finite
+  event times survive overflow in intermediate differences. A clipping box,
+  including `box=:auto`, requests sampled H₀. Sampling and signed measures
+  preserve the precision of `BigFloat` coordinates.
+- In three or more dimensions, automatic direction selection samples large
+  candidate grids with a fixed seed. In `mma_decomposition`, pass `strict`
+  and `box` through `slice_kwargs` to override the settings for slices only.
+- Projected barcode comparisons require a shared arrangement and field.
+  For sliced distances, `:maximum` gives the unweighted maximum and `:max`
+  the weighted maximum. At `agg_p=Inf`, a power mean takes the largest
+  distance with positive weight. Integrals retain the supplied weights
+  when normalization is disabled.
 - Bottleneck and Wasserstein distances preserve differences between large
-  integer endpoints and between rational and floating point endpoints.
+  integers and between rational and floating point endpoints. Wasserstein
+  matching falls back to the Hungarian algorithm if the auction cannot
+  certify a relative error of at most `1e-12` in the sum of powered costs.
   Barcode distances and features reject negative multiplicities.
-- Landscapes preserve the supplied lattice step and use explicit samples
-  without inferring an extra clipping box. Interpolation includes both ends
-  of the evaluation grid. Direct comparisons require identical grids.
-- Persistence images use a finite positive bandwidth and avoid overflow
-  when squaring integer distances. An empty barcode gives a zero image
-  with either differentiation setting.
-- Dimension and rank queries reject nonfinite grades on polyhedral encodings.
-- `mma_decomposition` accepts slice overrides for `strict` and `box`.
-  Invariant callbacks skip signatures with missing required keywords.
-- In three or more dimensions, automatic slice directions use a fixed
-  seed to sample large grids of candidates without enumerating them.
-  Supply explicit directions to reproduce an earlier selection.
-
-- `write_fenc` preserves the order and boundary points of a grid with
-  reversed chains, including after coarsening. Finite assignments can serve
-  directly as classifiers. Validation checks their orders and targets.
-- [Sampled slices](FENC.md#sample-a-line) respect the original coordinate
-  directions, exact thresholds and integer axes. Removing repeated labels
-  preserves the final barcode endpoint.
-- Restriction to a finite source or a realized joint image preserves the
-  original maps, including composites through omitted vertices. Jordan
-  type, generalized rank, interval summaries, multirank, barcodes and
-  [selected inspections](FENC.md#inspect-a-selection) can query an
-  implicit diagram without constructing the full module.
-- Saved views of exact encodings retain the finite Fringe presentation
-  when available, so a live inspector can reopen its selected supports.
-
-- `coarsen` accepts classifiers with unused labels or without representative
-  grades. [Save the result](FENC.md#save-a-coarsened-encoding) with
-  `write_fenc` to keep the original source and the new diagram.
-- `TamerOp.Advanced.dim_at` and `TamerOp.Advanced.structure_map` accept
-  finite encodings. Pass grades as arguments or use keywords for target
-  vertices. [Individual queries](FENC.md#query-an-encoding) leave implicit
-  diagrams unexpanded. Selected Betti columns also work on grids reopened
-  from Fenc and on chains stored as Fringe intervals.
-- Rank queries, validators and rank overlays check the order of the source
-  grades even when their labels coincide. A grid reopened from Fenc honors
-  `strict=false` for queries outside its source.
-- `TamerOp.Advanced.check_poset` validates implicit Fenc targets without
-  enumerating pairs of labels. Requests for a full order matrix or cover
-  graph respect `max_regions` on grids as well as quotients.
-- Use `write_fenc` and `encode(read_fenc(path))` to save and reopen finite
-  encodings. [Saved classifiers](FENC.md#work-with-a-saved-classifier)
-  retain their source domains and coordinate directions. Saved views can
-  also refer to a `.fenc` file and preserve the bases of selected vectors.
-- `describe(enc).field` gives the coefficient field without constructing
-  the finite module. Keep the filtration and construction choices
-  separately if you need to reproduce an encoding.
-- `write_fenc` saves [native grids](FENC.md#save-a-native-grid) with their
-  source intervals and coordinate directions. `read_fenc` accepts products
-  of real and integer intervals and exact algebraic thresholds. Grid rank
-  queries check the order of the grades even when they share a label.
-- [Fenc](FENC.md) files record a finite encoding with its classifier.
-  Use `read_fenc`, `TamerOp.Advanced.check_fenc` and `write_fenc` to read, check and save
-  encodings. `rank_map` accepts grades or target labels. Implicit planar
-  quotients support queries without expanding the entire poset, including
-  files that specify contracted grid steps.
-- `encode(S; classifier=:joins)` and `encode(S; classifier=:cuts)` construct
-  encodings of planar SCC2020 presentations on the full plane. The default
-  `encode(S)` still uses the grid starting at the first threshold.
-- [Fringe](FRINGE.md) presentations now enter through `read_fringe` or
-  `load_data`. `encode` accepts PolynomialQQ, Flange and Finite presentations.
-  `rank_map(doc, p, q)` computes one map rank directly. RestrictedAnalytic
-  supports reading and writing in syntax mode.
-- Fringe files can use lists across several lines, indexed families,
-  repetitions, chains, grids and identity, diagonal or constant matrices.
-  Diagonal presentations on chains support dimensions and ranks from interval
-  endpoints. Queries at incomparable grades raise an error.
-- [`write_fringe`](FRINGE.md#writing-a-computed-presentation) accepts a
-  `FringeDocument`, a rational `PLFringe`, a finite `FringeModule` or a
-  `Flange`. For finite and lattice presentations, it recognizes repeated
-  regions and structured matrices. Finite presentations can also use
-  compact order records and indexed region families.
-- Use `write_fringe(path, H)` to save a finite presentation and
-  `write_fenc(path, enc)` to save a supported encoding with its
-  classifier. The [PL fringe instructions](FRINGE.md#existing-pl-fringe-files)
-  explain how to convert files from version 0.2.2.
-- [SCC2020](SCC2020.md) presentations and graded chain complexes can now
-  enter the library through `read_scc` or `load_data`. Use `encode(S)` for
-  the presented module and `encode(S; degree=k)` for homology. `rank_map`
-  can query two grades before the full module is built.
-- `inspect_data_file` reads the SCC2020 header. `scc_summary` describes a
-  loaded complex. `write_scc` writes an imported complex or a `GradedComplex`.
-  Both directions number rows from 1 within each block. Files from earlier
-  development builds need 1 added to each boundary row index.
-- `TamerOp.Advanced.fringe_presentation(enc)` constructs the finite fringe
-  of an encoding, including a module computed from SCC2020.
+- Landscapes use line times, preserve the lattice step and include both
+  ends of the interpolation grid. Direct comparisons require identical
+  grids and matching slice order. A landscape kernel uses the same grid
+  for a given set of slices across comparisons.
+- Persistence images preserve pixel centers and use death coordinates for
+  the vertical range of birth and death plots. Empty barcodes give zero
+  images. Images, silhouettes, entropy and barcode summaries require finite
+  endpoints. Normalization, lifetime norms and Gaussian kernels handle
+  extreme scales.
 
 ## 0.2.2 (2026-12-14)
 

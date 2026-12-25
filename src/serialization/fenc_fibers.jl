@@ -64,7 +64,7 @@ end
 function Base.in(x,f::EncodingFiber)
     e = f.input
     pi = e isa LazyJointEncoding ? e : e.pi
-    return EncodingCore.locate(pi,x) == f.vertex
+    return EncodingCore._rank_label(pi,x,true) == f.vertex
 end
 
 # Invert postcompositions before descending through the compact file

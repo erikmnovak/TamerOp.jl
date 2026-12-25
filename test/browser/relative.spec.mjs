@@ -4,7 +4,10 @@ const base=`http://127.0.0.1:${process.env.TAMEROP_BROWSER_SLICE_PORT||8849}`;
 async function settled(page){
   await expect.poll(async()=>{const s=await state(page);return [s.summary.requests.pending,s.summary.requests.running,s.summary.updating];}).toEqual([false,false,false]);
   expect((await state(page)).summary.listener_errors).toEqual([]);
-  await page.waitForFunction(()=>[...document.querySelectorAll('canvas')].every(c=>c.wglmakie_screen?.renderer?.info.render.frame>0),null,{timeout:120_000});
+  await page.waitForFunction(()=>{
+    const canvases=[...document.querySelectorAll('canvas')];
+    return canvases.length>0 && canvases.every(c=>c.wglmakie_screen?.renderer?.info.render.frame>0);
+  },null,{timeout:120_000});
 }
 async function set(page,name,value){await control(page,name).fill(String(value));await control(page,name).press('Tab');}
 async function action(page,name){const old=(await state(page)).selection.revision;await keyboardActivate(control(page,name));await expect.poll(async()=>(await state(page)).selection.revision).toBeGreaterThan(old);await settled(page);}
@@ -31,6 +34,7 @@ test('A128 spatial brush, exact pair, quotient witnesses and linked lifecycle',a
   let box=await canvas.boundingBox();let s=await state(page);let p=s.ui.pick_targets.find(t=>t.index===1);
   await page.mouse.move(box.x+p.x*box.width,box.y+p.y*box.height);await expect(control(page,'hover')).toContainText('Cell 1');
   expect((await state(page)).selection.revision).toBe(s.selection.revision);
+  expect(Math.abs((await canvas.boundingBox()).y-box.y)).toBeLessThan(1);
   await page.mouse.click(box.x+p.x*box.width,box.y+p.y*box.height);
   await expect.poll(async()=>(await state(page)).selected).toEqual([1]);await settled(page);
   // A real canvas drag selects the lower two vertices and their induced edge.
@@ -38,6 +42,18 @@ test('A128 spatial brush, exact pair, quotient witnesses and linked lifecycle',a
   const [a,b]=s.ui.brush;
   await page.mouse.move(box.x+a.x*box.width,box.y+a.y*box.height);await page.mouse.down();
   await page.mouse.move(box.x+b.x*box.width,box.y+b.y*box.height,{steps:8});await page.mouse.up();
+  await expect.poll(async()=>(await state(page)).selected).toEqual([1,2,4]);await settled(page);
+  // Reverse the drag on the rebuilt canvas. No mousemove is delivered
+  // between these events, so both positions must come from the buttons.
+  await action(page,'clear');expect((await state(page)).selected).toEqual([]);
+  await canvas.scrollIntoViewIfNeeded();
+  await canvas.evaluate((el,[start,end])=>{
+    const rect=el.getBoundingClientRect();
+    for(const [type,p,buttons] of [['mousedown',end,1],['mouseup',start,0]]){
+      el.dispatchEvent(new MouseEvent(type,{bubbles:true,button:0,buttons,
+        clientX:rect.left+p.x*rect.width,clientY:rect.top+p.y*rect.height}));
+    }
+  },(await state(page)).ui.brush);
   await expect.poll(async()=>(await state(page)).selected).toEqual([1,2,4]);await settled(page);
   // Keyboard brush tests exact closed endpoints, independently of screen precision.
   await set(page,'lower','-1, 0');await set(page,'upper','5, 0');await action(page,'brush');

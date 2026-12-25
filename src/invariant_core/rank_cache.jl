@@ -546,14 +546,16 @@ end
     return rq_cache
 end
 
-@inline function _rank_query_point_tuple(x::NTuple{N,<:Integer}, n::Int) where {N}
-    N == n || error("rank_query: point dimension mismatch (got $N, expected $n)")
-    return ntuple(i -> Int(x[i]), n)
+@inline function _rank_query_point_tuple(x::Union{Tuple,AbstractVector}, n::Int)
+    length(x) == n || error("rank_query: point dimension mismatch (got $(length(x)), expected $n)")
+    return ntuple(i -> x[i], n)
 end
 
-@inline function _rank_query_point_tuple(x::AbstractVector{<:Integer}, n::Int)
-    length(x) == n || error("rank_query: point dimension mismatch (got $(length(x)), expected $n)")
-    return ntuple(i -> Int(x[i]), n)
+@inline function _rank_query_locate!(rq_cache::RankQueryCache{N}, x::NTuple{N,Integer}) where {N}
+    # Only the location cache needs machine integers. A wider grade still
+    # has a label, and the pair of labels can use the ordinary rank cache.
+    all(t -> typemin(Int) <= t <= typemax(Int), x) || return locate(rq_cache.pi, x)
+    return _rank_query_locate!(rq_cache, ntuple(i -> Int(x[i]), Val(N)))
 end
 
 @inline function _rank_query_locate!(rq_cache::RankQueryCache{N}, x::NTuple{N,Int}) where {N}

@@ -100,6 +100,44 @@
         end
     end
 
+    @testset "Automatic directions retain exact cuts" begin
+        rectangle = encode(read_fenc(IOBuffer("""
+            fenc
+            field Q
+            parameters x y
+            target cells
+            classifier cuts
+            axis x >= 2 >= 3
+            axis y >= 3 >= 4
+            diagram matrices
+            dimensions 0 0 0 0 1 0 0 0 0
+            maps 0
+            """)))
+        empty_plane = encode(read_fenc(IOBuffer("""
+            fenc
+            field Q
+            parameters x y
+            target cells
+            classifier cuts
+            axis x
+            axis y
+            diagram constant 0
+            """)))
+        a,b = TOA.translated_encodings(common_refinement(rectangle,empty_plane;realized=true))
+        req = (; directions=:auto, offsets=[(0,0)], max_den=3, ts=[0,5,10])
+        # Only (2/5,3/5) meets [2,3) x [3,4) at t=5. The bar [5,10)
+        # costs 5/2 to match to the diagonal and has weight 2/5.
+        raw = S.default_directions(encoding_map(a);max_den=3,normalize=:none)
+        @test TamerOp.matching_distance(a,b;req...,directions=raw) == 1
+        for cache in (nothing, CM.SessionCache())
+            @test TamerOp.matching_distance(a,b;req...,cache) == 1
+            bars = slice_barcodes(rectangle;req...,cache,normalize_dirs=:L1).barcodes
+            @test only(filter(!isempty,bars)) == Dict((5,10)=>1)
+            L = mp_landscape(rectangle;req...,cache,kmax=1,tgrid=[0.,5.,7.5,10.])
+            @test maximum(L.values) == 2.5
+        end
+    end
+
     @testset "Lattice times and clipping" begin
         face = FZ.Face(2, [false,true])
         e = encode(FZ.Flange{QQ}(2, [FZ.IndFlat(face,[2,0])], [FZ.IndInj(face,[4,0])], ones(QQ,1,1)))
@@ -375,6 +413,28 @@
              opt=OPT.InvariantOptions(threads=false),kw...) =
             mp_landscape(e; directions=ds, offsets=os, kmax=1, ts=t, tgrid=tg, opts=opt, kw...)
         split, joined = (chain_encoding([0,1],m) for m in 0:1)
+        flat = encode(read_fenc(IOBuffer("""
+            fenc
+            field Q
+            parameters t
+            target cells
+            classifier cuts
+            axis t
+            diagram constant 1
+            """)))
+        for (t,tg,expected) in (([-1e-200,0.],[0.,1e200],5e-201),
+                                ([-1e160,0.],[0.,1e-160],1e160),
+                                ([-1.,0.],[-1e308,1e308],0.))
+            L = land(flat;t,tg)
+            @test isapprox(MI.mp_landscape_inner_product(L,L), expected)
+            @test isapprox(MI.mp_landscape_kernel(L,L;kind=:linear), expected)
+        end
+        # Each endpoint has weight half the adjacent width. The middle
+        # node contributes on both sides of this nonuniform grid.
+        L = land(flat;t=[-2.,0.],tg=[-1.,0.,2.])
+        @test MI.mp_landscape_inner_product(L,L) == 6.5
+        big_land = land(flat;t=[-1e160,0.],tg=[0.,1.])
+        @test_throws ArgumentError MI.mp_landscape_inner_product(big_land,big_land)
         for n in (1,2,3)
             ds = fill([1],n)
             @test dist(land(split;ds),land(joined;ds);p=Inf) == 1.

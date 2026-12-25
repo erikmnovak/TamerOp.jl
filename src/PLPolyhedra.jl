@@ -2413,26 +2413,6 @@ function locate(pi::PLEncodingMap, x::NTuple{N,<:Real};
     return _locate_hybrid(pi, x; verify_safe=(mode0 === :verified), tol=tol, boundary_tol=boundary_tol)
 end
 
-function locate(cache, x::AbstractVector;
-                mode::Symbol=:fast,
-                tol::Float64=LOCATE_FLOAT_TOL,
-                boundary_tol::Float64=LOCATE_BOUNDARY_TOL)
-    cache isa PolyInBoxCache || error("locate(cache, x): cache must be PolyInBoxCache")
-    mode0 = validate_pl_mode(mode)
-    return _locate_hybrid(cache.pi, x; cache=cache, verify_safe=(mode0 === :verified),
-                          tol=tol, boundary_tol=boundary_tol)
-end
-
-function locate(cache, x::NTuple{N,<:Real};
-                mode::Symbol=:fast,
-                tol::Float64=LOCATE_FLOAT_TOL,
-                boundary_tol::Float64=LOCATE_BOUNDARY_TOL) where {N}
-    cache isa PolyInBoxCache || error("locate(cache, x): cache must be PolyInBoxCache")
-    mode0 = validate_pl_mode(mode)
-    return _locate_hybrid(cache.pi, x; cache=cache, verify_safe=(mode0 === :verified),
-                          tol=tol, boundary_tol=boundary_tol)
-end
-
 # Specialize the batch once on the captured lookup type. Keeping a
 # Nothing/snapshot union inside the hot loop otherwise repeats boxed dispatch.
 function _locate_columns!(dest, pi::PLEncodingMap, X, npts::Int, lookup,
@@ -2769,6 +2749,24 @@ mutable struct PolyInBoxCache{PolyT,VRepT,HRepT}
     poly::Vector{Union{Nothing,PolyT}}
     vrep::Vector{Union{Nothing,VRepT}}
     hrep::Vector{Union{Nothing,HRepT}}
+end
+
+function locate(cache::PolyInBoxCache, x::AbstractVector;
+                mode::Symbol=:fast,
+                tol::Float64=LOCATE_FLOAT_TOL,
+                boundary_tol::Float64=LOCATE_BOUNDARY_TOL)
+    mode0 = validate_pl_mode(mode)
+    return _locate_hybrid(cache.pi, x; cache=cache, verify_safe=(mode0 === :verified),
+                          tol=tol, boundary_tol=boundary_tol)
+end
+
+function locate(cache::PolyInBoxCache, x::NTuple{N,<:Real};
+                mode::Symbol=:fast,
+                tol::Float64=LOCATE_FLOAT_TOL,
+                boundary_tol::Float64=LOCATE_BOUNDARY_TOL) where {N}
+    mode0 = validate_pl_mode(mode)
+    return _locate_hybrid(cache.pi, x; cache=cache, verify_safe=(mode0 === :verified),
+                          tol=tol, boundary_tol=boundary_tol)
 end
 
 @inline function _bucket_index_enabled(cache::PolyInBoxCache)

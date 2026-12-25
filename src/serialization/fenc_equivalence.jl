@@ -282,7 +282,7 @@ function _check_comparison(a,b,mode,witness,max_regions,max_cells,fail;lookup=no
         elseif plan.route === :constant
             _common_source(x,y)
             if x.domain === :finite && !_same_order(x.source,y.source,max_cells)
-                _finite_joint(x.source,y.source,max_cells)
+                _check_finite_source(x.source,y.source,max_cells)
             end
             x.field == y.field || _fenc_error("different coefficient fields")
             if mode === :pullback ? (x.domain !== :finite || x.source.n > 0) : _fenc_size(x) > 0

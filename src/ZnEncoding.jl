@@ -1935,7 +1935,7 @@ function _rank_grade(pi::ZnEncodingMap, x)
         throw(ArgumentError("expected $(pi.n) lattice coordinates"))
     all(t -> t isa Integer && !(t isa Bool), x) ||
         throw(ArgumentError("lattice grades require integer coordinates"))
-    return x
+    return x isa AbstractVector && !(eltype(x) <: Integer) ? Integer[x...] : x
 end
 representatives(pi::ZnEncodingMap) = pi.reps
 
@@ -3430,6 +3430,10 @@ function locate(pi::ZnEncodingMap{N,MY,MZ}, g::NTuple{N,<:Integer}) where {N,MY,
     end
     return get(pi.sig_to_region, _sigkey_at(g, pi.flats, pi.injectives, Val(MY), Val(MZ)), 0)
 end
+
+# Mixed integer tuples need not have a common machine type. Keep the
+# individual values, including negative coordinates next to unsigned ones.
+locate(pi::ZnEncodingMap{N}, g::NTuple{N,Integer}) where {N} = locate(pi, Integer[g...])
 
 # Convenience only: lets slice-based code pass Float64 points.
 # This method must NOT accept integer vectors, otherwise it can recurse forever.

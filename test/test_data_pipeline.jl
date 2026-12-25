@@ -23,6 +23,10 @@ end
     include("helpers/slice_grades.jl")
 end
 
+@testset "Fenc components" begin
+    include("helpers/encoding_components.jl")
+end
+
 @testset "Fenc release requirements" begin
     include("helpers/fenc_workflows.jl")
 end

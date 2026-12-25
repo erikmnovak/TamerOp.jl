@@ -80,22 +80,6 @@ function _fringe_flange(d, spec)
     return Flange(n, flats, injectives, d.matrix; field=d.field)
 end
 
-function _fringe_poset(order)
-    if order.n > 0 && !isempty(order.sizes)
-        # Julia's product changes the first coordinate fastest.
-        return ProductOfChainsPoset(Tuple(reverse(order.sizes)))
-    end
-    L = falses(order.n, order.n)
-    for i in 1:order.n
-        L[i,i] = true
-    end
-    for i in keys(order.succ), j in _fringe_reachable(order.succ, (i,))
-        L[i,j] = true
-    end
-    # The graph has already passed the acyclicity check.
-    return FinitePoset(L; check=false)
-end
-
 function _fringe_native(d, spec, P)
     order = spec.order
     masks = map(spec.exprs) do e

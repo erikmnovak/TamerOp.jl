@@ -181,6 +181,8 @@ import ..EncodingCore: _grid_classifier, _source_precedes, _ordered_labels, _ran
                       check_encoding_map, check_query_point, locate, dimension, representatives, axes_from_encoding, _grid_strides,
                       GridEncodingMap
 import ..Serialization
+import ..FiniteEncodings
+using ..FiniteEncodings: _FiniteFringeMap, _FringeEncodingMap
 import ..Serialization: TAMER_FEATURE_SCHEMA_VERSION, feature_schema_header, validate_feature_metadata_schema
 
 import ..AbelianCategories
@@ -878,58 +880,17 @@ diagram implicit. `max_regions` limits requests for all dimensions,
 the full module, the order matrix or the cover graph. Set it to `nothing`
 to remove the limit.
 """
-function encode(d::Serialization.FencDocument; max_regions=10_000, output::Symbol=:result, cache=:auto)
+function encode(d::FiniteEncodings._Presentation; max_regions=10_000, output::Symbol=:result, cache=:auto)
     sc = _resolve_workflow_session_cache(cache)
     normalized = _normalize_encoding_output(output)
-    enc = Serialization._fenc_result(d; max_regions, compile=(P,pi) -> _compile_encoding_cached(P,pi,sc))
+    enc = FiniteEncodings._encoding_result(d; max_regions, compile=(P,pi) -> _compile_encoding_cached(P,pi,sc))
     return normalized === :raw ? (enc.P, fringe_presentation(enc), enc.pi) : enc
 end
 
-"""Rank at two source grades or between two Fenc target labels."""
-function rank_map(d::Serialization.FencDocument,x,y)
-    return Serialization._fenc_call(() -> Serialization._fenc_source_rank(d,x,y))
-end
-function rank_map(d::Serialization.FencDocument;source,target)
-    return Serialization._fenc_call(() -> Serialization._fenc_target_rank(
-        Serialization._fenc_ready(d), Serialization._fenc_label(d,source), Serialization._fenc_label(d,target)))
-end
-
-struct _FiniteFringeMap
-    order::Serialization._FiniteGrades
-end
-dimension(::_FiniteFringeMap) = nothing
-EncodingCore._classifier_size(pi::_FiniteFringeMap) = pi.order.n
-EncodingCore._supports_representatives(::_FiniteFringeMap) = true
-Serialization._finite_identity_order(pi::_FiniteFringeMap) = pi.order
-representatives(pi::_FiniteFringeMap) = Serialization._fenc_finite_grades(pi.order,1:pi.order.n)
-Serialization._single_representative(pi::_FiniteFringeMap,v) =
-    Serialization._finite_representative(pi.order,v)
-axes_from_encoding(::_FiniteFringeMap) = nothing
-locate(pi::_FiniteFringeMap, x) = Serialization._fringe_grade(pi.order, x)
-_source_precedes(pi::_FiniteFringeMap, x, y) =
-    Serialization._fringe_leq(pi.order, locate(pi, x), locate(pi, y))
-
-function check_encoding_map(pi::_FiniteFringeMap; throw::Bool=false)
-    P = pi.order
-    issues = String[]
-    if P.labels !== nothing && sort!(collect(values(P.labels))) != (1:P.n)
-        push!(issues, "vertex names must correspond bijectively to the finite grades")
-    end
-    throw && !isempty(issues) && Base.throw(ArgumentError(first(issues)))
-    return (; kind=:encoding_map, valid=isempty(issues), issues, parameter_dim=nothing,
-            map_type=typeof(pi), vertices=P.n)
-end
-function check_query_point(pi::_FiniteFringeMap, x; throw::Bool=false)
-    issues = String[]
-    try
-        locate(pi, x)
-    catch err
-        (throw || !(err isa ArgumentError)) && rethrow()
-        push!(issues, sprint(showerror, err))
-    end
-    return (; kind=:encoding_query_point, valid=isempty(issues), issues, parameter_dim=nothing,
-            map_type=typeof(pi))
-end
+"""Rank at two source grades or between two target labels."""
+rank_map(d::FiniteEncodings._Presentation,x,y) = FiniteEncodings._presentation_rank(d,x,y)
+rank_map(d::FiniteEncodings._Presentation;source,target) =
+    FiniteEncodings._presentation_rank(d;source,target)
 
 """
     rank_map(doc::FringeDocument, p, q)
@@ -939,54 +900,6 @@ for the dimension at `p`. Use a coordinate tuple for real or integer grades,
 a string for a named vertex, and an integer for a numbered vertex.
 """
 rank_map(d::Serialization.FringeDocument, p, q) = Serialization._fringe_rank(d, p, q)
-
-struct _FringeEncodingMap <: AbstractPLikeEncodingMap
-    n::Int
-    exprs::Vector{Serialization._FringeExpr}
-    labels::Dict{BitVector,Int}
-end
-
-dimension(pi::_FringeEncodingMap) = pi.n
-Serialization._single_representative(::_FringeEncodingMap,v) = nothing
-EncodingCore._sample_type(::_FringeEncodingMap) = QQ
-EncodingCore._classifier_size(pi::_FringeEncodingMap) = length(pi.labels)
-
-function Serialization._fenc_other_classifier(io, F, pi::_FiniteFringeMap, pres, order,
-                                               stages, header, target, finish)
-    header(:finite)
-    Serialization._fenc_write_finite_source(io,pi.order)
-    target()
-    println(io, "classifier table")
-    finish(1:pi.order.n)
-end
-
-function Serialization._fenc_other_classifier(io, F, pi::_FringeEncodingMap, pres, order,
-                                               stages, header, target, finish)
-    pres isa Serialization.FringeDocument ||
-        Serialization._fenc_limit("the polynomial definitions are missing")
-    header(:real)
-    println(io, "parameters ", join(pres.parameters, ' '))
-    target()
-    spec = Serialization._fringe_prepare(pres, :syntax)
-    defs = Dict(pres.regions)
-    formulas = Vector{String}(undef, length(pi.labels))
-    for (bits, id) in pi.labels
-        terms = [(bits[i] ? "(" : "not (") * defs[name] * ")"
-                 for (i, name) in enumerate(spec.names)]
-        formulas[id] = isempty(terms) ? "true" : join(terms, " and ")
-    end
-    Serialization._fenc_write_cases(io, enumerate(formulas), stages)
-end
-
-function _locate_fringe(pi, x)
-    grade = Serialization._fringe_coordinates(pi.n, x, false)
-    bits = BitVector(Serialization._fringe_eval(e, grade) for e in pi.exprs)
-    return pi.labels[bits]
-end
-
-locate(pi::_FringeEncodingMap, x::AbstractVector{<:Real}) = _locate_fringe(pi, x)
-locate(pi::_FringeEncodingMap, x::NTuple{N,<:Real}) where {N} = _locate_fringe(pi, x)
-locate(pi::_FringeEncodingMap, x::Tuple{Vararg{Real}}) = _locate_fringe(pi, x)
 
 """
     encode(document::FringeDocument; max_regions, output=:result, cache=:auto)
@@ -1016,13 +929,13 @@ function encode(d::Serialization.FringeDocument;
     elseif d.domain === :finite
         spec = Serialization._fringe_checked(d)
         max_regions !== nothing && spec.order.n > max_regions &&
-            Serialization._fringe_unsupported("encoding exceeds max_regions=$max_regions")
-        P = Serialization._fringe_poset(spec.order)
+            FiniteEncodings._fringe_unsupported("encoding exceeds max_regions=$max_regions")
+        P = FiniteEncodings._fringe_poset(spec.order)
         pi = _compile_encoding_cached(P, _FiniteFringeMap(spec.order), session_cache)
         if normalized === :result && spec.order.n > 0 && length(spec.order.sizes) == 1 &&
-           d.matrix isa Serialization._FringeMatrix
+           d.matrix isa FiniteEncodings._FringeMatrix
             H = nothing
-            M = Serialization._fringe_intervals(d, spec, P)
+            M = FiniteEncodings._fringe_intervals(d, spec, P)
         else
             H = Serialization._fringe_native(d, spec, P)
             normalized === :raw && return (P, H, pi)
@@ -1043,7 +956,7 @@ function encode(d::Serialization.FringeDocument;
     U, D = PLPolyhedra._images_on_P(P, births, deaths, eachindex(d.columns), eachindex(d.rows))
     H = FringeModule{eltype(d.matrix)}(P, U, D, Serialization._fringe_native_matrix(d.matrix); field=d.field)
     M = pmodule_from_fringe(H)
-    pi = _FringeEncodingMap(length(d.parameters), spec.exprs, Dict(b=>i for (i,b) in enumerate(patterns)))
+    pi = _FringeEncodingMap(copy(d.parameters), spec.exprs, Dict(b=>i for (i,b) in enumerate(patterns)))
     compiled = _compile_encoding_cached(P, pi, session_cache)
     opts = EncodingOptions(; field=d.field, max_regions)
     res = EncodingResult(P, M, compiled; H, presentation=d, opts, backend=:fringe)
@@ -1213,16 +1126,16 @@ julia> TamerOp.describe(TamerOp.coarsen(enc)).kind
 """
 function coarsen(enc::EncodingResult;
                  method::Symbol = :auto,
-                 max_cells=Serialization._FENC_MAX_CELLS,
+                 max_cells=FiniteEncodings._DEFAULT_MAX_CELLS,
                  cache=:auto)
-    Serialization._fenc_cell_budget(max_cells)
+    FiniteEncodings._check_cell_budget(max_cells)
     session_cache = _resolve_workflow_session_cache(cache)
     method in (:auto,:uptight) || error("coarsen: unsupported method=$method")
-    plan = Serialization._coarsening_plan(enc,method)
+    plan = FiniteEncodings._coarsening_plan(enc,method)
     if plan.route in (:constant,:constant_grid,:chain,:grid)
-        return Serialization._reduce_diagram(enc,plan;max_cells)
+        return FiniteEncodings._reduce_diagram(enc,plan;max_cells)
     elseif plan.route === :joins
-        return Serialization.reclassify(enc;classifier=:joins)
+        return FiniteEncodings.reclassify(enc;classifier=:joins)
     end
     H = plan.route === :fringe ? enc.H : nothing
     embedding = nothing
@@ -1246,7 +1159,7 @@ function coarsen(enc::EncodingResult;
 
     return EncodingResult(pi.P, M2, pi2c;
         H = H2,
-        link = Serialization._EncodingStep(enc,:coarsening,witness),
+        link = FiniteEncodings._EncodingStep(enc,:coarsening,witness),
         presentation = enc.presentation,
         opts = enc.opts,
         backend = enc.backend,
@@ -1413,7 +1326,7 @@ function _translate_joint(A,B,joint,cache;check::Bool=true)
     r = ChangeOfPosets.encode_pmodules_to_common_poset(
         _query_diagram(A), _query_diagram(B), joint; session_cache, check)
     translated(enc,M) = EncodingResult(r.P,M,joint.pi; opts=enc.opts,backend=enc.backend,
-        link=Serialization._EncodingStep(enc,:pullback,(;)))
+        link=FiniteEncodings._EncodingStep(enc,:pullback,(;)))
     encodings = (left=translated(A,r.Ms[1]),right=translated(B,r.Ms[2]))
     return ChangeOfPosets.CommonRefinementTranslationResult(r.P,r.Ms,r.pi1,r.pi2,
                                                             r.refinement,encodings)
@@ -1868,7 +1781,7 @@ end
 # A saved view may retain independent rows and columns for inspection.
 # Equal dimensions and cover ranks do not certify a module isomorphism.
 # Use the Fenc diagram for computations even if those tests agree.
-_workflow_computational_fringe(enc) = enc.M isa Serialization._FencModule ? nothing : enc.H
+_workflow_computational_fringe(enc) = enc.M isa FiniteEncodings._CompactDiagram ? nothing : enc.H
 
 @inline function _workflow_fringe_cache_key(enc::EncodingResult)
     return (
@@ -2901,57 +2814,6 @@ rank_map(M::Union{PModule{K},FringeModule{K}}, pi, x, y, opts::InvariantOptions;
     Invariants.rank_map(M, pi, x, y, opts; kwargs...)
 rank_map(M::Union{PModule{K},FringeModule{K}}, a::Int, b::Int; kwargs...) where {K} = Invariants.rank_map(M, a, b; kwargs...)
 
-function _encoding_grade(enc, x)
-    enc.pi === nothing && throw(ArgumentError("no source classifier is available. Use target vertex numbers"))
-    d = enc.presentation
-    if d isa Serialization.FringeDocument && d.domain !== :finite
-        return Serialization._fringe_coordinates(length(d.parameters), x, d.domain === :lattice)
-    end
-    return EncodingCore._rank_grade(enc.pi, x)
-end
-
-"""
-    dim_at(enc::EncodingResult, x)
-    dim_at(enc::EncodingResult; vertex)
-
-Return the dimension at source grade `x` or at the numbered target `vertex`.
-An integer supplied as a grade belongs to the source, even when the target
-also uses integers. A grade outside the source has no assigned space.
-"""
-function Modules.dim_at(enc::EncodingResult, x)
-    original = Serialization._original_fenc(enc)
-    original === nothing || return Serialization._fenc_grade_dimension(original, x)
-    v = locate(enc.pi, _encoding_grade(enc, x))
-    v == 0 && throw(ArgumentError("dim_at: grade lies outside the encoding"))
-    return dim_at(enc.M, v)
-end
-Modules.dim_at(enc::EncodingResult; vertex) = dim_at(enc.M, Modules._diagram_vertex(enc.P, vertex))
-
-"""
-    structure_map(enc::EncodingResult, x, y)
-    structure_map(enc::EncodingResult; source, target)
-
-Return the matrix from grade `x` to grade `y`, or between numbered target
-vertices. The positional form requires ordered grades in the source. The
-keyword form checks the target order. Columns refer to the space at the
-first endpoint and rows to the space at the second.
-
-Each vertex uses the same basis across queries. Treat the matrix as read-only.
-Use `rank_map` when only the rank is needed.
-"""
-function Modules.structure_map(enc::EncodingResult, x, y)
-    original = Serialization._original_fenc(enc)
-    original === nothing || return Modules.structure_map(original, x, y)
-    labels = _ordered_labels(enc.pi, _encoding_grade(enc, x), _encoding_grade(enc, y))
-    labels === nothing && throw(ArgumentError("structure_map: a grade lies outside the encoding"))
-    return Modules.structure_map(enc.M; source=first(labels), target=last(labels))
-end
-function Modules.structure_map(enc::EncodingResult; source, target)
-    a = Modules._diagram_vertex(enc.P, source)
-    b = Modules._diagram_vertex(enc.P, target)
-    return Modules.structure_map(enc.M; source=a, target=b)
-end
-
 """
     rank_map(enc::EncodingResult; source, target)
     rank_map(enc::EncodingResult, x, y; opts=InvariantOptions())
@@ -2969,23 +2831,7 @@ function rank_map(enc::EncodingResult; source::Int, target::Int)
 end
 
 function rank_map(enc::EncodingResult, x, y; opts::InvariantOptions=InvariantOptions())
-    # Query implicit diagrams directly to avoid numbering both labels. A native
-    # grid can also return zero for a grade outside its window.
-    original = Serialization._original_fenc(enc)
-    if original !== nothing
-        if opts.strict === false && original.domain === :product
-            # Validate both grades before either can short-circuit the query.
-            EncodingCore._rank_grade(enc.pi, x)
-            EncodingCore._rank_grade(enc.pi, y)
-            (EncodingCore._outside_window(enc.pi,x) || EncodingCore._outside_window(enc.pi,y)) && return 0
-        end
-        if opts.strict !== false || _grid_classifier(enc.pi) === nothing
-            return rank_map(original, x, y)
-        end
-    end
-    labels = _rank_labels(enc.pi, _encoding_grade(enc, x), _encoding_grade(enc, y), opts.strict !== false)
-    labels === nothing && return 0
-    return rank_map(enc; source=first(labels), target=last(labels))
+    return FiniteEncodings._grade_rank(Invariants.rank_map,enc,x,y,opts)
 end
 
 restricted_hilbert(M::PModule{K}) where {K} = Invariants.restricted_hilbert(M)

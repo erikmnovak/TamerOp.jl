@@ -1,6 +1,6 @@
 # Generator coordinates for a quotient or the image of a Fringe matrix.
 # Use the input presentation first, then follow the retained basis changes.
-const _PresentedEncoding = Union{FencDocument,EncodingResult,EncodingIdentification}
+const _PresentedEncoding = Union{_Presentation,EncodingResult,EncodingIdentification}
 
 _has_generators(d) = d !== nothing && d.diagram in (:quotient,:fringe)
 
@@ -9,46 +9,42 @@ _has_generators(d) = d !== nothing && d.diagram in (:quotient,:fringe)
 function _keeps_generators(e)
     s = e.link
     s.mode === :quotient && return true
-    a,b = _original_fenc(s.previous),_original_fenc(e)
+    a,b = _original_model(s.previous),_original_model(e)
     _has_generators(a) && _has_generators(b) || return false
     # Identical records retain the original columns only when transport
     # acts as the identity in those bases.
     matrices = get(s.witness,:grades,get(s.witness,:bases,()))
     all(_identity_arrow,matrices) || return false
-    _same_records(a,b,_FENC_MAX_CELLS) && return true
+    _same_records(a,b,_DEFAULT_MAX_CELLS) && return true
     s.mode === :coarsening && isempty(s.witness) && a.diagram === b.diagram === :fringe ||
         return false
     x,y = s.reversed ? (b,a) : (a,b)
     blocks = _fringe_blocks(x)
-    blocks !== nothing && blocks.vertices == _fenc_size(y) || return false
+    blocks !== nothing && blocks.vertices == _target_size(y) || return false
     # A verified coarsening can also lead to a different presentation
     # of the same diagram. Check the columns in file order without
     # regenerating the entire table or serializing either endpoint.
     p,q = x.data.spec,y.data.spec
     p.rows == q.rows && p.cols == q.cols &&
-        _fenc_same_map(x.data.doc.matrix,y.data.doc.matrix) || return false
+        _same_map(x.data.doc.matrix,y.data.doc.matrix) || return false
     return all(r.kind === t.kind && _block_generators(blocks.labels,r) == t.generators
                for (r,t) in zip(p.exprs,q.exprs))
 end
 
-function _saving_requirements(enc)
-    d = _original_fenc(enc)
+function _generator_retention(enc)
+    d = _original_model(enc)
     root = enc
     canonical = true
     while root.link isa _EncodingStep
         canonical = canonical && _keeps_generators(root)
         root = root.link.previous
     end
-    generators = _has_generators(_original_fenc(root))
+    generators = _has_generators(_original_model(root))
     original = generators && canonical && _has_generators(d)
     steps = enc.link !== nothing
     quotient = d !== nothing && d.diagram === :quotient
     implicit_step = quotient && d.target === :image
-    return (;generator_coordinates=generators,
-        fenc=(;generator_coordinates=original,quotient,
-              cell_transport=implicit_step,retains_steps=false),
-        companion=(;generator_coordinates=generators,retains_steps=steps || implicit_step),
-        companion_for_coordinates=generators && !original,companion_for_steps=steps)
+    return (; generators, original, quotient, implicit_step, steps, has_model=d !== nothing)
 end
 
 function _generator_context(obj,x)
@@ -58,12 +54,12 @@ function _generator_context(obj,x)
         identification(obj)
     end
     src = t === nothing ? obj : identification_source(t)
-    d = _comparison_file(src)
+    d = _comparison_model(src)
     _has_generators(d) ||
-        _fenc_limit("generator coordinates require a retained quotient or Fringe presentation")
-    _fenc_ready(d)
-    cell = _fenc_call() do
-        d.diagram === :quotient ? _cell_coordinates(d,x) : _fenc_locate(d,_fenc_point(d,x))
+        _unsupported("generator coordinates require a retained quotient or Fringe presentation")
+    _require_validated(d)
+    cell = _encoding_call() do
+        d.diagram === :quotient ? _cell_coordinates(d,x) : _locate_label(d,_checked_grade(d,x))
     end
     return (;doc=d,cell,path=t)
 end
@@ -83,7 +79,7 @@ function active_generators(obj::_PresentedEncoding,x)
         spec = c.doc.data.spec
         return findall(_fringe_bits(spec,c.cell)[spec.cols])
     end
-    return findall(b -> _fenc_below(b,c.cell),c.doc.data.births)
+    return findall(b -> _cell_leq(b,c.cell),c.doc.data.births)
 end
 
 """
@@ -95,23 +91,23 @@ specifies its kernel implicitly and has no list of relations.
 """
 function active_relations(obj::_PresentedEncoding,x)
     c = _generator_context(obj,x)
-    c.doc.diagram === :quotient || _fenc_limit("only a quotient has explicit relations")
-    return findall(b -> _fenc_below(b,c.cell),c.doc.data.relations)
+    c.doc.diagram === :quotient || _unsupported("only a quotient has explicit relations")
+    return findall(b -> _cell_leq(b,c.cell),c.doc.data.relations)
 end
 
 function _generator_basis(obj,x)
     c = _generator_context(obj,x)
     d = c.doc
     b = if d.diagram === :fringe
-        _fenc_fringe_basis(d.field,d.data,c.cell)
+        _fringe_basis(d.field,d.data,c.cell)
     else
-        active = map(g -> _fenc_below(g,c.cell),d.data.births)
-        (;active,_fenc_basis(d.data,c.cell)...)
+        active = map(g -> _cell_leq(g,c.cell),d.data.births)
+        (;active,_quotient_basis(d.data,c.cell)...)
     end
     B = d.classifier === :collapse ? cell_transport(d,c.cell).matrix :
-        _fenc_identity(d.field,length(b.free))
+        _identity_map(d.field,length(b.free))
     if c.path !== nothing
-        B = _fenc_product(identification_matrix(c.path,x),B)
+        B = _multiply_maps(identification_matrix(c.path,x),B)
     end
     return (;field=d.field,b...,B)
 end
@@ -120,8 +116,8 @@ function _generator_vector(F,v,n)
     length(v) == n || throw(DimensionMismatch("expected $n coordinates"))
     K = coeff_type(F)
     all(x -> x isa Union{Integer,Rational,K},v) ||
-        _fenc_error("use exact coefficients in the presentation field")
-    return K[_fenc_coefficient(F,x) for x in v]
+        _encoding_error("use exact coefficients in the presentation field")
+    return K[_checked_coefficient(F,x) for x in v]
 end
 
 function _apply_change(B,v)
@@ -143,13 +139,13 @@ function coordinates(obj::_PresentedEncoding,x,v::AbstractVector)
     c = _generator_basis(obj,x)
     u = _generator_vector(c.field,v,length(c.active))
     for i in eachindex(u)
-        c.active[i] || iszero(u[i]) || _fenc_error("generator $i is absent at this grade")
+        c.active[i] || iszero(u[i]) || _encoding_error("generator $i is absent at this grade")
     end
     w = if haskey(c,:projection)
         c.projection === nothing ? u[c.free] : c.projection*u[c.active]
     else
         terms = Dict{Int,eltype(u)}(i=>u[i] for i in eachindex(u) if !iszero(u[i]))
-        _fenc_reduce!(terms,c.pivots)
+        _reduce_column!(terms,c.pivots)
         eltype(u)[get(terms,i,zero(eltype(u))) for i in c.free]
     end
     return _apply_change(c.B,w)
@@ -183,5 +179,5 @@ function basis(obj::_PresentedEncoding,x)
     c = _generator_basis(obj,x)
     n = length(c.free)
     lift = sparse(c.free,1:n,ones(coeff_type(c.field),n),length(c.active),n)
-    return _fenc_product(lift,_transport_inverse(c.field,c.B))
+    return _multiply_maps(lift,_transport_inverse(c.field,c.B))
 end

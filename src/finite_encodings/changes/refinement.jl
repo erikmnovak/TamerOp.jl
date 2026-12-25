@@ -1,50 +1,6 @@
 # Common subdivisions of finite sources, exact cuts and polynomial cases.
-# Only the realized pairs need spaces and maps. The source partition can
-# have many more cells than the common target.
-function _refinement_base(pi)
-    while pi isa Union{CompiledEncoding,Encoding.PostcomposedEncodingMap}
-        pi = pi isa CompiledEncoding ? pi.pi : pi.pi0
-    end
-    return pi
-end
-
-# A native identity classifier can expose its finite order directly.
-_finite_identity_order(pi) = nothing
-
-function _refinement_partition(enc)
-    pi = _refinement_base(enc.pi)
-    pi isa _FencMap && return pi.doc
-    order = _finite_identity_order(pi)
-    order === nothing || return (;domain=:finite, source=order)
-    if pi isa Encoding.EncodingMap
-        return (;domain=:finite, source=_fringe_order(first(_fringe_export_order(pi.Q)),:strict))
-    elseif pi isa GridEncodingMap
-        source = collect(EncodingCore._grade_axes(pi))
-        axes = map(eachindex(source)) do i
-            reverse_order = source[i].direction != pi.orientation[i]
-            values = _GradeValue[_grade_value(c) for c in Iterators.drop(pi.coords[i],1)]
-            strict = reverse_order && !source[i].integer
-            if reverse_order
-                reverse!(values)
-                map!(v -> -v + Int(source[i].integer),values,values)
-            end
-            _FencAxis(values,BitVector(fill(strict,length(values))),zero(QQ),length(values)+1)
-        end
-        return (;domain=:product,source,axes,classifier=:cuts)
-    end
-    # Other native representations already supply their exact definitions
-    # to the classifier writer. Read just these definitions, without asking
-    # for any space, diagram or order matrix on the target.
-    n = EncodingCore._classifier_size(pi)
-    n === nothing && (n = nvertices(enc.P))
-    io = IOBuffer()
-    _fenc_write_classifier(io,nothing,pi,enc.presentation,_FringeOrder(n,["relations 0"]))
-    seekstart(io)
-    return _fenc_read_classifier(io,_fenc_domain(io),false)
-end
-
 function _refinement_limit(n,limit,name)
-    limit === nothing || n <= limit || _fenc_limit("joint refinement exceeds $name=$limit")
+    limit === nothing || n <= limit || _unsupported("joint refinement exceeds $name=$limit")
 end
 
 function _common_axis(a,b,limit)
@@ -55,7 +11,7 @@ function _common_axis(a,b,limit)
     _refinement_limit(max(a.size,b.size)-1,limit,"max_cells")
     tests = Tuple{_GradeValue,Bool}[]
     for axis in (a,b), i in 1:axis.size-1
-        push!(tests,(_fenc_cut(axis,i), !isempty(axis.strict) && axis.strict[i]))
+        push!(tests,(_cut_value(axis,i), !isempty(axis.strict) && axis.strict[i]))
     end
     sort!(tests)
     # Do not hash thresholds. A rational and an algebraic root can coincide.
@@ -66,33 +22,33 @@ function _common_axis(a,b,limit)
         push!(values,t)
         push!(strict,s)
     end
-    return _FencAxis(values,strict,zero(QQ),length(values)+1)
+    return _CutAxis(values,strict,zero(QQ),length(values)+1)
 end
 
 function _common_source(a,b)
-    (a.domain === :finite) == (b.domain === :finite) || _fenc_error("different source domains")
+    (a.domain === :finite) == (b.domain === :finite) || _encoding_error("different source domains")
     if a.domain !== :finite
         length(a.source) == length(b.source) && all(zip(a.source,b.source)) do (u,v)
             u.direction == v.direction && u.integer == v.integer &&
                 _oriented_bounds(u) == _oriented_bounds(v)
-        end || _fenc_error("source intervals, types and directions must agree")
+        end || _encoding_error("source intervals, types and directions must agree")
     end
     return a.source
 end
 
 function _check_finite_source(Q,R,limit)
     Q.n == R.n && (Q.labels === nothing) == (R.labels === nothing) ||
-        _fenc_error("different finite sources")
+        _encoding_error("different finite sources")
     if Q.labels !== nothing
-        keys(Q.labels) == keys(R.labels) || _fenc_error("different finite grade names")
+        keys(Q.labels) == keys(R.labels) || _encoding_error("different finite grade names")
     end
     if Q.labels != R.labels || Q.sizes != R.sizes || Q.succ != R.succ
         _refinement_limit(Q.n,limit,"max_cells")
         for (P,S) in ((Q,R),(R,Q))
             ids = P.labels === nothing ? (1:P.n) :
-                [S.labels[name] for name in _fenc_finite_grades(P,1:P.n)]
-            _fenc_edges(P) do i,j
-                _fringe_leq(S,ids[i],ids[j]) || _fenc_error("different finite source orders")
+                [S.labels[name] for name in _finite_grades(P,1:P.n)]
+            _foreach_order_edge(P) do i,j
+                _fringe_leq(S,ids[i],ids[j]) || _encoding_error("different finite source orders")
             end
         end
     end
@@ -101,43 +57,13 @@ end
 
 # Normalize parameter names by index. The parsed expressions already refer
 # to positions, and only the text for a subsequent export needs renaming.
-function _joint_cases(enc,doc,params)
-    subst = Dict(zip(doc.parameters,params))
-    rename(s) = replace(s,r"[a-zA-Z_][a-zA-Z_0-9]*" => w -> get(subst,w,w))
-    labels = [c.label for c in doc.cases]
-    stages = Vector{Int}[]
-    pi = enc.pi
-    while pi isa Union{CompiledEncoding,Encoding.PostcomposedEncodingMap}
-        if pi isa CompiledEncoding
-            pi = pi.pi
-        else
-            pushfirst!(stages,pi.pi_of_q)
-            pi = pi.pi0
-        end
+function _joint_cases(enc, partition, params)
+    _, stages = _classifier_stages(enc.pi, nvertices(enc.P))
+    return map(partition.cases) do c
+        label = foldl((i,stage) -> stage[i], stages; init=c.label)
+        formula = partition.parameters == params ? c.formula : _predicate_text(c.predicate, params)
+        _RegionCase(label, formula, c.predicate)
     end
-    for stage in stages
-        labels = stage[labels]
-    end
-    return [_FencCase(labels[i],rename(c.formula),c.predicate) for (i,c) in enumerate(doc.cases)]
-end
-
-# Inside an isolating interval a minimal polynomial changes sign only
-# at the chosen root. Its sign to the right is the leading sign times
-# (-1) to the number of remaining real roots. This keeps the combined
-# region language over Q, even for a cut at an irrational threshold.
-function _cut_predicate(variable,t,strict)
-    op = strict ? ">" : ">="
-    if t isa QQ || Nemo.is_rational(t.value)
-        return "($variable $op $(_fenc_coordinate_text(t)))"
-    end
-    p,roots,k = _coordinate_root_data(t)
-    lo,hi = _fenc_isolate(t,roots,k)
-    sign = isodd(length(roots)-k) ? -1 : 1
-    Nemo.leading_coefficient(p) < 0 && (sign = -sign)
-    terms = ["$(sign*Nemo.coeff(p,i))*$variable^$i" for i in 0:Nemo.degree(p)
-             if !iszero(Nemo.coeff(p,i))]
-    l,h = _fringe_text(lo),_fringe_text(hi)
-    return "($variable >= $h or ($variable > $l and $variable < $h and ($(join(terms," + "))) $op 0))"
 end
 
 function _region_cases(enc,d,params,limit;cell=nothing)
@@ -145,26 +71,25 @@ function _region_cases(enc,d,params,limit;cell=nothing)
     axes = _partition_axes(d)
     sizes = Tuple(a.size for a in axes)
     cell === nothing && _refinement_limit(prod(big,sizes),limit,"max_cells")
-    vars = _fringe_parameters(params)
     function predicate(i,k)
         axis = axes[i]
-        name = d.source[i].direction == 1 ? params[i] : "(-$(params[i]))"
-        return _cut_predicate(name,_fenc_cut(axis,k),!isempty(axis.strict) && axis.strict[k])
+        name = d.source[i].direction == 1 ? _variable(i) : _fringe_node(:neg,_variable(i))
+        return _cut_predicate(name,_cut_value(axis,k),!isempty(axis.strict) && axis.strict[k])
     end
     tests = cell === nothing ? [[predicate(i,k) for k in 1:sizes[i]-1] for i in eachindex(axes)] : nothing
     test(i,k) = tests === nothing ? predicate(i,k) : tests[i][k]
-    cases = _FencCase[]
+    cases = _RegionCase[]
     for p in (cell === nothing ? CartesianIndices(sizes) : (cell,))
-        conditions = String[]
+        conditions = _FringeExpr[]
         for i in eachindex(d.axes)
             j = p[i]
             j > 1 && push!(conditions,test(i,j-1))
-            j < sizes[i] && push!(conditions,"not "*test(i,j))
+            j < sizes[i] && push!(conditions,_fringe_node(:not,test(i,j)))
         end
-        formula = isempty(conditions) ? "true" : join(conditions," and ")
-        grade = ntuple(i -> _fenc_sample(d.source[i],axes[i],p[i]),length(sizes))
+        condition = _conjunction(conditions)
+        grade = ntuple(i -> _sample_axis(d.source[i],axes[i],p[i]),length(sizes))
         label = EncodingCore.locate(enc.pi,grade)
-        push!(cases,_FencCase(label,formula,_fringe_formula(formula,"cell",vars,false)))
+        push!(cases,_region_case(label,condition,params))
     end
     return cases
 end
@@ -175,7 +100,7 @@ function _polynomial_joint(emit,lists,source,limit)
     _fringe_solver() do ctx
         exprs = [c.predicate for c in Iterators.flatten(lists)]
         _fringe_assert(ctx,_fringe_declarations(length(source),exprs))
-        _fringe_assert(ctx,_fenc_interval_constraints(source))
+        _fringe_assert(ctx,_interval_constraints(source))
         for ids in Iterators.product(map(eachindex,lists)...)
             terms = join(("xr$(offsets[k]+ids[k])" for k in eachindex(ids)), " ")
             _fringe_sat(ctx,"(and $terms)") || continue
@@ -195,23 +120,23 @@ function _partition_axes(d)
         a = d.axes[k]
         coords = k == 1 ? d.index.x.coords : d.index.y.coords
         indices = [c-1 for c in coords if c>1]
-        values = _GradeValue[_fenc_cut(a,i) for i in indices]
+        values = _GradeValue[_cut_value(a,i) for i in indices]
         flags = isempty(a.strict) ? falses(length(values)) : a.strict[indices]
-        _FencAxis(values,flags,zero(QQ),length(coords))
+        _CutAxis(values,flags,zero(QQ),length(coords))
     end
 end
 
 function _realized_partition(A,B;max_regions,max_cells,auxiliary=nothing)
-    _fenc_cell_budget(max_cells)
+    _check_cell_budget(max_cells)
     max_regions === nothing || (max_regions isa Int && max_regions > 0) ||
-        _fenc_error("expected a positive max_regions or nothing")
+        _encoding_error("expected a positive max_regions or nothing")
     _check_refinement_input(A)
     _check_refinement_input(B)
     a,b = _refinement_partition(A),_refinement_partition(B)
     source = _common_source(a,b)
     finite = a.domain === :finite
     grades = auxiliary === :grades
-    grades && !finite && _fenc_error("grade witnesses require a finite source")
+    grades && !finite && _encoding_error("grade witnesses require a finite source")
     extra = auxiliary !== nothing && !grades
     if extra
         _check_refinement_input(auxiliary)
@@ -226,7 +151,7 @@ function _realized_partition(A,B;max_regions,max_cells,auxiliary=nothing)
     labels = T[]
     seen = Set{T}()
     ends = Int[]
-    axes = _FencAxis[]
+    axes = _CutAxis[]
     formulas = Tuple{String,_FringeExpr}[]
     function record(pair)
         push!(seen,pair)
@@ -246,7 +171,7 @@ function _realized_partition(A,B;max_regions,max_cells,auxiliary=nothing)
     if finite
         _check_finite_source(source,b.source,max_cells)
         source.labels === nothing || _refinement_limit(source.n,max_cells,"max_cells")
-        names = source.labels === nothing ? nothing : _fenc_finite_grades(source,1:source.n)
+        names = source.labels === nothing ? nothing : _finite_grades(source,1:source.n)
         if grades
             _refinement_limit(source.n,max_cells,"max_cells")
             _refinement_limit(source.n,max_regions,"max_regions")
@@ -255,7 +180,7 @@ function _realized_partition(A,B;max_regions,max_cells,auxiliary=nothing)
             end
         elseif names === nothing && !isempty(source.sizes) && source.n > 0
             widths = Tuple(source.sizes)
-            _fenc_visit_runs(emit,p -> pair(_fenc_number(widths,p)),one.(widths),widths)
+            _visit_label_runs(emit,p -> pair(_cell_number(widths,p)),one.(widths),widths)
         else
             _refinement_limit(source.n,max_cells,"max_cells")
             for i in 1:source.n
@@ -277,10 +202,10 @@ function _realized_partition(A,B;max_regions,max_cells,auxiliary=nothing)
         sizes = Tuple(axis.size for axis in axes)
         foldl(Base.checked_mul,sizes;init=1)
         function at(cell)
-            grade = ntuple(i -> _fenc_sample(source[i],axes[i],cell[i]),length(axes))
+            grade = ntuple(i -> _sample_axis(source[i],axes[i],cell[i]),length(axes))
             return pair(grade)
         end
-        _fenc_visit_runs(emit,at,ntuple(_ -> 1,length(axes)),sizes)
+        _visit_label_runs(emit,at,ntuple(_ -> 1,length(axes)),sizes)
     end
     return (;labels,ends,formulas,params,axes,source,finite)
 end
@@ -290,11 +215,11 @@ end
 function _realized_map(part,P,ids,limit)
     labels = [ids[p] for p in part.labels]
     assignments = _Assignment[]
-    cases = _FencCase[]
+    cases = _RegionCase[]
     regions = !isempty(part.formulas)
     if regions
         for (i,(s,f)) in enumerate(part.formulas)
-            push!(cases,_FencCase(labels[i],s,f))
+            push!(cases,_RegionCase(labels[i],s,f))
         end
     else
         push!(assignments,_Assignment(part.ends,labels,falses(length(labels))))
@@ -304,38 +229,38 @@ function _realized_map(part,P,ids,limit)
            classifier=regions ? :regions : part.finite ? :table : :cuts,axes=part.axes,
            target=:declared,order=(;n=nvertices(P)),index=nothing,assignments,cases,
            joint_pairs=pairs,validated=true)
-    return _FencMap(doc,limit,P)
+    return _PartitionMap(doc,limit,P)
 end
 
-ChangeOfPosets._joint_source(pi::_FencMap) = pi.doc.source
-ChangeOfPosets._joint_source_size(pi::_FencMap) = pi.doc.domain === :finite ? pi.doc.source.n : nothing
-function ChangeOfPosets._check_joint_classifier!(issues,pi::_FencMap,pairs)
-    hasproperty(pi.doc,:joint_pairs) && pi.doc.joint_pairs == pairs ||
+ChangeOfPosets._joint_source(pi::_PartitionMap) = pi.partition.source
+ChangeOfPosets._joint_source_size(pi::_PartitionMap) = pi.partition.domain === :finite ? pi.partition.source.n : nothing
+function ChangeOfPosets._check_joint_classifier!(issues,pi::_PartitionMap,pairs)
+    hasproperty(pi.partition,:joint_pairs) && pi.partition.joint_pairs == pairs ||
         push!(issues,"the projections disagree with the realized pairs")
 end
 
 function _check_refinement_input(enc::EncodingResult)
-    enc.pi === nothing && _fenc_error("missing source classifier")
+    enc.pi === nothing && _encoding_error("missing source classifier")
     Results.check_encoding_result(enc;throw=true)
 end
 
 function _check_refinement_input(input::NamedTuple)
     issues = String[]
     Results._check_result_encoding!(issues,input.P,input.pi)
-    isempty(issues) || _fenc_error(join(issues," "))
+    isempty(issues) || _encoding_error(join(issues," "))
 end
 
-const _JointClassifier = Union{CompiledEncoding,GridEncodingMap,_FencMap,
+const _JointClassifier = Union{CompiledEncoding,GridEncodingMap,_PartitionMap,
     Encoding.PostcomposedEncodingMap,Encoding.EncodingMap}
 _refinement_input(pi::_JointClassifier) = (;pi,P=EncodingCore.encoding_poset(pi),presentation=nothing)
 _refinement_input(enc::EncodingResult) = enc
 
 function ChangeOfPosets.joint_encoding(left::Union{EncodingResult,_JointClassifier},
                                        right::Union{EncodingResult,_JointClassifier};
-                                       max_regions=10_000,max_cells=_FENC_MAX_CELLS,lazy::Bool=false)
+                                       max_regions=10_000,max_cells=_DEFAULT_MAX_CELLS,lazy::Bool=false)
     A,B = _refinement_input(left),_refinement_input(right)
     lazy && return _lazy_joint(A,B,max_cells)
-    part = _fenc_call(() -> _realized_partition(A,B;max_regions,max_cells))
+    part = _encoding_call(() -> _realized_partition(A,B;max_regions,max_cells))
     return ChangeOfPosets._joint_image(A.P,B.P,part.labels) do P,ids
         _realized_map(part,P,ids,max_regions)
     end
@@ -344,25 +269,25 @@ end
 # Structural checks on a joint image alone cannot establish these equations.
 function _check_factorization(A,B,joint;max_regions,max_cells)
     max_regions === nothing || (max_regions isa Int && max_regions>0) ||
-        _fenc_error("expected a positive max_regions or nothing")
+        _encoding_error("expected a positive max_regions or nothing")
     _refinement_limit(nvertices(ChangeOfPosets.common_poset(joint)),max_regions,"max_regions")
     ChangeOfPosets.check_joint_encoding(joint;throw=true)
     A.P === joint.pi1.P && B.P === joint.pi2.P ||
-        _fenc_error("the supplied joint classifier has different targets")
-    part = _fenc_call(() -> _realized_partition(A,B;max_regions,max_cells,
+        _encoding_error("the supplied joint classifier has different targets")
+    part = _encoding_call(() -> _realized_partition(A,B;max_regions,max_cells,
         auxiliary=_refinement_input(joint.pi)))
     for (a,b,i) in part.labels
         joint.pi1.pi_of_q[i] == a && joint.pi2.pi_of_q[i] == b ||
-            _fenc_error("joint projections at vertex $i disagree with the input classifiers")
+            _encoding_error("joint projections at vertex $i disagree with the input classifiers")
     end
     length(unique(last.(part.labels))) == nvertices(ChangeOfPosets.common_poset(joint)) ||
-        _fenc_error("the supplied joint classifier omits vertices")
+        _encoding_error("the supplied joint classifier omits vertices")
 end
 
 function ChangeOfPosets.check_joint_encoding(joint::ChangeOfPosets.JointEncodingResult,
                                              A::EncodingResult,B::EncodingResult;
                                              throw::Bool=false,max_regions=10_000,
-                                             max_cells=_FENC_MAX_CELLS)
+                                             max_cells=_DEFAULT_MAX_CELLS)
     issues = String[]
     try
         _check_factorization(A,B,joint;max_regions,max_cells)
@@ -383,7 +308,7 @@ refinement. Each can be queried by grade or written with `write_fenc`.
 An abstract product has no such classifier.
 """
 function translated_encodings(r::ChangeOfPosets.CommonRefinementTranslationResult)
-    r.encodings === nothing && _fenc_error("use common_refinement with realized=true")
+    r.encodings === nothing && _encoding_error("use common_refinement with realized=true")
     return r.encodings
 end
 
@@ -408,13 +333,13 @@ function _joint_partitions(A,B,max_cells)
     _common_source(a,b)
     if A isa EncodingResult && B isa EncodingResult
         Results._coefficient_field(A) == Results._coefficient_field(B) ||
-            _fenc_error("different coefficient fields")
+            _encoding_error("different coefficient fields")
     end
     a.domain === :finite && _check_finite_source(a.source,b.source,max_cells)
     return a,b
 end
 function _lazy_joint(A,B,max_cells)
-    _fenc_cell_budget(max_cells)
+    _check_cell_budget(max_cells)
     _joint_partitions(A,B,max_cells)
     return LazyJointEncoding(A,B,max_cells)
 end
@@ -444,14 +369,14 @@ function _pair_vertex(M,i)
         Modules._diagram_vertex(M.posets[k],i[k])
     end
     M.view === nothing || is_realized(M.view,i) ||
-        _fenc_error("the pair $i is not attained on the source")
+        _encoding_error("the pair $i is not attained on the source")
     return i[M.index]
 end
 Modules.dim_at(M::_ProjectedDiagram,i::_Cell) = Modules.dim_at(M.diagram,_pair_vertex(M,i))
 function Modules.structure_map(M::_ProjectedDiagram;source::_Cell,target::_Cell)
     i,j = _pair_vertex(M,source),_pair_vertex(M,target)
     all(k -> FiniteFringe.leq(M.posets[k],source[k],target[k]),1:2) ||
-        _fenc_error("expected ordered pairs of labels")
+        _encoding_error("expected ordered pairs of labels")
     return Modules.structure_map(M.diagram;source=i,target=j)
 end
 """

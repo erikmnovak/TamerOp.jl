@@ -19,17 +19,6 @@ function _fringe_read_order(io)
     return _FringeOrder(vertices, records)
 end
 
-const _FringeEdges = Dict{Int,Vector{Int}}
-struct _FiniteGrades
-    n::Int
-    labels::Union{Nothing,Dict{String,Int}}
-    # Empty sizes indicate an explicit graph. Otherwise use mixed radix
-    # coordinates, with the last axis varying fastest.
-    sizes::Vector{Int}
-    succ::_FringeEdges
-    pred::_FringeEdges
-end
-
 function _fringe_vertex(P::_FiniteGrades, s)
     if isnothing(P.labels)
         v = _fringe_nat(s)
@@ -39,11 +28,6 @@ function _fringe_vertex(P::_FiniteGrades, s)
     v = get(P.labels, s, 0)
     v > 0 || _fringe_error("undeclared vertex '$s'")
     return v
-end
-
-function _fringe_edge!(P, a, b)
-    push!(get!(Vector{Int}, P.succ, a), b)
-    push!(get!(Vector{Int}, P.pred, b), a)
 end
 
 function _fringe_generator!(P, record)
@@ -65,20 +49,6 @@ function _fringe_generator!(P, record)
     else
         _fringe_error("invalid relation '$record'")
     end
-end
-
-function _fringe_acyclic(P)
-    incoming = Dict(i => length(v) for (i,v) in P.pred)
-    ready = Int[i for i in keys(P.succ) if !haskey(incoming,i)]
-    while !isempty(ready)
-        i = pop!(ready)
-        haskey(P.succ, i) || continue
-        for j in P.succ[i]
-            incoming[j] -= 1
-            iszero(incoming[j]) && push!(ready, j)
-        end
-    end
-    all(iszero, values(incoming)) || _fringe_error("cycle in vertex relations")
 end
 
 function _fringe_order(o, validation)
@@ -127,43 +97,6 @@ function _fringe_order(o, validation)
     return P
 end
 
-# Visit the closure of a set of generators, including each generator.
-function _fringe_reachable(edges, seeds)
-    seen = Set{Int}(seeds)
-    stack = collect(seen)
-    while !isempty(stack)
-        a = pop!(stack)
-        haskey(edges, a) || continue
-        for b in edges[a]
-            b in seen && continue
-            push!(seen, b)
-            push!(stack, b)
-        end
-    end
-    return seen
-end
-
-function _fringe_leq(P::_FiniteGrades, a, b)
-    a == b && return true
-    if isempty(P.sizes)
-        haskey(P.succ,a) && haskey(P.pred,b) || return false
-        return b in _fringe_reachable(P.succ, (a,))
-    end
-    a > b && return false
-    x, y = a-1, b-1
-    for width in Iterators.reverse(P.sizes)
-        x, i = divrem(x, width)
-        y, j = divrem(y, width)
-        i <= j || return false
-    end
-    return true
-end
-
-struct _FiniteRegion
-    kind::Symbol
-    generators::Vector{Int}
-end
-
 function _fringe_finite_region(P, text, index=nothing)
     text == "true" && return _FiniteRegion(:all, Int[])
     text == "false" && return _FiniteRegion(:empty, Int[])
@@ -200,13 +133,6 @@ function _fringe_finite_spec(d, validation)
         end
     end
     return (; _fringe_resolve(d, defs)..., order=P, definitions=defs)
-end
-
-function _fringe_contains(P, e::_FiniteRegion, v)
-    e.kind === :all && return true
-    e.kind === :empty && return false
-    e.kind === :up && return any(g -> _fringe_leq(P, g, v), e.generators)
-    return any(g -> _fringe_leq(P, v, g), e.generators)
 end
 
 # A downset used as a column (or an upset used as a row) is valid exactly

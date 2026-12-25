@@ -404,7 +404,7 @@ available_visuals(pi::PLEncodingMapBoxes) = pi.n == 2 ? (:regions, :region_label
 available_visuals(pi::PLEncodingMap) = pi.n == 2 ? (:regions, :region_labels, :query_overlay) : ()
 available_visuals(pi::ZnEncodingMap) = pi.n == 2 ? (:regions, :region_labels, :query_overlay) : ()
 
-available_visuals(pi::Serialization._FencMap) = Serialization._fenc_cut_plane(pi) === nothing ?
+available_visuals(pi::FiniteEncodings._PartitionMap) = FiniteEncodings._cut_plane(pi) === nothing ?
     () : (:regions, :region_labels, :query_overlay)
 
 function _visual_spec(pi::_GeometricEncoding2D,
@@ -454,7 +454,7 @@ function _visual_spec(pi::_GeometricEncoding2D,
     isempty(geometry.dimension_collapses) || push!(warnings, "A region loses dimension at drawing precision; inspect metadata.geometry.dimension_collapses for its exact geometry.")
     isempty(query_collisions) || push!(warnings, "Distinct exact queries coincide in this display; inspect metadata.query_readout.")
     any(q.display_rounded for q in readout) && push!(warnings, "Query markers are rounded for drawing; labels use the original coordinates in metadata.query_readout.")
-    object, title = pi isa Serialization._FencMap ? (:cut_classifier, "Cut classifier") :
+    object, title = pi isa FiniteEncodings._PartitionMap ? (:cut_classifier, "Cut classifier") :
                     pi isa GridEncodingMap ? (:grid_encoding_map, "Grid encoding") :
                     pi isa PLEncodingMapBoxes ? (:pl_boxes, "Box encoding") :
                     pi isa ZnEncodingMap ? (:zn_encoding_map, "Integer encoding") : (:pl_encoding_map, "Polyhedral encoding")

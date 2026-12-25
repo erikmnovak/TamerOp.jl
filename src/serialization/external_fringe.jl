@@ -226,6 +226,12 @@ presentations raise `ArgumentError`. Call `encode(document)` for a module.
 """
 function read_fringe(io::IO; validation::Symbol=:strict)
     header, line = _fringe_preamble(io)
+    d = _read_fringe_body(io, header, line)
+    _fringe_checked(d, validation)
+    return d
+end
+
+function _read_fringe_body(io, header, line)
     regions = Pair{String,String}[]
     families = _FringeFamily[]
     sizes = Dict{String,Int}()
@@ -247,10 +253,8 @@ function read_fringe(io::IO; validation::Symbol=:strict)
     columns = _fringe_assignments(line, "columns", sizes, n)
     rows = _fringe_assignments(_fringe_record(io), "rows", sizes, n)
     A = _fringe_matrix(io, header.field, length(rows), length(columns))
-    d = FringeDocument(header.field, header.domain, header.parameters, header.order,
-                       header.language, regions, families, columns, rows, A)
-    _fringe_checked(d, validation)
-    return d
+    return FringeDocument(header.field, header.domain, header.parameters, header.order,
+                          header.language, regions, families, columns, rows, A)
 end
 read_fringe(path::AbstractString; kwargs...) = open(io -> read_fringe(io; kwargs...), path)
 
@@ -288,6 +292,10 @@ function _write_fringe(io, d, storage)
         end
     end
     println(io)
+    return _write_fringe_body(io, d, storage)
+end
+
+function _write_fringe_body(io, d, storage)
     for (name, formula) in d.regions
         println(io, "region ", name, " = ", formula)
     end

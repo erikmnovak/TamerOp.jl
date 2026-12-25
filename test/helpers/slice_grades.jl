@@ -609,6 +609,69 @@
         end
     end
 
+    @testset "Algebraic lines on an integer plane" begin
+        e = encode(read_fenc(IOBuffer("""
+            fenc product
+            field Q
+            parameter x integer
+            parameter y integer
+            target cells
+            classifier cuts
+            axis x >= 1
+            axis y >= 1
+            diagram constant 1
+            """)))
+        r = sqrt(TamerOp.ExactReals.AlgebraicReal(2))
+        a,b = r-1,2-r
+        for cache in (nothing,CM.SessionCache())
+            req = (; directions=[[a,b]],offsets=[[b,a]],tmin=0,tmax=2,nsteps=2,cache)
+            # Neither endpoint is integral. Only t=1 visits (1,1).
+            bars = only(slice_barcodes(e;req...).barcodes)
+            @test bars == only(slice_barcodes(e;req...,ts=[1]).barcodes)
+            @test only(bars) == ((1,2)=>1)
+            @test isempty(only(slice_barcodes(e;req...,tmax=0).barcodes))
+            @test_throws ArgumentError slice_barcodes(e;req...,ts=[0,1])
+            @test_throws ArgumentError slice_barcodes(e;req...,offsets=[[b,a+1//2]])
+        end
+    end
+
+    @testset "Typed slice batches accept mixed times and overrides" begin
+        m = chain_encoding([0,1]).M
+        specs = [IC.SliceSpec([1,2];values=[1,2]), IC.SliceSpec([1,2];values=[1.,2.])]
+        for threaded in (false,true)
+            result = S.slice_barcodes(m,specs;threads=threaded)
+            @test result.barcodes == fill(Dict((1,3)=>1),2)
+        end
+        @test S.matching_distance_approx(m,m,specs) == 0
+        one_spec = [first(specs)]
+        @test only(S.collect_slices(one_spec;values_mode=:none)).values === nothing
+        @test only(S.collect_slices(one_spec;values=[[10,20]])).values == [10,20]
+        @test only(S.slice_barcodes(m,one_spec;values=[[10,20]]).barcodes) == Dict((10,30)=>1)
+    end
+
+    @testset "A positive slice survives normalization" begin
+        P = FF.ProductOfChainsPoset((2,))
+        pi = EC.GridEncodingMap(P,([0.,2.],))
+        M = MD.PModule{QQ}(P,[1,0],Dict((1,2)=>zeros(QQ,0,1)))
+        Z = MD.zero_pmodule(P;field=CM.QQField())
+        # The deletion costs are 1 and 0. The first normalized weight is
+        # about 10^-400, but the square root of the mean is representable.
+        for cache in (nothing,S.SlicePlanCache()), threads in (false,true)
+            opt = OPT.InvariantOptions(;threads)
+            req = (; directions=[[1.]], offsets=[[0.],[10.]], ts=0:1,
+                weight=:none, offset_weights=[1e-200,1e200], cache, agg=:pmean)
+            @test S.sliced_bottleneck_distance(M,Z,pi,opt;req...,agg_p=2) ≈ 1e-200
+            @test S.sliced_bottleneck_distance(M,Z,pi,opt;req...,agg_p=Inf) == 1
+            @test S.sliced_bottleneck_distance(M,Z,pi,opt;req...,offset_weights=[0.,1.],agg_p=Inf) == 0
+        end
+        MI = TamerOp.MultiparameterImages
+        req = (; directions=[[1.]],offsets=[[0.],[10.]],ts=0:1,offset_weights=[1e-200,1e200])
+        land(m) = mp_landscape(RES.EncodingResult(P,m,pi);req...,kmax=1,tgrid=0:2)
+        a,b = land(M),land(Z)
+        @test MI.mp_landscape_distance(a,b;p=Inf) == 1
+        @test MI.mp_landscape_distance(a,b;p=2) ≈ 1e-200
+    end
+
     @testset "Sliced power means, maxima and raw weights" begin
         e = chain_encoding([0.,1.])
         Z = MD.zero_pmodule(e.M.Q; field=CM.QQField())

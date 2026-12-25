@@ -1600,11 +1600,11 @@ describe(L)
 Use [`mp_landscape_distance`](@ref), [`mp_landscape_inner_product`](@ref), and
 [`mp_landscape_kernel`](@ref) for comparison once the object has been built.
 """
-struct MPLandscape{D,O}
+struct MPLandscape{D,O,W<:Real}
     kmax::Int
     tgrid::Vector{Float64}
     values::Array{Float64,4}
-    weights::Matrix{Float64}
+    weights::Matrix{W}
     directions::Vector{D}
     offsets::Vector{O}
 end
@@ -2012,7 +2012,7 @@ function mp_landscape(
         W[i, 1] = float(spec.weight)
     end
 
-    _prepare_slice_weights!(W,normalize_weights)
+    W = _prepare_slice_weights!(W,normalize_weights)
 
     return MPLandscape(kmax, tg, vals, W, dirs, offs)
 end
@@ -2053,7 +2053,7 @@ function mp_landscape(
         W[i, 1] = float(spec.weight)
     end
 
-    _prepare_slice_weights!(W,normalize_weights)
+    W = _prepare_slice_weights!(W,normalize_weights)
 
     return MPLandscape(kmax, tg, vals, W, dirs, offs)
 end
@@ -2203,7 +2203,7 @@ function _mp_landscape_from_slice_barcodes(
     kk > 0 || throw(ArgumentError("mp_landscape: kmax must be positive"))
     tg = _clean_tgrid(tgrid)
     nt = length(tg)
-    W = Matrix{Float64}(slice_weights(result))
+    W = Matrix(float.(slice_weights(result)))
     nd, no = size(W)
     bars = slice_barcodes(result)
     size(bars) == (nd, no) ||
@@ -2223,7 +2223,7 @@ function _mp_landscape_from_slice_barcodes(
         end
     end
 
-    _prepare_slice_weights!(W,normalize_weights)
+    W = _prepare_slice_weights!(W,normalize_weights)
 
     return MPLandscape(kk, tg, vals, W, copy(slice_directions(result)), copy(slice_offsets(result)))
 end
@@ -2344,7 +2344,7 @@ function mp_landscape_distance(
     end
     (isinf(p) || iszero(scale)) && return scale
 
-    result = _landscape_norm(LA.values, LB.values, tg, W, scale, p, Float64)
+    result = _landscape_norm(LA.values, LB.values, tg, W, scale, p, eltype(W) === BigFloat ? BigFloat : Float64)
     if result === nothing || !isfinite(result) || iszero(result)
         result = _landscape_norm(LA.values, LB.values, tg, W, scale, p, BigFloat)
     end
@@ -2613,7 +2613,7 @@ function mp_landscape(
     end
 
     W = copy(plan.weights)
-    _prepare_slice_weights!(W,normalize_weights)
+    W = _prepare_slice_weights!(W,normalize_weights)
 
     return MPLandscape(kk, tg, vals, W, copy.(plan.dirs), copy.(plan.offs))
 end

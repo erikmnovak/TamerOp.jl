@@ -94,9 +94,17 @@ function _lattice_times(axes, x, d)
         a,v = try
             Rational{BigInt}(x[i]), Rational{BigInt}(d[i])
         catch err
-            # Irrational data still require checking each actual grade.
             err isa InexactError || rethrow()
-            return big(0),big(1)
+            # If x + t*d is integral for an integer t, its irrational part
+            # vanishes. An irrational velocity determines at most one t.
+            velocity = _irrational_part(AlgebraicReal(d[i]))
+            if !iszero(velocity)
+                t = -_irrational_part(AlgebraicReal(x[i])) / velocity
+                if isinteger(t) && all(j -> !axes[j].integer || isinteger(x[j] + t*d[j]), eachindex(d))
+                    return BigInt(t), big(0)
+                end
+            end
+            throw(ArgumentError("no integer time gives a lattice point on this line"))
         end
         if iszero(r) && isinteger(a)
             step = lcm(step,denominator(v))
@@ -168,11 +176,16 @@ function _exact_sampled_chain(::Type{T}, pi, x0, dir, opts;
         lattice = _lattice_times(axes,x,d)
         times = if lattice !== nothing
             r,step = lattice
-            start,stop = ceil(BigInt,(lower-r)/step),floor(BigInt,(upper-r)/step)
-            start > stop && return Int[], T[]
-            count = Int(min(nsteps, stop-start+1))
-            count == 1 ? T[r+step*start] :
-                T[r+step*(start+div((stop-start)*i,count-1)) for i in 0:count-1]
+            if iszero(step)
+                lower <= r <= upper || return Int[], T[]
+                T[r]
+            else
+                start,stop = ceil(BigInt,(lower-r)/step),floor(BigInt,(upper-r)/step)
+                start > stop && return Int[], T[]
+                count = Int(min(nsteps, stop-start+1))
+                count == 1 ? T[r+step*start] :
+                    T[r+step*(start+div((stop-start)*i,count-1)) for i in 0:count-1]
+            end
         else
             nsteps == 1 ? [lower] : [lower+(upper-lower)*((i-1)//(nsteps-1)) for i in 1:nsteps]
         end

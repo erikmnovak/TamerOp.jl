@@ -167,6 +167,70 @@
         @test !isempty(first(S.slice_chain(pi, x, [1,1], OPT.InvariantOptions(); ts=0:1)))
     end
 
+    @testset "Matching distance on lattice rectangles" begin
+        face = FZ.face(2, [])
+        rectangle(a) = FZ.Flange{QQ}(2, [FZ.IndFlat(face,[a,a])],
+            [FZ.IndInj(face,[a+2,a+2])], ones(QQ,1,1))
+        m, n = encode((rectangle(0), rectangle(1)); backend=:zn)
+        # The maximum occurs on (3,4) and (4,3). From the origin the
+        # samples at 0 and 7 give [0,7) for m and no bar for n.
+        d = TamerOp.matching_distance(m,n)
+        @test d == (7/2)*(3/7)
+        @test TamerOp.matching_distance(n,m; method=:approx) == d
+        @test TamerOp.matching_distance(m,m) == 0
+
+        # On the L1 unit diagonal the bars are [0,6) and [2,8).
+        # Matching the two bars costs 2 and the direction has weight 1/2.
+        opts = OPT.InvariantOptions(box=([-1,-1],[4,4]), threads=false)
+        req = (; directions=[(1,1)], offsets=[(0,0)], opts)
+        for cache in (nothing, CM.SessionCache())
+            @test TamerOp.matching_distance(m,n; req..., cache, weight=:none) == 2
+            @test TamerOp.matching_distance(m,n; req..., cache) == 1
+            @test TamerOp.matching_distance(m,n; req..., cache, ts=-2:2:8) == 1
+            @test TamerOp.matching_distance(m,n; req..., cache, normalize_dirs=:none) == 1/2
+            @test_throws ArgumentError TamerOp.matching_distance(m,n; req..., cache, ts=0:1)
+        end
+        @test TamerOp.matching_distance(m,n; req..., directions=[(2,2)]) == 1
+        @test TamerOp.matching_distance(m,n; req..., directions=[(3,4)],
+            normalize_dirs=:Linf, weight=:lesnick_linf) == d
+        @test_throws ArgumentError TamerOp.matching_distance(m,n; req..., offsets=[(0,1//2)])
+
+        # Both denominators constrain t. Clip and subsample in multiples of 6.
+        for e in (m, reopen(m))
+            _, ts = S.slice_chain(encoding_map(e), [0,0], [1//2,1//3], OPT.InvariantOptions();
+                tmin=-7, tmax=13, nsteps=3, dedup=false)
+            @test ts == [-6,0,12]
+        end
+    end
+
+    @testset "Finite source bounds survive coarsening" begin
+        for axis in ("integer [0,10]","integer (-1,11)","real [0,10]")
+            e = encode(read_fenc(IOBuffer("fenc product\nfield Q\nparameter t $axis\n" *
+                "target cells\nclassifier cuts\naxis t >= 2 >= 10\ndiagram constant 1\n")))
+            for z in (e,coarsen(e),reopen(coarsen(e))), cache in (nothing,CM.SessionCache())
+                @test line(z,nothing;nsteps=11,cache) == Dict((0,11)=>1)
+                @test line(z,nothing;tmin=0,tmax=4,nsteps=5,cache) == Dict((0,5)=>1)
+            end
+        end
+    end
+
+    @testset "Translated lattice lines" begin
+        e = encode(read_fenc(IOBuffer("fenc product\nfield Q\nparameter x integer\n" *
+            "parameter y integer\ntarget cells\nclassifier cuts\naxis x >= 1\naxis y >= 1\ndiagram constant 1\n")))
+        for z in (e,coarsen(e),reopen(e)), cache in (nothing,CM.SessionCache())
+            req = (;x=[1//2,1//2],d=[1,1],normalize_dirs=:L1,cache)
+            @test line(z,nothing;req...,tmin=0,tmax=4) == line(z,[1,3];req...) == Dict((1,5)=>1)
+            @test_throws ArgumentError line(z,[0,1];req...)
+            @test_throws ArgumentError line(z,nothing;req...,x=[0,1//2],tmin=0,tmax=4)
+        end
+        # The joint condition is t odd and t = 2 mod 3.
+        samples(;kw...) = last(S.slice_chain(e.pi,[1//2,1//3],[1//2,1//3],
+            OPT.InvariantOptions();dedup=false,kw...))
+        @test samples(tmin=-9,tmax=11) == [-7,-1,5,11]
+        @test samples(tmin=-9,tmax=11,nsteps=2) == [-7,11]
+        @test isempty(samples(tmin=0,tmax=4))
+    end
+
     @testset "Only moving lattice coordinates constrain the sample times" begin
         e = encode(read_fenc(IOBuffer("""
             fenc product
@@ -189,6 +253,9 @@
         end
         @test_throws ArgumentError line(e,nothing;x=[1//2,0],d=[0,1],tmin=0,tmax=1,nsteps=3)
         @test line(e,nothing;x=[0,0],d=[1,0],tmin=0,tmax=1,nsteps=5) == Dict((0,2)=>1)
+        _, ts = S.slice_chain(encoding_map(e), [0,0], [1//2,1//3], OPT.InvariantOptions();
+            tmin=0, tmax=5, dedup=false)
+        @test ts == [0,2,4]
     end
 
     @testset "Direction checks at integer limits" begin
@@ -447,6 +514,18 @@
             a,b = (land(chain_encoding(t,m);t,tg) for m in 0:1)
             @test isapprox(dist(a,b;p), h*h^(1/p); rtol=1e-12, atol=0)
         end
+        # A constant height on each slice contributes width * weight * height^2.
+        # Here the small normalized height has the larger contribution.
+        function from_zero(heights, weights, width; p=2)
+            values = repeat(reshape(heights,1,:,1,1),1,1,1,2)
+            offsets = [[Float64(i)] for i in eachindex(heights)]
+            make(v) = MI.MPLandscape(1,[0.,width],v,reshape(weights,1,:),[[1.]],offsets)
+            return dist(make(values),make(zero(values));p)
+        end
+        @test isapprox(from_zero([1e180,1.],[1e-300,1e200],1.), 1e100)
+        @test isapprox(from_zero([1.],[4.],1e308), 2e154)
+        @test isapprox(from_zero([1.],[1e-200],1e-200), 1e-200)
+        @test isapprox(from_zero([1e200],[1e-160],1.;p=0.5), 1e-120)
         os = [[0],[1]]
         a = land(split;os)
         b = land(split;os=reverse(os))
@@ -590,6 +669,69 @@
         end
     end
 
+    @testset "Algebraic lines on an integer plane" begin
+        e = encode(read_fenc(IOBuffer("""
+            fenc product
+            field Q
+            parameter x integer
+            parameter y integer
+            target cells
+            classifier cuts
+            axis x >= 1
+            axis y >= 1
+            diagram constant 1
+            """)))
+        r = sqrt(TamerOp.ExactReals.AlgebraicReal(2))
+        a,b = r-1,2-r
+        for cache in (nothing,CM.SessionCache())
+            req = (; directions=[[a,b]],offsets=[[b,a]],tmin=0,tmax=2,nsteps=2,cache)
+            # Neither endpoint is integral. Only t=1 visits (1,1).
+            bars = only(slice_barcodes(e;req...).barcodes)
+            @test bars == only(slice_barcodes(e;req...,ts=[1]).barcodes)
+            @test only(bars) == ((1,2)=>1)
+            @test isempty(only(slice_barcodes(e;req...,tmax=0).barcodes))
+            @test_throws ArgumentError slice_barcodes(e;req...,ts=[0,1])
+            @test_throws ArgumentError slice_barcodes(e;req...,offsets=[[b,a+1//2]])
+        end
+    end
+
+    @testset "Typed slice batches accept mixed times and overrides" begin
+        m = chain_encoding([0,1]).M
+        specs = [IC.SliceSpec([1,2];values=[1,2]), IC.SliceSpec([1,2];values=[1.,2.])]
+        for threaded in (false,true)
+            result = S.slice_barcodes(m,specs;threads=threaded)
+            @test result.barcodes == fill(Dict((1,3)=>1),2)
+        end
+        @test S.matching_distance_approx(m,m,specs) == 0
+        one_spec = [first(specs)]
+        @test only(S.collect_slices(one_spec;values_mode=:none)).values === nothing
+        @test only(S.collect_slices(one_spec;values=[[10,20]])).values == [10,20]
+        @test only(S.slice_barcodes(m,one_spec;values=[[10,20]]).barcodes) == Dict((10,30)=>1)
+    end
+
+    @testset "A positive slice survives normalization" begin
+        P = FF.ProductOfChainsPoset((2,))
+        pi = EC.GridEncodingMap(P,([0.,2.],))
+        M = MD.PModule{QQ}(P,[1,0],Dict((1,2)=>zeros(QQ,0,1)))
+        Z = MD.zero_pmodule(P;field=CM.QQField())
+        # The deletion costs are 1 and 0. The first normalized weight is
+        # about 10^-400, but the square root of the mean is representable.
+        for cache in (nothing,S.SlicePlanCache()), threads in (false,true)
+            opt = OPT.InvariantOptions(;threads)
+            req = (; directions=[[1.]], offsets=[[0.],[10.]], ts=0:1,
+                weight=:none, offset_weights=[1e-200,1e200], cache, agg=:pmean)
+            @test isapprox(S.sliced_bottleneck_distance(M,Z,pi,opt;req...,agg_p=2), 1e-200)
+            @test S.sliced_bottleneck_distance(M,Z,pi,opt;req...,agg_p=Inf) == 1
+            @test S.sliced_bottleneck_distance(M,Z,pi,opt;req...,offset_weights=[0.,1.],agg_p=Inf) == 0
+        end
+        MI = TamerOp.MultiparameterImages
+        req = (; directions=[[1.]],offsets=[[0.],[10.]],ts=0:1,offset_weights=[1e-200,1e200])
+        land(m) = mp_landscape(RES.EncodingResult(P,m,pi);req...,kmax=1,tgrid=0:2)
+        a,b = land(M),land(Z)
+        @test MI.mp_landscape_distance(a,b;p=Inf) == 1
+        @test isapprox(MI.mp_landscape_distance(a,b;p=2), 1e-200)
+    end
+
     @testset "Sliced power means, maxima and raw weights" begin
         e = chain_encoding([0.,1.])
         Z = MD.zero_pmodule(e.M.Q; field=CM.QQField())
@@ -611,6 +753,10 @@
                 end
                 @test dist(Z; normalize_weights=false) == 4.
                 @test isapprox(dist(Z; agg=:pmean, normalize_weights=false), sqrt(8))
+                raw = (; normalize_weights=false, offset_weights=[1e308,1e308])
+                @test isapprox(dist(Z; raw...,agg=:pmean,agg_p=2), sqrt(8.) * 1e154)
+                @test isapprox(dist(Z; raw...,agg=:mean,agg_norm=1e308), 4.)
+                @test isapprox(dist(Z; raw...,agg=:max,agg_norm=1e308), 2.)
                 for divisor in (-1.,0.,Inf)
                     @test_throws ArgumentError dist(Z; agg_norm=divisor)
                 end

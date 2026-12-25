@@ -31,6 +31,8 @@ session retains at most four neighbor graphs and four projections. Metadata's
 concurrently with a call; returned display arrays are independent of cache data.
 
 ```julia
+import TamerOp
+
 pc = TamerOp.PointCloud([0.0 0.0; 1.0 2.0; 4.0 3.0])
 sc = TamerOp.SessionCache()
 spec = TamerOp.Advanced.visual_spec(pc; kind=:knn_graph, k=1, cache=sc)

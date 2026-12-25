@@ -789,11 +789,14 @@ Generate a synthetic family from the Cartesian product of the parameter grid in
 Example
 -------
 ```julia
-fam = sweep_family(noisy_annulus;
+import TamerOp.Advanced as A
+
+fam = A.sweep_family(A.noisy_annulus;
     sweep=(r_outer=[1.5, 2.0], n_noise=[0, 100]),
     n_annulus=200,
     dim=2,
 )
+@assert length(fam) == 4
 ```
 """
 function sweep_family(f::Function;

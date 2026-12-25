@@ -80,6 +80,48 @@ function _sample_grade(axes,x)
     end
 end
 
+# The integer times admissible so far have the form r + step*k. On
+# the next moving lattice axis, clear denominators in x + d*(r+step*k).
+# The resulting linear congruence either fixes one residue of k or has
+# no solution. A stationary lattice axis leaves the time unconstrained.
+function _lattice_times(axes, x, d)
+    axes === nothing && return nothing
+    r,step = big(0),big(1)
+    moving = false
+    for i in eachindex(d)
+        axes[i].integer && !iszero(d[i]) || continue
+        moving = true
+        a,v = try
+            Rational{BigInt}(x[i]), Rational{BigInt}(d[i])
+        catch err
+            err isa InexactError || rethrow()
+            # If x + t*d is integral for an integer t, its irrational part
+            # vanishes. An irrational velocity determines at most one t.
+            velocity = _irrational_part(AlgebraicReal(d[i]))
+            if !iszero(velocity)
+                t = -_irrational_part(AlgebraicReal(x[i])) / velocity
+                if isinteger(t) && all(j -> !axes[j].integer || isinteger(x[j] + t*d[j]), eachindex(d))
+                    return BigInt(t), big(0)
+                end
+            end
+            throw(ArgumentError("no integer time gives a lattice point on this line"))
+        end
+        if iszero(r) && isinteger(a)
+            step = lcm(step,denominator(v))
+            continue
+        end
+        m = lcm(denominator(a),denominator(v))
+        b = numerator(v)*div(m,denominator(v))
+        rhs = -numerator(a)*div(m,denominator(a)) - b*r
+        g,u,_ = gcdx(step*b,m)
+        iszero(rem(rhs,g)) || throw(ArgumentError("no integer time gives a lattice point on this line"))
+        period = div(m,g)
+        r += step*mod(u*div(rhs,g),period)
+        step *= period
+    end
+    return moving ? (r,step) : nothing
+end
+
 function _check_sample_bounds(nsteps, tmin, tmax)
     nsteps > 0 || throw(ArgumentError("nsteps must be positive"))
     (tmin === nothing || isfinite(tmin)) && (tmax === nothing || isfinite(tmax)) ||
@@ -131,13 +173,19 @@ function _exact_sampled_chain(::Type{T}, pi, x0, dir, opts;
     lower !== nothing && upper !== nothing && lower > upper && return Int[], T[]
     if ts === nothing
         lower !== nothing && upper !== nothing || throw(ArgumentError("slice_chain needs finite tmin/tmax or a clipping box"))
-        # A stationary integer coordinate constrains the offset alone.
-        times = if axes !== nothing && any(i -> axes[i].integer && !iszero(d[i]), eachindex(d))
-            # Integer directions and offsets give a lattice line at integer times.
-            start, stop = ceil(BigInt, lower), floor(BigInt, upper)
-            start > stop && return Int[], T[]
-            count = Int(min(nsteps, stop-start+1))
-            count == 1 ? T[start] : T[start+div((stop-start)*i,count-1) for i in 0:count-1]
+        lattice = _lattice_times(axes,x,d)
+        times = if lattice !== nothing
+            r,step = lattice
+            if iszero(step)
+                lower <= r <= upper || return Int[], T[]
+                T[r]
+            else
+                start,stop = ceil(BigInt,(lower-r)/step),floor(BigInt,(upper-r)/step)
+                start > stop && return Int[], T[]
+                count = Int(min(nsteps, stop-start+1))
+                count == 1 ? T[r+step*start] :
+                    T[r+step*(start+div((stop-start)*i,count-1)) for i in 0:count-1]
+            end
         else
             nsteps == 1 ? [lower] : [lower+(upper-lower)*((i-1)//(nsteps-1)) for i in 1:nsteps]
         end

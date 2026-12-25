@@ -162,10 +162,16 @@ dictionary internals.
 Example
 -------
 ```julia
-ri = rank_invariant(M)
+using TamerOp
+import TamerOp.Advanced as A
+
+cloud = PointCloud([[0.0], [1.0], [3.0]])
+enc = encode(cloud, FiltrationSpec(kind=:rips, max_dim=1); degree=0)
+ri = rank_invariant(enc)
+@assert A.value_at(ri, 1, 1) == 3
+@assert A.value_at(ri, 1, 3) == 1
+@assert (1, 3) in A.nonzero_pairs(ri)
 describe(ri)
-value_at(ri, 2, 5)
-nonzero_pairs(ri)
 ```
 """ RankInvariantResult
 
@@ -187,10 +193,16 @@ Use the semantic accessors [`ncomponents`](@ref),
 Example
 -------
 ```julia
-comps = support_components(M, pi; opts=opts)
+using TamerOp
+import TamerOp.Advanced as A
+import TamerOp.PLBackend as B
+
+enc = encode([B.BoxUpset([0.0, 0.0])], [B.BoxDownset([1.0, 1.0])]; backend=:pl_backend)
+opts = A.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
+comps = A.support_components(encoding_module(enc), encoding_map(enc); opts)
+@assert A.component_sizes(comps) == [1]
+@assert A.largest_component(comps) == [A.locate(encoding_map(enc), (0.5, 0.5))]
 describe(comps)
-component_sizes(comps)
-largest_component(comps)
 ```
 """ SupportComponentsSummary
 

@@ -77,6 +77,87 @@ end
     @test !describe(large).materialized
 end
 
+@testset "Exact grades across box and Fenc classifiers" begin
+    options = TOA.EncodingOptions(;backend=:pl_backend,field=CM.QQField())
+    function boxes(us,d)
+        encode(TOA.BoxUpset.(us),[TOA.BoxDownset(d)],ones(QQ,1,length(us)),options)
+    end
+    function reopened_box(b)
+        io = IOBuffer()
+        write_fenc(io,b)
+        return encode(read_fenc(seekstart(io)))
+    end
+    for b in (boxes([[0.],[1.]],[3.]), boxes([[-0.],[0.],[1.]],[3.]),
+              boxes([[-0.]],[0.]))
+        for z in (b,reopened_box(b)), x in (-0.,0.,BigFloat(-0.0))
+            @test rank_map(z,(x,),(x,)) == 1
+        end
+    end
+    for stop in (0.,2.)
+        b = boxes([[0.]],[stop])
+        saved = reopened_box(b)
+        @test EC.encoding_axes(b) == EC.encoding_axes(saved) == ([0.,stop],)
+        for z in (b,saved,coarsen(saved))
+            m = TamerOp.euler_signed_measure(z)
+            @test only(m.axes) == [-1.,0.,stop+1]
+            @test SM.surface_from_point_signed_measure(m) == [0,1,0]
+        end
+    end
+    square = boxes([[0.,0.]],[1.,1.])
+    cut = encode(read_fenc(IOBuffer("fenc\nfield Q\nparameters x y\ntarget cells\n" *
+        "classifier cuts\naxis x >= root[2](-2,0,1)\naxis y\ndiagram constant 1\n")))
+    for z in (square,reopened_box(square))
+        @test TOA.dim_at(z,(0//1,0)) == 1
+        @test rank_map(z,(0,0.),(1.,1)) == 1
+        @test TOA.dim_at(z,(1+1//big(2)^60,0.)) == 0
+        r = common_refinement(z,cut;realized=true)
+        @test TOA.dim_at(TOA.translated_encodings(r).left,(0,0)) == 1
+        @test TOA.check_encoding_equivalence(z,cut;mode=:pullback).status === :obstruction
+    end
+    interval = encode(read_fenc(IOBuffer("fenc product\nfield Q\nparameter t real (1,2)\n" *
+        "target cells\nclassifier cuts\naxis t\ndiagram constant 1\n")))
+    x = setprecision(BigFloat,384) do
+        BigFloat(1)+BigFloat(2)^-300
+    end
+    setprecision(BigFloat,128) do
+        for z in (interval,coarsen(interval))
+            @test rank_map(z,(x,),(x,)) == rank_map(z,(x,),(x,);opts=OPT.InvariantOptions(strict=false)) == 1
+            @test rank_map(z,(1,),(x,);opts=OPT.InvariantOptions(strict=false)) == 0
+        end
+    end
+end
+
+@testset "Certificates for numerical diagrams" begin
+    function real_arrow(X)
+        P = FF.ProductOfChainsPoset((2,))
+        pi = EC.GridEncodingMap(P,([0.,1.],))
+        M = MD.PModule{Float64}(P,[2,2],Dict((1,2)=>X))
+        return RES.EncodingResult(P,M,pi)
+    end
+    equiv = TOA.check_encoding_equivalence
+    a = real_arrow([2. 2.; 2. 2.])
+    b = real_arrow([2. 2.; 2. 3.])
+    # Every entry of both products overflows, although the ranks differ.
+    X = [1e308 0.; 0. 1e308]
+    w = (bases=(X,X),)
+    @test equiv(a,b;mode=:pullback,witness=w).status === :obstruction
+    @test !equiv(a,b;witness=w).valid
+    @test !TOA.check_coarsening(a,b;witness=(;w...,labels=[1,2])).valid
+    @test_throws ArgumentError TOA.identification(a,b;witness=w)
+    @test equiv(a,a;mode=:pullback,witness=w).valid
+    # Underflow also hides a failed square, here between maps of equal rank.
+    Y = [1e-200 0.; 0. 1e-200]
+    @test equiv(real_arrow(Y),real_arrow(2Y);mode=:pullback,witness=(bases=(Y,Y),)).status === :rejected
+
+    s = 2.0^-14
+    left = real_arrow([1. 0.; 0. s^2])
+    right = real_arrow([1. 0.; 0. 1.])
+    @test equiv(left,right;mode=:pullback).status === :rejected
+    witness = (bases=([1. 0.; 0. s],[1. 0.; 0. inv(s)]),)
+    @test equiv(left,right;mode=:pullback,witness).valid
+    @test TOA.check_identification(TOA.identification(left,right;witness)).valid
+end
+
 @testset "Encoding and coarsening witnesses" begin
     source = "fenc finite\nfield Q\nvertices 2\nrelations chain\n"
     matrix(t) = "diagram matrices\ndimensions 1 1\nmaps 1\nmap 1 2\nmatrix constant $t\n"

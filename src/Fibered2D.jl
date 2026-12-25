@@ -1734,76 +1734,43 @@ Precomputation options
 - `:barcodes` : additionally precompute representative packed barcodes per family cell
 - `:distance` : additionally precompute representative point payloads used by sampled distances and kernels
 
-Compatibility aliases
-- `:cells`, `:cells_barcodes`, `:full` map to `:barcodes`
-- `:all` maps to `:distance`
+## Compare two modules on the same arrangement
 
-Example: shared arrangement workflow
+Take the indicator of the unit square and the zero module on the same
+poset. Along the diagonal through the origin the direction has unit L1
+norm, so the line reaches the opposite corner at time 2.
 
-    using TamerOp
-    const TO  = TamerOp
-    const Inv = TO.Invariants
+```julia
+using TamerOp
+import TamerOp.Advanced as A
 
-    # Inputs:
-    #   pi : an encoding map in R^2 (boxes backend or PLEncodingMap)
-    #   M,N: 2-parameter persistence modules over the same base field
-    pi = ...
-    M  = ...
-    N  = ...
+enc = encode([A.BoxUpset([0.0, 0.0])], [A.BoxDownset([1.0, 1.0])]; backend=:pl_backend)
+M = encoding_module(enc)
+N = TamerOp.Modules.zero_pmodule(encoding_poset(enc))
+opts = A.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
+arr = A.fibered_arrangement_2d(encoding_map(enc), opts; precompute=:cells)
+cacheM = A.fibered_barcode_cache_2d(M, arr)
+cacheN = A.fibered_barcode_cache_2d(N, arr)
 
-    opts = TO.InvariantOptions(box = Inv.encoding_box(pi))
+bar = A.fibered_barcode(cacheM, [1.0, 1.0], 0.0)
+@assert bar == Dict((0.0, 2.0) => 1)
+out = TamerOp.Invariants.slice_barcodes(cacheM;
+    dirs=[(1, 1), (1, 2)], offsets=[0.0, 0.25], values=:t,
+    direction_weight=:lesnick_l1)
+@assert out.barcodes[1, 1] == bar
+@assert size(out.barcodes) == size(out.weights) == (2, 2)
 
-    # 1. Build ONE geometry-only arrangement (share across many modules).
-    #
-    # The "arrangement" is the expensive part: it organizes the (dir, offset) plane
-    # into cells where the combinatorics of the slice restriction is constant.
-    arr = Inv.fibered_arrangement_2d(pi, opts;
-        normalize_dirs = :L1,         # must match later queries
-        include_axes = false,         # set true to include axis directions
-        precompute = :cells,          # optional: eager cell computation
-    )
+d = matching_distance_sampled_2d(cacheM, cacheN)
+k = A.slice_kernel(cacheM, cacheN; kind=:bottleneck_gaussian,
+                   direction_weight=:lesnick_l1, cell_weight=:uniform)
+```
 
-    # 2. Build MANY module caches on the SAME arrangement object.
-    #
-    # Each cache stores only the module `M` plus memoized barcodes for slice chains.
-    cacheM = Inv.fibered_barcode_cache_2d(M, arr)
-    cacheN = Inv.fibered_barcode_cache_2d(N, arr)
-
-    # 3a. Single slice query (direction + normal offset).
-    # This returns a 1D barcode as a Dict((birth, death) => multiplicity).
-    bar = Inv.fibered_barcode(cacheM, [1.0, 1.0], 0.25)
-
-    # 3b. Many slice queries at once (matrix of barcodes).
-    #
-    # `offsets` can be either:
-    #   - normal offsets (Real), or
-    #   - basepoints in R^2 (length-2 vector/tuple), which are converted to normal offsets.
-    out = Inv.slice_barcodes(cacheM;
-        dirs = [[1.0, 1.0], [1.0, 2.0]],
-        offsets = [0.0, 0.25],        # normal offsets; or basepoints like [x0, y0]
-        values = :t,                  # barcode endpoints in the 1D parameter t
-        direction_weight = :lesnick_l1,
-    )
-    barcodes = out.barcodes  # ndirs x noffsets matrix of Dicts
-    weights  = out.weights   # ndirs x noffsets matrix (normalized by default)
-
-    # 4. Higher-level computations that reuse the same arrangement.
-    #
-    # Sampled matching distance: maximum over one representative slice per cell.
-    d_match = Inv.matching_distance_sampled_2d(cacheM, cacheN; weight = :lesnick_l1)
-
-    # Finite weighted average of per-slice kernels at those representatives.
-    k = Inv.slice_kernel(cacheM, cacheN;
-        kind = :bottleneck_gaussian,
-        direction_weight = :lesnick_l1,
-        cell_weight = :uniform,
-    )
-
-Notes
-- Pairwise matching-distance and `slice_kernel(cacheM, cacheN)` calls require
-  `cacheM.arrangement === cacheN.arrangement` (the same arrangement object).
-- If you do not pass an existing arrangement, `fibered_barcode_cache_2d(M, pi; ...)` will
-  build a fresh one (convenient, but not shared across modules unless you pass it around).
+Each row of `out.barcodes` corresponds to a direction and each column to
+a normal offset. You can also supply points on the lines as offsets.
+The distance and kernel use the representative slices of the arrangement.
+Both require the same arrangement object in the two caches. Calling
+`fibered_barcode_cache_2d(M, pi, opts)` separately for each module
+would construct two arrangements.
 """
 function fibered_barcode_cache_2d(
     M::PModule{K},
@@ -1852,7 +1819,6 @@ Build a module-specific cache over a shared arrangement.
 - :family
 - :barcodes
 - :distance
-- :cells_barcodes / :full (legacy aliases for `:barcodes`)
 """
 function fibered_barcode_cache_2d(
     M::PModule{K},
@@ -4694,24 +4660,30 @@ end
     projected_arrangement_summary(arr)
     projected_cache_summary(cache)
 
-Owner-local cheap-first summaries for the main `Fibered2D` containers.
-
-Typical workflow:
+A shared arrangement lets you compare two modules on the same family of lines.
+The projected arrangement below uses the two coordinate directions.
 
 ```julia
-arr = TamerOp.Advanced.fibered_arrangement_2d(pi, opts; include_axes=true)
-TamerOp.Advanced.fibered_arrangement_summary(arr)
+using TamerOp
+import TamerOp.Advanced as A
 
-cacheM = TamerOp.Advanced.fibered_barcode_cache_2d(M, arr)
-cacheN = TamerOp.Advanced.fibered_barcode_cache_2d(N, arr)
-TamerOp.Advanced.fibered_cache_summary(cacheM)
+enc = encode([A.BoxUpset([0.0, 0.0])], [A.BoxDownset([1.0, 1.0])]; backend=:pl_backend)
+M, pi = encoding_module(enc), encoding_map(enc)
+N = TamerOp.Modules.zero_pmodule(encoding_poset(enc))
+opts = A.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
 
-barres = TamerOp.slice_barcodes(cacheM; dirs=[(1.0, 1.0)], offsets=[0.0])
-fam = TamerOp.Advanced.fibered_slice_family_2d(arr)
-d = TamerOp.Advanced.matching_distance_sampled_2d(cacheM, cacheN; family=fam)
+arr = A.fibered_arrangement_2d(pi, opts; include_axes=true)
+A.fibered_arrangement_summary(arr)
 
-parr = TamerOp.Advanced.projected_arrangement(pi; dirs=[(1.0, 0.0), (0.0, 1.0)])
-TamerOp.Advanced.projected_arrangement_summary(parr)
+cacheM = A.fibered_barcode_cache_2d(M, arr)
+cacheN = A.fibered_barcode_cache_2d(N, arr)
+A.fibered_cache_summary(cacheM)
+
+fam = A.fibered_slice_family_2d(arr)
+d = matching_distance_sampled_2d(cacheM, cacheN; family=fam)
+
+parr = A.projected_arrangement(pi; dirs=[(1.0, 0.0), (0.0, 1.0)])
+A.projected_arrangement_summary(parr)
 ```
 """
 @inline fibered_arrangement_summary(arr::FiberedArrangement2D) = describe(arr)

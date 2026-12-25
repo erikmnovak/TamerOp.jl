@@ -69,10 +69,17 @@ header usage, row/column counts, column names, and the sampled raw rows.
 Example
 -------
 ```julia
-info = inspect_data_file("points.csv")
-tbl = detail(info)
-describe(tbl)
-columns(tbl)
+using TamerOp
+import TamerOp.DataFileIO as D
+
+mktempdir() do dir
+    path = joinpath(dir, "points.csv")
+    write(path, "x,y\\n0,1\\n1,0\\n2,0\\n")
+    info = inspect_data_file(path)
+    table = D.detail(info)
+    @assert D.columns(table) == (:x, :y)
+    describe(table)
+end
 ```
 """
 struct DelimitedTableInspection
@@ -89,17 +96,23 @@ end
 Typed detail object attached to [`DataFileInspectionSummary`](@ref) for
 canonical dataset JSON files.
 
-Use [`schema_version`](@ref) on the parent summary for the primary schema
-contract, and inspect `detail(summary)` when you need the richer serialization
-artifact metadata returned by [`Serialization.inspect_json`](@ref).
+The parent summary identifies the dataset. Use `TamerOp.DataFileIO.detail`
+to inspect the record returned by [`Serialization.inspect_json`](@ref).
 
 Example
 -------
 ```julia
-info = inspect_data_file("points.json")
-json_detail = detail(info)
-describe(json_detail)
-artifact(json_detail)
+using TamerOp
+import TamerOp.DataFileIO as D
+
+mktempdir() do dir
+    path = joinpath(dir, "points.json")
+    save_dataset_json(path, PointCloud([[0.0], [1.0], [3.0]]))
+    info = inspect_data_file(path)
+    record = D.detail(info)
+    @assert describe(record).kind == :dataset_file_inspection
+    D.artifact(record)
+end
 ```
 """
 struct DatasetFileInspection{D}
@@ -112,9 +125,8 @@ end
 
 Typed summary returned by [`inspect_data_file`](@ref).
 
-This is the preferred inspection object for file-based dataset loading. It
-replaces the previous shape-varying `NamedTuple` surface with one stable owner
-container.
+The summary distinguishes the file format from the kind of data it
+contains. A table of pairs can describe points, graph edges or an image.
 
 Use the semantic accessors
 [`path`](@ref), [`format`](@ref), [`kind`](@ref),
@@ -128,10 +140,17 @@ Use the semantic accessors
 Example
 -------
 ```julia
-info = inspect_data_file("points.csv")
-describe(info)
-candidate_kinds(info)
-sample_rows(info)
+using TamerOp
+import TamerOp.DataFileIO as D
+
+mktempdir() do dir
+    path = joinpath(dir, "points.csv")
+    write(path, "x,y\\n0,1\\n1,0\\n2,0\\n")
+    info = inspect_data_file(path)
+    @assert :point_cloud in D.candidate_kinds(info)
+    @assert length(D.sample_rows(info)) == 3
+    describe(info)
+end
 ```
 """
 struct DataFileInspectionSummary{D}
@@ -1154,7 +1173,8 @@ Lightweight inspector for file-ingestion planning.
 
 This is the canonical preflight entrypoint for `DataFileIO`. It returns a typed
 [`DataFileInspectionSummary`](@ref) with stable accessors rather than a
-shape-varying raw tuple. For Fringe, `detail(info)` reports the field,
+shape-varying raw tuple. For Fenc, `TamerOp.DataFileIO.detail(info)` reports
+the source domain and coefficient field. For Fringe, `detail(info)` reports the field,
 parameter names and region language from the preamble. For SCC2020,
 `detail(info)` reports the parameter count, ranks in file order and optional
 field declaration. Use `check_load_data` to check the matrices as well.
@@ -1162,12 +1182,17 @@ field declaration. Use `check_load_data` to check the matrices as well.
 Examples
 --------
 ```julia
-info = inspect_data_file("points.csv")
-describe(info)
-is_ambiguous(info)
+using TamerOp
+import TamerOp.DataFileIO as D
 
-check_load_data("points.csv"; kind=:point_cloud)
-load_data("points.csv"; kind=:point_cloud)
+mktempdir() do dir
+    path = joinpath(dir, "points.csv")
+    write(path, "x,y\\n0,1\\n1,0\\n2,0\\n")
+    info = inspect_data_file(path)
+    @assert D.is_ambiguous(info)
+    @assert D.ok(D.check_load_data(path; kind=:point_cloud))
+    load_data(path; kind=:point_cloud)
+end
 ```
 """
 function inspect_data_file(path::AbstractString;
@@ -1251,13 +1276,24 @@ end
 
 Owner-local summary alias for [`inspect_data_file`](@ref).
 
-Use this when you are already working inside `DataFileIO` or
-`TamerOp.Advanced.DataFileIO` and want the structured summary directly.
+For a Fenc file the summary reads just the preamble. Use `read_fenc` to
+check the classifier and diagram.
 
 Example
 -------
 ```julia
-data_file_summary("points.csv")
+using TamerOp
+import TamerOp.DataFileIO as D
+
+mktempdir() do dir
+    path = joinpath(dir, "grid.fenc")
+    cloud = PointCloud([[0.0], [1.0], [3.0]])
+    spec = FiltrationSpec(kind=:rips, max_dim=1)
+    write_fenc(path, encode(cloud, spec; degree=0))
+    summary = D.data_file_summary(path)
+    @assert summary.format == :fenc
+    summary
+end
 ```
 """
 @inline function data_file_summary(path::AbstractString;
@@ -1316,8 +1352,15 @@ inspection path without materializing the loaded dataset.
 Example
 -------
 ```julia
-report = check_data_file("points.csv")
-ok(report)
+using TamerOp
+import TamerOp.DataFileIO as D
+
+mktempdir() do dir
+    path = joinpath(dir, "points.csv")
+    write(path, "x,y\\n0,1\\n1,0\\n2,0\\n")
+    report = D.check_data_file(path)
+    @assert D.ok(report)
+end
 ```
 """
 function check_data_file(path::AbstractString;
@@ -1355,15 +1398,29 @@ Examples
 --------
 Graph table:
 ```julia
-check_table_columns("graph.tsv";
-    kind=:graph,
-    format=:tsv,
-    opts=DataFileOptions(; header=true, u_col=:u, v_col=:v, weight_col=:w))
+using TamerOp
+import TamerOp.DataFileIO as D
+
+mktempdir() do dir
+    path = joinpath(dir, "graph.tsv")
+    write(path, "u\\tv\\tw\\n1\\t2\\t1.5\\n2\\t3\\t2.5\\n")
+    opts = DataFileOptions(header=true, u_col=:u, v_col=:v, weight_col=:w)
+    report = D.check_table_columns(path; kind=:graph, opts)
+    @assert D.resolved_columns(report) == (u=:u, v=:v, weight=:w)
+end
 ```
 
 Distance matrix:
 ```julia
-check_table_columns("dist.csv"; kind=:distance_matrix, format=:csv)
+using TamerOp
+import TamerOp.DataFileIO as D
+
+mktempdir() do dir
+    path = joinpath(dir, "dist.csv")
+    write(path, "0,1\\n1,0\\n")
+    report = D.check_table_columns(path; kind=:distance_matrix)
+    @assert D.ok(report)
+end
 ```
 """
 function check_table_columns(path::AbstractString;
@@ -1406,19 +1463,29 @@ Examples
 --------
 Ambiguous CSV:
 ```julia
-info = inspect_data_file("points.csv")
-describe(info)
+using TamerOp
+import TamerOp.DataFileIO as D
 
-check_load_data("points.csv"; kind=:point_cloud,
-                opts=DataFileOptions(; header=true, cols=(:x, :y)))
-load_data("points.csv"; kind=:point_cloud,
-          opts=DataFileOptions(; header=true, cols=(:x, :y)))
+mktempdir() do dir
+    path = joinpath(dir, "points.csv")
+    write(path, "x,y\\n0,1\\n1,0\\n2,0\\n")
+    opts = DataFileOptions(header=true, cols=(:x, :y))
+    @assert D.ok(D.check_load_data(path; kind=:point_cloud, opts))
+    load_data(path; kind=:point_cloud, opts)
+end
 ```
 
 Dataset JSON:
 ```julia
-check_load_data("points.json")
-load_data("points.json")
+using TamerOp
+import TamerOp.DataFileIO as D
+
+mktempdir() do dir
+    path = joinpath(dir, "points.json")
+    save_dataset_json(path, PointCloud([[0.0], [1.0], [3.0]]))
+    @assert D.ok(D.check_load_data(path))
+    load_data(path)
+end
 ```
 """
 function check_load_data(path::AbstractString;

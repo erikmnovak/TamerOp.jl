@@ -114,6 +114,29 @@ let
         @test_throws ArgumentError TOA.transport(TOA.identification(arrow(1;field="Fp 3")),1,[1.0])
     end
 
+    @testset "Transport rounds the final coordinates" begin
+        function change(C)
+            P = FF.ProductOfChainsPoset((2,))
+            pi = EC.GridEncodingMap(P,([0.,1.],))
+            n = size(C,1)
+            M = MD.PModule{Float64}(P,[n,n],Dict((1,2)=>Matrix{Float64}(I,n,n)))
+            e = RES.EncodingResult(P,M,pi)
+            return TOA.identification(e,e;witness=(bases=(C,C),))
+        end
+        for k in (-600,600)
+            f = change([2.0^k;;])
+            h = TOA.compose_identifications(f,f)
+            g = TOA.compose_identifications(h,inv(h))
+            @test TOA.check_identification(g).valid
+            @test TOA.identification_matrix(g,(0,)) == [1.;;]
+            @test TOA.transport(g,(1,),[1.]) == [1.]
+        end
+        v = 2.0^1023
+        @test TOA.transport(change([2. -2.;0. 1.]),(0,),[v,v]) == [0.,v]
+        s = 2.0^-1060
+        @test TOA.transport(inv(change([s;;])),(0,),[s]) == [1.]
+    end
+
     @testset "Nonfinite entries cannot be field coefficients" begin
         e = workflow_encoding("""
             fenc

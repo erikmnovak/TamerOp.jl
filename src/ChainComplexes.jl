@@ -249,7 +249,9 @@ and whether the relevant lazy caches are populated. Use it for quick REPL or
 notebook inspection instead of reading storage fields directly.
 
 ```jldoctest
-julia> P = FF.FinitePoset(Bool[1 1; 0 1]);
+julia> using TamerOp
+
+julia> P = TamerOp.FiniteFringe.FinitePoset(Bool[1 1; 0 1]);
 
 julia> pi = TamerOp.Encoding.EncodingMap(P, P, [1, 2]);
 
@@ -5553,18 +5555,22 @@ This reads stored data only. `convergence_page` is the first stable page when
 already certified by stored dimension tables, and `nothing` otherwise;
 `convergence_bound` always reports the bound from the finite filtration width.
 
-For first-pass exploration, prefer
+Consider a single copy of the rationals in bidegree (0,0). Both
+differentials have zero target. The first page is already stable.
 
 ```julia
-ss_dims = spectral_sequence(DC; output=:dims)
-ss = spectral_sequence(DC; output=:full)
-spectral_sequence_summary(ss)
-page_dims(ss, 2)
-term_dims(ss; page=2)
-convergence_page(ss)
-```
+using TamerOp, SparseArrays
+import TamerOp.Advanced as A
 
-before asking for explicit page terms, filtration data, or extension problems.
+z = fill(spzeros(QQ, 0, 1), 1, 1)
+DC = A.DoubleComplex(0, 0, 0, 0, [1;;], z, z)
+ss_dims = A.spectral_sequence(DC; output=:dims)
+ss = A.spectral_sequence(DC; output=:full)
+@assert A.page_dims(ss, 2) == [1;;]
+@assert A.term_dims(ss; page=2) == ss_dims == Dict((0, 0) => 1)
+@assert A.convergence_page(ss) == 1
+A.spectral_sequence_summary(ss)
+```
 """
 @inline spectral_sequence_summary(ss::SpectralSequence) = describe(ss)
 

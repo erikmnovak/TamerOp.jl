@@ -114,31 +114,6 @@ include("PersistenceContours.jl")
 
 # 13) High-level workflow orchestration wrappers
 include("Workflow.jl")
-@doc raw"""
-    Workflow
-
-Construct a finite encoding, then ask mathematical questions of that object.
-
-The encoded module retains vector spaces and the maps between them; its encoding
-map relates the finite labels to the original parameter domain. These functions
-connect encoding to resolutions, module comparisons, and chosen summaries.
-
-- start here for `encode`, `resolve`, `invariant`, `hom_dimension`, `hom`,
-  `ext`, `tor`, `slice_barcodes`, and `mp_landscape`,
-- prefer the unified `?TamerOp.encode` help page for the two `encode`
-  families (presentation encoding vs data-ingestion execution),
-- use `cache=:auto` for one-shot calls and `cache=sc::SessionCache` for
-  explicit cross-call reuse,
-- prefer typed wrappers such as `EncodingResult`, `ResolutionResult`, and
-  `InvariantResult` before opting into raw tuples or intermediate pipeline
-  stages.
-
-Workflow output policy
-- `encode`, `resolve`, and `invariant` return typed wrappers by default,
-- `hom`, `ext`, `tor`, `rhom`, `hyperext`, and `hypertor` return algebraic
-  objects directly,
-- convenience wrappers such as `rank_invariant(enc)` return bare values.
-""" Workflow
 
 # 14) File-oriented ingestion adapters
 include("DataFileIO.jl")

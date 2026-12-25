@@ -847,7 +847,7 @@ julia> const FF = TamerOp.FiniteFringe;
 
 julia> P1 = FF.FinitePoset(Bool[1 1; 0 1]);
 
-julia> P2 = FF.FinitePoset(Bool[1]);
+julia> P2 = FF.FinitePoset(Bool[1;;]);
 
 julia> out = CO.product_poset(P1, P2);
 
@@ -1326,12 +1326,6 @@ Special case (performance + usability):
   If P1 and P2 have identical leq matrices (even if they are different objects),
   this function rebases M2 onto P1 so that Hom works without blowing up to a product.
 
-Typical usage:
-    out = encode_pmodules_to_common_poset(M1, M2)
-    mods = translated_modules(out)
-    H = Hom(mods.left, mods.right)
-    d = dim(H)
-
 # Examples
 
 ```jldoctest
@@ -1347,7 +1341,7 @@ julia> field = TamerOp.CoreModules.QQField();
 
 julia> P1 = FF.FinitePoset(Bool[1 1; 0 1]);
 
-julia> P2 = FF.FinitePoset(Bool[1]);
+julia> P2 = FF.FinitePoset(Bool[1;;]);
 
 julia> M1 = IR.pmodule_from_fringe(FF.one_by_one_fringe(P1,
                                                        FF.principal_upset(P1, 1),
@@ -1366,6 +1360,11 @@ julia> TamerOp.describe(out).kind
 
 julia> CO.translated_modules(out).left.Q === CO.common_poset(out)
 true
+
+julia> mods = translated_modules(out);
+
+julia> TamerOp.Advanced.dim(TamerOp.Advanced.Hom(mods.left, mods.right))
+1
 ```
 """
 function encode_pmodules_to_common_poset(
@@ -1539,7 +1538,7 @@ julia> field = TamerOp.CoreModules.QQField();
 
 julia> P1 = FF.FinitePoset(Bool[1 1; 0 1]);
 
-julia> P2 = FF.FinitePoset(Bool[1]);
+julia> P2 = FF.FinitePoset(Bool[1;;]);
 
 julia> M1 = IR.pmodule_from_fringe(FF.one_by_one_fringe(P1,
                                                        FF.principal_upset(P1, 1),
@@ -1556,8 +1555,8 @@ julia> H = TamerOp.ChangeOfPosets.hom_common_refinement(M1, M2);
 julia> TamerOp.describe(H).kind
 :common_refinement_hom_space
 
-julia> TamerOp.dim(H) >= 0
-true
+julia> TamerOp.Advanced.dim(H)
+1
 ```
 """
 mutable struct CommonRefinementHomSpace{K}
@@ -2349,7 +2348,7 @@ julia> const IR = TamerOp.IndicatorResolutions;
 
 julia> field = TamerOp.CoreModules.QQField();
 
-julia> P = FF.FinitePoset(Bool[1]);
+julia> P = FF.FinitePoset(Bool[1;;]);
 
 julia> Q = FF.FinitePoset(Bool[1 1; 0 1]);
 
@@ -3100,7 +3099,7 @@ julia> field = TamerOp.CoreModules.QQField();
 
 julia> Q = FF.FinitePoset(Bool[1 1; 0 1]);
 
-julia> P = FF.FinitePoset(Bool[1]);
+julia> P = FF.FinitePoset(Bool[1;;]);
 
 julia> pi = EN.EncodingMap(Q, P, [1, 1]);
 
@@ -3733,7 +3732,7 @@ julia> field = TamerOp.CoreModules.QQField();
 
 julia> Q = FF.FinitePoset(Bool[1 1; 0 1]);
 
-julia> P = FF.FinitePoset(Bool[1]);
+julia> P = FF.FinitePoset(Bool[1;;]);
 
 julia> pi = EN.EncodingMap(Q, P, [1, 1]);
 

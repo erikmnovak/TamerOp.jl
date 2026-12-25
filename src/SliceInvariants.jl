@@ -1,5 +1,5 @@
 module SliceInvariants
-using ..ExactReals: AlgebraicReal, _binary_rational, _grade_convert
+using ..ExactReals: AlgebraicReal, _binary_rational, _grade_convert, _irrational_part
 
 # -----------------------------------------------------------------------------
 # SliceInvariants.jl
@@ -231,11 +231,16 @@ changes. On a descending axis its component is nonpositive. This condition
 applies even when two different grades have the same label.
 
 Supply finite, nondecreasing sample times in `ts` or specify `tmin`, `tmax`
-and a positive `nsteps`. The latter choice gives equally spaced samples on
-real axes, including both endpoints when there are at least two samples.
-On a Fenc lattice, automatic sampling chooses up to `nsteps` distinct integer
-times. Each sampled grade must have integral coordinates on the integer axes.
-Rational and algebraic Fenc samples retain their exact values.
+and a positive `nsteps`. When only real coordinates vary, automatic sampling
+spaces the times evenly and includes both endpoints for two or more samples.
+When an integer coordinate varies, it chooses up to `nsteps` distinct integer
+times. For an integral offset and rational direction, each denominator on
+an integer axis must divide the time. For example, `dir=[1//3,2//3]` from
+the origin on the integer plane admits multiples of three. A fractional
+offset can shift the admissible times. With offset `[1//2,1//2]` and
+direction `[1//2,1//2]`, automatic sampling uses odd integers. Every sample,
+including each time supplied in `ts`, must give integral coordinates on
+the integer axes. Rational and algebraic Fenc samples retain their exact values.
 
 `opts.box` and `box2` clip the line to their intersection. A box can supply
 missing bounds. Use `opts.box=:auto` to infer a window from the classifier.
@@ -2184,6 +2189,11 @@ function _prepare_slice_weights!(weights, normalize::Bool)
     if normalize
         scale = maximum(weights; init=0.0)
         scale > 0 || throw(ArgumentError("total slice weight must be positive"))
+        # A positive mass below the Float64 range can still determine a
+        # finite power mean, and always participates in the supremum.
+        if eltype(weights) === Float64 && any(w -> w > 0 && w/scale < length(weights)*floatmin(Float64), weights)
+            weights = BigFloat.(weights)
+        end
         weights ./= scale
         weights ./= sum(weights)
     end
@@ -2193,8 +2203,15 @@ end
 # For separable weights the total is the product of the two sums.
 # Normalize each factor before multiplying to avoid overflow in either step.
 function _slice_weight_matrix(wdir, woff, normalize::Bool)
-    _prepare_slice_weights!(wdir, normalize)
-    _prepare_slice_weights!(woff, normalize)
+    wdir = _prepare_slice_weights!(wdir, normalize)
+    woff = _prepare_slice_weights!(woff, normalize)
+    if eltype(wdir) === eltype(woff) === Float64
+        a = minimum((x for x in wdir if x > 0); init=Inf)
+        b = minimum((x for x in woff if x > 0); init=Inf)
+        if a*b < floatmin(Float64)
+            return BigFloat.(wdir) * BigFloat.(woff)'
+        end
+    end
     return _check_slice_weights(wdir * woff')
 end
 
@@ -2253,15 +2270,45 @@ Normalization:
 Examples
 --------
 
-R^2 / PL encodings:
+On the real plane, compare the unit square with the zero module. The
+sampled distance depends on the time grid along each line.
 
-    dirs = sample_directions_2d(max_den=5)
-    d = matching_distance_approx(M, N, pi; directions=dirs, offsets=[x0], tmin=0, tmax=1)
+```julia
+using TamerOp
+import TamerOp.Advanced as A
+import TamerOp.Invariants as I
 
-Z^2 encodings (integer directions and integer steps):
+enc = encode([A.BoxUpset([0.0, 0.0])], [A.BoxDownset([1.0, 1.0])]; backend=:pl_backend)
+M, pi = encoding_module(enc), encoding_map(enc)
+N = TamerOp.Modules.zero_pmodule(encoding_poset(enc))
+opts = A.InvariantOptions(box=([-1.0, -1.0], [2.0, 2.0]))
 
-    dirsZ = sample_directions_2d(max_den=5; normalize=:none)
-    d = matching_distance_approx(M, N, pi; directions=dirsZ, offsets=[g0], kmin=0, kmax=50)
+dirs = I.sample_directions_2d(max_den=5)
+d = I.matching_distance_approx(M, N, pi, opts; directions=dirs, offsets=[[0.0, 0.0]],
+                               tmin=-1.0, tmax=3.0, nsteps=65)
+@assert d > 0
+```
+
+On the integer lattice, keep the directions integral and take one step
+in the given direction per unit of time.
+
+```julia
+using TamerOp
+import TamerOp.FlangeZn as FZ
+import TamerOp.Invariants as I
+
+tau = FZ.face(2, [])
+F = FZ.Flange(2, [FZ.IndFlat(tau, [0, 0])], [FZ.IndInj(tau, [2, 2])],
+              reshape(TamerOp.QQ[1], 1, 1))
+enc = encode(F; backend=:zn)
+M, pi = encoding_module(enc), encoding_map(enc)
+N = TamerOp.Modules.zero_pmodule(encoding_poset(enc))
+
+dirs = I.sample_directions_2d(max_den=5, normalize=:none)
+d = I.matching_distance_approx(M, N, pi; directions=dirs, offsets=[(0, 0)],
+                               normalize_dirs=:none, ts=-1:3)
+@assert d == 0.75
+```
 """
 function sample_directions_2d(; max_den::Int=8, include_axes::Bool=false, normalize::Symbol=:L1)
     max_den >= 1 || error("sample_directions_2d: max_den must be >= 1")
@@ -2808,7 +2855,7 @@ Two ways to call this:
     matching_distance_approx(M, N, pi;
         directions=[v1,v2,...],
         offsets=[x01,x02,...],
-        tmin=..., tmax=..., nsteps=..., strict=true,
+        tmin=..., tmax=..., nsteps=..., opts=InvariantOptions(strict=true),
         weight=:lesnick_l1
     )
 
@@ -2820,7 +2867,8 @@ For each slice we:
 - take the maximum.
 
 Notes:
-- This is an approximation: increasing the number of sampled slices improves it.
+- The maximum depends on the sampled lines and the time grid on each line.
+  A coarse grid can miss a bar or extend its endpoint to the next sample.
 - The default `weight=:lesnick_l1` matches the common Lesnick-Wright style scaling
   in 2D after L1 normalization; set `weight=:none` to disable weighting.
 """
@@ -3870,6 +3918,11 @@ function collect_slices(slices::AbstractVector;
                         values=nothing,
                         values_mode::Symbol=:auto,
                         weight_fn=nothing)
+    # Mixed value types need a common endpoint type before dispatch.
+    if eltype(slices) <: SliceSpec && isconcretetype(eltype(slices)) &&
+       values === nothing && values_mode === :auto
+        return slices
+    end
     n = length(slices)
     chains = Vector{Vector{Int}}(undef, n)
     vals = Vector{_SliceValues}(undef, n)
@@ -3910,9 +3963,6 @@ end
 
 # Generic iterable boundary: force materialization once at the boundary.
 collect_slices(slices_iter; kwargs...) = collect_slices(collect(slices_iter); kwargs...)
-
-# Already typed fast-path.
-collect_slices(slices::AbstractVector{<:SliceSpec}; kwargs...) = slices
 
 # Convenience for exact-slice family outputs returning NamedTuple with a :slices field.
 collect_slices(x::NamedTuple; kwargs...) =
@@ -4051,10 +4101,10 @@ end
 Precompiled slice geometry for repeated `slice_barcodes`/distance queries on a fixed
 encoding map and sampling configuration.
 """
-struct CompiledSlicePlan{T<:Real}
+struct CompiledSlicePlan{T<:Real,W<:AbstractFloat}
     dirs::Vector{Vector{T}}
     offs::Vector{Vector{T}}
-    weights::Matrix{Float64}
+    weights::Matrix{W}
     chain_pool::Vector{Int}
     chain_start::Vector{Int}
     chain_len::Vector{Int}
@@ -4085,7 +4135,7 @@ end
 @inline function _compiled_slice_plan(
     dirs::Vector{Vector{T}},
     offs::Vector{Vector{T}},
-    W::Matrix{Float64},
+    W::Matrix{<:AbstractFloat},
     chain_pool::Vector{Int},
     chain_start::Vector{Int},
     chain_len::Vector{Int},
@@ -4114,7 +4164,7 @@ end
 function _compiled_slice_plan_from_vectors(
     dirs::Vector{Vector{T}},
     offs::Vector{Vector{T}},
-    W::Matrix{Float64},
+    W::Matrix{<:AbstractFloat},
     chains::Vector{Vector{Int}},
     vals_tmp::Vector{Vector{T}},
     nd::Int,
@@ -4475,7 +4525,7 @@ end
 
 @inline function _slice_barcodes_result_from_packed(
     bars,
-    weights::AbstractMatrix{Float64},
+    weights::AbstractMatrix{<:AbstractFloat},
     dirs,
     offs;
     packed::Bool,
@@ -5108,21 +5158,24 @@ feature arrays.
 
 ```julia
 using TamerOp
+import TamerOp.Advanced as A
 
-# Assume `pi` is an encoding map and `M`, `N` are modules on its region poset.
-opts = TamerOp.Advanced.InvariantOptions(box=([0.0], [3.0]))
+enc = encode([A.BoxUpset([0.0])], [A.BoxDownset([2.0])]; backend=:pl_backend)
+M, pi = encoding_module(enc), encoding_map(enc)
+N = TamerOp.Modules.zero_pmodule(encoding_poset(enc))
+opts = A.InvariantOptions(box=([0.0], [3.0]))
 
-plan = TamerOp.Advanced.compile_slice_plan(
+plan = A.compile_slice_plan(
     pi, opts; directions=[[1.0]], offsets=[[0.0], [1.0]], tmin=0.0, tmax=3.0, nsteps=33
 )
-cache = TamerOp.Advanced.module_cache(M)
-paircache = TamerOp.Advanced.module_cache(M, N)
+cache = A.module_cache(M)
+paircache = A.module_cache(M, N)
 
-TamerOp.describe(plan)
-TamerOp.Advanced.slice_plan_summary(plan)
-TamerOp.Advanced.run_invariants(plan, cache, TamerOp.Advanced.SliceBarcodesTask())
-TamerOp.Advanced.run_invariants(plan, paircache, TamerOp.Advanced.SliceDistanceTask())
-TamerOp.Advanced.slice_features(M, plan; featurizer=:landscape)
+describe(plan)
+A.slice_plan_summary(plan)
+A.run_invariants(plan, cache, A.SliceBarcodesTask())
+A.run_invariants(plan, paircache, A.SliceDistanceTask())
+A.slice_features(M, plan; featurizer=:landscape)
 ```
 """
 @inline landscape_summary(pl::PersistenceLandscape1D) = describe(pl)
@@ -5616,20 +5669,20 @@ end
 Convert a compiled slice plan into an explicit typed slice list, useful for
 serialization or passing precompiled slices through other APIs.
 """
-function collect_slices(plan::CompiledSlicePlan{T}; values::Symbol=:t) where {T}
+function collect_slices(plan::CompiledSlicePlan{T,W}; values::Symbol=:t) where {T,W}
     ns = plan.nd * plan.no
     if values == :index
-        specs = Vector{SliceSpec{Float64,Nothing}}(undef, ns)
+        specs = Vector{SliceSpec{W,Nothing}}(undef, ns)
         @inbounds for i in 1:plan.nd, j in 1:plan.no
             idx = _plan_idx(plan.no, i, j)
-            specs[idx] = SliceSpec{Float64,Nothing}(Vector{Int}(_plan_chain(plan, idx)), nothing, plan.weights[i, j])
+            specs[idx] = SliceSpec{W,Nothing}(Vector{Int}(_plan_chain(plan, idx)), nothing, plan.weights[i, j])
         end
         return specs
     elseif values == :t
-        specs = Vector{SliceSpec{Float64,Vector{T}}}(undef, ns)
+        specs = Vector{SliceSpec{W,Vector{T}}}(undef, ns)
         @inbounds for i in 1:plan.nd, j in 1:plan.no
             idx = _plan_idx(plan.no, i, j)
-            specs[idx] = SliceSpec{Float64,Vector{T}}(
+            specs[idx] = SliceSpec{W,Vector{T}}(
                 Vector{Int}(_plan_chain(plan, idx)),
                 Vector{T}(_plan_vals(plan, idx)),
                 plan.weights[i, j],
@@ -6042,30 +6095,67 @@ end
 _slice_reduction(task) = task.weight_mode === :scale ? :max : _slice_agg(task.agg)
 _skip_zero_weight(mode) = mode in (:max, :mean, :sum, :pmean, :pnorm)
 
+# A small power can still contribute after multiplication by a large mass.
+# Signal loss of range so the caller can repeat the reduction with wider exponents.
+@inline function _weighted_power(x, scale, p, mass)
+    iszero(x) && return zero(scale)
+    ratio = x / scale
+    power = ratio^p
+    term = mass * power
+    if scale isa Float64 && (ratio < floatmin(Float64) || power < floatmin(Float64) ||
+                             mass < floatmin(Float64) || term < floatmin(Float64))
+        return nothing
+    end
+    return term
+end
+
+@inline function _rescaled_power_root(total, scale, p)
+    root = total^inv(p)
+    scale isa Float64 && (root < floatmin(Float64) || !isfinite(root)) && return nothing
+    return scale * root
+end
+
+function _weighted_slice_distance(d, W, mode, scale, task, ::Type{T}) where T
+    powers = mode === :pnorm || mode === :pmean
+    average = mode === :mean || mode === :pmean
+    p = T(task.agg_p)
+    total = denom = zero(T)
+    for i in eachindex(d)
+        iszero(W[i]) && continue
+        w, x = T(W[i]), T(d[i])
+        average && (denom += w)
+        term = powers ? _weighted_power(x, T(scale), p, w) : w * x
+        term === nothing && return nothing
+        T === Float64 && !iszero(x) && abs(term) < floatmin(Float64) && return nothing
+        total = mode === :max ? max(total, term) : total + term
+    end
+    if average
+        iszero(denom) && return 0.0
+        T === Float64 && !isfinite(denom) && return nothing
+        iszero(total) && return 0.0
+        total /= denom
+        T === Float64 && abs(total) < floatmin(Float64) && return nothing
+    end
+    T === Float64 && !isfinite(total) && return nothing
+    value = powers ? _rescaled_power_root(total,T(scale),p) : total
+    value === nothing && return nothing
+    T === Float64 && powers && (!isfinite(value) || value < floatmin(Float64)) && return nothing
+    return Float64(value / T(task.agg_norm))
+end
+
 function _reduce_slice_distances(d, W, task)
     mode = _slice_reduction(task)
-    if mode === :maximum
-        result = maximum(d; init=0.0)
-    elseif mode === :max
-        result = maximum((W[i]*d[i] for i in eachindex(d) if W[i] > 0); init=0.0)
-    elseif mode === :mean || mode === :sum
-        denom = mode === :mean ? sum(W) : 1.0
-        iszero(denom) && return 0.0
-        result = sum(W[i] * d[i] for i in eachindex(d) if W[i] > 0; init=0.0) / denom
-    elseif mode === :pmean || mode === :pnorm
-        p = task.agg_p
+    mode === :maximum && return maximum(d; init=0.0) / task.agg_norm
+    _skip_zero_weight(mode) || return mode(d) / task.agg_norm
+    scale = 1.0
+    if mode === :pmean || mode === :pnorm
         scale = maximum((d[i] for i in eachindex(d) if W[i] > 0); init=0.0)
-        if isinf(p) || iszero(scale) || isinf(scale)
-            result = scale
-        else
-            total = sum(W[i] * (d[i]/scale)^p for i in eachindex(d) if W[i] > 0)
-            mode === :pmean && (total /= sum(W))
-            result = scale * total^(1/p)
-        end
-    else
-        result = mode(d)
+        (isinf(task.agg_p) || iszero(scale) || isinf(scale)) && return scale / task.agg_norm
     end
-    return result / task.agg_norm
+    eltype(W) === BigFloat && return _weighted_slice_distance(d, W, mode, scale, task, BigFloat)
+    result = _weighted_slice_distance(d, W, mode, scale, task, Float64)
+    result === nothing && return _weighted_slice_distance(d, W, mode, scale, task, BigFloat)
+    return result
 end
 
 function _run_slice_distance_from_barcodes(bcsM, bcsN, W, task::SliceDistanceTask)::Float64
@@ -6217,7 +6307,7 @@ end
 function _run_slice_kernel_from_features(
     featM::AbstractVector{<:AbstractVector{Float64}},
     featN::AbstractVector{<:AbstractVector{Float64}},
-    W::AbstractMatrix{Float64},
+    W::AbstractMatrix{<:AbstractFloat},
     task::SliceKernelTask,
 )::Float64
     length(featM) == length(featN) || error("run_invariants: feature grid shape mismatch")
@@ -6403,7 +6493,7 @@ function slice_barcodes(M::PModule{K}, slices::AbstractVector;
                         threads::Bool=Threads.nthreads() > 1,
                         packed::Bool=false) where {K}
     specs = collect_slices(slices; default_weight=default_weight, values=values)
-    return slice_barcodes(M, specs; normalize_weights=normalize_weights, threads=threads, packed=packed)
+    return _typed_barcodes(M, specs, normalize_weights, threads, packed)
 end
 
 # Determine one storage type after extending the times of each slice. A
@@ -6421,12 +6511,12 @@ function _batch_endpoint_type(slices, ::Type{T}) where T
 end
 
 function _explicit_barcodes(M, slices, ::Type{T}, normalize, threads, packed) where T
-    weights = Float64[spec.weight for spec in slices]
+    weights = [float(spec.weight) for spec in slices]
     _check_slice_weights(weights)
     for (i,spec) in enumerate(slices)
         isempty(spec.chain) && (weights[i] = 0.0)
     end
-    _prepare_slice_weights!(weights,normalize && any(s -> !isempty(s.chain),slices))
+    weights = _prepare_slice_weights!(weights,normalize && any(s -> !isempty(s.chain),slices))
 
     bars = Vector{PackedBarcode{T}}(undef,length(slices))
     _foreach_workchunk(length(slices);threads) do work, _
@@ -6444,17 +6534,15 @@ function _explicit_barcodes(M, slices, ::Type{T}, normalize, threads, packed) wh
     return _slice_barcodes_result_without_geometry(result,weights)
 end
 
-function slice_barcodes(M::PModule, slices::AbstractVector{<:SliceSpec{<:Real,Nothing}};
-                        normalize_weights::Bool=true, threads::Bool=Threads.nthreads() > 1,
-                        packed::Bool=false)
-    return _explicit_barcodes(M,slices,Int,normalize_weights,threads,packed)
+function _typed_barcodes(M, slices::AbstractVector{<:SliceSpec{<:Real,Nothing}},
+                         normalize, threads, packed)
+    return _explicit_barcodes(M,slices,Int,normalize,threads,packed)
 end
 
-function slice_barcodes(M::PModule, slices::AbstractVector{<:SliceSpec{<:Real,<:AbstractVector{T}}};
-                        normalize_weights::Bool=true, threads::Bool=Threads.nthreads() > 1,
-                        packed::Bool=false) where {T<:Real}
+function _typed_barcodes(M, slices::AbstractVector{<:SliceSpec{<:Real,<:AbstractVector{T}}},
+                         normalize, threads, packed) where {T<:Real}
     E = _batch_endpoint_type(slices,T)
-    return _explicit_barcodes(M,slices,E,normalize_weights,threads,packed)
+    return _explicit_barcodes(M,slices,E,normalize,threads,packed)
 end
 
 slice_barcodes(M::PModule{K}, chain::AbstractVector{Int}; kwargs...) where {K} =
@@ -6763,7 +6851,7 @@ function _slice_pair_distance_geometric_packed_fast(
     N::PModule{K},
     dirs_in,
     offs0,
-    W::AbstractMatrix{Float64},
+    W::AbstractMatrix{<:AbstractFloat},
     pi::PLikeEncodingMap,
     opts_chain::InvariantOptions,
     filtered::NamedTuple,
@@ -6790,7 +6878,7 @@ function _slice_pair_distance_geometric(
     N::PModule{K},
     dirs_in,
     offs0,
-    W::AbstractMatrix{Float64},
+    W::AbstractMatrix{<:AbstractFloat},
     pi::PLikeEncodingMap,
     opts_chain::InvariantOptions,
     filtered::NamedTuple,
@@ -7020,7 +7108,7 @@ end
 # Aggregate per-slice feature vectors (explicit slices).
 function _aggregate_feature_vectors(
     feats::AbstractVector{<:AbstractVector{Float64}},
-    W::AbstractVector{Float64};
+    W::AbstractVector{<:AbstractFloat};
     aggregate::Symbol=:mean,
     unwrap_scalar::Bool=true
 )
@@ -7070,7 +7158,7 @@ end
 # Aggregate per-slice feature vectors (geometric slices, 2D array of slices).
 function _aggregate_feature_vectors(
     feats::AbstractMatrix{<:AbstractVector{Float64}},
-    W::AbstractMatrix{Float64};
+    W::AbstractMatrix{<:AbstractFloat};
     aggregate::Symbol=:mean,
     unwrap_scalar::Bool=true
 )

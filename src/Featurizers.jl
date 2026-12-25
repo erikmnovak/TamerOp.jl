@@ -8325,8 +8325,8 @@ end
 """
     matching_distance(encA, encB; method=:auto, opts=InvariantOptions(), kwargs...)
 
-Distance between two encoded modules, assuming a common encoding map `pi` (as produced by
-`encode([A,B]; ...)` style common-encoding).
+Both modules must use the same poset and classifier. For two flanges
+`F` and `G`, construct them with `encA, encB = encode((F, G); backend=:zn)`.
 
 `method`:
 - `:auto` or `:approx`    uses `Invariants.matching_distance_approx`
@@ -8334,6 +8334,12 @@ Distance between two encoded modules, assuming a common encoding map `pi` (as pr
 - `:exact_2d`            optimizes the supremum for continuous coordinate-box
   encodings in the finite `opts.box` window; essential bars are clipped at its
   boundary. Polyhedral and rounded lattice classifiers need a sampled method.
+
+The default method normalizes each direction to unit L1 norm. On the integer
+plane, a line through the origin with direction `(1,1)` therefore reaches
+`(1,1)` at time `2`. Automatic sampling uses even times on that line.
+If you supply `ts`, each time must give a lattice point. Use
+`normalize_dirs=:none` to measure time in steps of the supplied direction.
 
 The exact method requires matched normalization/weight choices
 `:L1`/`:lesnick_l1` or `:Linf`/`:lesnick_linf`. Its `max_candidates` budget

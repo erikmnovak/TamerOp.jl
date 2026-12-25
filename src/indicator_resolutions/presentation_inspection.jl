@@ -184,12 +184,20 @@ object, including `RealField` tolerances, is retained unchanged.
 noninteger and out-of-range values raise `ArgumentError`. Empty active sets
 produce the correctly shaped coefficient matrix and a zero-dimensional image.
 
+At radius 1 the points 0 and 1 form one component and the point 3
+forms another. The three columns therefore span a plane.
+
 ```julia
-s = presentation_stalk(H; vertex=2)
-presentation_summary(s)             # dimension and active matrix size
-presentation_matrix(s)              # rows/columns identified by active_* IDs
-sb = presentation_stalk(H; vertex=2, basis=true)
-image_basis(sb)                     # image embedded in active downsets
+using TamerOp
+import TamerOp.Advanced as A
+
+cloud = PointCloud([[0.0], [1.0], [3.0]])
+H = encode(cloud, FiltrationSpec(kind=:rips, max_dim=1); degree=0, stage=:fringe)
+s = A.presentation_stalk(H; vertex=2)
+@assert A.presentation_summary(s).dimension == 2
+@assert size(A.presentation_matrix(s)) == (2, 3)
+sb = A.presentation_stalk(H; vertex=2, basis=true)
+@assert size(A.image_basis(sb)) == (2, 2)
 ```
 """
 function presentation_stalk(H::FiniteFringe.FringeModule; vertex, basis::Bool=false)
@@ -274,13 +282,19 @@ in the chosen image basis, including the `0 x 0` identity of a zero stalk.
 
 The result satisfies `B_target * C = R * B_source` over the exact coefficient
 field, or the field's per-column numerical solve tolerance for `RealField`.
-For example:
+In the example below, the three components at radius 0 have the same
+image at radius 2.
 
 ```julia
-m = presentation_map(H; source=1, target=3)
-presentation_summary(m)
-induced_map(m)
-check_presentation_map(m; throw=true)
+using TamerOp
+import TamerOp.Advanced as A
+
+cloud = PointCloud([[0.0], [1.0], [3.0]])
+H = encode(cloud, FiltrationSpec(kind=:rips, max_dim=1); degree=0, stage=:fringe)
+m = A.presentation_map(H; source=1, target=3)
+@assert A.presentation_summary(m).matrix_size == (1, 3)
+@assert A.induced_map(m) == [1 1 1]
+A.check_presentation_map(m; throw=true)
 ```
 """
 function presentation_map(H::FiniteFringe.FringeModule{K}; source=nothing, target=nothing) where {K}

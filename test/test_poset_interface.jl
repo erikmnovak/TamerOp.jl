@@ -77,8 +77,10 @@ FF.leq_matrix(::A79ScalarOrderPoset) = error("dense order materialization is uns
     @test occursin("Workflow output policy", workflow_doc)
     @test occursin("typed wrappers", workflow_doc)
     @test occursin("cache=sc::SessionCache", workflow_doc)
+    @test occursin("julia> encM, encN = TamerOp.encode((FM, FN)", workflow_doc)
 
     @test occursin("Presentation encoding", encode_doc)
+    @test occursin("julia> rank_map(enc,", string(@doc TamerOp.encode))
     @test occursin("Data-ingestion execution", encode_doc)
     @test occursin("SyntheticBoxFringe", encode_doc)
     @test occursin("`output` vs `stage`", encode_doc)

@@ -1,29 +1,17 @@
 """
     Workflow
 
-Build a finite encoding and use it for subsequent mathematical questions.
+A finite encoding records a module on a finite poset and a classifier that
+assigns a label to each original parameter. Use `?TamerOp.encode` for
+construction from presentations, files and filtered data. Inspect the
+result with `describe(enc)`, then use `encoding_map(enc)` to recover the
+classifier or `rank_map(enc, x, y)` to query a map between grades.
 
-Start from a presentation, or from data with a chosen filtration. The completed
-encoding relates the original parameter domain to a finite module whose vector
-spaces and maps can be inspected and used for algebra, invariants, and figures.
-The functions here connect these steps through task-oriented calls.
-
-Canonical workflow policy
-- prefer task-oriented entrypoints:
-  `encode`, `common_refinement`, `restriction`, `pushforward_left`,
-  `pushforward_right`, `resolve`, `betti_table`, `bass_table`,
-  `invariant`, `invariants`, `hom_dimension`, `hom`, `ext`, `tor`, and
-  `matching_distance_exact_2d`,
-- prefer typed result wrappers such as [`EncodingResult`](@ref),
-  [`EncodedComplexResult`](@ref), [`ResolutionResult`](@ref), and
-  [`InvariantResult`](@ref),
-- treat raw tuples as explicit opt-in only, e.g. `encode(...; output=:raw)`,
-- use the top-level cache contract `cache=:auto` for one-shot calls or
-  `cache=sc::SessionCache` for explicit cross-call reuse.
+The default `cache=:auto` creates a cache for one call. Pass
+`cache=sc::SessionCache` to reuse it across calls.
 
 Workflow output policy
-- `encode`, `resolve`, and `invariant` return typed result wrappers by
-  default,
+- `encode`, `resolve`, and `invariant` return typed wrappers by default,
 - `restriction`, `pushforward_left`, and `pushforward_right` on `EncodingResult` inputs return
   [`ModuleTranslationResult`](@ref) wrappers that preserve workflow
   provenance,
@@ -45,35 +33,9 @@ derived result. Use `describe(enc)` and `encoding_map(enc)` to inspect its
 input. Keep the construction and sampling choices separately when they are
 needed to interpret the encoding.
 
-Ownership map
-- `encode`, `coarsen`, `common_refinement`, `restriction`,
-  `pushforward_left`, and `pushforward_right` own workflow-facing
-  encoding/change-of-poset orchestration,
-- `resolve`, `hom_dimension`, `hom`, `ext`, `tor`, and `ext_algebra` own the
-  high-level algebraic workflow wrappers,
-- `invariant`, `invariants`, `slice_barcodes`, `mp_landscape`, and the
-  value-returning invariant shims own the high-level invariant workflow
-  surface,
-- the private cache helpers in this file translate the single workflow cache
-  contract into owner-specific caches.
+## Examples
 
-What this module does not own
-- encoding backends and compiled encoding internals; those belong to
-  `EncodingCore`, `Encoding`, `ZnEncoding`, `PLBackend`, and `PLPolyhedra`,
-- module algebra, resolutions, and derived functors; those belong to
-  `Modules`, `IndicatorResolutions`, `DerivedFunctors`, and
-  `ModuleComplexes`,
-- invariant kernels; those belong to `Invariants`, `SignedMeasures`,
-  `SliceInvariants`, `Fibered2D`, and `MultiparameterImages`.
-
-Contributor note
-- keep this file thin and task-oriented,
-- add logic here only when it standardizes the public workflow contract or
-  unifies cache/output behavior across owners,
-- push owner-specific algorithms, planners, and heavy kernels back into the
-  subsystem that actually owns them.
-
-Canonical workflows
+Compute a resolution of an interval on its finite poset.
 
 ```jldoctest
 julia> using TamerOp
@@ -91,6 +53,9 @@ julia> res = TamerOp.resolve(enc);
 julia> TamerOp.describe(res).kind
 :resolution_result
 ```
+
+Encode two integer rectangles together to compute Hom and Ext on a
+single finite poset.
 
 ```jldoctest
 julia> using TamerOp
@@ -111,12 +76,14 @@ julia> FN = FZ.Flange(2,
 
 julia> encM, encN = TamerOp.encode((FM, FN); backend=:zn);
 
-julia> TamerOp.hom_dimension(encM, encN) >= 0
-true
+julia> TamerOp.hom_dimension(encM, encN)
+0
 
-julia> TamerOp.dim(TamerOp.ext(encM, encN; maxdeg=0), 0) >= 0
-true
+julia> TamerOp.Advanced.dim(TamerOp.ext(encM, encN; maxdeg=0), 0)
+0
 ```
+
+Compute a single invariant or request several from the same encoding.
 
 ```jldoctest
 julia> using TamerOp
@@ -132,6 +99,8 @@ julia> length(TamerOp.invariants(enc; which=[:restricted_hilbert, :rank_invarian
 2
 ```
 
+Restrict the interval to one line and compute a landscape.
+
 ```jldoctest
 julia> using TamerOp
 
@@ -140,14 +109,18 @@ julia> const PLB = TamerOp.PLBackend;
 julia> enc = TamerOp.encode([PLB.BoxUpset([0.0])], [PLB.BoxDownset([2.0])];
                                  backend=:pl_backend);
 
-julia> bars = TamerOp.slice_barcodes(enc; opts=TamerOp.InvariantOptions(threads=false));
+julia> opts = TamerOp.Advanced.InvariantOptions(threads=false);
 
-julia> length(bars) >= 1
-true
+julia> bars = TamerOp.slice_barcodes(enc; opts, directions=[[1.0]], offsets=[[0.0]]);
 
-julia> TamerOp.describe(TamerOp.mp_landscape(enc; opts=TamerOp.InvariantOptions(threads=false))).kind
+julia> TamerOp.describe(bars).slice_count
+1
+
+julia> TamerOp.describe(TamerOp.mp_landscape(enc; opts)).kind
 :mp_landscape
 ```
+
+Reuse a session cache for encoding and an invariant query.
 
 ```jldoctest
 julia> using TamerOp
@@ -169,8 +142,10 @@ julia> typeof(enc_auto) == typeof(enc_cached)
 true
 ```
 """
-
 module Workflow
+
+# Workflow coordinates calls and caches. Keep the algorithms in the
+# modules that implement the encodings, algebra and invariants.
 
 using LinearAlgebra  # UniformScaling I / transpose
 using SparseArrays
@@ -706,7 +681,9 @@ end
 # Workflow entrypoints (narrative API)
 
 @doc raw"""
-    encode(...)
+    encode(x; output=:result, cache=:auto, ...)
+    encode((F, G); cache=:auto)
+    encode(data, filtration; degree=0, stage=:auto, cache=:auto, ...)
 
 Construct a finite model of a persistence module from a presentation or
 filtered data.
@@ -736,9 +713,14 @@ Presentation encoding
   Use `encode(read_scc(path); degree=k)` for homology of a graded chain
   complex. The final block has degree zero. Query individual ranks with
   `rank_map(enc, x, y)` before materializing the full grid.
-- `encode(x; backend=:auto, output=:result, cache=:auto)` takes a mathematical
-  presentation object such as a `Flange`, `PLFringe`, box-generator
-  presentation, or `SyntheticBoxFringe`.
+- Use `encode(F)` for a `Flange`, `PLFringe` or `SyntheticBoxFringe`, and
+  `encode(ups, downs)` for box generators. The default backend selects
+  the lattice encoder for flanges and a geometric encoder for real grades.
+- For several presentations on the same domain, pass a tuple or vector
+  to construct one finite poset and classifier for all the modules.
+  Use `encode((F, G); backend=:zn)` for flanges. For polyhedral fringes
+  use `encode((F, G))` or supply `TamerOp.Advanced.EncodingOptions(backend=:pl)`
+  as the second argument. The box backend supports one presentation at a time.
 - The canonical simple-user result is `EncodingResult`;
   `output=:encoding_result` also selects this typed result.
 - `output=:raw` is advanced opt-in and returns the storage-shaped tuple
@@ -766,69 +748,29 @@ Workflow output policy
   values,
 - raw tuples and intermediate pipeline stages are explicit opt-in only.
 
-Use `describe(...)` or owner-local helpers such as `result_summary(...)` before
-materializing heavier downstream objects.
-""" encode
+Use `cache=:auto` for one call or `cache=sc::SessionCache` to reuse
+computations across calls.
 
-"""
-    encode(x; backend=:auto, max_regions=nothing, strict_eps=nothing, poset_kind=:signature,
-           output=:result, cache=:auto) -> EncodingResult
-    encode(xs::AbstractVector/tuple; backend=:auto, ...) -> Vector{EncodingResult}
+## Example
 
-Canonical high-level entrypoint that turns a presentation object into a finite
-encoding-poset model.
-
-- Z^n inputs (Flange{K}) use the Zn encoder (backend=:auto or :zn).
-- R^n inputs (`PLFringe`, box generators, or `SyntheticBoxFringe`) use:
-    * PLBackend when possible (axis-aligned, finite bounds, and not too many regions),
-    * otherwise PLPolyhedra (if Polyhedra/CDDLib are available).
-
-The returned EncodingResult stores:
-- P : the finite encoding poset
-- H : the pushed-down fringe module on P (optional but populated here)
-- M : the finite-poset module pmodule_from_fringe(H)
-- pi: the classifier map from the original domain to P
-- optional presentation, runtime options and user metadata
-
-Cache contract
-- `cache=:auto` allocates a one-shot workflow cache for the call,
-- `cache=sc::SessionCache` reuses encoding, translation, and downstream algebra
-  caches across calls,
-- do not pass `session_cache=...` here; the canonical workflow surface is
-  `cache=...`.
-
-Output policy
-- `output=:result` is the canonical default and returns an
-  [`EncodingResult`](@ref),
-- `output=:encoding_result` is also accepted when you want terminology aligned
-  with ingestion stage names,
-- `output=:raw` is explicit opt-in and returns `(P, H, pi)` for advanced code
-  that truly needs the storage-shaped payload.
-
-Cheap-first workflow
-- start with `describe(enc)` or `result_summary(enc)`,
-- inspect `dimensions(enc)` / `encoding_poset(enc)` / `encoding_map(enc)`,
-- only then ask for `resolve`, `invariant`, `hom`, `ext`, or `tor`.
-
-Notes
------
-* For multiple PL fringes, only the PLPolyhedra backend currently supports common-encoding.
-  If you need common-encoding and you asked for PLBackend explicitly, we throw an error.
-
-# Examples
+For the interval from 0 to 2, the structure map from 0.5 to 1.5 has
+rank one. Moving the target to 2.5 makes the map zero.
 
 ```jldoctest
 julia> using TamerOp
 
-julia> const PLB = TamerOp.PLBackend;
+julia> import TamerOp.Advanced as A
 
-julia> enc = TamerOp.encode([PLB.BoxUpset([0.0])], [PLB.BoxDownset([2.0])];
-                                 backend=:pl_backend);
+julia> enc = encode([A.BoxUpset([0.0])], [A.BoxDownset([2.0])]; backend=:pl_backend);
 
-julia> TamerOp.describe(enc).kind
-:encoding_result
+julia> rank_map(enc, (0.5,), (1.5,))
+1
+
+julia> rank_map(enc, (0.5,), (2.5,))
+0
 ```
-"""
+""" encode
+
 # -----------------------------------------------------------------------------
 # Section 1: Workflow orchestration + public entrypoints
 # -----------------------------------------------------------------------------
@@ -1977,9 +1919,10 @@ Contract
 - with `transport=:common_refinement`, `A` and `B` may live on different
   finite posets and are compared through
   `ChangeOfPosets.hom_dim_common_refinement(...)`,
-- use `encode(x, y; ...)` first when you want a shared encoding, or choose
-  `transport=:common_refinement` when separate encodings should be translated
-  automatically.
+- for two flanges or two polyhedral fringes, `A, B = encode((x, y))`
+  constructs both modules on one poset. With separate encodings,
+  `transport=:common_refinement` compares the finite modules on an abstract
+  refinement of their target posets.
 
 Cache contract
 - `cache=:auto` is the canonical one-shot path,
@@ -2010,7 +1953,7 @@ function hom_dimension(A::EncodingResult, B::EncodingResult;
         return ChangeOfPosets.hom_dim_common_refinement(pmodule(A), pmodule(B);
                                                         session_cache=session_cache)
     end
-    (A.P === B.P) || error("hom_dimension: encodings are on different posets; use encode(x, y; ...) to common-encode first, or pass transport=:common_refinement.")
+    (A.P === B.P) || error("hom_dimension: encodings are on different posets. Use encode((x, y)) for two flanges or two polyhedral fringes, or pass transport=:common_refinement.")
     enc_cache = _workflow_encoding_cache(session_cache)
     HA = _workflow_fringe_for_hom_dimension(A, enc_cache)
     HB = _workflow_fringe_for_hom_dimension(B, enc_cache)
@@ -2050,7 +1993,7 @@ function hom(A::EncodingResult, B::EncodingResult;
         return ChangeOfPosets.hom_common_refinement(pmodule(A), pmodule(B);
                                                     session_cache=session_cache)
     end
-    (A.P === B.P) || error("hom: encodings are on different posets; use encode(x, y; ...) to common-encode first, or pass transport=:common_refinement.")
+    (A.P === B.P) || error("hom: encodings are on different posets. Use encode((x, y)) for two flanges or two polyhedral fringes, or pass transport=:common_refinement.")
     MA = pmodule(A)
     MB = pmodule(B)
     K = coeff_type(MA.field)
@@ -2335,9 +2278,24 @@ Inspect `provenance(result)` for the actual finite base and coefficient field.
 The result stores degrees `0:maxdeg`; the resolution includes the next differential.
 Querying `dim` above this range throws `ArgumentError`.
 
-If `A` and `B` are not encoded on the same poset object, you must common-encode first:
-    encs = encode(x, y; backend=...)
-    E = ext(encs[1], encs[2])
+Both encodings must use the same poset object. Here two flanges represent
+the integer intervals [0,2] and [1,3]. Pass them together to `encode`.
+At grade 0 a map from the first module to the second must vanish. By
+naturality it vanishes throughout the overlap. In the other direction
+one scalar determines the map on the overlap.
+
+```julia
+using TamerOp
+import TamerOp.FlangeZn as FZ
+import TamerOp.Advanced as A
+
+face = FZ.face(1, [])
+interval(i, j) = FZ.Flange(1, [FZ.IndFlat(face, [i])], [FZ.IndInj(face, [j])], ones(QQ, 1, 1))
+m, n = encode((interval(0, 2), interval(1, 3)); backend=:zn)
+@assert encoding_poset(m) === encoding_poset(n)
+@assert A.dim(ext(m, n; maxdeg=0), 0) == hom_dimension(m, n) == 0
+@assert A.dim(ext(n, m; maxdeg=0), 0) == hom_dimension(n, m) == 1
+```
 
 Workflow policy
 - prefer `cache=:auto` for one-shot calls,
@@ -2349,7 +2307,7 @@ Workflow policy
 function ext(A::EncodingResult, B::EncodingResult;
              maxdeg::Int=3, model::Symbol=:auto, canon::Symbol=:auto,
              cache=:auto)
-    (A.P === B.P) || error("ext: encodings are on different posets; use encode(x, y; ...) to common-encode first.")
+    (A.P === B.P) || error("ext: encodings are on different posets. Use encode((x, y)) for two flanges or two polyhedral fringes.")
     MA = pmodule(A)
     MB = pmodule(B)
     df = DerivedFunctorOptions(; maxdeg=maxdeg, model=model, canon=canon)
@@ -3086,9 +3044,9 @@ function _rank_signed_measure_from_rectangle_signed_barcode(sb::SignedMeasures.R
                                                             pi,
                                                             opts::InvariantOptions;
                                                             keep_endpoints::Bool=true) where {N}
-    raw_pi = _grid_classifier(pi)
-    raw_pi isa GridEncodingMap{N} ||
-        throw(ArgumentError("rank_signed_measure: fallback path requires a GridEncodingMap encoding."))
+    raw_pi = pi isa EncodingCore.CompiledEncoding ? pi.pi : pi
+    raw_pi isa Union{GridEncodingMap{N}, SignedMeasures._CutClassifier} ||
+        throw(ArgumentError("rank_signed_measure requires a grid or a cut classifier"))
     birth_axes, death_axes = SignedMeasures._rectangle_signed_barcode_grid_semantic_axes(
         raw_pi,
         opts;

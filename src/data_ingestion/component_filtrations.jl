@@ -158,11 +158,13 @@ bounds retained edges, `max_simplices` counts those edges and all observations,
 and `memory_budget_bytes` guards estimated storage for the search and table.
 
 ```julia
+using TamerOp
+
 x = PointCloud([359 0; 1 0; 0 0])
 h = component_filtration(x; periods=(360,nothing), scores=[9,9,4],
                          cutoffs=[9,4], radii=[1,2])
 components_at(h; grade=(9,1))
-merge_grades(h; peaks=(1,2))  # [(4,1), (9,2)]
+@assert merge_grades(h; peaks=(1,2)) == [(4,1), (9,2)]
 ```
 """
 function component_filtration(cloud::PointCloud; scores, periods=nothing,

@@ -707,6 +707,11 @@ function _sample_type(pi::GridEncodingMap)
     any(pi.integer_axes) || any(a -> eltype(a) <: Union{Integer,Rational,BigFloat}, pi.coords) ? QQ : nothing
 end
 
+# Coordinate metadata can list a wall twice or contain no walls at all.
+# A sampled surface needs a point in each cell, including any singleton.
+_sampling_axes(pi) = axes_from_encoding(pi)
+_sampling_axes(pi::CompiledEncoding) = pi.axes === nothing ? _sampling_axes(pi.pi) : pi.axes
+
 # Infer a finite sampling window from the source, without enumerating the
 # target or choosing one grade from every fiber.
 _sampling_bounds(pi) = nothing

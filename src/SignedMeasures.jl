@@ -29,10 +29,13 @@ using ..CoreModules: _foreach_workchunk, EncodingCache, SessionCache, AbstractCo
 using ..Options: InvariantOptions
 using ..ExactReals: AlgebraicReal, _binary_rational
 using ..EncodingCore: PLikeEncodingMap, CompiledEncoding, GridEncodingMap,
-                      locate, axes_from_encoding, dimension, representatives
+                      locate, axes_from_encoding, dimension, representatives,
+                      _source_grid, _source_directions, _orient, _sampling_axes,
+                      _grade_axes, _grade_value, _outside_window
 using Statistics: mean
 using ..Stats: _wilson_interval
-using ..Encoding: EncodingMap
+using ..Encoding: EncodingMap, PostcomposedEncodingMap
+import ..Serialization: _FencMap
 using ..PLPolyhedra
 using ..RegionGeometry: region_weights, region_volume, region_bbox, region_widths,
                         region_centroid, region_aspect_ratio, region_diameter,
@@ -318,17 +321,22 @@ end
 
 Base.length(sb::RectSignedBarcode) = length(sb.rects)
 Base.axes(sb::RectSignedBarcode) = sb.axes
+# Leave room for abs(typemin(Int)) and for sums of machine weights.
+_wide_weight(x::Base.BitInteger) = widen(x)
+_wide_weight(x) = x
+_weight_magnitude(x) = abs(_wide_weight(x))
+
 @inline rectangles(sb::RectSignedBarcode) = sb.rects
 @inline weights(sb::RectSignedBarcode) = sb.weights
 @inline ambient_dimension(sb::RectSignedBarcode) = length(sb.axes)
 @inline nterms(sb::RectSignedBarcode) = length(sb)
 @inline positive_terms(sb::RectSignedBarcode) = count(>(0), sb.weights)
 @inline negative_terms(sb::RectSignedBarcode) = count(<(0), sb.weights)
-@inline total_mass(sb::RectSignedBarcode) = sum(sb.weights)
-@inline total_variation(sb::RectSignedBarcode) = sum(abs, sb.weights)
+@inline total_mass(sb::RectSignedBarcode) = sum(_wide_weight, sb.weights; init=zero(eltype(sb.weights)))
+@inline total_variation(sb::RectSignedBarcode) = sum(_weight_magnitude, sb.weights; init=zero(eltype(sb.weights)))
 @inline axis_lengths(sb::RectSignedBarcode) = map(length, sb.axes)
 @inline weight_range(sb::RectSignedBarcode) = isempty(sb.weights) ? nothing : (minimum(sb.weights), maximum(sb.weights))
-@inline max_abs_weight(sb::RectSignedBarcode) = isempty(sb.weights) ? zero(eltype(sb.weights)) : maximum(abs, sb.weights)
+@inline max_abs_weight(sb::RectSignedBarcode) = isempty(sb.weights) ? zero(eltype(sb.weights)) : maximum(_weight_magnitude, sb.weights)
 @inline support_size(sb::RectSignedBarcode) = length(Set(sb.rects))
 
 Base.axes(pm::PointSignedMeasure) = pm.axes
@@ -338,11 +346,11 @@ Base.axes(pm::PointSignedMeasure) = pm.axes
 @inline nterms(pm::PointSignedMeasure) = length(pm)
 @inline positive_terms(pm::PointSignedMeasure) = count(>(0), pm.wts)
 @inline negative_terms(pm::PointSignedMeasure) = count(<(0), pm.wts)
-@inline total_mass(pm::PointSignedMeasure) = sum(pm.wts)
-@inline total_variation(pm::PointSignedMeasure) = sum(abs, pm.wts)
+@inline total_mass(pm::PointSignedMeasure) = sum(_wide_weight, pm.wts; init=zero(eltype(pm.wts)))
+@inline total_variation(pm::PointSignedMeasure) = sum(_weight_magnitude, pm.wts; init=zero(eltype(pm.wts)))
 @inline axis_lengths(pm::PointSignedMeasure) = map(length, pm.axes)
 @inline weight_range(pm::PointSignedMeasure) = isempty(pm.wts) ? nothing : (minimum(pm.wts), maximum(pm.wts))
-@inline max_abs_weight(pm::PointSignedMeasure) = isempty(pm.wts) ? zero(eltype(pm.wts)) : maximum(abs, pm.wts)
+@inline max_abs_weight(pm::PointSignedMeasure) = isempty(pm.wts) ? zero(eltype(pm.wts)) : maximum(_weight_magnitude, pm.wts)
 @inline support_size(pm::PointSignedMeasure) = length(Set(pm.inds))
 
 @doc """
@@ -363,7 +371,7 @@ full `describe(...)`, `largest_terms(...)`, or kernel/image computations.
 @inline function _largest_term_indices(weights_vec::AbstractVector, n::Int)
     n <= 0 && return Int[]
     idx = collect(eachindex(weights_vec))
-    sort!(idx, by = i -> (-abs(weights_vec[i]), i))
+    sort!(idx, by = i -> _weight_magnitude(weights_vec[i]), rev=true)
     resize!(idx, min(length(idx), n))
     return idx
 end
@@ -701,14 +709,14 @@ function truncate_point_signed_measure(pm::PointSignedMeasure;
     keep = Int[]
     sizehint!(keep, n)
     @inbounds for i in 1:n
-        if abs(pm.wts[i]) >= min_abs_weight
+        if _weight_magnitude(pm.wts[i]) >= min_abs_weight
             push!(keep, i)
         end
     end
 
     if max_terms > 0 && length(keep) > max_terms
         # sort kept indices by descending abs(weight)
-        sort!(keep, by=i -> -abs(pm.wts[i]))
+        sort!(keep, by=i -> _weight_magnitude(pm.wts[i]), rev=true)
         keep = keep[1:max_terms]
         sort!(keep)  # restore increasing index order for stability
     end
@@ -727,116 +735,44 @@ end
 # Internal: in-place Mobius inversion on product of chains via iterated diffs
 # -----------------------------------------------------------------------------
 
-# Apply 1D "difference" operator along each axis in-place.
-# For 1D: w[i] <- f[i] - f[i-1] (with f[0]=0)
-# For ND: iterated differences gives the product-poset Mobius inversion.
+# Fix every coordinate except d. Fixing d instead would difference a
+# flattened hyperplane and introduce terms across the ends of its rows.
+function _chain_lines(A::AbstractArray{T,N}, d) where {T,N}
+    N == 1 && return (A,)
+    return eachslice(A; dims=ntuple(i -> i < d ? i : i+1, N-1))
+end
+
 function _mobius_inversion_product_chains!(w::AbstractArray)
-    N = ndims(w)
-    if N == 1
-        @inbounds for k in length(w):-1:2
-            w[k] -= w[k-1]
-        end
-        return w
-    end
-    for d in 1:N
-        # eachslice keeps dimension d and fixes all others, producing 1D views
-        for sl in eachslice(w; dims=d)
-            @inbounds for k in length(sl):-1:2
-                sl[k] -= sl[k-1]
-            end
+    for d in 1:ndims(w), line in _chain_lines(w,d)
+        @inbounds for i in lastindex(line):-1:firstindex(line)+1
+            line[i] = Base.checked_sub(line[i],line[i-1])
         end
     end
     return w
 end
 
-# Inverse of Mobius inversion: prefix sums along each axis in-place.
+_measure_add(x::Integer,y::Integer) = Base.checked_add(x,y)
+_measure_add(x,y) = x+y
 function _prefix_sum_product_chains!(f::AbstractArray)
-    N = ndims(f)
-    if N == 1
-        @inbounds for k in 2:length(f)
-            f[k] += f[k-1]
-        end
-        return f
-    end
-    for d in 1:N
-        for sl in eachslice(f; dims=d)
-            @inbounds for k in 2:length(sl)
-                sl[k] += sl[k-1]
-            end
+    for d in 1:ndims(f), line in _chain_lines(f,d)
+        @inbounds for i in firstindex(line)+1:lastindex(line)
+            line[i] = _measure_add(line[i],line[i-1])
         end
     end
     return f
 end
 
-# -----------------------------------------------------------------------------
-# Mixed-orientation Mobius inversion on products of chains
-#
-# Rectangle signed barcodes live on "interval posets":
-# pairs (p,q) with p <= q, ordered by inclusion:
-#   (lo,hi) <= (p,q)  iff  lo <= p and q <= hi.
-#
-# This is a product of chains in the "lo/p" coordinates and REVERSED chains in
-# the "hi/q" coordinates.  Computationally, Mobius inversion is still just an
-# iterated 1D difference along each axis; reversed axes use a forward difference.
-# -----------------------------------------------------------------------------
-
-# In-place Mobius inversion on a product of chains where some axes are reversed.
-#
-# For a non-reversed axis:
-#   w[k] <- f[k] - f[k-1]  (with f[0] = 0)
-# For a reversed axis:
-#   w[k] <- f[k] - f[k+1]  (with f[end+1] = 0)
-#
-# This is the natural transform for interval-posets / rectangle measures.
-function _mobius_inversion_product_chains_mixed!(w::AbstractArray,
-                                                reverse_axis::NTuple{N,Bool}) where {N}
-    ndims(w) == N || error("_mobius_inversion_product_chains_mixed!: reverse_axis must have length ndims(w)")
-    for d in 1:N
-        if reverse_axis[d]
-            # Forward difference (uses the next entry).
-            for sl in eachslice(w; dims=d)
-                @inbounds for k in 1:(length(sl)-1)
-                    sl[k] -= sl[k+1]
-                end
-            end
-        else
-            # Backward difference (uses the previous entry).
-            for sl in eachslice(w; dims=d)
-                @inbounds for k in length(sl):-1:2
-                    sl[k] -= sl[k-1]
-                end
-            end
-        end
-    end
-    return w
+# Each coordinate takes two differences, so any intermediate sum has at
+# most 4^N terms. Widen before modifying the input when that bound is unsafe.
+function _inversion_storage(r::AbstractArray{Int}, N)
+    limit = typemax(Int) >> (2N)
+    return all(x -> -limit <= x <= limit,r) ? r : BigInt.(r)
 end
 
-# Inverse transform to `_mobius_inversion_product_chains_mixed!`:
-# in-place "mixed prefix sums".
-#
-# For a non-reversed axis:
-#   f[k] <- f[k] + f[k-1]  (prefix sum)
-# For a reversed axis:
-#   f[k] <- f[k] + f[k+1]  (reverse prefix sum / suffix sum)
-function _prefix_sum_product_chains_mixed!(f::AbstractArray,
-                                          reverse_axis::NTuple{N,Bool}) where {N}
-    ndims(f) == N || error("_prefix_sum_product_chains_mixed!: reverse_axis must have length ndims(f)")
-    for d in 1:N
-        if reverse_axis[d]
-            for sl in eachslice(f; dims=d)
-                @inbounds for k in (length(sl)-1):-1:1
-                    sl[k] += sl[k+1]
-                end
-            end
-        else
-            for sl in eachslice(f; dims=d)
-                @inbounds for k in 2:length(sl)
-                    sl[k] += sl[k-1]
-                end
-            end
-        end
-    end
-    return f
+function _rectangle_result(axes, rects, weights)
+    eltype(weights) === Int && return RectSignedBarcode(axes,rects,weights)
+    T = all(x -> typemin(Int) <= x <= typemax(Int), weights) ? Int : BigInt
+    return RectSignedBarcode(axes,rects,convert(Vector{T},weights))
 end
 
 # Interval-poset Mobius inversion on a product of chains.
@@ -888,6 +824,7 @@ Compute the Mobius inversion of `surface` on the product-of-chains grid given by
 
 - `surface` is an `N`-dimensional array of values on the grid.
 - `axes` is an `N`-tuple of coordinate vectors, whose lengths match `size(surface)`.
+- If a difference overflows, the calculation uses `BigInt` weights.
 
 Returns a `PointSignedMeasure` supported on grid points.
 
@@ -902,8 +839,15 @@ function point_signed_measure(surface::AbstractArray{<:Integer,N},
     size(surface) == ntuple(i -> length(ax[i]), N) ||
         throw(ArgumentError("axes lengths must match surface size"))
 
-    w = copy(surface)
-    _mobius_inversion_product_chains!(w)
+    # A mixed difference can exceed the range of every individual stalk.
+    # Retry from the original surface, since earlier lines changed in place.
+    w = try
+        # collect also makes immutable inputs such as ranges writable.
+        _mobius_inversion_product_chains!(eltype(surface) <: Signed ? collect(surface) : collect(BigInt,surface))
+    catch err
+        err isa OverflowError || rethrow()
+        _mobius_inversion_product_chains!(collect(BigInt,surface))
+    end
 
     inds = Vector{NTuple{N,Int}}()
     wts  = Vector{eltype(w)}()
@@ -921,32 +865,6 @@ function point_signed_measure(surface::AbstractArray{<:Integer,N},
     return PointSignedMeasure(ax, inds, wts)
 end
 
-function point_signed_measure(surface::AbstractArray{<:Integer,1},
-                              axes::NTuple{1,AbstractVector};
-                              drop_zeros::Bool=true)
-    ax1 = collect(axes[1])
-    length(surface) == length(ax1) ||
-        throw(ArgumentError("axes lengths must match surface size"))
-
-    inds = Vector{NTuple{1,Int}}()
-    wts = Vector{eltype(surface)}()
-    sizehint!(inds, length(surface))
-    sizehint!(wts, length(surface))
-
-    prev = zero(eltype(surface))
-    @inbounds for i in eachindex(ax1)
-        cur = surface[i]
-        wt = cur - prev
-        prev = cur
-        if !drop_zeros || wt != 0
-            push!(inds, (i,))
-            push!(wts, wt)
-        end
-    end
-
-    return PointSignedMeasure((ax1,), inds, wts)
-end
-
 """
     surface_from_point_signed_measure(pm)
 
@@ -956,17 +874,45 @@ This is the inverse operation to `point_signed_measure` (up to dropped zeros).
 """
 function surface_from_point_signed_measure(pm::PointSignedMeasure{N,T,W}) where {N,T,W}
     dims = ntuple(i -> length(pm.axes[i]), N)
-    f = zeros(Int, dims...)
-    @inbounds for i in 1:length(pm)
-        I = pm.inds[i]
-        f[I...] += pm.wts[i]
+    function reconstruct(::Type{K}) where K
+        f = zeros(K, dims...)
+        for (I,w) in zip(pm.inds,pm.wts)
+            f[I...] = _measure_add(f[I...],K(w))
+        end
+        return _prefix_sum_product_chains!(f)
     end
-    _prefix_sum_product_chains!(f)
-    return f
+    try
+        return reconstruct(W <: Integer ? promote_type(Int,W) : W)
+    catch err
+        err isa OverflowError && W <: Integer || rethrow()
+        return reconstruct(BigInt)
+    end
 end
 
 @inline _measure_numeric(x::Real) = float(x)
 @inline _measure_numeric(x::AlgebraicReal) = Float64(x)
+
+# Subtract before rounding and widen before subtraction. In particular the
+# oriented distance from an unsigned coordinate can be negative.
+_measure_difference(x,y) = x-y
+_measure_difference(x::Integer,y::Integer) = big(x)-big(y)
+_measure_difference(x::T,y::T) where {T<:Signed} = widen(x)-widen(y)
+_measure_difference(x::Union{Integer,Rational},y::Rational) = big(x)-big(y)
+_measure_difference(x::Rational,y::Integer) = big(x)-big(y)
+
+function _kernel_separation(x,y,sigma)
+    (isnan(x) || isnan(y)) && throw(ArgumentError("a point coordinate is NaN"))
+    x == y && return 0.0
+    (!isfinite(x) || !isfinite(y)) && return Inf
+    if x isa Float64 && y isa Float64 && sigma isa Float64
+        delta = x-y
+        isfinite(delta) && return delta/sigma
+    end
+    # In exact arithmetic even the difference or bandwidth can lie outside
+    # floating point range. Their ratio is what the kernel needs.
+    ratio = (_grade_value(x)-_grade_value(y))/_grade_value(sigma)
+    return _measure_numeric(ratio)
+end
 
 """
     point_signed_measure_kernel(pm1, pm2; sigma=1.0, kind=:gaussian)
@@ -976,14 +922,16 @@ A simple weighted point-cloud kernel for signed point measures.
 - `kind=:gaussian` uses `exp(-||x-y||^2 / (2*sigma^2))`
 - `kind=:laplacian` uses `exp(-||x-y|| / sigma)`
 
-This is optional but convenient for ML-style pipelines on Euler signed measures.
+Equal infinite endpoints contribute zero distance. An infinite endpoint
+and a different endpoint have infinite distance, so that pair contributes
+zero to either kernel.
 """
 function point_signed_measure_kernel(pm1::PointSignedMeasure{N},
                                      pm2::PointSignedMeasure{N};
                                      sigma::Real=1.0,
                                      kind::Symbol=:gaussian) where {N}
-    sigma > 0 || throw(ArgumentError("sigma must be positive"))
-    s2 = _measure_numeric(sigma*sigma)
+    isfinite(sigma) && sigma > 0 || throw(ArgumentError("sigma must be finite and positive"))
+    kind in (:gaussian,:laplacian) || throw(ArgumentError("kind must be :gaussian or :laplacian"))
     acc = 0.0
     @inbounds for i in 1:length(pm1)
         I = pm1.inds[i]
@@ -994,21 +942,11 @@ function point_signed_measure_kernel(pm1::PointSignedMeasure{N},
             w2 = _measure_numeric(pm2.wts[j])
             y = ntuple(d -> pm2.axes[d][J[d]], N)
 
-            # Euclidean distance in coordinate space
-            dsq = 0.0
+            distance = 0.0
             for d in 1:N
-                t = _measure_numeric(x[d] - y[d])
-                dsq += t*t
+                distance = hypot(distance,_kernel_separation(x[d],y[d],sigma))
             end
-
-            k = if kind === :gaussian
-                exp(-dsq/(2*s2))
-            elseif kind === :laplacian
-                exp(-sqrt(dsq)/_measure_numeric(sigma))
-            else
-                throw(ArgumentError("kind must be :gaussian or :laplacian"))
-            end
-
+            k = kind === :gaussian ? exp(-distance^2/2) : exp(-distance)
             acc += w1*w2*k
         end
     end
@@ -1049,9 +987,9 @@ barcode computations.
 function coarsen_axis(axis::AbstractVector{<:Integer}; max_len::Int, method::Symbol=:uniform)
     ax = sort(unique(Int.(axis)))
     L = length(ax)
-    if max_len <= 0 || L <= max_len
-        return ax
-    end
+    max_len > 0 || throw(ArgumentError("max_len must be positive"))
+    L <= max_len && return ax
+    max_len >= 2 || throw(ArgumentError("preserving both endpoints needs max_len >= 2"))
     if method != :uniform
         error("coarsen_axis: unsupported method = $(method); use :uniform")
     end
@@ -1131,11 +1069,17 @@ end
 # -----------------------------------------------------------------------------
 
 function _normalize_axes_real(axes::NTuple{N,AbstractVector}) where {N}
-    ax = ntuple(i -> sort(collect(axes[i])), N)
-    for i in 1:N
-        length(ax[i]) > 0 || throw(ArgumentError("axis cannot be empty"))
+    return map(axes) do axis
+        isempty(axis) && throw(ArgumentError("axis cannot be empty"))
+        all(x -> x isa Real && isfinite(x),axis) || throw(ArgumentError("expected finite real coordinates"))
+        ax = sort!(collect(axis))
+        # The order on grades identifies the two floating representations of zero.
+        for i in eachindex(ax)
+            iszero(ax[i]) && (ax[i] = zero(ax[i]))
+            i > 1 && ax[i] == ax[i-1] && throw(ArgumentError("sampling coordinates must be distinct"))
+        end
+        ax
     end
-    return ax
 end
 
 # Intersection of two sorted vectors (generic Real). Used by :encoding axis policy.
@@ -1211,8 +1155,10 @@ Compute the Euler characteristic surface of `obj` on a finite grid induced by
 
 The grid is chosen from `opts.axes`, `opts.axes_policy`, and
 `opts.max_axis_len` in the same way as the signed-measure helpers in this
-module. For `GridEncodingMap`, these grid axes use oriented coordinates,
-matching `axes_from_encoding(pi)`: a decreasing depth parameter `k` is indexed
+module. The default grid samples each cell of a box or Fenc cut classifier
+once. In contrast, `axes_from_encoding(pi)` can list both cuts that delimit
+a singleton. Grid and Fenc product axes use oriented coordinates.
+A decreasing depth parameter `k` is indexed
 by `-k`. This differs from individual `locate(pi, x)` calls, which accept
 physical parameter coordinates and apply the orientation themselves.
 """
@@ -1222,15 +1168,17 @@ function _euler_characteristic_surface_on_axes(chi_dims::AbstractVector{<:Intege
                                                use_threads::Bool) where {N}
     surf = zeros(Int, length.(ax)...)
     n = dimension(pi)
+    signs = _source_directions(pi)
+    physical = ntuple(i -> signs[i] == 1 ? ax[i] : map(x -> _orient(-1,x),ax[i]), N)
     indices = CartesianIndices(size(surf))
     _foreach_workchunk(length(indices); threads=use_threads) do work, _
         local x, I, u
-        T = Union{map(eltype, ax)...}
+        T = Union{map(eltype, physical)...}
         x = Vector{T}(undef, n)
         for k in work
             I = indices[k]
             for i in 1:n
-                x[i] = ax[i][I[i]]
+                x[i] = physical[i][I[i]]
             end
             u = locate(pi, x)
             surf[I] = (u == 0) ? 0 : chi_dims[u]
@@ -1244,13 +1192,14 @@ function _euler_characteristic_surface_on_axes(chi_dims::AbstractVector{<:Intege
                                                ax::NTuple{N,AbstractVector},
                                                use_threads::Bool) where {N}
     surf = zeros(Int, length.(ax)...)
+    signs = map(*, pi.orientation, _source_directions(pi))
     indices = CartesianIndices(size(surf))
     _foreach_workchunk(length(indices); threads=use_threads) do work, _
         for k in work
             I = indices[k]
             label = 1
             for i in 1:N
-                index = searchsortedlast(pi.coords[i], ax[i][I[i]])
+                index = _grid_encoding_axis_index(pi.coords[i], _orient(signs[i],ax[i][I[i]]))
                 if index == 0
                     label = 0
                     break
@@ -1272,6 +1221,13 @@ function _euler_characteristic_surface_on_axes(chi_dims::AbstractVector{<:Intege
     surf = Vector{Int}(undef, length(axis))
     isempty(coords) && return fill!(surf, 0)
 
+    if _source_directions(pi) != pi.orientation
+        for i in eachindex(axis)
+            rid = _grid_encoding_axis_index(coords,_orient(-1,axis[i]))
+            surf[i] = rid == 0 ? 0 : chi_dims[rid]
+        end
+        return surf
+    end
     rid = 0
     @inbounds for i in eachindex(axis)
         xi = axis[i]
@@ -1318,29 +1274,51 @@ function euler_characteristic_surface(obj, pi::PLikeEncodingMap, opts::Invariant
     return session_cache === nothing ? surf : copy(surf)
 end
 
-function _choose_axes_real(pi::PLikeEncodingMap; axes=nothing, axes_policy::Symbol=:encoding, max_axis_len::Int=64)
-    if axes === nothing
-        if axes_policy === :as_given
-            throw(ArgumentError("axes_policy=:as_given requires explicit axes"))
-        elseif axes_policy === :encoding
-            return _normalize_axes_real(axes_from_encoding(pi))
-        elseif axes_policy === :coarsen
-            return coarsen_axes(_normalize_axes_real(axes_from_encoding(pi)), max_axis_len)
-        else
-            error("unknown axes_policy=$axes_policy")
+# Grid coordinates are stored in increasing order. When the target chain
+# runs backwards, its cells in source order are open on the left. Use the
+# same representatives as the corresponding Fenc cut records.
+function _measure_axes(pi)
+    grid = _source_grid(pi)
+    grid === nothing && return _sampling_axes(pi)
+    return map(grid.coords, grid.orientation, _source_directions(grid), grid.integer_axes) do xs, sign, direction, integer
+        sign == direction && return xs
+        bounds = [-_grade_value(x) for x in Iterators.reverse(xs)]
+        length(bounds) == 1 && return [only(bounds)-1]
+        if integer
+            return [i == 1 ? bounds[1] : bounds[i-1]+1 for i in eachindex(bounds)]
         end
-    else
-        ax = _normalize_axes_real(axes)
-        if axes_policy === :as_given
-            return ax
-        elseif axes_policy === :encoding
-            return _normalize_axes_real(restrict_axes_to_encoding(ax, pi))
-        elseif axes_policy === :coarsen
-            return coarsen_axes(ax, max_axis_len)
-        else
-            error("unknown axes_policy=$axes_policy")
+        return [i == 1 ? bounds[1]-1 : (bounds[i-1]+bounds[i])/2 for i in eachindex(bounds)]
+    end
+end
+
+function _validated_measure_axes(pi, axes)
+    axes isa Tuple && length(axes) == dimension(pi) && all(a -> a isa AbstractVector,axes) ||
+        throw(ArgumentError("expected one sampling vector per parameter"))
+    ax = _normalize_axes_real(axes)
+    domain = _grade_axes(pi)
+    if domain !== nothing
+        for i in eachindex(ax)
+            domain[i].integer && !all(isinteger,ax[i]) &&
+                throw(ArgumentError("expected integer samples on lattice axis $i"))
         end
     end
+    return ax
+end
+
+function _choose_axes_real(pi::PLikeEncodingMap; axes=nothing, axes_policy::Symbol=:encoding, max_axis_len::Int=64)
+    axes === nothing && axes_policy === :as_given &&
+        throw(ArgumentError("axes_policy=:as_given requires explicit axes"))
+    ax = _validated_measure_axes(pi, axes === nothing ? _measure_axes(pi) : axes)
+    if axes_policy === :coarsen
+        return map(a -> _coarsen_axis_real_to_length(a,max_axis_len), ax)
+    elseif axes_policy === :encoding && axes !== nothing
+        if _source_grid(pi) !== nothing
+            return map(_restrict_axis_to_encoding,ax,_measure_axes(pi))
+        end
+        return _normalize_axes_real(restrict_axes_to_encoding(ax, pi))
+    end
+    axes_policy in (:encoding,:as_given) || throw(ArgumentError("unknown axes_policy=$axes_policy"))
+    return ax
 end
 
 const _SIGNED_MEASURES_RQ_CACHE_TAG = :signed_measures_rank_query_cache
@@ -1622,23 +1600,14 @@ repeated comparisons.
 """
 function euler_distance(A::AbstractArray, B::AbstractArray; ord::Real=1)
     size(A) == size(B) || throw(ArgumentError("surface sizes must match"))
-    if ord == Inf
-        m = 0.0
-        @inbounds for I in eachindex(A)
-            v = abs(float(A[I] - B[I]))
-            if v > m
-                m = v
-            end
-        end
-        return m
-    else
-        ord >= 1 || throw(ArgumentError("ord must be >= 1 or Inf"))
-        s = 0.0
-        @inbounds for I in eachindex(A)
-            s += abs(float(A[I] - B[I]))^ord
-        end
-        return s^(1/ord)
-    end
+    ord >= 1 || throw(ArgumentError("ord must be >= 1 or Inf"))
+    magnitude(i) = abs(float(_measure_difference(A[i],B[i])))
+    indices = eachindex(A,B)
+    ord == 1 && return sum(magnitude,indices; init=0.0)
+    scale = maximum(magnitude,indices; init=0.0)
+    (ord == Inf || iszero(scale) || !isfinite(scale)) && return scale
+    total = sum(i -> (magnitude(i)/scale)^ord,indices; init=0.0)
+    return scale*total^inv(float(ord))
 end
 
 function euler_distance(obj1, obj2, pi, opts::InvariantOptions; ord::Real=1, cache=nothing)
@@ -1691,7 +1660,8 @@ function _rectangle_signed_barcode_local(rank_idx::Function, axes::NTuple{N,Vect
     @assert tol >= 0 "rectangle_signed_barcode: tol must be nonnegative"
 
     rects = Rect{N}[]
-    weights = Int[]
+    W = 2N < 8sizeof(Int) ? widen(Int) : BigInt
+    weights = W[]
 
     dims = ntuple(k -> length(axes[k]), N)
     CI = CartesianIndices(dims)
@@ -1717,7 +1687,7 @@ function _rectangle_signed_barcode_local(rank_idx::Function, axes::NTuple{N,Vect
         total = length(CI)
         nchunks = min(total, Threads.nthreads())
         chunk_rects = [Rect{N}[] for _ in 1:nchunks]
-        chunk_weights = [Int[] for _ in 1:nchunks]
+        chunk_weights = [W[] for _ in 1:nchunks]
         chunk_size = cld(total, nchunks)
 
         Threads.@threads for c in 1:nchunks
@@ -1749,7 +1719,7 @@ function _rectangle_signed_barcode_local(rank_idx::Function, axes::NTuple{N,Vect
                 for qCI in CartesianIndices(ranges)
                     q = qCI.I
 
-                    w = 0
+                    w = zero(W)
                     @inbounds for (i, eps_p) in enumerate(eps_list), (j, eps_q) in enumerate(eps_list)
                         p2 = _shift_minus(p, eps_p)
                         q2 = _shift_plus(q, eps_q)
@@ -1763,7 +1733,7 @@ function _rectangle_signed_barcode_local(rank_idx::Function, axes::NTuple{N,Vect
                             end
                         end
                         if ok
-                            w += eps_sign[i] * eps_sign[j] * rank_idx(p2, q2)
+                            w += eps_sign[i] * eps_sign[j] * W(rank_idx(p2, q2))
                         end
                     end
 
@@ -1818,7 +1788,7 @@ function _rectangle_signed_barcode_local(rank_idx::Function, axes::NTuple{N,Vect
             for qCI in CartesianIndices(ranges)
                 q = qCI.I
 
-                w = 0
+                w = zero(W)
                 @inbounds for (i, eps_p) in enumerate(eps_list), (j, eps_q) in enumerate(eps_list)
                     p2 = _shift_minus(p, eps_p)
                     q2 = _shift_plus(q, eps_q)
@@ -1832,7 +1802,7 @@ function _rectangle_signed_barcode_local(rank_idx::Function, axes::NTuple{N,Vect
                         end
                     end
                     if ok
-                        w += eps_sign[i] * eps_sign[j] * rank_idx(p2, q2)
+                        w += eps_sign[i] * eps_sign[j] * W(rank_idx(p2, q2))
                     end
                 end
 
@@ -1863,7 +1833,7 @@ function _rectangle_signed_barcode_local(rank_idx::Function, axes::NTuple{N,Vect
         end
     end
 
-    return RectSignedBarcode{N,Int}(axes, rects, weights)
+    return _rectangle_result(axes, rects, weights)
 end
 
 # -----------------------------------------------------------------------------
@@ -1876,9 +1846,9 @@ const _USE_PACKED_RECTANGLE_BULK_2D = Ref(true)
 const _USE_PACKED_TENSOR_CACHE_2D = Ref(true)
 const _RECTANGLE_BULK_AUTO_MAX_COMPRESSED_COMPARABLE_PAIRS = Ref(4_096)
 
-struct _RectanglePackedTensor2D
+struct _RectanglePackedTensor2D{W<:Integer}
     axes_comp::NTuple{2,Vector{Int}}
-    weights::Matrix{Int}
+    weights::Matrix{W}
 end
 
 function _estimate_rectangle_rank_array_elems(axes::NTuple{N,Vector{Int}}) where {N}
@@ -1988,13 +1958,13 @@ function _extract_rectangles_from_mobius_tensor(
     end
 
     rects = Rect{N}[]
-    weights = Int[]
+    weights = eltype(w)[]
 
     if threads && Threads.nthreads() > 1
         total = length(CI)
         nchunks = min(total, Threads.nthreads())
         chunk_rects = [Rect{N}[] for _ in 1:nchunks]
-        chunk_weights = [Int[] for _ in 1:nchunks]
+        chunk_weights = [eltype(w)[] for _ in 1:nchunks]
         chunk_size = cld(total, nchunks)
 
         Threads.@threads for c in 1:nchunks
@@ -2015,7 +1985,7 @@ function _extract_rectangles_from_mobius_tensor(
 
                 for qCI in CartesianIndices(q_ranges)
                     q = qCI.I
-                    wt = @inbounds Int(w[p..., q...])
+                    wt = @inbounds w[p..., q...]
                     if abs(wt) > tol || !drop_zeros
                         hi = ntuple(Val(N)) do k
                             @inbounds axes[k][q[k]]
@@ -2041,7 +2011,7 @@ function _extract_rectangles_from_mobius_tensor(
 
             for qCI in CartesianIndices(q_ranges)
                 q = qCI.I
-                wt = @inbounds Int(w[p..., q...])
+                wt = @inbounds w[p..., q...]
                 if abs(wt) > tol || !drop_zeros
                     hi = ntuple(Val(N)) do k
                         @inbounds axes[k][q[k]]
@@ -2053,7 +2023,7 @@ function _extract_rectangles_from_mobius_tensor(
         end
     end
 
-    return RectSignedBarcode{N,Int}(axes, rects, weights)
+    return _rectangle_result(axes, rects, weights)
 end
 
 @inline _triangle_number(n::Int) = (n * (n + 1)) >>> 1
@@ -2406,7 +2376,7 @@ function _extract_rectangles_from_packed_mobius_2d(w::AbstractMatrix{<:Integer},
     d2 = length(ax2)
     span = _normalize_rectangle_span(max_span, axes)
     rects = Rect{2}[]
-    weights = Int[]
+    weights = eltype(w)[]
     sizehint!(rects, min(length(w), _estimate_rectangle_comparable_pairs(axes)))
     sizehint!(weights, min(length(w), _estimate_rectangle_comparable_pairs(axes)))
     @inbounds for q1 in 1:d1
@@ -2426,7 +2396,7 @@ function _extract_rectangles_from_packed_mobius_2d(w::AbstractMatrix{<:Integer},
                     if span !== nothing && hi2 - lo2 > span[2]
                         continue
                     end
-                    wt = Int(w[i1, base2 + p2])
+                    wt = w[i1, base2 + p2]
                     if abs(wt) > tol || !drop_zeros
                         push!(rects, Rect{2}((lo1, lo2), (hi1, hi2)))
                         push!(weights, abs(wt) > tol ? wt : 0)
@@ -2435,7 +2405,7 @@ function _extract_rectangles_from_packed_mobius_2d(w::AbstractMatrix{<:Integer},
             end
         end
     end
-    return RectSignedBarcode{2,Int}(axes_out, rects, weights)
+    return _rectangle_result(axes_out, rects, weights)
 end
 
 function _rectangle_signed_barcode_bulk_packed_2d(rank_idx::Function,
@@ -2446,6 +2416,7 @@ function _rectangle_signed_barcode_bulk_packed_2d(rank_idx::Function,
                                                   max_span=nothing,
                                                   threads::Bool=false)
     r = _fill_rectangle_rank_tensor_packed_2d(rank_idx, length(axes[1]), length(axes[2]); threads=threads)
+    r = _inversion_storage(r, 2)
     _mobius_inversion_interval_product_packed_2d!(r, length(axes[1]), length(axes[2]); threads=threads)
     return _extract_rectangles_from_packed_mobius_2d(
         r, axes; axes_out=axes_out, drop_zeros=drop_zeros, tol=tol, max_span=max_span
@@ -2460,6 +2431,7 @@ function _rectangle_signed_barcode_bulk_dense(rank_idx::Function,
                                               threads::Bool=false) where {N}
     dims = ntuple(i -> length(axes[i]), N)
     r = _fill_rectangle_rank_tensor_dense(rank_idx, dims; threads=threads)
+    r = _inversion_storage(r, N)
     _mobius_inversion_interval_product!(r, N)
     return _extract_rectangles_from_mobius_tensor(
         r, axes; drop_zeros=drop_zeros, tol=tol, max_span=max_span, threads=threads
@@ -2706,6 +2678,7 @@ function _cached_rectangle_packed_tensor_2d(M::PModule,
 
     rank_ab(a::Int, b::Int) = rank_map(M, a, b; cache=cc)
     r = _fill_rectangle_rank_tensor_packed_from_regions_2d(reg_comp, rank_ab; threads, rq_cache)
+    r = _inversion_storage(r, 2)
     _mobius_inversion_interval_product_packed_2d!(r, size(reg_comp, 1), size(reg_comp, 2); threads=threads)
     return _signed_measures_packed_tensor_2d_set!(
         rq_cache, session_cache, key, _RectanglePackedTensor2D(axes_comp, r)
@@ -2995,6 +2968,7 @@ function rectangle_signed_barcode(M::PModule, pi::ZnEncodingMap, opts::Invariant
             reg = _cached_rectangle_region_grid(pi, axesN, rq_cache, session_cache; strict=strict)
             r = _fill_rectangle_rank_tensor_dense_from_regions(
                 reg, (a,b) -> rank_map(M,a,b;cache=cc), rq_cache; threads)
+            r = _inversion_storage(r, pi.n)
             _mobius_inversion_interval_product!(r, pi.n)
             sb = _extract_rectangles_from_mobius_tensor(
                 r, axesN; drop_zeros=drop_zeros, tol=tol, max_span=max_span, threads=threads
@@ -3026,10 +3000,9 @@ end
 @inline function _coarsen_axis_real_to_length(axis::AbstractVector{<:Real}, max_len::Int)
     max_len > 0 || throw(ArgumentError("coarsen_axis: max_len must be > 0"))
     ax = sort(unique(axis))
-    while length(ax) > max_len
-        ax = coarsen_axis(ax)
-    end
-    return ax
+    length(ax) <= max_len && return ax
+    max_len >= 2 || throw(ArgumentError("preserving both endpoints needs max_axis_len >= 2"))
+    return ax[round.(Int,range(1,length(ax); length=max_len))]
 end
 
 @inline function _grid_encoding_axis_index(coords::AbstractVector{<:Real}, x::Real)
@@ -3041,15 +3014,14 @@ end
 end
 
 function _grid_encoding_axis_semantic_pairs(coords::AbstractVector{<:Real},
-                                            axis_sem::AbstractVector{<:Real})
+                                            axis_sem::AbstractVector{<:Real}, sign=1)
     idxs = Int[]
     vals = eltype(axis_sem)[]
     last_idx = 0
     for x in axis_sem
-        idx = _grid_encoding_axis_index(coords, x)
-        if idx < 1
-            continue
-        end
+        idx = _grid_encoding_axis_index(coords, _orient(sign,x))
+        idx < 1 && continue
+        sign == -1 && (idx = length(coords)+1-idx)
         if isempty(idxs) || idx != last_idx
             push!(idxs, idx)
             push!(vals, x)
@@ -3082,33 +3054,29 @@ end
 function _rectangle_signed_barcode_grid_axes(pi::GridEncodingMap{N},
                                              opts::InvariantOptions;
                                              keep_endpoints::Bool=true) where {N}
-    axes = opts.axes
-    axes_policy = opts.axes_policy
-    max_axis_len = opts.max_axis_len
-
-    axes_sem = axes === nothing ? ntuple(i -> copy(pi.coords[i]), N) : _normalize_axes_real(axes)
-
-    if axes !== nothing && axes_policy != :as_given
-        enc_axes = axes_from_encoding(pi)
-        if axes_policy == :encoding
-            axes_sem = ntuple(i -> _restrict_grid_axis_to_encoding(
-                axes_sem[i], enc_axes[i]; keep_endpoints=keep_endpoints
-            ), N)
-        elseif axes_policy == :coarsen
-            axes_sem = ntuple(i -> _coarsen_axis_real_to_length(axes_sem[i], max_axis_len), N)
-        else
-            error("Unknown axes_policy=$(axes_policy)")
-        end
+    axes_sem = if opts.axes !== nothing && opts.axes_policy === :encoding
+        ax = _validated_measure_axes(pi,opts.axes)
+        map((v,c) -> _restrict_grid_axis_to_encoding(v,c; keep_endpoints),ax,_measure_axes(pi))
+    else
+        _choose_axes_real(pi; axes=opts.axes,axes_policy=opts.axes_policy,max_axis_len=opts.max_axis_len)
     end
-
-    aligned = ntuple(i -> _grid_encoding_axis_semantic_pairs(pi.coords[i], axes_sem[i]), N)
+    signs = map(*,pi.orientation,_source_directions(pi))
+    aligned = map(_grid_encoding_axis_semantic_pairs,pi.coords,axes_sem,signs)
     return ntuple(i -> aligned[i][1], N), ntuple(i -> aligned[i][2], N)
 end
 
-function _rectangle_signed_barcode_grid_semantic_axes(pi::GridEncodingMap{N},
-                                                      opts::InvariantOptions;
-                                                      keep_endpoints::Bool=true) where {N}
-    birth_axes, _ = _rectangle_signed_barcode_grid_axes(pi, opts; keep_endpoints=keep_endpoints)
+const _CutClassifier = Union{_FencMap,PostcomposedEncodingMap}
+
+function _rectangle_signed_barcode_grid_axes(pi::_CutClassifier, opts::InvariantOptions;
+                                             keep_endpoints::Bool=true)
+    ax = _choose_axes_real(pi; axes=opts.axes,axes_policy=opts.axes_policy,max_axis_len=opts.max_axis_len)
+    return ax,map(a -> collect(eachindex(a)),ax)
+end
+
+function _rectangle_signed_barcode_grid_semantic_axes(pi, opts::InvariantOptions;
+                                                      keep_endpoints::Bool=true)
+    birth_axes, _ = _rectangle_signed_barcode_grid_axes(pi, opts; keep_endpoints)
+    N = length(birth_axes)
     death_axes = ntuple(i -> begin
         ax = birth_axes[i]
         n = length(ax)
@@ -3155,18 +3123,21 @@ function rectangle_signed_barcode(M::PModule, pi::GridEncodingMap{N}, opts::Inva
     build_cache!(M.Q; cover=true, updown=false)
     cc = _get_cover_cache(M.Q)
     rank_cache = Dict{Tuple{Int,Int},Int}()
+    signs = map(*,pi.orientation,_source_directions(pi))
 
     @inline function region_idx_from_grid(p::NTuple{K,Int}) where {K}
         idx = 1
         @inbounds for i in 1:K
             slab = axes_idx[i][p[i]]
             slab == 0 && return 0
+            signs[i] == -1 && (slab = pi.sizes[i]+1-slab)
             idx += (slab - 1) * pi.strides[i]
         end
         return idx
     end
 
     @inline function rank_ab(a::Int, b::Int)
+        threads && Threads.nthreads() > 1 && return rank_map(M,a,b; cache=cc)
         return get!(rank_cache, (a, b)) do
             rank_map(M, a, b; cache=cc)
         end
@@ -3193,6 +3164,32 @@ function rectangle_signed_barcode(M::PModule, pi::GridEncodingMap{N}, opts::Inva
         threads=threads,
     )
     return _signed_measures_cache_set!(enc_cache, rect_key, sb)
+end
+
+# A saved or postcomposed classifier can permute or identify cells. Its
+# target IDs need not coincide with the linear indices of the sample grid.
+function rectangle_signed_barcode(M::PModule, pi::_CutClassifier, opts::InvariantOptions;
+                                  cache=nothing, keep_endpoints::Bool=true, kwargs...)
+    samples, indices = _rectangle_signed_barcode_grid_axes(pi,opts;keep_endpoints)
+    directions = _source_directions(pi)
+    function label(p)
+        x = ntuple(i -> _orient(directions[i],samples[i][p[i]]),length(p))
+        v = _outside_window(pi,x) ? 0 : locate(pi,x)
+        iszero(v) && opts.strict === true && throw(ArgumentError("sample outside the encoding"))
+        return v
+    end
+    build_cache!(M.Q; cover=true, updown=false)
+    cc = _get_cover_cache(M.Q)
+    function rank_at(p,q)
+        a,b = label(p),label(q)
+        return iszero(a) || iszero(b) ? 0 : rank_map(M,a,b;cache=cc)
+    end
+    return rectangle_signed_barcode(rank_at,indices;kwargs...)
+end
+
+function rectangle_signed_barcode(M::PModule, pi::CompiledEncoding{<:_CutClassifier}, opts::InvariantOptions;
+                                  kwargs...)
+    return rectangle_signed_barcode(M,pi.pi,opts;kwargs...)
 end
 
 function rectangle_signed_barcode(M::PModule, pi::CompiledEncoding{<:ZnEncodingMap}, opts::InvariantOptions;
@@ -3311,9 +3308,8 @@ Returns a 2N-dimensional Int array `R` with indices `(p..., q...)`, where `p` an
 range over grid indices. For comparable pairs `p <= q`, `R[p..., q...]` equals the
 rank invariant reconstructed from `sb`.
 
-Implementation note:
-This is the inverse of the Mobius inversion used by `rectangle_signed_barcode`, and is
-implemented via a mixed-orientation prefix-sum transform (no per-rectangle scanning).
+Sum the weights of the rectangles containing each pair. The accumulator
+widens when intermediate sums could exceed the range of an integer.
 """
 function rectangle_signed_barcode_rank(sb::RectSignedBarcode{N};
                                        zero_noncomparable::Bool=true,
@@ -3325,7 +3321,9 @@ function rectangle_signed_barcode_rank(sb::RectSignedBarcode{N};
     idx = ntuple(i -> Dict{Int,Int}(axes[i][j] => j for j in 1:dims[i]), N)
 
     # Directly accumulate rank values over comparable pairs.
-    w = zeros(Int, (dims..., dims...))
+    limit = div(typemax(Int), max(1,length(sb.weights)))
+    T = eltype(sb.weights) === Int && max_abs_weight(sb) <= limit ? Int : BigInt
+    w = zeros(T, (dims..., dims...))
     for (rect, wt) in zip(sb.rects, sb.weights)
         plo = ntuple(i -> idx[i][rect.lo[i]], N)
         phi = ntuple(i -> idx[i][rect.hi[i]], N)
@@ -3334,7 +3332,7 @@ function rectangle_signed_barcode_rank(sb::RectSignedBarcode{N};
             p = pCI.I
             q_ranges = ntuple(k -> p[k]:phi[k], N)
             for qCI in CartesianIndices(q_ranges)
-                @inbounds w[pCI, qCI] += Int(wt)
+                @inbounds w[pCI, qCI] += wt
             end
         end
     end
@@ -3400,9 +3398,9 @@ This is a simple "module approximation (MMA) style" step: the full signed barcod
 feature extraction pipelines.
 """
 function truncate_signed_barcode(sb::RectSignedBarcode{N}; max_terms=nothing, min_abs_weight::Int=1) where {N}
-    keep = [i for i in eachindex(sb.weights) if abs(sb.weights[i]) >= min_abs_weight]
+    keep = [i for i in eachindex(sb.weights) if _weight_magnitude(sb.weights[i]) >= min_abs_weight]
     if max_terms !== nothing && length(keep) > max_terms
-        sort!(keep, by=i -> abs(sb.weights[i]), rev=true)
+        sort!(keep, by=i -> _weight_magnitude(sb.weights[i]), rev=true)
         keep = keep[1:max_terms]
         sort!(keep)
     end

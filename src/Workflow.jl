@@ -3044,9 +3044,9 @@ function _rank_signed_measure_from_rectangle_signed_barcode(sb::SignedMeasures.R
                                                             pi,
                                                             opts::InvariantOptions;
                                                             keep_endpoints::Bool=true) where {N}
-    raw_pi = _grid_classifier(pi)
-    raw_pi isa GridEncodingMap{N} ||
-        throw(ArgumentError("rank_signed_measure: fallback path requires a GridEncodingMap encoding."))
+    raw_pi = pi isa EncodingCore.CompiledEncoding ? pi.pi : pi
+    raw_pi isa Union{GridEncodingMap{N}, SignedMeasures._CutClassifier} ||
+        throw(ArgumentError("rank_signed_measure requires a grid or a cut classifier"))
     birth_axes, death_axes = SignedMeasures._rectangle_signed_barcode_grid_semantic_axes(
         raw_pi,
         opts;

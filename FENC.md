@@ -539,6 +539,11 @@ default. Starting at the origin on the integer plane, the line reaches
 `(1,2)` at time `3`. Automatic sampling chooses multiples of three within
 the window. Explicit times such as `ts=0:3:12` use the same units.
 
+A fractional offset can shift the set of admissible integer times. With
+offset `(1//2,1//2)` and direction `(1//2,1//2)`, both coordinates equal
+$(1+t)/2$. Automatic sampling chooses odd integers. If the integer axes
+impose incompatible conditions on the time, the sampler raises an error.
+
 If all integer coordinates are constant along the line, the sampling times
 can vary continuously. For example, the line $(0,t)$ on $\mathbb Z\times\mathbb R$
 admits the three uniform samples $1/4,1/2,3/4$. For a lattice line,
@@ -554,7 +559,10 @@ endpoint. With explicit times, offsets and directions, a slice needs no
 representative grades. To clip the line, supply a box in source coordinates.
 An explicit `box=:auto` in `InvariantOptions` clips to `window_box(pi)`.
 With no times or box, the slice compiler uses the source bounds on exact
-grids. For each supplied time `t`, clipping checks the source coordinates
+grids. On a bounded Fenc axis it uses the first and last permitted grades
+when they exist, even if coarsening removes every cut. On an open real
+side it uses a representative of the outermost cell.
+For each supplied time `t`, clipping checks the source coordinates
 `offset + t * direction` against the closed box.
 
 For a filtration that retains its events, a degree zero query with explicit
@@ -963,6 +971,12 @@ $B_j L_{ij}=R_{g(i),g(j)}B_i$. For example, maps given by the scalars
 `B = [[2;;], [3;;]]` over the rationals. Equal dimensions and ranks alone
 do not check that equation.
 
+For `RealField` the checker verifies the equations and compares ranks
+using the exact binary values stored in the matrices. A proposed basis
+must also be invertible at the field tolerance so that `A.transport` can
+solve the reverse change of coordinates. A difference in numerical rank
+alone cannot rule out an isomorphism.
+
 With no supplied witness, pullback checks and `A.identification` first
 look for a retained identification. For two independently opened quotients
 of the same presentation they can recover the transport through the cells,
@@ -1077,7 +1091,13 @@ requirement. Reaching a limit does not establish that the file is invalid.
 - A callback `f(enc::EncodingResult)` passed to `invariant` can ask for
   just one map or rank. A callback taking a module can require full expansion.
 - The Euler signed measure can use dimensions alone. Computing the whole
-  dimension vector still visits the target vertices.
+  dimension vector still visits the target vertices. For a box or a Fenc
+  classifier with cuts, `encoding_axes` records the walls. Two cuts at the
+  same threshold delimit a singleton. The default Euler grid samples each
+  cell once, including that singleton. For a descending
+  parameter `k` the grid records `-k`, so its indices increase in the
+  source order. If an integer difference overflows, the measure uses
+  `BigInt` weights.
 - On a product of chains, `betti_table(enc; vertices=...)` can compute each
   column using its vertex and those reached by moving one step back in any
   subset of coordinates. Implicit diagrams use this formula even with

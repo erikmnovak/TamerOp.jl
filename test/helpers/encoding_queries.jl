@@ -33,6 +33,54 @@
         map 3 4
         matrix constant 2
         """
+    @testset "Signed measures follow the source order" begin
+        for sign in (-1,1), integer in (false,true)
+            P = FF.ProductOfChainsPoset((2,); orientation=(-1,))
+            pi = EC.GridEncodingMap(P,([0,3],); orientation=(sign,),integer_axes=(integer,))
+            M = MD.PModule{QQ}(P,[1,2],Dict((2,1)=>QQ[1 1]))
+            e = RES.EncodingResult(P,M,pi)
+            xs = integer ? [-3,-2] : [-4,-3//2]
+            for z in (e,reopen(e),coarsen(e),reopen(coarsen(e)))
+                @test rank_map(z,(3sign,),(0,)) == 1
+                pm = TamerOp.euler_signed_measure(z)
+                @test pm.axes == (xs,)
+                @test pm.wts == [2,-1]
+                for method in (:local,:bulk)
+                    rm = TamerOp.rank_signed_measure(z; method,threads=true)
+                    @test rm.axes == (xs,[last(xs),Inf])
+                    @test Dict(zip(rm.inds,rm.wts)) == Dict((1,1)=>1,(1,2)=>1)
+                end
+            end
+        end
+    end
+
+    @testset "Sampling axes agree with direct grid queries" begin
+        P = FF.ProductOfChainsPoset((2,1))
+        pi = EC.GridEncodingMap(P,([0.,1.],[0.]);integer_axes=(true,false))
+        m = MD.PModule{QQ}(P,[1,2],Dict((1,2)=>ones(QQ,2,1)))
+        e = RES.EncodingResult(P,m,pi)
+        given(ax) = OPT.InvariantOptions(axes=ax,axes_policy=:as_given)
+        for f in (TamerOp.euler_signed_measure,TamerOp.rank_signed_measure)
+            for x in (-0.,0.)
+                @test sum(f(e;opts=given(([x],[0.]))).wts) == TOA.dim_at(e,(x,0)) == 1
+            end
+            for ax in (([1//2],[0]),([0],[NaN]),([0],[Inf]),([0,0],[0]),([0],),([0],[0],[0]))
+                @test_throws ArgumentError f(e;opts=given(ax))
+            end
+        end
+        P = FF.ProductOfChainsPoset((4,))
+        pi = EC.GridEncodingMap(P,([0,1,2,3],))
+        M = MD.PModule{QQ}(P,ones(Int,4),Dict((i,i+1)=>QQ[1;;] for i in 1:3))
+        chain = RES.EncodingResult(P,M,pi)
+        for f in (TamerOp.euler_signed_measure,TamerOp.rank_signed_measure),
+            ax in (nothing,([0,1,2,3],),([0.,1.,2.,3.],),(QQ[0,1,2,3],))
+            opt = OPT.InvariantOptions(axes=ax,axes_policy=:coarsen,max_axis_len=2)
+            @test first(f(chain;opts=opt).axes) == [0,3]
+            bad = OPT.InvariantOptions(axes=ax,axes_policy=:coarsen,max_axis_len=1)
+            @test_throws ArgumentError f(chain;opts=bad)
+        end
+    end
+
     @testset "A reversed chain retains its boundary points" begin
         for n in (1,2), sign in (1,-1), integer in (true,false)
             P = FF.ProductOfChainsPoset((n,);orientation=(-1,))

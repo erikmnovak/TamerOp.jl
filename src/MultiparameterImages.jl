@@ -60,7 +60,8 @@ import ..Serialization: save_mpp_decomposition_json, load_mpp_decomposition_json
 import ..Modules: PModule, map_leq, CoverCache, _get_cover_cache
 import ..IndicatorResolutions: pmodule_from_fringe
 import ..ZnEncoding: ZnEncodingMap
-import ..SliceInvariants: _distance_gaussian, collect_slices, CompiledSlicePlan, SliceBarcodesResult, slice_barcode, slice_barcodes,
+import ..SliceInvariants: _distance_gaussian, _weighted_power, _rescaled_power_root,
+                          collect_slices, CompiledSlicePlan, SliceBarcodesResult, slice_barcode, slice_barcodes,
                           _slice_barcode_packed, _bottleneck_matching_points,
                           _slice_barcode_packed_with_workspace, _slice_endpoints,
                           _persistence_landscape_values!,
@@ -1599,11 +1600,11 @@ describe(L)
 Use [`mp_landscape_distance`](@ref), [`mp_landscape_inner_product`](@ref), and
 [`mp_landscape_kernel`](@ref) for comparison once the object has been built.
 """
-struct MPLandscape{D,O}
+struct MPLandscape{D,O,W<:Real}
     kmax::Int
     tgrid::Vector{Float64}
     values::Array{Float64,4}
-    weights::Matrix{Float64}
+    weights::Matrix{W}
     directions::Vector{D}
     offsets::Vector{O}
 end
@@ -2011,7 +2012,7 @@ function mp_landscape(
         W[i, 1] = float(spec.weight)
     end
 
-    _prepare_slice_weights!(W,normalize_weights)
+    W = _prepare_slice_weights!(W,normalize_weights)
 
     return MPLandscape(kmax, tg, vals, W, dirs, offs)
 end
@@ -2052,7 +2053,7 @@ function mp_landscape(
         W[i, 1] = float(spec.weight)
     end
 
-    _prepare_slice_weights!(W,normalize_weights)
+    W = _prepare_slice_weights!(W,normalize_weights)
 
     return MPLandscape(kmax, tg, vals, W, dirs, offs)
 end
@@ -2202,7 +2203,7 @@ function _mp_landscape_from_slice_barcodes(
     kk > 0 || throw(ArgumentError("mp_landscape: kmax must be positive"))
     tg = _clean_tgrid(tgrid)
     nt = length(tg)
-    W = Matrix{Float64}(slice_weights(result))
+    W = Matrix(float.(slice_weights(result)))
     nd, no = size(W)
     bars = slice_barcodes(result)
     size(bars) == (nd, no) ||
@@ -2222,7 +2223,7 @@ function _mp_landscape_from_slice_barcodes(
         end
     end
 
-    _prepare_slice_weights!(W,normalize_weights)
+    W = _prepare_slice_weights!(W,normalize_weights)
 
     return MPLandscape(kk, tg, vals, W, copy(slice_directions(result)), copy(slice_offsets(result)))
 end
@@ -2343,25 +2344,34 @@ function mp_landscape_distance(
     end
     (isinf(p) || iszero(scale)) && return scale
 
-    pp = float(p)
-    acc = 0.0
-    for i in 1:nd, j in 1:no
-        w = W[i,j]
-        iszero(w) && continue
-        for k in 1:kmax
-            prev = abs(LA.values[i,j,k,1] - LB.values[i,j,k,1]) / scale
-            prev = prev^pp
-            for it in 2:nt
-                next = (abs(LA.values[i,j,k,it] - LB.values[i,j,k,it]) / scale)^pp
-                acc += 0.5 * (prev + next) * (tg[it] - tg[it-1]) * w
-                prev = next
-            end
-        end
+    result = _landscape_norm(LA.values, LB.values, tg, W, scale, p, eltype(W) === BigFloat ? BigFloat : Float64)
+    if result === nothing || !isfinite(result) || iszero(result)
+        result = _landscape_norm(LA.values, LB.values, tg, W, scale, p, BigFloat)
     end
-    result = scale * acc^(1 / pp)
     isfinite(result) && result > 0 ||
         throw(ArgumentError("landscape distance exceeds the numerical range, rescale weights or times"))
     return result
+end
+
+function _landscape_norm(A, B, tg, W, scale, p, ::Type{T}) where T
+    nd, no, kmax, nt = size(A)
+    acc = zero(T)
+    s, pp = T(scale), T(p)
+    for i in 1:nd, j in 1:no
+        iszero(W[i,j]) && continue
+        for k in 1:kmax, it in 1:nt
+            x = abs(A[i,j,k,it] - B[i,j,k,it])
+            iszero(x) && continue
+            # The two neighboring trapezoids give this node half their combined width.
+            width = T(tg[min(it+1,nt)]) - T(tg[max(it-1,1)])
+            mass = T(W[i,j]) * width / 2
+            term = _weighted_power(T(x), s, pp, mass)
+            term === nothing && return nothing
+            acc += term
+        end
+    end
+    value = _rescaled_power_root(acc,s,pp)
+    return value === nothing ? nothing : Float64(value)
 end
 
 function mp_landscape_distance(
@@ -2603,7 +2613,7 @@ function mp_landscape(
     end
 
     W = copy(plan.weights)
-    _prepare_slice_weights!(W,normalize_weights)
+    W = _prepare_slice_weights!(W,normalize_weights)
 
     return MPLandscape(kk, tg, vals, W, copy.(plan.dirs), copy.(plan.offs))
 end

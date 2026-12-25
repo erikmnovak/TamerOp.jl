@@ -186,41 +186,53 @@ function _cell_coordinates(d,x)
     return ntuple(i -> _fenc_index(d,i,p[i]),2)
 end
 
-function _step_matrix(a,b,s,x,F)
+function _step_matrix(a,b,s,x,F,field)
     w = s.witness
     if s.mode === :quotient
         d,e = _original_fenc(a),_original_fenc(b)
         lo = cell_transport(d,_cell_coordinates(d,x)).matrix
         hi = cell_transport(e,_cell_coordinates(e,x)).matrix
-        return _fenc_product(hi,_transport_inverse(F,lo))
+        return _fenc_product(_certificate_matrix(F,hi),_transport_inverse(field,_certificate_matrix(F,lo)))
     end
     if haskey(w,:grades)
-        return w.grades[_fringe_grade(_refinement_partition(a).source,x)]
+        return _certificate_matrix(F,w.grades[_fringe_grade(_refinement_partition(a).source,x)])
     end
     if !haskey(w,:bases)
-        return _fenc_identity(F,Modules.dim_at(a,x))
+        return _fenc_identity(field,Modules.dim_at(a,x))
     end
     if haskey(w,:refinement)
         R = _auxiliary(w,nothing)
-        return w.bases[s.lookup[EncodingCore.locate(R.pi,x)]]
+        return _certificate_matrix(F,w.bases[s.lookup[EncodingCore.locate(R.pi,x)]])
     end
     i = EncodingCore.locate(a.pi,x)
     s.mode === :pullback && (i = s.lookup[(i,EncodingCore.locate(b.pi,x))])
-    return w.bases[i]
+    return _certificate_matrix(F,w.bases[i])
 end
+
+# Use the same field as the certificate. Round only the requested output.
+# An intermediate matrix can exceed the range even if its action is finite.
+function _apply_identification(t,x,F,C)
+    field = F isa RealField ? QQField() : F
+    for e in t.path
+        s = e.link
+        a,b = s.reversed ? (e,s.previous) : (s.previous,e)
+        B = _step_matrix(a,b,s,x,F,field)
+        s.reversed && (B = _transport_inverse(field,B))
+        C = C isa AbstractVector ? _apply_change(B,C) : _fenc_product(B,C)
+    end
+    return C
+end
+
+_transport_result(F::RealField,C) = map(v -> _fenc_coefficient(F,v),C)
+_transport_result(F::RealField,C::_FringeMatrix) =
+    _FringeMatrix(C.shape,C.form,_transport_result(F,C.values))
+_transport_result(::AbstractCoeffField,C) = C isa _FringeMatrix ? C : copy(C)
 
 """Return the matrix carrying coordinates at grade `x` from source to target."""
 function identification_matrix(t::EncodingIdentification,x)
     F = Results._coefficient_field(t.source)
-    C = _fenc_identity(F,Modules.dim_at(t.source,x))
-    for e in t.path
-        s = e.link
-        a,b = s.reversed ? (e,s.previous) : (s.previous,e)
-        B = _step_matrix(a,b,s,x,F)
-        s.reversed && (B = _transport_inverse(F,B))
-        C = _fenc_product(B,C)
-    end
-    return C isa _FringeMatrix ? C : copy(C)
+    C = _fenc_identity(F isa RealField ? QQField() : F,Modules.dim_at(t.source,x))
+    return _transport_result(F,_apply_identification(t,x,F,C))
 end
 
 """
@@ -230,10 +242,11 @@ point entries retain their exact stored values.
 """
 function transport(t::EncodingIdentification,x,v::AbstractVector)
     F = Results._coefficient_field(t.source)
-    B = identification_matrix(t,x)
-    length(v)==size(B,2) || throw(DimensionMismatch("expected $(size(B,2)) coordinates"))
+    n = Modules.dim_at(t.source,x)
+    length(v)==n || throw(DimensionMismatch("expected $n coordinates"))
     u = coeff_type(F)[_fenc_coefficient(F,w) for w in v]
-    return B isa _FringeMatrix && B.form === :identity ? u : B*u
+    result = _apply_identification(t,x,F,_certificate_matrix(F,u))
+    return F isa RealField ? _transport_result(F,result) : result
 end
 
 function _retained_path(a,b,limit;records=true)

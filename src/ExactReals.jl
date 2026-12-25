@@ -187,6 +187,16 @@ Base.ceil(x::AlgebraicReal) = AlgebraicReal(ceil(BigInt, x))
 Base.trunc(x::AlgebraicReal) = AlgebraicReal(trunc(BigInt, x))
 Base.round(x::AlgebraicReal, mode::RoundingMode=RoundNearest) = AlgebraicReal(round(BigInt, x, mode))
 
+# Subtract the mean of the conjugates. This projection kills rational
+# translations and commutes with rational scaling.
+function _irrational_part(x::AlgebraicReal)
+    Nemo.is_rational(x.value) && return zero(x)
+    ring, _ = Nemo.polynomial_ring(Nemo.ZZ, :x; cached=false)
+    p = Nemo.minpoly(ring, x.value)
+    n = Nemo.degree(p)
+    return x + BigInt(Nemo.coeff(p,n-1)) // (n * BigInt(Nemo.coeff(p,n)))
+end
+
 function Base.show(io::IO, x::AlgebraicReal)
     if Nemo.is_rational(x.value)
         show(io, Rational{BigInt}(x))

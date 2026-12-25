@@ -3321,7 +3321,7 @@ function rectangle_signed_barcode_rank(sb::RectSignedBarcode{N};
     idx = ntuple(i -> Dict{Int,Int}(axes[i][j] => j for j in 1:dims[i]), N)
 
     # Directly accumulate rank values over comparable pairs.
-    limit = typemax(Int) ÷ max(1,length(sb.weights))
+    limit = div(typemax(Int), max(1,length(sb.weights)))
     T = eltype(sb.weights) === Int && max_abs_weight(sb) <= limit ? Int : BigInt
     w = zeros(T, (dims..., dims...))
     for (rect, wt) in zip(sb.rects, sb.weights)

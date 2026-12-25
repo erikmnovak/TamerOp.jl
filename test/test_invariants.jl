@@ -6633,7 +6633,7 @@ end
 end
 
 @testset "Large signed coefficients and numerical distances" begin
-    n = typemax(Int) ÷ 2 + 1
+    n = div(typemax(Int), 2) + 1
     pm = SM.point_signed_measure([0 n;n 0],([0,1],[0,1]))
     empty_measure = SM.point_signed_measure([0],([0],))
     @test SM.total_mass(empty_measure) == SM.total_variation(empty_measure) == 0
@@ -6667,18 +6667,18 @@ end
     for kind in (:gaussian,:laplacian)
         kernel(a,b,s=1.) = SM.point_signed_measure_kernel(atom(a),atom(b);kind,sigma=s)
         expected = kind === :gaussian ? exp(-0.5) : exp(-1.)
-        @test kernel(UInt(0),UInt(1)) ≈ expected
-        @test kernel(UInt(1),UInt(0)) ≈ expected
+        @test isapprox(kernel(UInt(0),UInt(1)), expected)
+        @test isapprox(kernel(UInt(1),UInt(0)), expected)
         @test kernel(0.,0.,1e-200) == 1
-        @test kernel(0.,1e200,1e200) ≈ expected
+        @test isapprox(kernel(0.,1e200,1e200), expected)
         @test kernel(Inf,Inf) == 1
         @test kernel(Inf,1.) == kernel(-Inf,Inf) == 0
         @test_throws ArgumentError kernel(NaN,0.)
     end
     @test SM.euler_distance([UInt(0)],[UInt(1)]) == 1
-    @test SM.euler_distance([typemax(Int)],[typemin(Int)];ord=Inf) ≈ Float64(4big(n)-1)
+    @test isapprox(SM.euler_distance([typemax(Int)],[typemin(Int)];ord=Inf), Float64(4big(n)-1))
     @test SM.euler_distance([2],[0];ord=2048) == 2
-    @test SM.euler_distance([2,2],[0,0];ord=2048) ≈ 2*2.0^(1/2048)
+    @test isapprox(SM.euler_distance([2,2],[0,0];ord=2048), 2*2.0^(1/2048))
 end
 
 @testset "Euler measures on products of chains" begin
@@ -6737,7 +6737,7 @@ end
     end
 
     # Compact zero maps allow very large stalks without a dense allocation.
-    n = typemax(Int) ÷ 2 + 11
+    n = div(typemax(Int), 2) + 11
     wide = product_measure("""
         parameter x real [0,inf)
         parameter y real [0,inf)

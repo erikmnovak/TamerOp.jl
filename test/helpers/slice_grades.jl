@@ -462,10 +462,10 @@
             make(v) = MI.MPLandscape(1,[0.,width],v,reshape(weights,1,:),[[1.]],offsets)
             return dist(make(values),make(zero(values));p)
         end
-        @test from_zero([1e180,1.],[1e-300,1e200],1.) ≈ 1e100
-        @test from_zero([1.],[4.],1e308) ≈ 2e154
-        @test from_zero([1.],[1e-200],1e-200) ≈ 1e-200
-        @test from_zero([1e200],[1e-160],1.;p=0.5) ≈ 1e-120
+        @test isapprox(from_zero([1e180,1.],[1e-300,1e200],1.), 1e100)
+        @test isapprox(from_zero([1.],[4.],1e308), 2e154)
+        @test isapprox(from_zero([1.],[1e-200],1e-200), 1e-200)
+        @test isapprox(from_zero([1e200],[1e-160],1.;p=0.5), 1e-120)
         os = [[0],[1]]
         a = land(split;os)
         b = land(split;os=reverse(os))
@@ -660,7 +660,7 @@
             opt = OPT.InvariantOptions(;threads)
             req = (; directions=[[1.]], offsets=[[0.],[10.]], ts=0:1,
                 weight=:none, offset_weights=[1e-200,1e200], cache, agg=:pmean)
-            @test S.sliced_bottleneck_distance(M,Z,pi,opt;req...,agg_p=2) ≈ 1e-200
+            @test isapprox(S.sliced_bottleneck_distance(M,Z,pi,opt;req...,agg_p=2), 1e-200)
             @test S.sliced_bottleneck_distance(M,Z,pi,opt;req...,agg_p=Inf) == 1
             @test S.sliced_bottleneck_distance(M,Z,pi,opt;req...,offset_weights=[0.,1.],agg_p=Inf) == 0
         end
@@ -669,7 +669,7 @@
         land(m) = mp_landscape(RES.EncodingResult(P,m,pi);req...,kmax=1,tgrid=0:2)
         a,b = land(M),land(Z)
         @test MI.mp_landscape_distance(a,b;p=Inf) == 1
-        @test MI.mp_landscape_distance(a,b;p=2) ≈ 1e-200
+        @test isapprox(MI.mp_landscape_distance(a,b;p=2), 1e-200)
     end
 
     @testset "Sliced power means, maxima and raw weights" begin
@@ -694,9 +694,9 @@
                 @test dist(Z; normalize_weights=false) == 4.
                 @test isapprox(dist(Z; agg=:pmean, normalize_weights=false), sqrt(8))
                 raw = (; normalize_weights=false, offset_weights=[1e308,1e308])
-                @test dist(Z; raw...,agg=:pmean,agg_p=2) ≈ sqrt(8.) * 1e154
-                @test dist(Z; raw...,agg=:mean,agg_norm=1e308) ≈ 4.
-                @test dist(Z; raw...,agg=:max,agg_norm=1e308) ≈ 2.
+                @test isapprox(dist(Z; raw...,agg=:pmean,agg_p=2), sqrt(8.) * 1e154)
+                @test isapprox(dist(Z; raw...,agg=:mean,agg_norm=1e308), 4.)
+                @test isapprox(dist(Z; raw...,agg=:max,agg_norm=1e308), 2.)
                 for divisor in (-1.,0.,Inf)
                     @test_throws ArgumentError dist(Z; agg_norm=divisor)
                 end

@@ -6632,6 +6632,55 @@ end
         (cache,sample_cache,box_cache,direction_cache,weight_cache))
 end
 
+@testset "Large signed coefficients and numerical distances" begin
+    n = typemax(Int) ÷ 2 + 1
+    pm = SM.point_signed_measure([0 n;n 0],([0,1],[0,1]))
+    empty_measure = SM.point_signed_measure([0],([0],))
+    @test SM.total_mass(empty_measure) == SM.total_variation(empty_measure) == 0
+    @test SM.max_abs_weight(pm) == 2big(n)
+    @test SM.total_variation(pm) == 4big(n)
+    @test only(SM.largest_terms(pm;n=1)).weight == -2big(n)
+    @test SM.truncate_point_signed_measure(pm;max_terms=1).wts == [-2big(n)]
+    @test SM.truncate_point_signed_measure(pm;min_abs_weight=1).wts == pm.wts
+
+    # The upset contains the top and its d immediate predecessors. The d
+    # principal upsets contribute d*m there, so the correction is (1-d)*m.
+    for d in (2,3), m in (1,n,n+1), method in (:local,:bulk), threads in (false,true)
+        ax = ntuple(_ -> [0,1],d)
+        top = ntuple(_ -> 1,d)
+        rank_at = (p,q) -> sum(p) >= 2d-1 ? m : 0
+        sb = SM.rectangle_signed_barcode(rank_at,ax;method,threads)
+        @test SM.coefficient(sb,SM.Rect{d}(top,top)) == (1-d)*big(m)
+        @test SM.total_mass(sb) == m
+        @test SM.total_variation(sb) == (2d-1)*big(m)
+        if d == 3
+            @test SM.truncate_signed_barcode(sb;max_terms=1).weights == [-2big(m)]
+        end
+        recovered = SM.rectangle_signed_barcode_rank(sb;threads)
+        for p in CartesianIndices(length.(ax)), q in CartesianIndices(length.(ax))
+            all(Tuple(p) .<= Tuple(q)) || continue
+            @test recovered[p,q] == rank_at(Tuple(p),Tuple(q))
+        end
+    end
+
+    atom(x) = SM.point_signed_measure([1],([x],))
+    for kind in (:gaussian,:laplacian)
+        kernel(a,b,s=1.) = SM.point_signed_measure_kernel(atom(a),atom(b);kind,sigma=s)
+        expected = kind === :gaussian ? exp(-0.5) : exp(-1.)
+        @test kernel(UInt(0),UInt(1)) ≈ expected
+        @test kernel(UInt(1),UInt(0)) ≈ expected
+        @test kernel(0.,0.,1e-200) == 1
+        @test kernel(0.,1e200,1e200) ≈ expected
+        @test kernel(Inf,Inf) == 1
+        @test kernel(Inf,1.) == kernel(-Inf,Inf) == 0
+        @test_throws ArgumentError kernel(NaN,0.)
+    end
+    @test SM.euler_distance([UInt(0)],[UInt(1)]) == 1
+    @test SM.euler_distance([typemax(Int)],[typemin(Int)];ord=Inf) ≈ Float64(4big(n)-1)
+    @test SM.euler_distance([2],[0];ord=2048) == 2
+    @test SM.euler_distance([2,2],[0,0];ord=2048) ≈ 2*2.0^(1/2048)
+end
+
 @testset "Euler measures on products of chains" begin
     rng = MersenneTwister(1203)
     for shape in ((4,), (3,2), (2,2,2), (2,3,1,2)), trial in 1:4

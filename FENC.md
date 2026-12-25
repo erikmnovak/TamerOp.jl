@@ -1091,9 +1091,10 @@ requirement. Reaching a limit does not establish that the file is invalid.
 - A callback `f(enc::EncodingResult)` passed to `invariant` can ask for
   just one map or rank. A callback taking a module can require full expansion.
 - The Euler signed measure can use dimensions alone. Computing the whole
-  dimension vector still visits the target vertices. On a Fenc product
-  with cuts, the default grid samples each cell once. A singleton between
-  two cuts at the same threshold gets its own sample. For a descending
+  dimension vector still visits the target vertices. For a box or a Fenc
+  classifier with cuts, `encoding_axes` records the walls. Two cuts at the
+  same threshold delimit a singleton. The default Euler grid samples each
+  cell once, including that singleton. For a descending
   parameter `k` the grid records `-k`, so its indices increase in the
   source order. If an integer difference overflows, the measure uses
   `BigInt` weights.

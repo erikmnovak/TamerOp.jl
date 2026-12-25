@@ -72,9 +72,14 @@ function ZnEncoding.critical_coordinates(pi::_FencMap)
 end
 
 function EncodingCore.axes_from_encoding(pi::_FencMap)
+    cuts = ZnEncoding.critical_coordinates(pi)
+    return pi.doc.domain === :lattice ? map(ZnEncoding._slab_axis,cuts) : cuts
+end
+
+function EncodingCore._sampling_axes(pi::_FencMap)
     d = pi.doc
     isempty(d.axes) && return nothing
-    d.domain === :lattice && return map(ZnEncoding._slab_axis,ZnEncoding.critical_coordinates(pi))
+    d.domain === :lattice && return EncodingCore.axes_from_encoding(pi)
     # One point per cell, in oriented coordinates. A strict cut and an
     # inclusive cut at the same value delimit a singleton. Sampling both at
     # the threshold would visit that singleton twice and miss its successor.

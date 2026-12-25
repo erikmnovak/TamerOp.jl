@@ -93,6 +93,16 @@ end
             @test rank_map(z,(x,),(x,)) == 1
         end
     end
+    for stop in (0.,2.)
+        b = boxes([[0.]],[stop])
+        saved = reopened_box(b)
+        @test EC.encoding_axes(b) == EC.encoding_axes(saved) == ([0.,stop],)
+        for z in (b,saved,coarsen(saved))
+            m = TamerOp.euler_signed_measure(z)
+            @test only(m.axes) == [-1.,0.,stop+1]
+            @test SM.surface_from_point_signed_measure(m) == [0,1,0]
+        end
+    end
     square = boxes([[0.,0.]],[1.,1.])
     cut = encode(read_fenc(IOBuffer("fenc\nfield Q\nparameters x y\ntarget cells\n" *
         "classifier cuts\naxis x >= root[2](-2,0,1)\naxis y\ndiagram constant 1\n")))

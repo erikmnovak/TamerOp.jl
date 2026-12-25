@@ -30,7 +30,7 @@ using ..Options: InvariantOptions
 using ..ExactReals: AlgebraicReal, _binary_rational
 using ..EncodingCore: PLikeEncodingMap, CompiledEncoding, GridEncodingMap,
                       locate, axes_from_encoding, dimension, representatives,
-                      _source_grid, _source_directions, _orient
+                      _source_grid, _source_directions, _orient, _sampling_axes
 using Statistics: mean
 using ..Stats: _wilson_interval
 using ..Encoding: EncodingMap
@@ -1115,8 +1115,10 @@ Compute the Euler characteristic surface of `obj` on a finite grid induced by
 
 The grid is chosen from `opts.axes`, `opts.axes_policy`, and
 `opts.max_axis_len` in the same way as the signed-measure helpers in this
-module. Grid and Fenc product axes use oriented coordinates,
-matching `axes_from_encoding(pi)`: a decreasing depth parameter `k` is indexed
+module. The default grid samples each cell of a box or Fenc cut classifier
+once. In contrast, `axes_from_encoding(pi)` can list both cuts that delimit
+a singleton. Grid and Fenc product axes use oriented coordinates.
+A decreasing depth parameter `k` is indexed
 by `-k`. This differs from individual `locate(pi, x)` calls, which accept
 physical parameter coordinates and apply the orientation themselves.
 """
@@ -1231,9 +1233,9 @@ function _choose_axes_real(pi::PLikeEncodingMap; axes=nothing, axes_policy::Symb
         if axes_policy === :as_given
             throw(ArgumentError("axes_policy=:as_given requires explicit axes"))
         elseif axes_policy === :encoding
-            return _normalize_axes_real(axes_from_encoding(pi))
+            return _normalize_axes_real(_sampling_axes(pi))
         elseif axes_policy === :coarsen
-            return coarsen_axes(_normalize_axes_real(axes_from_encoding(pi)), max_axis_len)
+            return coarsen_axes(_normalize_axes_real(_sampling_axes(pi)), max_axis_len)
         else
             error("unknown axes_policy=$axes_policy")
         end

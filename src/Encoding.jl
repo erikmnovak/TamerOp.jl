@@ -450,6 +450,7 @@ EncodingCore._supports_representatives(pi::PostcomposedEncodingMap) =
     EncodingCore._supports_representatives(pi.pi0)
 EncodingCore._source_grid(pi::PostcomposedEncodingMap) = EncodingCore._source_grid(pi.pi0)
 EncodingCore._grade_axes(pi::PostcomposedEncodingMap) = EncodingCore._grade_axes(pi.pi0)
+EncodingCore._sampling_axes(pi::PostcomposedEncodingMap) = EncodingCore._sampling_axes(pi.pi0)
 EncodingCore._sampling_bounds(pi::PostcomposedEncodingMap) = EncodingCore._sampling_bounds(pi.pi0)
 EncodingCore._sample_type(pi::PostcomposedEncodingMap) = EncodingCore._sample_type(pi.pi0)
 EncodingCore._rank_grade(pi::PostcomposedEncodingMap,x) = EncodingCore._rank_grade(pi.pi0,x)

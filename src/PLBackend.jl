@@ -36,7 +36,7 @@ using Random
 using LinearAlgebra
 
 import ..EncodingCore: locate, locate_many!, locate_many, dimension, representatives, axes_from_encoding, _classifier_size,
-                       _rank_grade, _check_grade_coordinates
+                       _rank_grade, _check_grade_coordinates, _sampling_axes
 import ..RegionGeometry: region_weights_exact, region_weights, region_volume, region_bbox, region_diameter, region_adjacency,
                          region_boundary_measure, region_boundary_measure_breakdown,
                          region_centroid, region_principal_directions,
@@ -436,6 +436,16 @@ end
 
 # Return the axis coordinate lists for this encoding.
 axes_from_encoding(pi::PLEncodingMapBoxes) = pi.coords
+
+# Match the grades chosen after saving the classifier as Fenc. A birth
+# includes its wall. The cell after a closed death starts strictly above it.
+function _sampling_axes(pi::PLEncodingMapBoxes)
+    return ntuple(pi.n) do i
+        c = pi.coords[i]
+        [j > 0 && pi.coord_flags[i][j] == 0x01 ? QQ(c[j]) : _cell_rep_axis(c,j)
+         for j in 0:length(c)]
+    end
+end
 
 function lower_bounds end
 function upper_bounds end

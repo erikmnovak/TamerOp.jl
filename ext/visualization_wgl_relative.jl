@@ -1,3 +1,21 @@
+# WGLMakie throttles motion and sends button changes without coordinates.
+# Send each endpoint before the canvas handles the button, including on a
+# replacement canvas after the selection changes.
+function _relative_pointer_positions!(client, dom)
+    WGLMakie.Bonito.onload(client, dom, WGLMakie.Bonito.js"""
+        function(element) {
+            function position(event) {
+                const screen = event.target.wglmakie_screen;
+                if (event.button !== 0 || !screen) return;
+                const point = window.WGL.events2unitless(screen, event);
+                screen.comm.notify({mouseposition: point});
+            }
+            element.addEventListener("mousedown", position, true);
+            element.addEventListener("mouseup", position, true);
+        }
+    """)
+end
+
 # Source gestures create validated pairs; hover never runs algebra.
 function _render_relative_inspector(spec;display=:inline,figure=nothing,size=nothing,style=VIZ.VisualStyle())
     VIZ._check_visual_render_options(;display,figure,size,style)
@@ -177,7 +195,9 @@ function _render_relative_inspector(spec;display=:inline,figure=nothing,size=not
         row(label("Set common A entry (blank restores K)",entry),delay),
         row(maps,label("Quotient witness index",witness),representative,reset,close_button),
         B.DOM.p(error_text;id="$dom_id-error",role="alert",style="white-space:pre-line"),
-        B.DOM.p(status_text;id="$dom_id-status",role="status"),B.DOM.p(hover_text;id="$dom_id-hover",role="status"),
+        B.DOM.p(status_text;id="$dom_id-status",role="status"),
+        # Keep the canvas still as the pointer moves on and off cells.
+        B.DOM.p(hover_text;id="$dom_id-hover",role="status",style="min-height:1lh"),
         B.DOM.div(content;style="max-width:100%;overflow:auto",tabindex="0",var"aria-label"="Source geometry and persistence charts"),
         B.DOM.div(readout;id="$dom_id-readout"),
         B.DOM.div(table;id="$dom_id-table",style="max-width:100%;overflow:auto",tabindex="0",var"aria-label"="Exact source cell and entry grade table");id=dom_id,
@@ -189,6 +209,7 @@ function _render_relative_inspector(spec;display=:inline,figure=nothing,size=not
         end
         if browser_client[]===nothing
             browser_client[]=client;_inspection_keyboard_navigation!(client,dom)
+            axis[] isa M.Axis && _relative_pointer_positions!(client,dom)
             push!(observers,M.on(client.on_close) do ended;ended && dispose();nothing;end)
         end
         dom

@@ -236,7 +236,9 @@ spaces the times evenly and includes both endpoints for two or more samples.
 When an integer coordinate varies, it chooses up to `nsteps` distinct integer
 times. For an integral offset and rational direction, each denominator on
 an integer axis must divide the time. For example, `dir=[1//3,2//3]` from
-the origin on the integer plane admits multiples of three. Every sample,
+the origin on the integer plane admits multiples of three. A fractional
+offset can shift the admissible times. With offset `[1//2,1//2]` and
+direction `[1//2,1//2]`, automatic sampling uses odd integers. Every sample,
 including each time supplied in `ts`, must give integral coordinates on
 the integer axes. Rational and algebraic Fenc samples retain their exact values.
 
@@ -6077,30 +6079,66 @@ end
 _slice_reduction(task) = task.weight_mode === :scale ? :max : _slice_agg(task.agg)
 _skip_zero_weight(mode) = mode in (:max, :mean, :sum, :pmean, :pnorm)
 
+# A small power can still contribute after multiplication by a large mass.
+# Signal loss of range so the caller can repeat the reduction with wider exponents.
+@inline function _weighted_power(x, scale, p, mass)
+    iszero(x) && return zero(scale)
+    ratio = x / scale
+    power = ratio^p
+    term = mass * power
+    if scale isa Float64 && (ratio < floatmin(Float64) || power < floatmin(Float64) ||
+                             mass < floatmin(Float64) || term < floatmin(Float64))
+        return nothing
+    end
+    return term
+end
+
+@inline function _rescaled_power_root(total, scale, p)
+    root = total^inv(p)
+    scale isa Float64 && (root < floatmin(Float64) || !isfinite(root)) && return nothing
+    return scale * root
+end
+
+function _weighted_slice_distance(d, W, mode, scale, task, ::Type{T}) where T
+    powers = mode === :pnorm || mode === :pmean
+    average = mode === :mean || mode === :pmean
+    p = T(task.agg_p)
+    total = denom = zero(T)
+    for i in eachindex(d)
+        iszero(W[i]) && continue
+        w, x = T(W[i]), T(d[i])
+        average && (denom += w)
+        term = powers ? _weighted_power(x, T(scale), p, w) : w * x
+        term === nothing && return nothing
+        T === Float64 && !iszero(x) && abs(term) < floatmin(Float64) && return nothing
+        total = mode === :max ? max(total, term) : total + term
+    end
+    if average
+        iszero(denom) && return 0.0
+        T === Float64 && !isfinite(denom) && return nothing
+        iszero(total) && return 0.0
+        total /= denom
+        T === Float64 && abs(total) < floatmin(Float64) && return nothing
+    end
+    T === Float64 && !isfinite(total) && return nothing
+    value = powers ? _rescaled_power_root(total,T(scale),p) : total
+    value === nothing && return nothing
+    T === Float64 && powers && (!isfinite(value) || value < floatmin(Float64)) && return nothing
+    return Float64(value / T(task.agg_norm))
+end
+
 function _reduce_slice_distances(d, W, task)
     mode = _slice_reduction(task)
-    if mode === :maximum
-        result = maximum(d; init=0.0)
-    elseif mode === :max
-        result = maximum((W[i]*d[i] for i in eachindex(d) if W[i] > 0); init=0.0)
-    elseif mode === :mean || mode === :sum
-        denom = mode === :mean ? sum(W) : 1.0
-        iszero(denom) && return 0.0
-        result = sum(W[i] * d[i] for i in eachindex(d) if W[i] > 0; init=0.0) / denom
-    elseif mode === :pmean || mode === :pnorm
-        p = task.agg_p
+    mode === :maximum && return maximum(d; init=0.0) / task.agg_norm
+    _skip_zero_weight(mode) || return mode(d) / task.agg_norm
+    scale = 1.0
+    if mode === :pmean || mode === :pnorm
         scale = maximum((d[i] for i in eachindex(d) if W[i] > 0); init=0.0)
-        if isinf(p) || iszero(scale) || isinf(scale)
-            result = scale
-        else
-            total = sum(W[i] * (d[i]/scale)^p for i in eachindex(d) if W[i] > 0)
-            mode === :pmean && (total /= sum(W))
-            result = scale * total^(1/p)
-        end
-    else
-        result = mode(d)
+        (isinf(task.agg_p) || iszero(scale) || isinf(scale)) && return scale / task.agg_norm
     end
-    return result / task.agg_norm
+    result = _weighted_slice_distance(d, W, mode, scale, task, Float64)
+    result === nothing && return _weighted_slice_distance(d, W, mode, scale, task, BigFloat)
+    return result
 end
 
 function _run_slice_distance_from_barcodes(bcsM, bcsN, W, task::SliceDistanceTask)::Float64

@@ -165,6 +165,34 @@
         end
     end
 
+    @testset "Finite source bounds survive coarsening" begin
+        for axis in ("integer [0,10]","integer (-1,11)","real [0,10]")
+            e = encode(read_fenc(IOBuffer("fenc product\nfield Q\nparameter t $axis\n" *
+                "target cells\nclassifier cuts\naxis t >= 2 >= 10\ndiagram constant 1\n")))
+            for z in (e,coarsen(e),reopen(coarsen(e))), cache in (nothing,CM.SessionCache())
+                @test line(z,nothing;nsteps=11,cache) == Dict((0,11)=>1)
+                @test line(z,nothing;tmin=0,tmax=4,nsteps=5,cache) == Dict((0,5)=>1)
+            end
+        end
+    end
+
+    @testset "Translated lattice lines" begin
+        e = encode(read_fenc(IOBuffer("fenc product\nfield Q\nparameter x integer\n" *
+            "parameter y integer\ntarget cells\nclassifier cuts\naxis x >= 1\naxis y >= 1\ndiagram constant 1\n")))
+        for z in (e,coarsen(e),reopen(e)), cache in (nothing,CM.SessionCache())
+            req = (;x=[1//2,1//2],d=[1,1],normalize_dirs=:L1,cache)
+            @test line(z,nothing;req...,tmin=0,tmax=4) == line(z,[1,3];req...) == Dict((1,5)=>1)
+            @test_throws ArgumentError line(z,[0,1];req...)
+            @test_throws ArgumentError line(z,nothing;req...,x=[0,1//2],tmin=0,tmax=4)
+        end
+        # The joint condition is t odd and t = 2 mod 3.
+        samples(;kw...) = last(S.slice_chain(e.pi,[1//2,1//3],[1//2,1//3],
+            OPT.InvariantOptions();dedup=false,kw...))
+        @test samples(tmin=-9,tmax=11) == [-7,-1,5,11]
+        @test samples(tmin=-9,tmax=11,nsteps=2) == [-7,11]
+        @test isempty(samples(tmin=0,tmax=4))
+    end
+
     @testset "Only moving lattice coordinates constrain the sample times" begin
         e = encode(read_fenc(IOBuffer("""
             fenc product
@@ -426,6 +454,18 @@
             a,b = (land(chain_encoding(t,m);t,tg) for m in 0:1)
             @test isapprox(dist(a,b;p), h*h^(1/p); rtol=1e-12, atol=0)
         end
+        # A constant height on each slice contributes width * weight * height^2.
+        # Here the small normalized height has the larger contribution.
+        function from_zero(heights, weights, width; p=2)
+            values = repeat(reshape(heights,1,:,1,1),1,1,1,2)
+            offsets = [[Float64(i)] for i in eachindex(heights)]
+            make(v) = MI.MPLandscape(1,[0.,width],v,reshape(weights,1,:),[[1.]],offsets)
+            return dist(make(values),make(zero(values));p)
+        end
+        @test from_zero([1e180,1.],[1e-300,1e200],1.) ≈ 1e100
+        @test from_zero([1.],[4.],1e308) ≈ 2e154
+        @test from_zero([1.],[1e-200],1e-200) ≈ 1e-200
+        @test from_zero([1e200],[1e-160],1.;p=0.5) ≈ 1e-120
         os = [[0],[1]]
         a = land(split;os)
         b = land(split;os=reverse(os))
@@ -590,6 +630,10 @@
                 end
                 @test dist(Z; normalize_weights=false) == 4.
                 @test isapprox(dist(Z; agg=:pmean, normalize_weights=false), sqrt(8))
+                raw = (; normalize_weights=false, offset_weights=[1e308,1e308])
+                @test dist(Z; raw...,agg=:pmean,agg_p=2) ≈ sqrt(8.) * 1e154
+                @test dist(Z; raw...,agg=:mean,agg_norm=1e308) ≈ 4.
+                @test dist(Z; raw...,agg=:max,agg_norm=1e308) ≈ 2.
                 for divisor in (-1.,0.,Inf)
                     @test_throws ArgumentError dist(Z; agg_norm=divisor)
                 end

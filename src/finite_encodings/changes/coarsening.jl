@@ -27,7 +27,7 @@ end
 
 function _constant_dimension(d)
     d === nothing && return nothing
-    _fenc_ready(d)
+    _require_validated(d)
     d.diagram === :constant && return d.data
     if d.diagram === :matrices
         dims = d.data.dims.first
@@ -38,7 +38,7 @@ function _constant_dimension(d)
         # The same active submatrix gives the same ordered image basis
         # everywhere. Compute its rank once, even for a repeated identity.
         all(r -> _fixed_region(d.order,r),d.data.spec.exprs) || return nothing
-        return _fenc_fringe_rank(d.data,1,1)
+        return _fringe_diagram_rank(d.data,1,1)
     end
     return nothing
 end
@@ -54,7 +54,7 @@ function _chain_order(P)
     length(P.succ) == length(P.pred) == P.n-1 || return nothing
     empty_edges = Int[]
     adj = [get(P.succ,i,empty_edges) for i in 1:P.n]
-    order = _fenc_topo(P.n,adj)
+    order = _topological_order(P.n,adj)
     all(i -> order[i+1] in adj[order[i]],1:P.n-1) || return nothing
     return order
 end
@@ -100,7 +100,7 @@ function _block_composition(inner,outer;max_runs=nothing)
             out.ends[end] = stop
         else
             max_runs === nothing || length(out.ends) < max_runs ||
-                _fenc_limit("the projected label table exceeds max_cells=$max_runs")
+                _unsupported("the projected label table exceeds max_cells=$max_runs")
             push!(out.ends,stop)
             push!(out.first,label)
             push!(out.ranges,false)
@@ -127,20 +127,6 @@ function _block_composition(inner,outer;max_runs=nothing)
     return out
 end
 
-function _write_reduction_source(io,d)
-    println(io,d.domain === :real ? "fenc" : "fenc $(d.domain)")
-    println(io,_fenc_field(d.field))
-    if d.domain === :finite
-        _fenc_write_finite_source(io,d.source)
-    elseif d.domain === :product
-        for (name,axis) in zip(d.parameters,d.source)
-            _fenc_write_parameter(io,name,axis)
-        end
-    else
-        println(io,"parameters ",join(d.parameters,' '))
-    end
-end
-
 function _block_generators(labels,r)
     isempty(r.generators) && return r.generators
     if labels isa _GridProjection
@@ -152,76 +138,61 @@ end
 
 # Keep the original rows, columns and coefficients in their original order.
 # Send each generator to the block containing it.
-function _write_block_fringe(io,data,blocks)
-    doc,spec = data.doc,data.spec
-    println(io,"diagram fringe")
-    for (name,r) in zip(spec.names,spec.exprs)
-        ids = _block_generators(blocks.labels,r)
-        formula = r.kind === :all ? "true" : r.kind === :empty ? "false" :
-                  string(r.kind,"(",join(ids,','),")")
-        println(io,"region ",name," = ",formula)
-    end
-    # Family indices refer to the old target. Resolve them before writing
-    # a different target. Ordinary repetitions keep their compact notation.
-    cols = isempty(doc.families) ? doc.columns : spec.names[spec.cols]
-    rows = isempty(doc.families) ? doc.rows : spec.names[spec.rows]
-    _fringe_write_list(io,"columns",cols,blocks.vertices)
-    _fringe_write_list(io,"rows",rows,blocks.vertices)
-    _fringe_write_matrix(io,doc.matrix,_fringe_storage(doc.matrix,:auto))
+function _project_fringe(data, labels, order)
+    doc, spec = data.doc, data.spec
+    regions = [_FiniteRegion(r.kind, _block_generators(labels,r)) for r in spec.exprs]
+    definitions = Dict(zip(spec.names,regions))
+    projected = (; spec.names, exprs=regions, spec.cols, spec.rows, order, definitions)
+    return _FringeDiagram(doc, projected)
 end
 
-function _block_document(d,blocks;max_cells=_FENC_MAX_CELLS)
-    io = IOBuffer()
-    _write_reduction_source(io,d)
-    grid = blocks.labels isa _GridProjection
+function _project_labels(d, labels, max_cells)
+    grid = labels isa _GridProjection
+    if grid && isempty(d.assignments)
+        identity = _Assignment([d.order.n],[1],trues(1))
+        return _block_composition(identity,labels;max_runs=max_cells)
+    end
+    for assignment in Iterators.reverse(d.assignments)
+        limit = grid && max_cells !== nothing ? max(max_cells,length(assignment.ends)) : nothing
+        labels = _block_composition(assignment,labels;max_runs=limit)
+    end
+    return labels
+end
+
+function _block_model(d,blocks; max_cells=_DEFAULT_MAX_CELLS)
+    labels = blocks.labels
+    grid = labels isa _GridProjection
+    order = _product_order(grid ? labels.widths : [blocks.vertices])
+    data = _project_fringe(d.data,labels,order)
+    common = (;d.domain, d.parameters, d.source, order)
     if grid && d.target === :cells
-        _write_grid_cuts(io,d,blocks.labels)
-    else
-        order = grid ? "grid "*join(blocks.labels.widths,' ') : "chain"
-        println(io,"target\nvertices ",blocks.vertices,"\nrelations ",order)
-        if d.classifier === :regions
-            _fenc_write_cases(io,((c.label,c.formula) for c in d.cases),(blocks.labels,))
-        else
-            if d.domain === :finite
-                println(io,"classifier table")
-            else
-                println(io,"classifier cuts")
-                _fenc_write_cuts(io,d)
-            end
-            labels = blocks.labels
-            if grid && isempty(d.assignments)
-                identity = _Assignment([d.order.n],[1],trues(1))
-                labels = _block_composition(identity,labels;max_runs=max_cells)
-            end
-            for assignment in Iterators.reverse(d.assignments)
-                limit = grid && max_cells !== nothing ? max(max_cells,length(assignment.ends)) : nothing
-                labels = _block_composition(assignment,labels;max_runs=limit)
-            end
-            _fenc_list(io,"labels",labels)
-        end
+        axes = _project_axes(d.axes,labels)
+        return _presentation(d.field, data; common..., target=:cells, classifier=:cuts, axes)
+    elseif d.classifier === :regions
+        cases = [_RegionCase(labels[c.label],c.formula,c.predicate) for c in d.cases]
+        return _presentation(d.field, data; common..., target=:declared, classifier=:regions, cases)
     end
-    _write_block_fringe(io,d.data,blocks)
-    return read_fenc(seekstart(io))
+    assignment = _project_labels(d,labels,max_cells)
+    classifier = d.domain === :finite ? :table : :cuts
+    return _presentation(d.field, data; common..., target=:declared, classifier,
+                         axes=d.axes, assignments=[assignment])
 end
 
-function _constant_document(d,n)
-    io = IOBuffer()
-    _write_reduction_source(io,d)
+function _constant_model(d,n)
+    common = (;d.domain, d.parameters, d.source)
     if d.domain === :finite
-        println(io,"target\nvertices 1\nrelations 0\nclassifier table")
-        println(io,d.source.n == 0 ? "labels ()" : "labels 1*$(d.source.n)")
-    else
-        println(io,"target cells\nclassifier cuts")
-        for name in d.parameters
-            println(io,"axis ",name)
-        end
+        labels = d.source.n == 0 ? _Assignment(Int[],Int[],BitVector()) :
+                                   _Assignment([d.source.n],[1],falses(1))
+        return _presentation(d.field, n; common..., target=:declared,
+                             order=_sparse_order(1), classifier=:table, assignments=[labels])
     end
-    println(io,"diagram constant ",n)
-    return read_fenc(seekstart(io))
+    axes = [_CutAxis(QQ[],BitVector(),zero(QQ),1) for _ in d.source]
+    return _presentation(d.field, n; common..., target=:cells,
+                         order=_product_order(ones(Int,length(axes))), classifier=:cuts, axes)
 end
 
 function _coarsening_plan(enc,method=:auto)
-    d = _original_fenc(enc)
+    d = _original_model(enc)
     dimension = _constant_dimension(d)
     blocks = method === :auto && dimension === nothing ? _fringe_blocks(d) : nothing
     route = if dimension !== nothing
@@ -231,20 +202,20 @@ function _coarsening_plan(enc,method=:auto)
     elseif method === :auto && _quotient_grid(d)
         :joins
     else
-        enc.H !== nothing && !(enc.M isa _FencModule) ? :fringe : :module
+        enc.H !== nothing && !(enc.M isa _CompactDiagram) ? :fringe : :module
     end
     table_runs = route === :grid ? _grid_table_runs(d,blocks.labels) : nothing
     return (;route,dimension,blocks,table_runs)
 end
 
-function _reduce_diagram(enc,plan;max_cells=_FENC_MAX_CELLS)
-    d = _original_fenc(enc)
+function _reduce_diagram(enc,plan;max_cells=_DEFAULT_MAX_CELLS)
+    d = _original_model(enc)
     if max_cells !== nothing && plan.table_runs !== nothing && plan.table_runs > max_cells
-        _fenc_limit("the projected label table has $(plan.table_runs) runs, exceeding max_cells=$max_cells")
+        _unsupported("the projected label table has $(plan.table_runs) runs, exceeding max_cells=$max_cells")
     end
-    doc = plan.blocks === nothing ? _constant_document(d,plan.dimension) :
-                                    _block_document(d,plan.blocks;max_cells)
-    coarse = _fenc_result(doc;max_regions=enc.M.limit)
+    doc = plan.blocks === nothing ? _constant_model(d,plan.dimension) :
+                                    _block_model(d,plan.blocks;max_cells)
+    coarse = _encoding_result(doc;max_regions=enc.M.limit)
     return _with_link(coarse,_EncodingStep(enc,:coarsening,(;)))
 end
 
@@ -252,7 +223,7 @@ end
 # across adjacent intervals. Every other map is an identity or a composite.
 function _chain_diagrams_equal(d,e,u,v,limit)
     _same_classifier(d,e,limit) || return false
-    d.diagram === e.diagram && _same_fenc_diagram(d,e,limit) && return true
+    d.diagram === e.diagram && _same_diagram(d,e,limit) && return true
     chain = something(u,v)
     n = d.order.n
     ends = Int[n]
@@ -271,10 +242,10 @@ function _chain_diagrams_equal(d,e,u,v,limit)
     end
     for k in unique!(ends)
         i = chain.order[k]
-        _fenc_dim(d,i) == _fenc_dim(e,i) || return false
+        _label_dimension(d,i) == _label_dimension(e,i) || return false
         k == n && continue
         j = chain.order[k+1]
-        _fenc_same_map(_fenc_arrow(d,i,j),_fenc_arrow(e,i,j)) || return false
+        _same_map(_label_map(d,i,j),_label_map(e,i,j)) || return false
     end
     return true
 end
@@ -286,11 +257,79 @@ function _chain_comparison(x,y,blocks,mode,limit)
     u,v = blocks
     _chain_diagrams_equal(x,y,u,v,limit) && return true,x,y
     mode === :encoding && return false,x,y
-    left = u === nothing ? x : _block_document(x,u)
+    left = u === nothing ? x : _block_model(x,u)
     if mode === :coarsening
         return _chain_diagrams_equal(left,y,_chain_blocks(left),v,limit),x,y
     end
-    right = v === nothing ? y : _block_document(y,v)
+    right = v === nothing ? y : _block_model(y,v)
     equal = _chain_diagrams_equal(left,right,_chain_blocks(left),_chain_blocks(right),limit)
     return equal,left,right
+end
+
+_quotient_grid(d) = d !== nothing && d.diagram === :quotient && d.classifier === :cuts
+
+# A quotient is determined by the ordered generators, sparse relations,
+# and the predicate at which each enters. Unused cuts affect none of them.
+function _same_birth(d,p,e,q)
+    for k in 1:2
+        i,j = p[k]-1,q[k]-1
+        if i == 0 || j == 0
+            i == j || return false
+        else
+            a,b = d.axes[k],e.axes[k]
+            _cut_value(a,i) == _cut_value(b,j) || return false
+            (!isempty(a.strict) && a.strict[i]) == (!isempty(b.strict) && b.strict[j]) || return false
+        end
+    end
+    return true
+end
+
+function _same_quotient(d,e)
+    d !== nothing && e !== nothing && d.diagram === e.diagram === :quotient || return false
+    _require_validated(d)
+    _require_validated(e)
+    d.field == e.field || return false
+    _common_source(d,e)
+    a,b = d.data,e.data
+    a.columns == b.columns || return false
+    return all(_same_birth(d,p,e,q) for (p,q) in zip(a.births,b.births)) &&
+           all(_same_birth(d,p,e,q) for (p,q) in zip(a.relations,b.relations))
+end
+
+# Joins have the same active rows and columns as their cells. A collapse
+# can change basis and needs the validated transport through its fiber.
+function _quotient_factors(d,e)
+    # On cells the collapse is a function of the old label exactly when
+    # the new boundaries respect those cells. Equal axes suffice. Joins
+    # depend only on the common activation predicates.
+    return _quotient_grid(d) && (e.classifier === :joins ||
+        all(_same_tests(x,y) for (x,y) in zip(d.axes,e.axes)))
+end
+
+function _quotient_identity(d,e,mode)
+    mode in (:pullback,:coarsening) && _same_quotient(d,e) || return false
+    (d.classifier === :collapse || e.classifier === :collapse) && return false
+    return mode === :pullback || _quotient_factors(d,e)
+end
+
+function _quotient_encoding(d,cl,max_regions,contractions,max_cells)
+    doc = _quotient_model(d.field,d.domain,d.parameters,d.source,d.axes,d.data,cl;
+                          contractions,max_cells)
+    return _encoding_result(doc;max_regions)
+end
+
+"""
+    reclassify(enc; classifier, contractions=nothing, max_cells=250_000)
+
+Change a planar quotient to `:cuts`, `:joins`, or `:collapse` directly
+from its sparse presentation. For `:collapse`, give rectangles in the
+original cell coordinates. The original domain, axes and quotient bases
+are retained. Use `identification` to transport vectors between classifiers.
+"""
+function reclassify(enc::EncodingResult;classifier::Symbol,contractions=nothing,max_cells=_DEFAULT_MAX_CELLS)
+    d = _original_model(enc)
+    d !== nothing && d.diagram === :quotient ||
+        _unsupported("reclassification requires a planar quotient presentation")
+    result = _encoding_call(() -> _quotient_encoding(d,classifier,enc.M.limit,contractions,max_cells))
+    return _with_link(result,_EncodingStep(enc,:quotient,(;)))
 end

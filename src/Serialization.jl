@@ -42,13 +42,40 @@ using JSON3
 using SHA
 using SparseArrays
 using LinearAlgebra: Diagonal
-import ..FieldLinAlg
-import ..ChangeOfPosets
-import ..DerivedFunctors: basis, coordinates, representative
+import ..FiniteEncodings
+# Existing callers can still qualify these names through Serialization.
+# All methods on the mathematical objects live in FiniteEncodings.
+import ..FiniteEncodings:
+    cell_transport, active_generators, active_relations, check_encoding_equivalence,
+    check_coarsening, encoding_representative, encoding_requirements, reclassify,
+    LazyJointEncoding, translated_encodings, EncodingFiber, encoding_fiber, is_realized,
+    EncodingIdentification, identification, identification_source, identification_target,
+    identification_matrix, transport, compose_identifications, check_identification,
+    UnsupportedFenc, UnsupportedFringe, fenc_summary
+import ..FiniteEncodings:
+    _Assignment, _COORDINATE_POLYNOMIAL_RING, _Cell, _CompactDiagram, _Contraction, _CutAxis,
+    _DEFAULT_MAX_CELLS, _FiniteFringeMap, _FiniteGrades, _FiniteRegion, _FringeEdges,
+    _FringeExpr, _FringeMatrix, _JoinIndex, _JointClassifier, _Model, _Partition, _PartitionMap,
+    _Presentation, _QuotientPresentation, _RegionCase
+import ..FiniteEncodings:
+    _fringe_acyclic, _fringe_assert, _fringe_bits, _fringe_boolean, _fringe_contains,
+    _fringe_coordinates, _fringe_declarations, _fringe_diagram, _fringe_diagram_rank,
+    _fringe_edge!, _fringe_entries, _fringe_error, _fringe_grade, _fringe_grid_edges,
+    _fringe_leq, _fringe_literal, _fringe_nnz, _fringe_node, _fringe_poset, _fringe_reachable,
+    _fringe_sat, _fringe_selected_rank, _fringe_solver, _fringe_unsupported
+import ..FiniteEncodings:
+    _cell_leq, _cell_representative, _check_cell_budget, _checked_step, _classifier_stages,
+    _coordinate_root_data, _coordinate_roots, _cut_axis, _cut_value, _encoding_call,
+    _encoding_error, _encoding_result, _endpoint_labels, _finite_grades, _from_scc,
+    _identity_map, _label_id, _last_axis_order, _matrix_diagram, _model, _order_structure,
+    _original_model, _partition, _presentation, _product_order, _project_assignment!,
+    _project_regions!, _quotient_encoding, _quotient_index, _range_axis, _refinement_limit,
+    _same_map, _same_tests, _source_partition, _sparse_order, _target_and_map, _target_rank,
+    _target_size, _unsupported, _visit_label_runs
+import ..DerivedFunctors: basis, coordinates
 import Nemo
-using ..ExactReals: AlgebraicReal, _binary_rational
+using ..ExactReals: AlgebraicReal
 
-import ..CoreModules
 import ..DataTypes
 import ..FiniteFringe
 import ..Modules, ..EncodingCore, ..Results, ..Encoding
@@ -67,15 +94,13 @@ using ..DataTypes: PointCloud, ImageNd, GraphData, EmbeddedPlanarGraph2D, Graded
                    edge_columns
 using ..Options: FiltrationSpec, ConstructionBudget, ConstructionOptions, PipelineOptions, EncodingOptions
 using ..EncodingCore: GridEncodingMap, CompiledEncoding
-using ..EncodingCore: _GradeAxis, _GradeValue, _grade_value, _orient, _axis_precedes,
-                      _in_axis, _oriented_bounds, _axis_description
+using ..EncodingCore: _GradeAxis, _GradeValue, _grade_value, _orient
 using ..Results: EncodingResult
 import ..Results: materialize_module, _result_payload_poset, _module_materialized, encoding_presentation
 import ..ChainComplexes: describe
 import ..ZnEncoding
 import ..PLPolyhedra
 import ..PLBackend
-import ..IndicatorResolutions: pmodule_from_fringe, fringe_presentation
 
 const PIPELINE_SCHEMA_VERSION = 3
 const TAMER_FEATURE_SCHEMA_VERSION = v"0.2.0"
@@ -92,28 +117,14 @@ include("serialization/fringe_matrices.jl")
 include("serialization/fringe_finite.jl")
 include("serialization/fringe_discrete.jl")
 include("serialization/fringe_export.jl")
-include("serialization/fringe_chains.jl")
 include("serialization/fringe_geometry.jl")
 include("serialization/fringe_queries.jl")
 include("serialization/fenc.jl")
 include("serialization/fenc_coordinates.jl")
 include("serialization/fenc_orders.jl")
 include("serialization/fenc_quotients.jl")
-include("serialization/fenc_collapse.jl")
-include("serialization/fenc_queries.jl")
-include("serialization/fenc_classifiers.jl")
 include("serialization/fenc_export.jl")
-include("serialization/fenc_transport.jl")
-include("serialization/fenc_refinement.jl")
-include("serialization/fenc_grid_reductions.jl")
-include("serialization/fenc_reductions.jl")
-include("serialization/fenc_equivalence.jl")
-include("serialization/fenc_implicit.jl")
-include("serialization/fenc_identification.jl")
 include("serialization/fenc_identification_io.jl")
-include("serialization/fenc_generators.jl")
-include("serialization/fenc_fiber_models.jl")
-include("serialization/fenc_fibers.jl")
 include("serialization/external_cas.jl")
 include("serialization/owned_mppi.jl")
 include("serialization/owned_persistence.jl")

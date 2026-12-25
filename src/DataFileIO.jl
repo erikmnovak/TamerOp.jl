@@ -1202,7 +1202,7 @@ function inspect_data_file(path::AbstractString;
     sample_rows >= 0 || throw(ArgumentError("inspect_data_file: sample_rows must be >= 0."))
     f = _resolve_file_format(format, path, opts)
     if f == :fenc
-        domain, field = open(io -> Serialization._fenc_call(() -> Serialization._fenc_preamble(io)),path)
+        domain, field = open(io -> Serialization._encoding_call(() -> Serialization._fenc_preamble(io)),path)
         return DataFileInspectionSummary(abspath(path),f,:fenc,(:fenc,),nothing,nothing,
             nothing,nothing,nothing,Vector{Vector{String}}(),(;domain,field))
     elseif f == :fringe

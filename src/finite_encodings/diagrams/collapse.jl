@@ -1,18 +1,18 @@
 # A cut at i joins cells i and i+1 over an interval of the other axis.
 # Store one sorted union per cut, regardless of overlapping input records.
-struct _FencSteps
+struct _ContractionSteps
     cuts::Vector{NTuple{3,Int}}
 end
-function _fenc_steps(boxes)
+function _contraction_steps(boxes)
     cuts = NTuple{3,Int}[]
     sum(b->widen(b[2])-b[1],boxes;init=Int128(0)) <= 20_000_000 ||
-        _fenc_limit("too many step intervals before merging")
+        _unsupported("too many step intervals before merging")
     for (a,b,l,h) in boxes, i in a:b-1
         push!(cuts,(i,l,h))
     end
-    return _fenc_merge_steps!(cuts)
+    return _merge_steps!(cuts)
 end
-function _fenc_merge_steps!(cuts)
+function _merge_steps!(cuts)
     issorted(cuts) || sort!(cuts)
     k=0
     for (i,l,h) in cuts
@@ -23,10 +23,10 @@ function _fenc_merge_steps!(cuts)
             cuts[k]=(i,l,h)
         end
     end
-    return _FencSteps(resize!(cuts,k))
+    return _ContractionSteps(resize!(cuts,k))
 end
 
-function _fenc_cross(S,i,l,h)
+function _first_crossing(S,i,l,h)
     l>h && return 0
     v = S.cuts
     k = searchsortedlast(v,(i,l,typemax(Int)))
@@ -34,11 +34,11 @@ function _fenc_cross(S,i,l,h)
     k<length(v) && v[k+1][1]==i && v[k+1][2]<=h && return v[k+1][2]
     return 0
 end
-_fenc_marked(S,i,j) = _fenc_cross(S,i,j,j)>0
+_marked_step(S,i,j) = _first_crossing(S,i,j,j)>0
 
 # Select the kth missing vertical step using the Fenwick tree of present
 # steps. Missing steps separate chains. The fictitious final level is absent.
-function _fenc_gap(tree,k)
+function _missing_step(tree,k)
     k==0 && return 0
     i=0
     mask=prevpow(2,length(tree))
@@ -52,7 +52,7 @@ function _fenc_gap(tree,k)
     end
     return i+1
 end
-function _fenc_events(v,m,offset)
+function _step_events(v,m,offset)
     head=zeros(Int,m+1)
     links=Vector{Int}(undef,length(v))
     for k in eachindex(v)
@@ -63,22 +63,22 @@ function _fenc_events(v,m,offset)
 end
 
 struct _MatchedGrid
-    h::_FencSteps
-    v::_FencSteps
+    h::_ContractionSteps
+    v::_ContractionSteps
     m::Int
     n::Int
     ends::Vector{Int}
     count::Int
 end
-function _fenc_active_steps(v,m,n)
-    add,anext=_fenc_events(v.cuts,m,1)
-    drop,dnext=_fenc_events(v.cuts,m,2)
+function _active_steps(v,m,n)
+    add,anext=_step_events(v.cuts,m,1)
+    drop,dnext=_step_events(v.cuts,m,2)
     tree=zeros(Int,n)
     function toggle(i,delta)
         head,links = delta == 1 ? (add,anext) : (drop,dnext)
         k=head[i]
         while k!=0
-            _fenc_add!(tree,v.cuts[k][1],delta)
+            _prefix_add!(tree,v.cuts[k][1],delta)
             k=links[k]
         end
     end
@@ -89,30 +89,30 @@ end
 # Three contracted sides of a commuting square force the fourth. Extend
 # each contact along the vertical steps present in both adjacent columns.
 # The tree gives the two endpoints without tracing each side of a strip.
-function _fenc_complete_steps(h,v,m,n)
-    tree,toggle = _fenc_active_steps(v,m,n)
+function _complete_steps(h,v,m,n)
+    tree,toggle = _active_steps(v,m,n)
     cuts = copy(h.cuts)
     k = 1
     for i in 1:m-1
         toggle(i+1,-1)
         while k <= length(cuts) && cuts[k][1] == i
             _,l,t = cuts[k]
-            a = _fenc_gap(tree,l-1-_fenc_sum(tree,l-1))+1
-            b = _fenc_gap(tree,t-_fenc_sum(tree,t-1))
+            a = _missing_step(tree,l-1-_prefix_sum(tree,l-1))+1
+            b = _missing_step(tree,t-_prefix_sum(tree,t-1))
             cuts[k] = (i,a,b)
             k += 1
         end
         toggle(i+1,1)
     end
-    return _fenc_merge_steps!(cuts)
+    return _merge_steps!(cuts)
 end
 
 # Compare contacts on both sides of each cut and on their intersection.
 # See the column argument in the Fenc implementation guide.
-function _fenc_sweep(h,v,m,n)
-    tree,toggle = _fenc_active_steps(v,m,n)
+function _sweep_steps(h,v,m,n)
+    tree,toggle = _active_steps(v,m,n)
     ends=Vector{Int}(undef,m)
-    ends[1]=n-_fenc_sum(tree,n)
+    ends[1]=n-_prefix_sum(tree,n)
     start=1
     rising=false
     bounds=_Cell[]
@@ -123,58 +123,58 @@ function _fenc_sweep(h,v,m,n)
         prev=0
         while stop<=length(h.cuts) && h.cuts[stop][1]==i
             _,l,t=h.cuts[stop]
-            low=_fenc_sum(tree,l-1)
-            high=_fenc_sum(tree,t-1)
-            prev>0 && low-_fenc_sum(tree,prev-1)==l-prev && return nothing
+            low=_prefix_sum(tree,l-1)
+            high=_prefix_sum(tree,t-1)
+            prev>0 && low-_prefix_sum(tree,prev-1)==l-prev && return nothing
             left+=high-low
             contacts+=t-l+1
-            push!(bounds,(_fenc_gap(tree,l-1-low)+1,_fenc_gap(tree,t-high)))
+            push!(bounds,(_missing_step(tree,l-1-low)+1,_missing_step(tree,t-high)))
             prev=t
             stop+=1
         end
         toggle(i+1,-1)
         for j in start:stop-1
             _,l,t=h.cuts[j]
-            both+=_fenc_sum(tree,t-1)-_fenc_sum(tree,l-1)
+            both+=_prefix_sum(tree,t-1)-_prefix_sum(tree,l-1)
         end
         toggle(i+1,1)
         prev=0
         for j in start:stop-1
             _,l,t=h.cuts[j]
-            low=_fenc_sum(tree,l-1)
-            high=_fenc_sum(tree,t-1)
-            prev>0 && low-_fenc_sum(tree,prev-1)==l-prev && return nothing
+            low=_prefix_sum(tree,l-1)
+            high=_prefix_sum(tree,t-1)
+            prev>0 && low-_prefix_sum(tree,prev-1)==l-prev && return nothing
             right+=high-low
             a,b=bounds[j-start+1]
-            rising |= _fenc_gap(tree,l-1-low)+1>a || _fenc_gap(tree,t-high)>b
+            rising |= _missing_step(tree,l-1-low)+1>a || _missing_step(tree,t-high)>b
             prev=t
         end
         left==both==right || return nothing
-        ends[i+1]=ends[i]+(n-_fenc_sum(tree,n))-(contacts-both)
+        ends[i+1]=ends[i]+(n-_prefix_sum(tree,n))-(contacts-both)
         start=stop
     end
-    rising && _fenc_error("cycle in the projected order")
+    rising && _encoding_error("cycle in the projected order")
     return _MatchedGrid(h,v,m,n,ends,last(ends))
 end
-function _fenc_slab(S,x,y,n)
+function _step_slab(S,x,y,n)
     l=r=x
-    while l>1 && _fenc_marked(S,l-1,y)
+    while l>1 && _marked_step(S,l-1,y)
         l-=1
     end
-    while r<n && _fenc_marked(S,r,y)
+    while r<n && _marked_step(S,r,y)
         r+=1
     end
     return l,r
 end
-function _fenc_rep(I::_MatchedGrid,p)
+function _cell_representative(I::_MatchedGrid,p)
     x,y=p
     while true
-        a,b=_fenc_slab(I.v,y,x,I.n)
-        k=_fenc_cross(I.h,x-1,a,b)
+        a,b=_step_slab(I.v,y,x,I.n)
+        k=_first_crossing(I.h,x-1,a,b)
         k==0 && return (x,a)
         y=k
         x-=1
-        while x>1 && _fenc_marked(I.h,x-1,y)
+        while x>1 && _marked_step(I.h,x-1,y)
             x-=1
         end
     end
@@ -182,8 +182,8 @@ end
 
 # The reachable cells in each column are a suffix. A backwards step is
 # available exactly on a contraction. Save paths only for matrix queries.
-function _fenc_route(I,p,q,save)
-    _fenc_below(p,q) && return save ? _Cell[p,q] : true
+function _collapse_route(I,p,q,save)
+    _cell_leq(p,q) && return save ? _Cell[p,q] : true
     lows=fill(I.n+1,I.m)
     active=falses(I.m)
     queue=Int[]
@@ -195,7 +195,7 @@ function _fenc_route(I,p,q,save)
     end
     function lower(x,y,link)
         y<lows[x] || return
-        bot,_=_fenc_slab(I.v,y,x,I.n)
+        bot,_=_step_slab(I.v,y,x,I.n)
         lows[x]=bot
         if save
             heads[x]=extend(x,bot,extend(x,y,link))
@@ -211,13 +211,13 @@ function _fenc_route(I,p,q,save)
         link=save ? heads[x] : 0
         x<I.m && lower(x+1,y,link)
         if x>1
-            k=_fenc_cross(I.h,x-1,y,I.n)
+            k=_first_crossing(I.h,x-1,y,I.n)
             k>0 && k<lows[x-1] && lower(x-1,k,extend(x,k,link))
         end
     end
     yes=lows[q[1]]<=q[2]
     save || return yes
-    yes || _fenc_error("labels are incomparable in this direction")
+    yes || _encoding_error("labels are incomparable in this direction")
     route=_Cell[q]
     k=heads[q[1]]
     while k!=0
@@ -238,8 +238,8 @@ struct _ComponentGrid{K}
     maps::Dict{_Cell,Matrix{K}}
     count::Int
 end
-_fenc_rep(I::_ComponentGrid,p) = I.labels[I.cells[p...]]
-function _fenc_components(q,h,v,m,n,F)
+_cell_representative(I::_ComponentGrid,p) = I.labels[I.cells[p...]]
+function _component_grid(q,h,v,m,n,F)
     K=coeff_type(F)
     labels=_Cell[]
     ids=zeros(Int,m,n)
@@ -248,24 +248,24 @@ function _fenc_components(q,h,v,m,n,F)
         ids[x,y]==0 || continue
         root=(x,y)
         push!(labels,root)
-        dim = _fenc_grid_rank(q,root,root)
+        dim = _quotient_rank(q,root,root)
         ids[x,y]=length(labels)
-        trans[x,y]=Matrix(_fenc_identity(F,dim))
+        trans[x,y]=Matrix(_identity_map(F,dim))
         todo=_Cell[root]
         for p in todo
             i,j=p
             for (r,S,a,b) in (((i-1,j),h,i-1,j),((i+1,j),h,i,j),
                               ((i,j-1),v,j-1,i),((i,j+1),v,j,i))
-                _fenc_marked(S,a,b) || continue
+                _marked_step(S,a,b) || continue
                 ids[r...]==0 || continue
                 ids[r...]=length(labels)
-                step=p<r ? _fenc_inverse(F,_fenc_grid_map(q,p,r)) : _fenc_grid_map(q,r,p)
+                step=p<r ? _inverse_map(F,_quotient_map(q,p,r)) : _quotient_map(q,r,p)
                 trans[r...]=trans[p...]*step
                 push!(todo,r)
             end
         end
     end
-    P=_fenc_order(length(labels))
+    P=_sparse_order(length(labels))
     maps=Dict{_Cell,Matrix{K}}()
     for i in 1:m, j in 1:n
         p=(i,j)
@@ -273,13 +273,13 @@ function _fenc_components(q,h,v,m,n,F)
         for r in ((i+1,j),(i,j+1))
             r[1]<=m && r[2]<=n || continue
             b=ids[r...]
-            lhs=trans[r...]*_fenc_grid_map(q,p,r)
+            lhs=trans[r...]*_quotient_map(q,p,r)
             if a==b
-                lhs==trans[p...] || _fenc_error("nonidentity loop in a component")
+                lhs==trans[p...] || _encoding_error("nonidentity loop in a component")
             else
-                C=lhs*_fenc_inverse(F,trans[p...])
+                C=lhs*_inverse_map(F,trans[p...])
                 if haskey(maps,(a,b))
-                    maps[(a,b)]==C || _fenc_error("inconsistent projected arrows")
+                    maps[(a,b)]==C || _encoding_error("inconsistent projected arrows")
                 else
                     _fringe_edge!(P,a,b)
                     maps[(a,b)]=C
@@ -288,27 +288,27 @@ function _fenc_components(q,h,v,m,n,F)
         end
     end
     adj=[get(P.succ,a,Int[]) for a in 1:P.n]
-    _fenc_paths(F,adj,_fenc_topo(P.n,adj),maps)
+    _check_paths(F,adj,_topological_order(P.n,adj),maps)
     return _ComponentGrid(labels,Dict(v=>i for (i,v) in enumerate(labels)),ids,P,maps,P.n)
 end
 
-function _fenc_collapse(q,boxes,sizes,F,limit)
+function _collapse_index(q,boxes,sizes,F,limit)
     m,n=sizes
-    widen(m)+n<=20_000_000 || _fenc_limit("axis index is too large for the contraction sweep")
-    h = _fenc_steps(b for (dir,b) in boxes if dir == 1)
-    v = _fenc_steps((l,r,a,b) for (dir,(a,b,l,r)) in boxes if dir == 2)
-    I=_fenc_sweep(h,v,m,n)
-    _fenc_check_steps(q,h,1)
-    _fenc_check_steps(q,v,2)
+    widen(m)+n<=20_000_000 || _unsupported("axis index is too large for the contraction sweep")
+    h = _contraction_steps(b for (dir,b) in boxes if dir == 1)
+    v = _contraction_steps((l,r,a,b) for (dir,(a,b,l,r)) in boxes if dir == 2)
+    I=_sweep_steps(h,v,m,n)
+    _check_steps(q,h,1)
+    _check_steps(q,v,2)
     I!==nothing && return I
     # Completing squares cannot merge two components. Keep the original
     # records for export and for the general validator.
-    hh = _fenc_complete_steps(h,v,m,n)
-    vv = _fenc_complete_steps(v,hh,n,m)
+    hh = _complete_steps(h,v,m,n)
+    vv = _complete_steps(v,hh,n,m)
     if hh.cuts != h.cuts || vv.cuts != v.cuts
-        I = _fenc_sweep(hh,vv,m,n)
+        I = _sweep_steps(hh,vv,m,n)
         I !== nothing && return I
     end
-    limit===nothing || m*n<=limit || _fenc_limit("general contraction exceeds max_cells=$limit")
-    return _fenc_components(q,h,v,m,n,F)
+    limit===nothing || m*n<=limit || _unsupported("general contraction exceeds max_cells=$limit")
+    return _component_grid(q,h,v,m,n,F)
 end

@@ -95,7 +95,8 @@ include("ChangeOfPosets.jl")
 include("Interleavings.jl")
 include("Pruning.jl")
 
-# 11) File formats and external adapters
+# 11) Finite encodings, then file formats and external adapters
+include("FiniteEncodings.jl")
 include("Serialization.jl")
 
 # 12) Shared invariant plumbing + invariants and summaries
@@ -237,6 +238,7 @@ import ..Modules
 import ..AbelianCategories
 import ..IndicatorResolutions
 import ..FlangeZn
+import ..FiniteEncodings
 import ..Serialization
 import ..SyntheticData
 import ..Visualization
@@ -305,12 +307,12 @@ _bind_api_list!(@__MODULE__, _ROOT, SIMPLE_API)
 _bind_api_bindings!(@__MODULE__, ADVANCED_ONLY_API_BINDINGS)
 @doc (@doc DataIngestion.ComponentFiltration) ComponentFiltration
 @doc (@doc Serialization.FencDocument) FencDocument
-@doc (@doc Serialization.LazyJointEncoding) LazyJointEncoding
-@doc (@doc Serialization.EncodingFiber) EncodingFiber
-@doc (@doc Serialization.EncodingIdentification) EncodingIdentification
-@doc (@doc Serialization.UnsupportedFenc) UnsupportedFenc
+@doc (@doc FiniteEncodings.LazyJointEncoding) LazyJointEncoding
+@doc (@doc FiniteEncodings.EncodingFiber) EncodingFiber
+@doc (@doc FiniteEncodings.EncodingIdentification) EncodingIdentification
+@doc (@doc FiniteEncodings.UnsupportedFenc) UnsupportedFenc
 @doc (@doc Serialization.FringeDocument) FringeDocument
-@doc (@doc Serialization.UnsupportedFringe) UnsupportedFringe
+@doc (@doc FiniteEncodings.UnsupportedFringe) UnsupportedFringe
 @doc (@doc Serialization.SCC2020) SCC2020
 _assert_api_list_defined!(@__MODULE__, ADVANCED_API; label="ADVANCED_API")
 

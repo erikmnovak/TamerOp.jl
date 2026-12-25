@@ -103,32 +103,21 @@ function _visual_classifier_text(enc)
     buf = IOBuffer()
     if grid !== nothing && _fenc_cell_target(grid)
         _fenc_check_grid(grid,enc.P)
-        _fenc_write_window(buf,nothing,grid,() -> println(buf,"\ntarget cells"))
-    elseif pi isa CompiledEncoding && pi.pi isa _FencMap
-        source = pi.pi.doc
-        source isa FencDocument || return source.text
-        source.target === :image && _fenc_limit("a classifier on the image requires its quotient diagram")
-        # A change of field may have retained a classifier from an exact file.
-        input = IOBuffer()
-        write_fenc(input,source)
-        seekstart(input)
-        println(buf,_fenc_record(input))
-        _fenc_record(input) # coefficient field
-        while true
-            record = _fenc_record(input)
-            first(split(record)) == "diagram" && break
-            println(buf,record)
-        end
+        _fenc_write_window(buf,nothing,grid)
+    elseif pi isa CompiledEncoding && pi.pi isa _PartitionMap && pi.pi.partition isa _Partition
+        partition = pi.pi.partition
+        partition.target === :image && _unsupported("a classifier on the image requires its quotient diagram")
+        _write_partition(buf, partition)
     else
         order,_,_ = _fringe_export_order(enc.P)
-        _fenc_write_classifier(buf,nothing,pi,enc.presentation,order)
+        _fenc_write_classifier(buf,nothing,pi,order)
     end
     return String(take!(buf))
 end
 
 function _visual_encoding_source(enc,max_vertices)
     _visual_source_vertex_budget(nvertices(enc.P),max_vertices)
-    if enc.M isa _FencModule
+    if enc.M isa _CompactDiagram
         buf = IOBuffer()
         write_fenc(buf,enc)
     else
@@ -160,8 +149,8 @@ function _visual_exact_encoding(p,max_vertices)
     keys = has_fringe ? ("source_kind","fenc","fringe") : ("source_kind","fenc")
     _visual_data_keys(p,keys,"encoding source payload")
     d = read_fenc(IOBuffer(p["fenc"]))
-    _visual_source_vertex_budget(_fenc_size(d),max_vertices)
-    enc = _fenc_result(d;max_regions=max_vertices)
+    _visual_source_vertex_budget(_target_size(d),max_vertices)
+    enc = _encoding_result(d;max_regions=max_vertices)
     has_fringe || return enc
     f = read_fringe(IOBuffer(p["fringe"]);validation=:syntax)
     f.domain === :finite && f.field == d.field ||
@@ -172,14 +161,14 @@ function _visual_exact_encoding(p,max_vertices)
         throw(ArgumentError("the retained presentation and diagram have different labelled orders"))
     # Different bases can describe the same spaces. Check necessary
     # invariants without populating the diagram's module cache.
-    data = (; doc=f, spec)
+    data = _fringe_diagram(f, spec)
     for v in 1:nvertices(enc.P)
-        _fenc_fringe_rank(data,v,v) == Modules.dim_at(enc.M,v) ||
+        _fringe_diagram_rank(data,v,v) == Modules.dim_at(enc.M,v) ||
             throw(ArgumentError("retained presentation disagrees with the dimension at vertex $v"))
     end
     for (u,v) in FiniteFringe.cover_edges(enc.P)
-        a,b = _fenc_endpoints(enc.M,u,v)
-        _fenc_fringe_rank(data,u,v) == _fenc_target_rank(d,a,b) ||
+        a,b = _endpoint_labels(enc.M,u,v)
+        _fringe_diagram_rank(data,u,v) == _target_rank(d,a,b) ||
             throw(ArgumentError("retained presentation disagrees with the rank on cover $u to $v"))
     end
     H = _fringe_native(f,spec,enc.P)
@@ -192,11 +181,12 @@ function _visual_numeric_encoding(p,max_vertices)
     M.field isa RealField || throw(ArgumentError("expected numerical coefficient field"))
     text = p["classifier"]
     io = IOBuffer(text)
-    source = _fenc_read_classifier(io,_fenc_domain(io),true)
-    source.target === :image && _fenc_error("a numerical view requires an independent classifier")
-    _fringe_record(io) === nothing || _fenc_error("unexpected record after classifier")
-    _visual_source_vertex_budget(_fenc_size(source),max_vertices)
-    P,pi = _fenc_target_and_map(merge(source,(;text)),max_vertices)
+    records, _ = _fenc_read_classifier(io,_fenc_domain(io),true)
+    source = _partition(; records...)
+    source.target === :image && _encoding_error("a numerical view requires an independent classifier")
+    _fringe_record(io) === nothing || _encoding_error("unexpected record after classifier")
+    _visual_source_vertex_budget(_target_size(source),max_vertices)
+    P,pi = _target_and_map(source,max_vertices)
     FiniteFringe.poset_equal(P,M.Q) || throw(ArgumentError("classifier and module have different targets"))
     if pi isa GridEncodingMap
         pi = GridEncodingMap(M.Q,pi.coords;orientation=pi.orientation,integer_axes=pi.integer_axes)

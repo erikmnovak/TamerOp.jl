@@ -61,16 +61,12 @@ Base.getindex(g::_GridProjection,i::Int) = first(_block_run(g,i))
 
 # For a cell classifier keep the cuts themselves. There is no table
 # between the original grid and the product of the reduced axes.
-function _write_grid_cuts(io,d,g)
-    println(io,"target cells\nclassifier cuts")
-    for k in eachindex(d.axes)
-        a,source = d.axes[k],d.source[k]
-        indices = @view g.ends[k][1:end-1]
-        flags = isempty(a.written_strict) ? falses(length(indices)) : a.written_strict[indices]
-        # Integer strict cuts were shifted by one for lookup. Undo that
-        # shift before writing the original comparison in its direction.
-        values = [_fenc_cut(a,i) - Int(source.integer && flags[j]) for (j,i) in enumerate(indices)]
-        _fenc_write_axis(io,d.parameters[k],values,flags;direction=source.direction)
+function _project_axes(axes, g::_GridProjection)
+    return map(axes,g.ends) do axis,ends
+        ids = @view ends[1:end-1]
+        values = _GradeValue[_cut_value(axis,i) for i in ids]
+        select(flags) = isempty(flags) ? falses(length(ids)) : flags[ids]
+        _CutAxis(values,select(axis.strict),zero(QQ),length(ends),select(axis.written_strict))
     end
 end
 
@@ -106,22 +102,22 @@ function _verify_grid(d,e,u,v,mode,max_regions,max_cells)
     _refinement_limit(prod(widths),max_cells,"max_cells")
     for p in CartesianIndices(widths)
         cell = ntuple(k -> ends[k][p[k]],length(widths))
-        i = _fenc_number(sizes,cell)
-        if _fenc_dim(d,i) != _fenc_dim(e,i)
+        i = _cell_number(sizes,cell)
+        if _label_dimension(d,i) != _label_dimension(e,i)
             reason = "different dimensions at grid cell $cell"
             mode === :pullback && throw(_ComparisonObstruction(reason))
-            _fenc_error(reason)
+            _encoding_error(reason)
         end
         for k in eachindex(widths)
             p[k] == widths[k] && continue
             next = Base.setindex(cell,ends[k][p[k]+1],k)
-            j = _fenc_number(sizes,next)
-            L,R = _fenc_arrow(d,i,j),_fenc_arrow(e,i,j)
-            _fenc_same_map(L,R) && continue
-            if mode === :pullback && _fenc_rank(d.field,L) != _fenc_rank(e.field,R)
+            j = _cell_number(sizes,next)
+            L,R = _label_map(d,i,j),_label_map(e,i,j)
+            _same_map(L,R) && continue
+            if mode === :pullback && _matrix_rank(d.field,L) != _matrix_rank(e.field,R)
                 throw(_ComparisonObstruction("different ranks from grid cell $cell to $next"))
             end
-            _fenc_error("different matrices from grid cell $cell to $next")
+            _encoding_error("different matrices from grid cell $cell to $next")
         end
     end
     return true
@@ -142,7 +138,7 @@ function _grid_comparison(x,y,blocks,mode,max_regions,max_cells)
         partition === nothing && return d
         runs = isempty(other.assignments) ? 0 : length(first(other.assignments).ends)
         limit = max_cells === nothing ? nothing : max(max_cells,runs)
-        return _block_document(d,partition;max_cells=limit)
+        return _block_model(d,partition;max_cells=limit)
     end
     left = reduce_to_blocks(x,u,y)
     _same_records(left,y,max_cells) && return true,x,y

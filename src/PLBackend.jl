@@ -50,14 +50,20 @@ import ..RegionGeometry: region_weights_exact, region_weights, region_volume, re
 
 # ------------------------------- Shapes ---------------------------------------
 
+# Equality of walls is mathematical equality, including both signs of zero.
+# Normalize before building sets, dictionaries and sorted event arrays.
+_box_walls(v) = any(x -> iszero(x) && signbit(x),v) ? map(x -> iszero(x) ? 0.0 : x,v) : v
+
 "Axis-aligned upset: x[i] >= ell[i] for all i."
 struct BoxUpset
     ell::Vector{Float64}
+    BoxUpset(ell::Vector{Float64}) = new(_box_walls(ell))
 end
 
 "Axis-aligned downset: x[i] <= u[i] for all i."
 struct BoxDownset
     u::Vector{Float64}
+    BoxDownset(u::Vector{Float64}) = new(_box_walls(u))
 end
 
 # -----------------------------------------------------------------------------
@@ -609,7 +615,7 @@ wrappers.
     # Mixed comparisons preserve rational/BigFloat queries on either side of a
     # split even when converting the query to Float64 would land on that split.
     if !is_uniform || !(xi isa Union{Float16,Float32,Float64})
-        return searchsortedlast(ci, xi)
+        return searchsortedlast(ci, xi; lt=(<))
     end
     x = Float64(xi) # lossless for these three floating-point types
     x < ci[1] && return 0
@@ -667,22 +673,20 @@ lookup:
 Shared closed birth/death walls have their own cells, so boundary queries use
 that same direct table and retain every realized signature.
 """
-function locate(pi::PLEncodingMapBoxes{N,MY,MZ}, x::AbstractVector{<:Real}; mode::Symbol=:fast) where {N,MY,MZ}
+locate(pi::PLEncodingMapBoxes, x::AbstractVector{<:Real}; mode::Symbol=:fast) =
+    _locate_box(pi,x,mode)
+
+# Specialize the homogeneous tuple fallback as well as mixed tuples.
+# Collecting can round an exact coordinate during promotion.
+locate(pi::PLEncodingMapBoxes, x::NTuple{N,<:Real}; mode::Symbol=:fast) where N =
+    _locate_box(pi,x,mode)
+locate(pi::PLEncodingMapBoxes, x::Tuple{Vararg{Real}}; mode::Symbol=:fast) =
+    _locate_box(pi,x,mode)
+
+@inline function _locate_box(pi,x,mode)
     _ = validate_pl_mode(mode)
     length(x) == pi.n || error("locate: expected x of length $(pi.n), got $(length(x))")
     isempty(pi.cell_to_region) && error("locate: missing cell_to_region table; construct via encode_fringe_boxes")
-
-    return pi.cell_to_region[_cell_index(pi, x)]
-end
-
-# Allocation-free tuple dispatch for point location.
-# Without this, EncodingCore.locate(::AbstractPLikeEncodingMap, ::NTuple) falls back
-# to collect(x), which allocates (and breaks the @allocated == 0 tests).
-function locate(pi::PLEncodingMapBoxes{N,MY,MZ}, x::NTuple{N,T}; mode::Symbol=:fast) where {N,MY,MZ,T<:Real}
-    _ = validate_pl_mode(mode)
-    N == pi.n || error("locate: expected x of length $(pi.n), got $N")
-    isempty(pi.cell_to_region) && error("locate: missing cell_to_region table; construct via encode_fringe_boxes")
-
     return pi.cell_to_region[_cell_index(pi, x)]
 end
 

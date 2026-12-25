@@ -49,7 +49,7 @@ function EncodingCore._outside_window(pi::_FencMap,x)
     d = pi.doc
     d.domain === :product && x isa Union{AbstractVector,Tuple} &&
         length(x) == length(d.source) && all(t -> t isa Real && isfinite(t),x) &&
-        any(i -> !_in_axis(d.source[i],x[i]),eachindex(d.source))
+        any(i -> !_in_axis(d.source[i],_grade_value(x[i])),eachindex(d.source))
 end
 EncodingCore._supports_axes(pi::_FencMap) = !isempty(pi.doc.axes)
 EncodingCore._supports_representatives(pi::_FencMap) = pi.doc.classifier !== :regions
@@ -72,8 +72,17 @@ function ZnEncoding.critical_coordinates(pi::_FencMap)
 end
 
 function EncodingCore.axes_from_encoding(pi::_FencMap)
-    cuts = ZnEncoding.critical_coordinates(pi)
-    return pi.doc.domain === :lattice ? map(ZnEncoding._slab_axis,cuts) : cuts
+    d = pi.doc
+    isempty(d.axes) && return nothing
+    d.domain === :lattice && return map(ZnEncoding._slab_axis,ZnEncoding.critical_coordinates(pi))
+    # One point per cell, in oriented coordinates. A strict cut and an
+    # inclusive cut at the same value delimit a singleton. Sampling both at
+    # the threshold would visit that singleton twice and miss its successor.
+    return ntuple(length(d.axes)) do i
+        a,cuts = d.source[i],d.axes[i]
+        iszero(cuts.step) || _fenc_guard(cuts.size-1,pi.limit)
+        [_orient(a.direction,_fenc_sample(a,cuts,j)) for j in 1:cuts.size]
+    end
 end
 
 # Work in increasing order. A closed left endpoint also handles singleton
@@ -100,7 +109,12 @@ function EncodingCore._sampling_bounds(pi::_FencMap)
     isempty(d.axes) && return nothing
     return ntuple(length(d.axes)) do i
         axis, cuts = d.source[i], d.axes[i]
-        minmax(_fenc_sample(axis,cuts,1), _fenc_sample(axis,cuts,cuts.size))
+        # Use the actual extremum whenever the domain has one. A
+        # representative only supplies a finite endpoint on an open side.
+        lo,hi,lc,rc = _oriented_bounds(axis)
+        first_grade = lc ? _orient(axis.direction,lo) : _fenc_sample(axis,cuts,1)
+        last_grade = rc ? _orient(axis.direction,hi) : _fenc_sample(axis,cuts,cuts.size)
+        minmax(first_grade,last_grade)
     end
 end
 

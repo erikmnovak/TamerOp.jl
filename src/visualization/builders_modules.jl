@@ -20,7 +20,7 @@ end
 
 function _inspection_can_probe(enc::EncodingResult)
     pi = _inspection_classifier(encoding_map(enc))
-    pi isa Serialization._FencMap && return Serialization._fenc_cut_plane(pi;draw=false) !== nothing
+    pi isa FiniteEncodings._PartitionMap && return FiniteEncodings._cut_plane(pi;draw=false) !== nothing
     return _inspection_has_geometry(enc)
 end
 
@@ -193,8 +193,8 @@ function _inspection_readout(obj, dims, selection, label_relation, matrix_limit)
     end
     # Own the inspection snapshot without building unrelated cover maps.
     arrow = Modules.structure_map(obj; source=u, target=v)
-    A = arrow isa Union{Serialization._FringeMatrix,SparseMatrixCSC} ? deepcopy(arrow) : Matrix(arrow)
-    r = Serialization._fenc_rank(field, A)
+    A = arrow isa Union{FiniteEncodings._FringeMatrix,SparseMatrixCSC} ? deepcopy(arrow) : Matrix(arrow)
+    r = FiniteEncodings._matrix_rank(field, A)
     rows = 1:min(size(A, 1), matrix_limit[1])
     cols = 1:min(size(A, 2), matrix_limit[2])
     entries = [_matrix_coefficient_text(A[i, j]) for i in rows, j in cols]
@@ -231,7 +231,7 @@ function _inspection_region_panel(enc, selection; box=nothing, prepared=nothing)
 end
 
 _can_draw_order(M,P,limit=10_000) = nvertices(P) <= min(limit,10_000)
-_can_draw_order(M::Serialization._FencModule,P,limit=10_000) =
+_can_draw_order(M::FiniteEncodings._CompactDiagram,P,limit=10_000) =
     nvertices(P) <= min(limit,10_000,something(M.limit,10_000))
 
 # The view and the reader can each limit the drawing. Keep the original

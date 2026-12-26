@@ -2215,6 +2215,28 @@ function _slice_weight_matrix(wdir, woff, normalize::Bool)
     return _check_slice_weights(wdir * woff')
 end
 
+# A vector assigns one weight per offset. A matrix can assign different
+# weights to the same offset in different directions. Never normalize the
+# caller's array in place. Arrangement queries also allow zero total mass.
+function _sample_weights(wdir, offsets, spec, normalize; allow_zero=false)
+    if spec isa AbstractMatrix
+        size(spec) == (length(wdir), length(offsets)) ||
+            throw(DimensionMismatch("offset_weights must have one row per direction and one column per offset"))
+        _check_slice_weights(wdir)
+        _check_slice_weights(spec)
+        weights = wdir .* Float64.(spec)
+        if normalize && any(i -> !isfinite(weights[i]) ||
+                (weights[i] < floatmin(Float64) && spec[i] > 0 && wdir[i[1]] > 0),
+                CartesianIndices(weights))
+            weights = BigFloat.(wdir) .* BigFloat.(spec)
+        end
+        return _prepare_slice_weights!(weights, normalize && !(allow_zero && iszero(weights)))
+    end
+    woff = _offset_sample_weights(offsets, spec)
+    normalize = normalize && !(allow_zero && (iszero(wdir) || iszero(woff)))
+    return _slice_weight_matrix(wdir, woff, normalize)
+end
+
 # For finite sampled offsets (slice_barcodes sampling). Distinct from interval weights.
 function _offset_sample_weights(offs::AbstractVector, spec)
     n = length(offs)
@@ -5878,9 +5900,7 @@ function compile_slice_plan(
     @inbounds for i in 1:nd
         wdir[i] = _encoding_direction_weight(pi, dirs_vec[i], direction_weight)
     end
-    woff = _offset_sample_weights(offs_vec, offset_weights)
-
-    W = _slice_weight_matrix(wdir,woff,normalize_weights)
+    W = _sample_weights(wdir, offs_vec, offset_weights, normalize_weights)
 
     ns = nd * no
     chain_len = zeros(Int, ns)
@@ -6240,20 +6260,7 @@ function _landscape_feature_cache(
     kmax::Int;
     threads::Bool,
 )
-    out = Vector{Vector{Float64}}(undef, length(bcs))
-    if threads && Threads.nthreads() > 1
-        Threads.@threads for idx in eachindex(out)
-            local pl
-            pl = persistence_landscape(bcs[idx]; kmax=kmax, tgrid=tgrid)
-            out[idx] = _landscape_feature_vector(pl)
-        end
-    else
-        @inbounds for idx in eachindex(out)
-            pl = persistence_landscape(bcs[idx]; kmax=kmax, tgrid=tgrid)
-            out[idx] = _landscape_feature_vector(pl)
-        end
-    end
-    return out
+    return vec(_map_slice_features(_LandscapeMap(kmax, tgrid), bcs; threads))
 end
 
 function _landscape_feature_cache(
@@ -6562,10 +6569,9 @@ This mirrors the "geometric slicing" API of `mp_landscape`:
 
 Weights:
 - `direction_weight` applies `_direction_weight` (e.g. :lesnick_l1).
-- `offset_weights` can be:
-  * `nothing` (uniform), or
-  * a vector of length `length(offsets)`, or
-  * a function `x0 -> weight`.
+- `offset_weights` accepts a vector indexed by offset, a matrix indexed by
+  direction and offset, or a function of the offset. The default gives all
+  offsets equal weight.
 
 Returns a [`SliceBarcodesResult`](@ref) carrying the barcode grid, weight
 matrix, and the direction/offset metadata used to generate it. Use
@@ -6630,9 +6636,7 @@ function slice_barcodes(
     for i in 1:nd
         wdir[i] = _encoding_direction_weight(pi, dirs_in[i], direction_weight)
     end
-    woff = _offset_sample_weights(offs0, offset_weights)
-
-    W = _slice_weight_matrix(wdir,woff,normalize_weights)
+    W = _sample_weights(wdir, offs0, offset_weights, normalize_weights)
 
     values === nothing || (values = _checked_slice_values(values))
     scalar = _slice_arithmetic(pi, directions, offsets, box0, filtered)
@@ -6729,8 +6733,7 @@ function _prepare_geometric_slice_query(
     @inbounds for i in 1:nd
         wdir[i] = _encoding_direction_weight(pi, dirs_in[i], direction_weight)
     end
-    woff = _offset_sample_weights(offs0, offset_weights)
-    W = _slice_weight_matrix(wdir,woff,normalize_weights)
+    W = _sample_weights(wdir, offs0, offset_weights, normalize_weights)
 
     return (; dirs_in, offs = offs0, weights = W, opts_chain, filtered)
 end
@@ -7105,605 +7108,7 @@ function _default_image_grids_from_barcodes(
     return xg, yg
 end
 
-# Aggregate per-slice feature vectors (explicit slices).
-function _aggregate_feature_vectors(
-    feats::AbstractVector{<:AbstractVector{Float64}},
-    W::AbstractVector{<:AbstractFloat};
-    aggregate::Symbol=:mean,
-    unwrap_scalar::Bool=true
-)
-    ns = length(feats)
-    ns > 0 || error("_aggregate_feature_vectors: empty feature list")
-    d = length(feats[1])
-
-    # Shape check
-    for i in 2:ns
-        length(feats[i]) == d || error("_aggregate_feature_vectors: feature length mismatch")
-    end
-
-    if aggregate == :stack
-        A = zeros(Float64, ns, d)
-        for i in 1:ns
-            for j in 1:d
-                A[i, j] = feats[i][j]
-            end
-        end
-        if unwrap_scalar && d == 1
-            return vec(A)
-        end
-        return A
-    elseif aggregate == :sum || aggregate == :mean
-        acc = zeros(Float64, d)
-        sumw = sum(W)
-        for i in 1:ns
-            w = W[i]
-            w == 0.0 && continue
-            for j in 1:d
-                acc[j] += w * feats[i][j]
-            end
-        end
-        if aggregate == :mean
-            sumw > 0.0 || error("slice_features: total weight is zero")
-            acc ./= sumw
-        end
-        if unwrap_scalar && d == 1
-            return acc[1]
-        end
-        return acc
-    else
-        error("slice_features: aggregate must be :mean, :sum, or :stack")
-    end
-end
-
-# Aggregate per-slice feature vectors (geometric slices, 2D array of slices).
-function _aggregate_feature_vectors(
-    feats::AbstractMatrix{<:AbstractVector{Float64}},
-    W::AbstractMatrix{<:AbstractFloat};
-    aggregate::Symbol=:mean,
-    unwrap_scalar::Bool=true
-)
-    nd, no = size(feats)
-    d = length(feats[1, 1])
-
-    # Shape check
-    for i in 1:nd, j in 1:no
-        length(feats[i, j]) == d || error("_aggregate_feature_vectors: feature length mismatch")
-    end
-
-    if aggregate == :stack
-        A = zeros(Float64, nd, no, d)
-        for i in 1:nd, j in 1:no
-            for k in 1:d
-                A[i, j, k] = feats[i, j][k]
-            end
-        end
-        if unwrap_scalar && d == 1
-            B = zeros(Float64, nd, no)
-            for i in 1:nd, j in 1:no
-                B[i, j] = A[i, j, 1]
-            end
-            return B
-        end
-        return A
-    elseif aggregate == :sum || aggregate == :mean
-        acc = zeros(Float64, d)
-        sumw = sum(W)
-        for i in 1:nd, j in 1:no
-            w = W[i, j]
-            w == 0.0 && continue
-            for k in 1:d
-                acc[k] += w * feats[i, j][k]
-            end
-        end
-        if aggregate == :mean
-            sumw > 0.0 || error("slice_features: total weight is zero")
-            acc ./= sumw
-        end
-        if unwrap_scalar && d == 1
-            return acc[1]
-        end
-        return acc
-    else
-        error("slice_features: aggregate must be :mean, :sum, or :stack")
-    end
-end
-
-"""
-    slice_features(M, slices; featurizer=:landscape, aggregate=:mean, ...) -> SliceFeaturesResult
-    slice_features(M, pi; directions, offsets, featurizer=:landscape, aggregate=:mean, ...) -> SliceFeaturesResult
-
-Compute multiparameter "slice features" by:
-1) slicing a multi-parameter module into many 1D modules (fibers/lines),
-2) computing a 1D featurization per slice,
-3) aggregating across slices.
-
-This supports the standard ML pipeline described in the multiparameter
-literature (slice barcodes -> aggregate 1D vectorizations).
-
-Supported `featurizer` values:
-- `:landscape`  -> flatten persistence landscapes on a common `tgrid`
-- `:image`      -> flatten persistence images on common grids
-- `:silhouette` -> persistence silhouette on a common `tgrid`
-- `:entropy`    -> persistent entropy (scalar)
-- `:summary`    -> a small vector of summary stats
-- or any function `bc -> real_or_vector`
-
-Aggregation modes (`aggregate`):
-- `:mean`  -> weighted average
-- `:sum`   -> weighted sum
-- `:stack` -> return per-slice features (matrix for explicit slices, 3D array for geometric slices)
-
-Key options:
-- `normalize_weights`: normalize slice weights (default true)
-- `unwrap_scalar`: return scalar when the feature dimension is 1 (default true)
-
-Returns a [`SliceFeaturesResult`](@ref). Use [`slice_features`](@ref) on the
-result for the feature payload and [`slice_weights`](@ref) for the aligned
-slice weights.
-"""
-function slice_features(
-    M::PModule{K},
-    slices::AbstractVector;
-    featurizer=:landscape,
-    aggregate::Symbol=:mean,
-    default_weight::Real=1.0,
-    normalize_weights::Bool=true,
-    unwrap_scalar::Bool=true,
-    threads::Bool = (Threads.nthreads() > 1),
-    # Landscape / silhouette defaults:
-    kmax::Int=5,
-    tgrid=nothing,
-    tgrid_nsteps::Int=401,
-    # Silhouette options:
-    sil_weighting=:persistence,
-    sil_p::Real=1,
-    sil_normalize::Bool=true,
-    # Image options:
-    img_xgrid=nothing,
-    img_ygrid=nothing,
-    img_birth_range=nothing,
-    img_pers_range=nothing,
-    img_nbirth::Int=20,
-    img_npers::Int=20,
-    img_sigma::Real=1.0,
-    img_coords::Symbol=:birth_persistence,
-    img_weighting=:persistence,
-    img_p::Real=1,
-    img_normalize::Symbol=:none,
-    # Entropy options:
-    entropy_normalize::Bool=true,
-    entropy_weighting=:persistence,
-    entropy_p::Real=1,
-    # Summary options:
-    summary_fields=_DEFAULT_BARCODE_SUMMARY_FIELDS,
-    summary_normalize_entropy::Bool=true
-) where {K}
-    specs = collect_slices(slices; default_weight=default_weight)
-    data = slice_barcodes(M, specs;
-        normalize_weights=normalize_weights,
-        threads=threads,
-        packed=true)
-    bcs = data.barcodes
-    W = data.weights
-
-    # Global grids if needed
-    tg = tgrid
-    if (featurizer == :landscape || featurizer == :silhouette) && tg === nothing
-        tg = _default_tgrid_from_barcodes(bcs; nsteps=tgrid_nsteps)
-    end
-    if tg !== nothing
-        tg = _clean_tgrid(tg)
-    end
-
-    xg = nothing
-    yg = nothing
-    if featurizer == :image
-        xg, yg = _default_image_grids_from_barcodes(
-            bcs;
-            img_coords=img_coords,
-            img_xgrid=img_xgrid,
-            img_ygrid=img_ygrid,
-            img_birth_range=img_birth_range,
-            img_pers_range=img_pers_range,
-            img_nbirth=img_nbirth,
-            img_npers=img_npers
-        )
-    end
-
-    feats = Vector{Vector{Float64}}(undef, length(bcs))
-    if threads && Threads.nthreads() > 1
-        Threads.@threads for i in 1:length(bcs)
-            local bc, pl, s, PI, e
-            bc = bcs[i]
-            if featurizer == :landscape
-                pl = persistence_landscape(bc; kmax=kmax, tgrid=tg)
-                feats[i] = _landscape_feature_vector(pl)
-            elseif featurizer == :silhouette
-                s = persistence_silhouette(bc; tgrid=tg, weighting=sil_weighting, p=sil_p, normalize=sil_normalize)
-                feats[i] = Float64[s...]
-            elseif featurizer == :image
-                PI = persistence_image(bc;
-                                       xgrid=xg,
-                                       ygrid=yg,
-                                       sigma=img_sigma,
-                                       coords=img_coords,
-                                       weighting=img_weighting,
-                                       p=img_p,
-                                       normalize=img_normalize)
-                feats[i] = _image_feature_vector(PI)
-            elseif featurizer == :entropy
-                e = barcode_entropy(bc; normalize=entropy_normalize, weighting=entropy_weighting, p=entropy_p)
-                feats[i] = Float64[float(e)]
-            elseif featurizer == :summary
-                feats[i] = _barcode_summary_vector(bc; fields=summary_fields, normalize_entropy=summary_normalize_entropy)
-            elseif featurizer isa Function
-                feats[i] = _as_feature_vector(featurizer(bc))
-            else
-                error("slice_features: unknown featurizer $(featurizer)")
-            end
-        end
-    else
-        for i in 1:length(bcs)
-            bc = bcs[i]
-            if featurizer == :landscape
-                pl = persistence_landscape(bc; kmax=kmax, tgrid=tg)
-                feats[i] = _landscape_feature_vector(pl)
-            elseif featurizer == :silhouette
-                s = persistence_silhouette(bc; tgrid=tg, weighting=sil_weighting, p=sil_p, normalize=sil_normalize)
-                feats[i] = Float64[s...]
-            elseif featurizer == :image
-                PI = persistence_image(bc;
-                                       xgrid=xg,
-                                       ygrid=yg,
-                                       sigma=img_sigma,
-                                       coords=img_coords,
-                                       weighting=img_weighting,
-                                       p=img_p,
-                                       normalize=img_normalize)
-                feats[i] = _image_feature_vector(PI)
-            elseif featurizer == :entropy
-                e = barcode_entropy(bc; normalize=entropy_normalize, weighting=entropy_weighting, p=entropy_p)
-                feats[i] = Float64[float(e)]
-            elseif featurizer == :summary
-                feats[i] = _barcode_summary_vector(bc; fields=summary_fields, normalize_entropy=summary_normalize_entropy)
-            elseif featurizer isa Function
-                feats[i] = _as_feature_vector(featurizer(bc))
-            else
-                error("slice_features: unknown featurizer $(featurizer)")
-            end
-        end
-    end
-
-    out = _aggregate_feature_vectors(feats, W; aggregate=aggregate, unwrap_scalar=unwrap_scalar)
-    return _slice_features_result(out, W; featurizer=featurizer, aggregate=aggregate)
-end
-
-slice_features(M::PModule{K}, chain::AbstractVector{Int}; kwargs...) where {K} =
-    slice_features(M, [chain]; kwargs...)
-
-function slice_features(
-    M::PModule{K},
-    plan::CompiledSlicePlan;
-    featurizer=:landscape,
-    aggregate::Symbol=:mean,
-    normalize_weights::Bool=true,
-    unwrap_scalar::Bool=true,
-    threads::Bool = (Threads.nthreads() > 1),
-    # Landscape / silhouette defaults:
-    kmax::Int=5,
-    tgrid=nothing,
-    tgrid_nsteps::Int=401,
-    # Silhouette options:
-    sil_weighting=:persistence,
-    sil_p::Real=1,
-    sil_normalize::Bool=true,
-    # Image options:
-    img_xgrid=nothing,
-    img_ygrid=nothing,
-    img_birth_range=nothing,
-    img_pers_range=nothing,
-    img_nbirth::Int=20,
-    img_npers::Int=20,
-    img_sigma::Real=1.0,
-    img_coords::Symbol=:birth_persistence,
-    img_weighting=:persistence,
-    img_p::Real=1,
-    img_normalize::Symbol=:none,
-    # Entropy options:
-    entropy_normalize::Bool=true,
-    entropy_weighting=:persistence,
-    entropy_p::Real=1,
-    # Summary options:
-    summary_fields=_DEFAULT_BARCODE_SUMMARY_FIELDS,
-    summary_normalize_entropy::Bool=true
-) where {K}
-    cacheM = module_cache(M)
-    data = slice_barcodes(M, plan; packed=true, threads=threads)
-    bcs = data.barcodes
-    W = _prepare_slice_weights!(copy(data.weights), normalize_weights)
-
-    # Global grids if needed
-    tg = tgrid
-    if (featurizer == :landscape || featurizer == :silhouette) && tg === nothing
-        tg = _default_tgrid_from_barcodes(bcs; nsteps=tgrid_nsteps)
-    end
-    if tg !== nothing
-        tg = _clean_tgrid(tg)
-    end
-
-    if featurizer == :landscape &&
-       _SLICE_USE_LANDSCAPE_FEATURE_CACHE[] &&
-       bcs isa PackedBarcodeGrid{PackedFloatBarcode}
-        feats = _landscape_feature_cache(cacheM, plan, bcs, tg, kmax; threads=threads)
-        out = _aggregate_feature_vectors(reshape(feats, size(bcs)...), W; aggregate=aggregate, unwrap_scalar=unwrap_scalar)
-        return _slice_features_result(out, W; featurizer=featurizer, aggregate=aggregate)
-    end
-
-    xg = nothing
-    yg = nothing
-    if featurizer == :image
-        xg, yg = _default_image_grids_from_barcodes(
-            bcs;
-            img_coords=img_coords,
-            img_xgrid=img_xgrid,
-            img_ygrid=img_ygrid,
-            img_birth_range=img_birth_range,
-            img_pers_range=img_pers_range,
-            img_nbirth=img_nbirth,
-            img_npers=img_npers
-        )
-    end
-
-    nd, no = size(bcs)
-    feats = Array{Vector{Float64}}(undef, nd, no)
-    if threads && Threads.nthreads() > 1
-        Threads.@threads for k in 1:(nd * no)
-            local i, j, bc, pl, s, PI, e
-            i = div(k - 1, no) + 1
-            j = (k - 1) % no + 1
-            bc = bcs[i, j]
-            if featurizer == :landscape
-                pl = persistence_landscape(bc; kmax=kmax, tgrid=tg)
-                feats[i, j] = _landscape_feature_vector(pl)
-            elseif featurizer == :silhouette
-                s = persistence_silhouette(bc; tgrid=tg, weighting=sil_weighting, p=sil_p, normalize=sil_normalize)
-                feats[i, j] = Float64[s...]
-            elseif featurizer == :image
-                PI = persistence_image(bc;
-                                       xgrid=xg,
-                                       ygrid=yg,
-                                       sigma=img_sigma,
-                                       coords=img_coords,
-                                       weighting=img_weighting,
-                                       p=img_p,
-                                       normalize=img_normalize)
-                feats[i, j] = _image_feature_vector(PI)
-            elseif featurizer == :entropy
-                e = barcode_entropy(bc; normalize=entropy_normalize, weighting=entropy_weighting, p=entropy_p)
-                feats[i, j] = Float64[float(e)]
-            elseif featurizer == :summary
-                feats[i, j] = _barcode_summary_vector(bc; fields=summary_fields, normalize_entropy=summary_normalize_entropy)
-            elseif featurizer isa Function
-                feats[i, j] = _as_feature_vector(featurizer(bc))
-            else
-                error("slice_features: unknown featurizer $(featurizer)")
-            end
-        end
-    else
-        for i in 1:nd, j in 1:no
-            bc = bcs[i, j]
-            if featurizer == :landscape
-                pl = persistence_landscape(bc; kmax=kmax, tgrid=tg)
-                feats[i, j] = _landscape_feature_vector(pl)
-            elseif featurizer == :silhouette
-                s = persistence_silhouette(bc; tgrid=tg, weighting=sil_weighting, p=sil_p, normalize=sil_normalize)
-                feats[i, j] = Float64[s...]
-            elseif featurizer == :image
-                PI = persistence_image(bc;
-                                       xgrid=xg,
-                                       ygrid=yg,
-                                       sigma=img_sigma,
-                                       coords=img_coords,
-                                       weighting=img_weighting,
-                                       p=img_p,
-                                       normalize=img_normalize)
-                feats[i, j] = _image_feature_vector(PI)
-            elseif featurizer == :entropy
-                e = barcode_entropy(bc; normalize=entropy_normalize, weighting=entropy_weighting, p=entropy_p)
-                feats[i, j] = Float64[float(e)]
-            elseif featurizer == :summary
-                feats[i, j] = _barcode_summary_vector(bc; fields=summary_fields, normalize_entropy=summary_normalize_entropy)
-            elseif featurizer isa Function
-                feats[i, j] = _as_feature_vector(featurizer(bc))
-            else
-                error("slice_features: unknown featurizer $(featurizer)")
-            end
-        end
-    end
-
-    out = _aggregate_feature_vectors(feats, W; aggregate=aggregate, unwrap_scalar=unwrap_scalar)
-    return _slice_features_result(out, W; featurizer=featurizer, aggregate=aggregate)
-end
-
-function slice_features(
-    M::PModule{K},
-    pi;
-    opts::InvariantOptions=InvariantOptions(),
-    directions=nothing,
-    offsets=nothing,
-    featurizer=:landscape,
-    aggregate::Symbol=:mean,
-    normalize_weights::Bool=true,
-    unwrap_scalar::Bool=true,
-    threads::Bool = (Threads.nthreads() > 1),
-    # Geometric slice parameters:
-    tmin::Union{Real,Nothing}=nothing,
-    tmax::Union{Real,Nothing}=nothing,
-    nsteps::Int=401,
-    kmin=nothing,
-    kmax_param=nothing,
-    strict::Bool=true,
-    drop_unknown::Bool=true,
-    dedup::Bool=true,
-    normalize_dirs::Symbol=:none,
-    direction_weight::Symbol=:none,
-    offset_weights=nothing,
-    # Landscape / silhouette defaults:
-    kmax::Int=5,
-    tgrid=nothing,
-    tgrid_nsteps::Int=401,
-    # Silhouette options:
-    sil_weighting=:persistence,
-    sil_p::Real=1,
-    sil_normalize::Bool=true,
-    # Image options:
-    img_xgrid=nothing,
-    img_ygrid=nothing,
-    img_birth_range=nothing,
-    img_pers_range=nothing,
-    img_nbirth::Int=20,
-    img_npers::Int=20,
-    img_sigma::Real=1.0,
-    img_coords::Symbol=:birth_persistence,
-    img_weighting=:persistence,
-    img_p::Real=1,
-    img_normalize::Symbol=:none,
-    # Entropy options:
-    entropy_normalize::Bool=true,
-    entropy_weighting=:persistence,
-    entropy_p::Real=1,
-    # Summary options:
-    summary_fields=_DEFAULT_BARCODE_SUMMARY_FIELDS,
-    summary_normalize_entropy::Bool=true,
-    cache::Union{Nothing,SlicePlanCache}=nothing,
-    slice_kwargs...
-) where {K}
-    strict0 = opts.strict === nothing ? strict : opts.strict
-    opts0 = InvariantOptions(
-        axes=opts.axes,
-        axes_policy=opts.axes_policy,
-        max_axis_len=opts.max_axis_len,
-        box=opts.box,
-        threads=opts.threads,
-        strict=strict0,
-        pl_mode=opts.pl_mode,
-    )
-    data = slice_barcodes(M, pi;
-                          opts=opts0,
-                          directions=directions,
-                          offsets=offsets,
-                          tmin=tmin,
-                          tmax=tmax,
-                          nsteps=nsteps,
-                          kmin=kmin,
-                          kmax_param=kmax_param,
-                          drop_unknown=drop_unknown,
-                          dedup=dedup,
-                          normalize_dirs=normalize_dirs,
-                          direction_weight=direction_weight,
-                          offset_weights=offset_weights,
-                          normalize_weights=normalize_weights,
-                          cache=cache,
-                          packed=true,
-                          slice_kwargs...)
-
-    bcs = data.barcodes
-    W = data.weights
-
-    # Global grids if needed
-    tg = tgrid
-    if (featurizer == :landscape || featurizer == :silhouette) && tg === nothing
-        tg = _default_tgrid_from_barcodes(bcs; nsteps=tgrid_nsteps)
-    end
-    if tg !== nothing
-        tg = _clean_tgrid(tg)
-    end
-
-    xg = nothing
-    yg = nothing
-    if featurizer == :image
-        xg, yg = _default_image_grids_from_barcodes(
-            bcs;
-            img_coords=img_coords,
-            img_xgrid=img_xgrid,
-            img_ygrid=img_ygrid,
-            img_birth_range=img_birth_range,
-            img_pers_range=img_pers_range,
-            img_nbirth=img_nbirth,
-            img_npers=img_npers
-        )
-    end
-
-    nd, no = size(bcs)
-    feats = Array{Vector{Float64}}(undef, nd, no)
-    if threads && Threads.nthreads() > 1
-        Threads.@threads for k in 1:(nd * no)
-            local i, j, bc, pl, s, PI, e
-            i = div(k - 1, no) + 1
-            j = (k - 1) % no + 1
-            bc = bcs[i, j]
-            if featurizer == :landscape
-                pl = persistence_landscape(bc; kmax=kmax, tgrid=tg)
-                feats[i, j] = _landscape_feature_vector(pl)
-            elseif featurizer == :silhouette
-                s = persistence_silhouette(bc; tgrid=tg, weighting=sil_weighting, p=sil_p, normalize=sil_normalize)
-                feats[i, j] = Float64[s...]
-            elseif featurizer == :image
-                PI = persistence_image(bc;
-                                       xgrid=xg,
-                                       ygrid=yg,
-                                       sigma=img_sigma,
-                                       coords=img_coords,
-                                       weighting=img_weighting,
-                                       p=img_p,
-                                       normalize=img_normalize)
-                feats[i, j] = _image_feature_vector(PI)
-            elseif featurizer == :entropy
-                e = barcode_entropy(bc; normalize=entropy_normalize, weighting=entropy_weighting, p=entropy_p)
-                feats[i, j] = Float64[float(e)]
-            elseif featurizer == :summary
-                feats[i, j] = _barcode_summary_vector(bc; fields=summary_fields, normalize_entropy=summary_normalize_entropy)
-            elseif featurizer isa Function
-                feats[i, j] = _as_feature_vector(featurizer(bc))
-            else
-                error("slice_features: unknown featurizer $(featurizer)")
-            end
-        end
-    else
-        for i in 1:nd, j in 1:no
-            bc = bcs[i, j]
-            if featurizer == :landscape
-                pl = persistence_landscape(bc; kmax=kmax, tgrid=tg)
-                feats[i, j] = _landscape_feature_vector(pl)
-            elseif featurizer == :silhouette
-                s = persistence_silhouette(bc; tgrid=tg, weighting=sil_weighting, p=sil_p, normalize=sil_normalize)
-                feats[i, j] = Float64[s...]
-            elseif featurizer == :image
-                PI = persistence_image(bc;
-                                       xgrid=xg,
-                                       ygrid=yg,
-                                       sigma=img_sigma,
-                                       coords=img_coords,
-                                       weighting=img_weighting,
-                                       p=img_p,
-                                       normalize=img_normalize)
-                feats[i, j] = _image_feature_vector(PI)
-            elseif featurizer == :entropy
-                e = barcode_entropy(bc; normalize=entropy_normalize, weighting=entropy_weighting, p=entropy_p)
-                feats[i, j] = Float64[float(e)]
-            elseif featurizer == :summary
-                feats[i, j] = _barcode_summary_vector(bc; fields=summary_fields, normalize_entropy=summary_normalize_entropy)
-            elseif featurizer isa Function
-                feats[i, j] = _as_feature_vector(featurizer(bc))
-            else
-                error("slice_features: unknown featurizer $(featurizer)")
-            end
-        end
-    end
-
-    out = _aggregate_feature_vectors(feats, W; aggregate=aggregate, unwrap_scalar=unwrap_scalar)
-    return _slice_features_result(out, W; featurizer=featurizer, aggregate=aggregate)
-end
+include("slice_invariants/features.jl")
 
 # Kernel between 1D barcodes (used by slice_kernel).
 function _barcode_kernel(

@@ -78,7 +78,7 @@ function _visual_relative_resource(base_dir, relative; must_exist=true)
 end
 
 function _visual_source_artifact(text::AbstractString)
-    startswith(lstrip(text), "{") || return _fenc_result(read_fenc(IOBuffer(text)))
+    startswith(lstrip(text), "{") || return _encoding_result(read_fenc(IOBuffer(text)))
     kind = get(JSON3.read(text), "kind", nothing)
     if kind in ("PersistenceDiagram","ExtendedPersistenceDiagram")
         return mktempdir() do dir

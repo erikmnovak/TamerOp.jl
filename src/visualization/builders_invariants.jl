@@ -233,7 +233,7 @@ function _visual_rank_query_points(pi::GridEncodingMap{2}, x, y; throw::Bool=tru
     end
     return check_rank_query_points(pi, x, y; throw)
 end
-function _visual_rank_query_points(pi::Union{ZnEncodingMap,Serialization._FencMap}, x, y; throw::Bool=true)
+function _visual_rank_query_points(pi::Union{ZnEncodingMap,FiniteEncodings._PartitionMap}, x, y; throw::Bool=true)
     _lattice_tiles(pi) || return check_rank_query_points(pi,x,y;throw)
     all(x[i] <= y[i] for i in eachindex(x)) ||
         Base.throw(ArgumentError("rank_query_overlay requires coordinatewise x <= y before nearest-lattice rounding."))

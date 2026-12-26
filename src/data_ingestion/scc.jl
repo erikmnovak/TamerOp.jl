@@ -70,7 +70,7 @@ grid and `encoding_module(enc)` materializes the structure maps as well.
 `output=:raw` computes the finite fringe and returns `(P, H, pi)`.
 """
 function encode(S::Serialization.SCC2020; classifier::Symbol=:grid, degree::Union{Nothing,Integer}=nothing,
-                contractions=nothing, max_cells=Serialization._FENC_MAX_CELLS,
+                contractions=nothing, max_cells=FiniteEncodings._DEFAULT_MAX_CELLS,
                 max_regions::Union{Nothing,Integer}=nothing, output::Symbol=:result, cache=:auto)
     normalized = _normalize_encoding_output(output)
     sc = _resolve_workflow_session_cache(cache)
@@ -79,7 +79,7 @@ function encode(S::Serialization.SCC2020; classifier::Symbol=:grid, degree::Unio
     if classifier !== :grid
         k == _scc_degree(S, nothing) ||
             throw(ArgumentError("encode: the quotient must use the presentation degree"))
-        doc = Serialization._fenc_call(() -> Serialization._fenc_from_scc(S, classifier; contractions, max_cells))
+        doc = FiniteEncodings._encoding_call(() -> FiniteEncodings._from_scc(S, classifier; contractions, max_cells))
         return encode(doc; max_regions=something(max_regions, 10_000), output, cache=sc)
     end
     contractions === nothing || throw(ArgumentError("encode: contractions require classifier=:collapse"))
@@ -92,10 +92,10 @@ function encode(S::Serialization.SCC2020; classifier::Symbol=:grid, degree::Unio
     # Use the same quotient bases before and after saving the window.
     M = if length(coords) == 2 && k+2 == length(grades) &&
            (k == 0 || (k == 1 && S.ranks[1] == 0))
-        q = Serialization._FencQuotient(_birth_indices(grades[k+1],coords,orientation),
+        q = FiniteEncodings._QuotientPresentation(_birth_indices(grades[k+1],coords,orientation),
                                         _birth_indices(grades[k+2],coords,orientation),
                                         dropzeros!(copy(boundaries[k+1])))
-        Serialization._fenc_window_quotient(pi.pi,S.field,q,max_regions)
+        FiniteEncodings._window_quotient(pi.pi,S.field,q,max_regions)
     else
         L = _lazy_cochain_complex_from_grades_and_boundaries(grades, boundaries, P, coords; field=S.field)
         _lazy_encoded_module_from_lazy(L, k)

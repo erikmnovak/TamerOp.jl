@@ -109,3 +109,10 @@ function materialize_module(M::_FringeIntervals{K}) where K
     M.cached_module = PModule{K}(M.Q, copy(M.dims), maps; field=M.field)
     return M.cached_module
 end
+
+# For p <= q, an interval contributes exactly when it contains both grades.
+function _vertex_rank(M::_FringeIntervals, p::Int, q::Int)
+    1 <= p <= q <= length(M.dims) || throw(ArgumentError("expected 1 <= source <= target <= n"))
+    p == q && return M.dims[p]
+    return count(r -> first(r) <= p && q <= last(r), M.intervals)
+end

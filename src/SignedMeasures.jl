@@ -35,7 +35,7 @@ using ..EncodingCore: PLikeEncodingMap, CompiledEncoding, GridEncodingMap,
 using Statistics: mean
 using ..Stats: _wilson_interval
 using ..Encoding: EncodingMap, PostcomposedEncodingMap
-import ..Serialization: _FencMap
+import ..FiniteEncodings: _PartitionMap
 using ..PLPolyhedra
 using ..RegionGeometry: region_weights, region_volume, region_bbox, region_widths,
                         region_centroid, region_aspect_ratio, region_diameter,
@@ -3065,7 +3065,7 @@ function _rectangle_signed_barcode_grid_axes(pi::GridEncodingMap{N},
     return ntuple(i -> aligned[i][1], N), ntuple(i -> aligned[i][2], N)
 end
 
-const _CutClassifier = Union{_FencMap,PostcomposedEncodingMap}
+const _CutClassifier = Union{_PartitionMap,PostcomposedEncodingMap}
 
 function _rectangle_signed_barcode_grid_axes(pi::_CutClassifier, opts::InvariantOptions;
                                              keep_endpoints::Bool=true)

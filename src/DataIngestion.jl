@@ -45,6 +45,7 @@ using ..SimplicialReduction: _collapse_dominated_edges, _flag_simplices, _flag_g
 import ..Options: _validate_construction_collapse, _validate_construction_sparsify,
                   _validate_construction_output_stage
 import ..Serialization
+import ..FiniteEncodings
 import ..Serialization: TAMER_FEATURE_SCHEMA_VERSION, feature_schema_header, validate_feature_metadata_schema
 import ..DataFileIO
 import ..DataTypes

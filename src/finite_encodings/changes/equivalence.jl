@@ -8,7 +8,7 @@ function _same_assignment(a,b)
     while i <= length(a.ends)
         stop = min(a.ends[i],b.ends[j])
         # Each list is affine on this run.
-        _fenc_run_value(a,i,k) == _fenc_run_value(b,j,k) || return false
+        _assignment_value(a,i,k) == _assignment_value(b,j,k) || return false
         k == stop || a.ranges[i] == b.ranges[j] || return false
         i += Int(stop == a.ends[i])
         j += Int(stop == b.ends[j])
@@ -23,7 +23,7 @@ function _same_order(P,Q,limit)
     _refinement_limit(P.n,limit,"max_cells")
     for (A,B) in ((P,Q),(Q,P))
         valid = true
-        _fenc_edges(A) do i,j
+        _foreach_order_edge(A) do i,j
             valid && (valid = _fringe_leq(B,i,j))
         end
         valid || return false
@@ -37,7 +37,7 @@ function _same_tests(a,b)
         return first(a.values) == first(b.values) && (a.size == 2 || a.step == b.step)
     end
     for i in 1:a.size-1
-        _fenc_cut(a,i) == _fenc_cut(b,i) || return false
+        _cut_value(a,i) == _cut_value(b,i) || return false
         (!isempty(a.written_strict) && a.written_strict[i]) ==
             (!isempty(b.written_strict) && b.written_strict[i]) || return false
     end
@@ -64,7 +64,7 @@ function _same_region(P,a,b,limit)
     return all(_fringe_contains(P,a,i) == _fringe_contains(P,b,i) for i in 1:P.n)
 end
 
-function _same_fenc_diagram(d,e,limit)
+function _same_diagram(d,e,limit)
     a,b = d.data,e.data
     if d.diagram === :constant
         return a == b
@@ -72,20 +72,21 @@ function _same_fenc_diagram(d,e,limit)
         return a.births == b.births && a.relations == b.relations && a.columns == b.columns
     elseif d.diagram === :matrices
         return _same_assignment(a.dims,b.dims) && keys(a.maps)==keys(b.maps) &&
-            all(_fenc_same_map(M,b.maps[k]) for (k,M) in a.maps)
+            all(_same_map(M,b.maps[k]) for (k,M) in a.maps)
     end
-    a.doc.rows == b.doc.rows && a.doc.columns == b.doc.columns &&
-        _fenc_same_map(a.doc.matrix,b.doc.matrix) || return false
+    a.spec.names == b.spec.names && a.spec.rows == b.spec.rows &&
+        a.spec.cols == b.spec.cols &&
+        _same_map(a.doc.matrix,b.doc.matrix) || return false
     A,B = a.spec.definitions,b.spec.definitions
     keys(A)==keys(B) || return false
     return all(_same_region(a.spec.order,x,B[k],limit) for (k,x) in A)
 end
 
 function _same_records(d,e,limit)
-    _fenc_ready(d)
-    _fenc_ready(e)
-    d.bytes !== nothing && d.bytes == e.bytes && return true
-    return d.diagram === e.diagram && _same_classifier(d,e,limit) && _same_fenc_diagram(d,e,limit)
+    _require_validated(d)
+    _require_validated(e)
+    d === e && return true
+    return d.diagram === e.diagram && _same_classifier(d,e,limit) && _same_diagram(d,e,limit)
 end
 
 function _same_classifier(d,e,limit)
@@ -110,32 +111,15 @@ end
 # On pullbacks only arrows actually witnessed on the source impose equations.
 # The induced product order on realized pairs can contain extra comparisons.
 function _source_arrows(part,ids,limit)
-    P = _fenc_order(length(ids))
+    P = _sparse_order(length(ids))
     labels = [ids[p] for p in part.labels]
     if isempty(part.formulas)
-        Q = part.finite ? part.source : _fenc_grid([a.size for a in part.axes])
+        Q = part.finite ? part.source : _product_order([a.size for a in part.axes])
         assignment = _Assignment(part.ends,labels,falses(length(labels)))
-        if isempty(Q.sizes)
-            _fenc_edges(Q) do i,j
-                _fenc_project!(P,assignment[i],assignment[j],true)
-            end
-        else
-            _fenc_project_runs!(P,Q,assignment,true)
-        end
+        _project_assignment!(P, Q, assignment, true)
     else
         _refinement_limit(widen(length(labels))*length(labels),limit,"max_cells")
-        _fringe_solver() do ctx
-            _fringe_assert(ctx,_fringe_declarations(length(part.source),last.(part.formulas)))
-            _fringe_assert(ctx,_fenc_interval_constraints(part.source))
-            for (i,axis) in enumerate(part.source)
-                op = axis.direction == 1 ? "<=" : ">="
-                _fringe_assert(ctx,"(assert ($op x$i y$i))")
-            end
-            for (i,a) in enumerate(labels), (j,b) in enumerate(labels)
-                a == b && continue
-                _fringe_sat(ctx,"(and xr$i yr$j)") && _fenc_project!(P,a,b,true)
-            end
-        end
+        _project_regions!(P, part.source, last.(part.formulas), labels, true; check_partition=false)
     end
     return ((a,b) for (a,bs) in P.succ for b in unique(bs))
 end
@@ -147,7 +131,7 @@ end
 
 function _comparison_pairs(A,B,part,mode,assignment,max_cells)
     if mode === :pullback
-        assignment === nothing || _fenc_error("pullback witnesses use realized pairs, not a label assignment")
+        assignment === nothing || _encoding_error("pullback witnesses use realized pairs, not a label assignment")
         keys = unique(part.labels)
         if eltype(keys) === _Cell
             sort!(keys)
@@ -155,7 +139,7 @@ function _comparison_pairs(A,B,part,mode,assignment,max_cells)
             sort!(keys;by=last)
             for i in 2:length(keys)
                 keys[i-1][3] != keys[i][3] ||
-                    _fenc_error("the supplied refinement does not determine both classifiers")
+                    _encoding_error("the supplied refinement does not determine both classifiers")
             end
         end
         pairs = _Cell[(k[1],k[2]) for k in keys]
@@ -163,36 +147,36 @@ function _comparison_pairs(A,B,part,mode,assignment,max_cells)
     end
     n,m = nvertices(A.P),nvertices(B.P)
     if assignment === nothing
-        mode === :coarsening && _fenc_error("supply the coarsening assignment in witness.labels")
+        mode === :coarsening && _encoding_error("supply the coarsening assignment in witness.labels")
         assignment = 1:n
     end
     assignment isa Union{AbstractVector,Tuple} && length(assignment)==n &&
         all(i -> i isa Integer && !(i isa Bool) && 1<=i<=m,assignment) ||
-        _fenc_error("witness.labels needs one target vertex for each original vertex")
+        _encoding_error("witness.labels needs one target vertex for each original vertex")
     g = Int[x for x in assignment]
-    all(g[i]==j for (i,j) in part.labels) || _fenc_error("the classifier does not factor through the assignment")
+    all(g[i]==j for (i,j) in part.labels) || _encoding_error("the classifier does not factor through the assignment")
     if mode === :encoding
-        n == m && isperm(g) || _fenc_error("the label assignment is not a bijection")
+        n == m && isperm(g) || _encoding_error("the label assignment is not a bijection")
         inverse = invperm(g)
         all(FiniteFringe.leq(A.P,inverse[i],inverse[j]) for (i,j) in Encoding._assignment_checks(B.P)) ||
-            _fenc_error("the inverse label assignment does not preserve the order")
+            _encoding_error("the inverse label assignment does not preserve the order")
     end
     return collect(zip(1:n,g)), Encoding._assignment_checks(A.P)
 end
 
 # Approximating each entry independently can turn a singular matrix into
 # an invertible one. Use the stored value for both matrices and vectors.
-function _fenc_coefficient(F,x)
+function _checked_coefficient(F,x)
     x isa FpElem && return coerce(F,x)
     x isa Union{Integer,Rational,AbstractFloat} && isfinite(x) ||
-        _fenc_error("expected a finite coefficient in the diagram field")
+        _encoding_error("expected a finite coefficient in the diagram field")
     F isa QQField && x isa AbstractFloat && return _binary_rational(x)
     y = coerce(F,x)
-    y isa AbstractFloat && !isfinite(y) && _fenc_error("coefficient exceeds the range of the field")
+    y isa AbstractFloat && !isfinite(y) && _encoding_error("coefficient exceeds the range of the field")
     return y
 end
 
-_basis_matrix(F,C) = coeff_type(F)[_fenc_coefficient(F,C[r,c]) for r in axes(C,1), c in axes(C,2)]
+_basis_matrix(F,C) = coeff_type(F)[_checked_coefficient(F,C[r,c]) for r in axes(C,1), c in axes(C,2)]
 
 # A failed square only rejects its proposed bases. Different dimensions or
 # ranks at grades, however, rule out every possible change of basis.
@@ -207,16 +191,16 @@ _certificate_matrix(::AbstractCoeffField, M) = M
 _certificate_matrix(F::RealField, M::_FringeMatrix) =
     _FringeMatrix(M.shape,M.form,_certificate_matrix(F,M.values))
 function _certificate_matrix(::RealField, M)
-    all(isfinite,M) || _fenc_error("a comparison requires finite matrix entries")
+    all(isfinite,M) || _encoding_error("a comparison requires finite matrix entries")
     return map(_binary_rational,M)
 end
 
 function _verify_squares(A,B,pairs,edges,bases,mode)
     F = Results._coefficient_field(A)
-    F == Results._coefficient_field(B) || _fenc_error("different coefficient fields")
+    F == Results._coefficient_field(B) || _encoding_error("different coefficient fields")
     left,right = Modules._query_diagram(A),Modules._query_diagram(B)
     bases === nothing || (bases isa Union{Tuple,AbstractVector} && length(bases)==length(pairs)) ||
-        _fenc_error("witness.bases must give one matrix per comparison vertex")
+        _encoding_error("witness.bases must give one matrix per comparison vertex")
     field = F isa RealField ? QQField() : F
     changes = Matrix{coeff_type(field)}[]
     for (i,(a,b)) in enumerate(pairs)
@@ -224,74 +208,74 @@ function _verify_squares(A,B,pairs,edges,bases,mode)
         if n != Modules.dim_at(right,b)
             reason = "different dimensions at pair ($a,$b)"
             mode === :pullback && throw(_ComparisonObstruction(reason))
-            _fenc_error(reason)
+            _encoding_error(reason)
         end
         bases === nothing && continue
         C = bases[i]
-        C isa AbstractMatrix && size(C)==(n,n) || _fenc_error("invalid basis matrix at vertex $i")
+        C isa AbstractMatrix && size(C)==(n,n) || _encoding_error("invalid basis matrix at vertex $i")
         X = _basis_matrix(F,C)
         exact = _certificate_matrix(F,X)
-        _fenc_rank(field,exact) == n || _fenc_error("singular basis matrix at vertex $i")
+        _matrix_rank(field,exact) == n || _encoding_error("singular basis matrix at vertex $i")
         # Reverse transport must also be able to solve in the working field.
-        F isa RealField && _fenc_rank(F,X) != n &&
-            _fenc_error("basis matrix at vertex $i is singular at the field tolerance")
+        F isa RealField && _matrix_rank(F,X) != n &&
+            _encoding_error("basis matrix at vertex $i is singular at the field tolerance")
         push!(changes,exact)
     end
     for (i,j) in edges
         a,b = pairs[i]
         c,d = pairs[j]
-        FiniteFringe.leq(B.P,b,d) || _fenc_error("the assignment reverses or loses $i <= $j")
+        FiniteFringe.leq(B.P,b,d) || _encoding_error("the assignment reverses or loses $i <= $j")
         L = _certificate_matrix(F,Modules.structure_map(left;source=a,target=c))
         R = _certificate_matrix(F,Modules.structure_map(right;source=b,target=d))
-        ok = bases === nothing ? _fenc_same_map(L,R) :
-            _fenc_same_map(_fenc_product(changes[j],L),_fenc_product(R,changes[i]))
+        ok = bases === nothing ? _same_map(L,R) :
+            _same_map(_multiply_maps(changes[j],L),_multiply_maps(R,changes[i]))
         if !ok
-            if mode === :pullback && _fenc_rank(field,L) != _fenc_rank(field,R)
+            if mode === :pullback && _matrix_rank(field,L) != _matrix_rank(field,R)
                 throw(_ComparisonObstruction("different ranks on realized pairs ($a,$b) <= ($c,$d)"))
             end
-            _fenc_error("basis changes do not commute on $i <= $j")
+            _encoding_error("basis changes do not commute on $i <= $j")
         end
     end
 end
 
 _comparison_encoding(enc::EncodingResult,limit) = enc
-_comparison_encoding(doc::FencDocument,limit) = _fenc_result(doc;max_regions=limit)
-_comparison_file(d::FencDocument) = d
-_comparison_file(enc::EncodingResult) = _original_fenc(enc)
+_comparison_encoding(doc::_Presentation,limit) = _encoding_result(doc;max_regions=limit)
+_comparison_model(d::_Presentation) = _model(d)
+_comparison_model(enc::EncodingResult) = _original_model(enc)
 
 function _auxiliary(witness,limit)
     if haskey(witness,:grades)
         return :grades
     elseif haskey(witness,:refinement)
         r = witness.refinement
-        r isa FencDocument && return _comparison_encoding(r,limit)
+        r isa _Presentation && return _comparison_encoding(r,limit)
         r isa Union{EncodingResult,_JointClassifier} ||
-            _fenc_error("expected an auxiliary encoding or classifier")
+            _encoding_error("expected an auxiliary encoding or classifier")
         return _refinement_input(r)
     end
     return nothing
 end
 
 function _check_comparison(a,b,mode,witness,max_regions,max_cells,fail;lookup=nothing,plan=nothing)
-    _fenc_cell_budget(max_cells)
+    _check_cell_budget(max_cells)
     max_regions === nothing || (max_regions isa Int && max_regions > 0) ||
-        _fenc_error("expected a positive max_regions or nothing")
+        _encoding_error("expected a positive max_regions or nothing")
     try
-        mode in (:stored,:encoding,:pullback,:coarsening) || _fenc_error("unknown comparison mode")
-        witness isa NamedTuple || _fenc_error("a witness must be a named tuple")
+        mode in (:stored,:encoding,:pullback,:coarsening) || _encoding_error("unknown comparison mode")
+        witness isa NamedTuple || _encoding_error("a witness must be a named tuple")
         if mode === :pullback
             (keys(witness) == (:grades,) || all(k -> k in (:bases,:refinement),keys(witness))) ||
-                _fenc_error("use grades, bases, or bases with a refinement")
+                _encoding_error("use grades, bases, or bases with a refinement")
         else
             all(k -> k in (:labels,:bases),keys(witness)) ||
-                _fenc_error("expected only labels and/or bases")
+                _encoding_error("expected only labels and/or bases")
         end
-        any(isnothing,values(witness)) && _fenc_error("a witness cannot contain nothing")
+        any(isnothing,values(witness)) && _encoding_error("a witness cannot contain nothing")
         plan === nothing && (plan = _comparison_plan(a,b,mode,witness,max_cells;automatic=false))
-        x,y = _comparison_file(a),_comparison_file(b)
+        x,y = _comparison_model(a),_comparison_model(b)
         if plan.route === :stored
-            isempty(witness) || _fenc_error("stored comparisons do not take witnesses")
-            x !== nothing && y !== nothing || _fenc_error("stored comparison requires original Fenc documents")
+            isempty(witness) || _encoding_error("stored comparisons do not take witnesses")
+            x !== nothing && y !== nothing || _encoding_error("stored comparison requires original Fenc documents")
             _same_records(x,y,max_cells) || throw(_ComparisonObstruction("the stored encoding data differ"))
         elseif plan.route in (:records,:quotient)
             # Record equality or a common quotient with identical cell bases.
@@ -300,18 +284,18 @@ function _check_comparison(a,b,mode,witness,max_regions,max_cells,fail;lookup=no
             if x.domain === :finite && !_same_order(x.source,y.source,max_cells)
                 _check_finite_source(x.source,y.source,max_cells)
             end
-            x.field == y.field || _fenc_error("different coefficient fields")
-            if mode === :pullback ? (x.domain !== :finite || x.source.n > 0) : _fenc_size(x) > 0
+            x.field == y.field || _encoding_error("different coefficient fields")
+            if mode === :pullback ? (x.domain !== :finite || x.source.n > 0) : _target_size(x) > 0
                 first(plan.data) == last(plan.data) ||
                     throw(_ComparisonObstruction("different constant dimensions"))
             end
         else
             if plan.route in (:chain,:grid)
-                equal,x,y = _fenc_call() do
+                equal,x,y = _encoding_call() do
                     plan.route === :chain ? _chain_comparison(x,y,plan.data,mode,max_cells) :
                                             _grid_comparison(x,y,plan.data,mode,max_regions,max_cells)
                 end
-                equal && return _serialization_report(mode,true;status=:verified)
+                equal && return _encoding_report(mode,true;status=:verified)
                 # Only pullback comparisons may replace the targets.
                 mode === :pullback && ((a,b) = (x,y))
             end
@@ -335,10 +319,10 @@ function _check_comparison(a,b,mode,witness,max_regions,max_cells,fail;lookup=no
                 _check_refinement_input(B)
                 (labels=_Cell[],)
             else
-                _fenc_call(() -> _realized_partition(A,B;max_regions,max_cells,auxiliary))
+                _encoding_call(() -> _realized_partition(A,B;max_regions,max_cells,auxiliary))
             end
             labels = get(witness,:labels,plan.route === :direct ? plan.data : nothing)
-            pairs,edges = _fenc_call(() -> _comparison_pairs(A,B,part,mode,labels,max_cells))
+            pairs,edges = _encoding_call(() -> _comparison_pairs(A,B,part,mode,labels,max_cells))
             _verify_squares(A,B,pairs,edges,get(witness,:grades,get(witness,:bases,nothing)),mode)
             if lookup !== nothing
                 ids = auxiliary === nothing ? pairs : sort!(unique(last.(part.labels)))
@@ -347,22 +331,22 @@ function _check_comparison(a,b,mode,witness,max_regions,max_cells,fail;lookup=no
                 end
             end
         end
-        return _serialization_report(mode,true;status=:verified)
+        return _encoding_report(mode,true;status=:verified)
     catch err
         if err isa _ComparisonObstruction
-            fail && _fenc_error(err.reason)
-            return _serialization_report(mode,false;status=:obstruction,issues=[err.reason])
+            fail && _encoding_error(err.reason)
+            return _encoding_report(mode,false;status=:obstruction,issues=[err.reason])
         end
         (fail || !(err isa ArgumentError)) && rethrow()
-        return _serialization_report(mode,false;status=:rejected,issues=[sprint(showerror,err)])
+        return _encoding_report(mode,false;status=:rejected,issues=[sprint(showerror,err)])
     end
 end
 
 function _comparison_report(a,b,mode,witness,fail,max_regions,max_cells,on_limit)
-    on_limit in (:throw,:report) || _fenc_error("expected on_limit=:throw or :report")
-    _fenc_cell_budget(max_cells)
+    on_limit in (:throw,:report) || _encoding_error("expected on_limit=:throw or :report")
+    _check_cell_budget(max_cells)
     max_regions === nothing || (max_regions isa Int && max_regions>0) ||
-        _fenc_error("expected a positive max_regions or nothing")
+        _encoding_error("expected a positive max_regions or nothing")
     method = mode === :stored ? :stored : witness === (;) ? :identity : :supplied
     route = :undetermined
     try
@@ -370,17 +354,17 @@ function _comparison_report(a,b,mode,witness,fail,max_regions,max_cells,on_limit
         route = plan.route
         if route in (:retained,:quotient)
             path = _automatic_identification(a,b,mode,max_regions,max_cells;plan)
-            return _serialization_report(mode,true;status=:verified,method=path.method,route)
+            return _encoding_report(mode,true;status=:verified,method=path.method,route)
         end
         report = _check_comparison(a,b,mode,witness,max_regions,max_cells,fail;plan)
         return (;report...,method,route)
     catch err
         if err isa UnsupportedFenc && on_limit === :report && !fail
-            return _serialization_report(mode,false;status=:inconclusive,method=:undetermined,route,
+            return _encoding_report(mode,false;status=:inconclusive,method=:undetermined,route,
                                          issues=[sprint(showerror,err)])
         end
         (fail || !(err isa ArgumentError)) && rethrow()
-        return _serialization_report(mode,false;status=:rejected,method,route,issues=[sprint(showerror,err)])
+        return _encoding_report(mode,false;status=:rejected,method,route,issues=[sprint(showerror,err)])
     end
 end
 
@@ -414,7 +398,7 @@ Unsupported operations and exhausted budgets raise `UnsupportedFenc`.
 Use `on_limit=:report` to return `:inconclusive` instead with `throw=false`.
 """
 function check_encoding_equivalence(A,B;mode=:encoding,witness=(;),throw::Bool=false,
-                                    max_regions=10_000,max_cells=_FENC_MAX_CELLS,on_limit=:throw)
+                                    max_regions=10_000,max_cells=_DEFAULT_MAX_CELLS,on_limit=:throw)
     mode === :coarsening && Base.throw(ArgumentError("use check_coarsening for a coarsening"))
     return _comparison_report(A,B,mode,witness,throw,max_regions,max_cells,on_limit)
 end
@@ -435,6 +419,6 @@ Omitted bases otherwise mean identity matrices. The status and
 `on_limit` options follow `check_encoding_equivalence`. No minimality is claimed.
 """
 function check_coarsening(A,B;witness=(;),throw::Bool=false,max_regions=10_000,
-                          max_cells=_FENC_MAX_CELLS,on_limit=:throw)
+                          max_cells=_DEFAULT_MAX_CELLS,on_limit=:throw)
     return _comparison_report(A,B,:coarsening,witness,throw,max_regions,max_cells,on_limit)
 end

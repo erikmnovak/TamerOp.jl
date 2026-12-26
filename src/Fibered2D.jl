@@ -84,7 +84,7 @@ import ..SliceInvariants: SliceBarcodesResult, nslices,
                           slice_chain, slice_barcodes, slice_kernel, slice_barcode,
                           direction_weight, _direction_weight, encoding_box, window_box,
                           default_directions, _extend_values,
-                          _offset_sample_weights, _prepare_slice_weights!,
+                          _sample_weights, _prepare_slice_weights!,
                           bottleneck_distance, wasserstein_distance, _barcode_kernel
 
 @inline _resolve_box(pi, box) = (box === :auto ? window_box(pi) : box)
@@ -2845,8 +2845,9 @@ Keywords
   when the query direction or offset lands on an arrangement boundary.
 - `verify`: forwarded to `fibered_barcode` (slow; checks against exact slicing).
 - `direction_weight`: one of `:none`, `:lesnick_l1`, `:lesnick_linf`.
-- `offset_weights`: `nothing` (default), a vector of length `length(offsets)`,
-  a function `w(off)` (called on each offset element as provided), or a scalar.
+- `offset_weights` accepts a vector indexed by offset, a matrix indexed by
+  direction and offset, or a function of the supplied offset. The default
+  gives all offsets equal weight.
 - `normalize_weights`: normalize the weight matrix to sum to 1.
 """
 function slice_barcodes(
@@ -2877,8 +2878,7 @@ function slice_barcodes(
         values in (:t, :index) || throw(ArgumentError("values must be :t or :index"))
         dirs_used = [_exact_grade_direction(d, cache.arrangement.normalize_dirs) for d in dirs]
         wdir = [_direction_weight(abs.(d); scheme=direction_weight) for d in dirs_used]
-        weights = wdir * _offset_sample_weights(offsets, offset_weights)'
-        normalize_weights && sum(weights) > 0 && (weights ./= sum(weights))
+        weights = _sample_weights(wdir, offsets, offset_weights, normalize_weights; allow_zero=true)
         B = values === :index ? PackedIndexBarcode : PackedBarcode{AlgebraicReal}
         grids = _packed_grid_undef(B, nd, no)
         # Chain and rank caches publish atomically, but deterministic serial build
@@ -2900,15 +2900,7 @@ function slice_barcodes(
     for i in 1:nd
         wdir[i] = _direction_weight(dirs_used[i]; scheme=direction_weight)
     end
-    woff = _offset_sample_weights(offsets, offset_weights)
-
-    weights = wdir * woff'
-    if normalize_weights
-        s = sum(weights)
-        if s > 0
-            weights ./= s
-        end
-    end
+    weights = _sample_weights(wdir, offsets, offset_weights, normalize_weights; allow_zero=true)
 
     if values == :index
         grids = _packed_grid_undef(PackedIndexBarcode, nd, no)

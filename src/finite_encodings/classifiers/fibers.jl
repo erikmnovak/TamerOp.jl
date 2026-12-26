@@ -15,12 +15,12 @@ struct EncodingFiber{E,V}
     max_cells::Union{Nothing,Int}
 
     function EncodingFiber(e,v,max_cells)
-        _fenc_cell_budget(max_cells)
+        _check_cell_budget(max_cells)
         label = if e isa LazyJointEncoding
-            v isa Tuple && length(v) == 2 || _fenc_error("expected a pair of vertices")
+            v isa Tuple && length(v) == 2 || _encoding_error("expected a pair of vertices")
             (Modules._diagram_vertex(e.left.P,v[1]),Modules._diagram_vertex(e.right.P,v[2]))
         else
-            e.pi === nothing && _fenc_error("missing source classifier")
+            e.pi === nothing && _encoding_error("missing source classifier")
             Modules._diagram_vertex(e.P,v)
         end
         return new{typeof(e),typeof(label)}(e,label,max_cells)
@@ -38,21 +38,21 @@ Keep the exact preimage of a numerical vertex, file label or joint pair.
 implicit predicate. A limit on the search for a witness never proves
 emptiness. Use `is_realized` for a single decision.
 """
-function encoding_fiber(e::Union{EncodingResult,_JointClassifier},v;max_cells=_FENC_MAX_CELLS)
+function encoding_fiber(e::Union{EncodingResult,_JointClassifier},v;max_cells=_DEFAULT_MAX_CELLS)
     return EncodingFiber(_refinement_input(e),v,max_cells)
 end
 encoding_fiber(v::LazyJointEncoding,pair;max_cells=v.max_cells) = EncodingFiber(v,pair,max_cells)
-function encoding_fiber(d::FencDocument,label;max_cells=_FENC_MAX_CELLS)
-    e = _fenc_result(d)
-    v = _fenc_id(d,_fenc_label(d,label))
+function encoding_fiber(d::_Presentation,label;max_cells=_DEFAULT_MAX_CELLS)
+    e = _encoding_result(d)
+    v = _label_id(d,_checked_label(d,label))
     grid = EncodingCore._grid_classifier(e.pi)
-    grid === nothing || (v = _fenc_file_order(grid.sizes)[v])
+    grid === nothing || (v = _last_axis_order(grid.sizes)[v])
     return EncodingFiber(e,v,max_cells)
 end
 
 function Base.intersect(a::EncodingFiber,b::EncodingFiber)
     (a.input isa LazyJointEncoding || b.input isa LazyJointEncoding) &&
-        _fenc_limit("expected two individual classifier fibers")
+        _unsupported("expected two individual classifier fibers")
     limit = a.max_cells === nothing ? b.max_cells : b.max_cells === nothing ?
         a.max_cells : min(a.max_cells,b.max_cells)
     # Intersections concern the classifiers, even over different fields.
@@ -100,8 +100,8 @@ function _fiber_runs(pi,v)
     base,ranges = _base_fiber(pi,v)
     _finite_identity_order(base) === nothing || return ranges
     base isa Encoding.EncodingMap && return _label_preimage(base.pi_of_q,ranges)
-    base isa _FencMap || return nothing
-    d = base.doc
+    base isa _PartitionMap || return nothing
+    d = base.partition
     (d.classifier === :regions || d.target === :image) && return nothing
     return _fiber_runs(d.assignments,ranges)
 end
@@ -128,7 +128,7 @@ function describe(f::EncodingFiber)
     runs = _fiber_runs(f.input.pi,f.vertex)
     if runs !== nothing
         pi = _refinement_base(f.input.pi)
-        order = pi isa _FencMap && pi.doc.domain !== :finite ? :cells : :grades
+        order = pi isa _PartitionMap && pi.partition.domain !== :finite ? :cells : :grades
         return (;h...,representation=:runs,order,ranges=runs)
     end
     d = _refinement_partition(f.input)
@@ -152,7 +152,7 @@ function _fiber_cell(f,d)
     pi isa CompiledEncoding && (pi = pi.pi)
     if pi isa GridEncodingMap
         x = _single_representative(pi,f.vertex)
-        return ntuple(i -> _fenc_index(d,i,x[i]),length(d.axes))
+        return ntuple(i -> _cell_index(d,i,x[i]),length(d.axes))
     end
     runs = _fiber_runs(pi,f.vertex)
     runs !== nothing && length(runs)==1 && length(only(runs))==1 || return nothing
@@ -179,7 +179,7 @@ function _polynomial_fiber_point(fibers,docs,limit)
     end
     point = _polynomial_point(source,exprs,"(and "*join(terms," ")*")")
     point === nothing || all(f -> point in f,fibers) ||
-        _fenc_limit("could not verify the exact point returned for a polynomial fiber")
+        _unsupported("could not verify the exact point returned for a polynomial fiber")
     return point
 end
 
@@ -203,7 +203,7 @@ function _finite_fiber_point(f,g,a,b,limit)
     # Names agree but their positions differ. The shared order has
     # already been checked by the joint classifier.
     _refinement_limit(a.source.n,limit,"max_cells")
-    for x in _fenc_finite_grades(a.source,1:a.source.n)
+    for x in _finite_grades(a.source,1:a.source.n)
         x in f && x in g && return x
     end
     return nothing
@@ -214,16 +214,16 @@ function _cell_overlap(a,b,p,q)
     # between an inclusive and a strict test at a common threshold.
     function boundaries(axis,j)
         ids = max(1,j-1):min(j,axis.size-1)
-        values = _GradeValue[_fenc_cut(axis,k) for k in ids]
+        values = _GradeValue[_cut_value(axis,k) for k in ids]
         strict = isempty(axis.strict) ? falses(length(ids)) : axis.strict[ids]
-        return _FencAxis(values,strict,zero(QQ),length(ids)+1)
+        return _CutAxis(values,strict,zero(QQ),length(ids)+1)
     end
     point = Real[]
     for i in eachindex(p)
         cuts = _common_axis(boundaries(a.axes[i],p[i]),boundaries(b.axes[i],q[i]),nothing)
         for k in 1:cuts.size
-            x = _fenc_sample(a.source[i],cuts,k)
-            _fenc_index(a,i,x)==p[i] && _fenc_index(b,i,x)==q[i] || continue
+            x = _sample_axis(a.source[i],cuts,k)
+            _cell_index(a,i,x)==p[i] && _cell_index(b,i,x)==q[i] || continue
             push!(point,x)
             break
         end
@@ -248,12 +248,12 @@ function _cut_fiber_point(f,g,a,b,limit)
         u,v = _fiber_runs(f.input.pi,f.vertex),_fiber_runs(g.input.pi,g.vertex)
         if u !== nothing && v !== nothing
             i = _first_common_position(u,v)
-            return i === nothing ? nothing : _fenc_sample_cell(a,i)
+            return i === nothing ? nothing : _sample_cell(a,i)
         end
     end
     axes = same ? a.axes : map((x,y) -> _common_axis(x,y,limit),_partition_axes(a),_partition_axes(b))
     sizes = Tuple(axis.size for axis in axes)
-    grade(p) = ntuple(i -> _fenc_sample(a.source[i],axes[i],p[i]),length(sizes))
+    grade(p) = ntuple(i -> _sample_axis(a.source[i],axes[i],p[i]),length(sizes))
     visits = Ref(0)
     # If the labels of a monotone classifier agree at opposite corners,
     # that entire box has one label. Prune it without listing its cells.
@@ -289,14 +289,14 @@ function _fiber_point(f::EncodingFiber)
     end
     pi = _refinement_base(f.input.pi)
     if pi isa Union{GridEncodingMap,Encoding.EncodingMap} || _finite_identity_order(pi) !== nothing ||
-       pi isa _FencMap && pi.doc.classifier !== :regions
+       pi isa _PartitionMap && pi.partition.classifier !== :regions
         return _single_representative(f.input.pi,f.vertex)
     end
     d = _refinement_partition(f.input)
     d.classifier === :regions && return _polynomial_fiber_point((f,),(d,),f.max_cells)
     _,labels = _base_fiber(f.input.pi,f.vertex)
     runs = _fiber_runs(d.assignments,labels)
-    return isempty(runs) ? nothing : _fenc_sample_cell(d,first(first(runs)))
+    return isempty(runs) ? nothing : _sample_cell(d,first(first(runs)))
 end
 
 """
@@ -306,6 +306,6 @@ Find one grade in this fiber, or return `nothing` when the fiber is empty.
 Algebraic coordinates are recovered exactly. An unsupported decision or
 budget overrun raises `UnsupportedFenc`.
 """
-encoding_representative(f::EncodingFiber) = _fenc_call(() -> _fiber_point(f))
+encoding_representative(f::EncodingFiber) = _encoding_call(() -> _fiber_point(f))
 encoding_representative(v::LazyJointEncoding,pair;kw...) =
     encoding_representative(encoding_fiber(v,pair;kw...))

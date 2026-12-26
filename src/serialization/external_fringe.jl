@@ -164,7 +164,7 @@ function _fringe_prepare(d, validation)
     if d.domain === :finite
         d.order !== nothing && isempty(d.parameters) && d.language === :Finite ||
             _fringe_error("invalid finite preamble")
-        return _fringe_finite_spec(d, validation)
+        return _fringe_finite_spec(d, _fringe_order(d.order, validation))
     end
     d.order === nothing && isempty(d.families) || _fringe_error("unexpected finite records")
     params = _fringe_parameters(d.parameters)
@@ -226,10 +226,22 @@ presentations raise `ArgumentError`. Call `encode(document)` for a module.
 """
 function read_fringe(io::IO; validation::Symbol=:strict)
     header, line = _fringe_preamble(io)
+    d = _read_fringe_body(io, header, line)
+    _fringe_checked(d, validation)
+    return d
+end
+
+function _read_fringe_body(io, header, line)
+    numbered = header.order !== nothing && header.order.vertices isa Int
+    d = _fringe_body(io, header.field, _fringe_nvertices(header.order), numbered, line)
+    return FringeDocument(header.field, header.domain, header.parameters, header.order,
+                          header.language, d.regions, d.families, d.columns, d.rows, d.matrix)
+end
+
+function _fringe_body(io, field, n, numbered, line)
     regions = Pair{String,String}[]
     families = _FringeFamily[]
     sizes = Dict{String,Int}()
-    n = _fringe_nvertices(header.order)
     while line !== nothing && first(split(line)) == "region"
         m = match(r"\Aregion[ \t]+([A-Za-z_][A-Za-z_0-9]*)(?:\[([A-Za-z_][A-Za-z_0-9]*)[ \t]+in[ \t]+vertices\])?[ \t]*=[ \t]*(.*)\z", line)
         m === nothing && _fringe_error("expected a region definition")
@@ -237,7 +249,7 @@ function read_fringe(io::IO; validation::Symbol=:strict)
         if index === nothing
             push!(regions, name => formula)
         else
-            header.order !== nothing && header.order.vertices isa Int ||
+            numbered ||
                 _fringe_error("region families require numbered vertices")
             push!(families, _FringeFamily(name, index, formula))
             sizes[name] = n
@@ -246,11 +258,8 @@ function read_fringe(io::IO; validation::Symbol=:strict)
     end
     columns = _fringe_assignments(line, "columns", sizes, n)
     rows = _fringe_assignments(_fringe_record(io), "rows", sizes, n)
-    A = _fringe_matrix(io, header.field, length(rows), length(columns))
-    d = FringeDocument(header.field, header.domain, header.parameters, header.order,
-                       header.language, regions, families, columns, rows, A)
-    _fringe_checked(d, validation)
-    return d
+    matrix = _fringe_matrix(io, field, length(rows), length(columns))
+    return (; field, regions, families, columns, rows, matrix)
 end
 read_fringe(path::AbstractString; kwargs...) = open(io -> read_fringe(io; kwargs...), path)
 
@@ -288,6 +297,10 @@ function _write_fringe(io, d, storage)
         end
     end
     println(io)
+    return _write_fringe_body(io, d, storage)
+end
+
+function _write_fringe_body(io, d, storage)
     for (name, formula) in d.regions
         println(io, "region ", name, " = ", formula)
     end

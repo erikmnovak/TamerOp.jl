@@ -1,28 +1,8 @@
 # Parse region expressions as data. Parameter references are positions in
 # the preamble. No Julia expressions or user-defined functions are executed.
 
-"""A Fringe language, operation or resource requirement that TamerOp cannot handle."""
-struct UnsupportedFringe <: Exception
-    reason::String
-end
-Base.showerror(io::IO, e::UnsupportedFringe) = print(io, "Fringe: ", e.reason)
-
-_fringe_error(msg) = throw(ArgumentError("Fringe: $msg"))
-_fringe_unsupported(msg) = throw(UnsupportedFringe(msg))
-
 const _FRINGE_RESERVED = ("true", "false", "and", "or", "not")
 _fringe_name(s) = occursin(r"\A[A-Za-z_][A-Za-z_0-9]*\z", s) && !(s in _FRINGE_RESERVED)
-
-struct _FringeExpr
-    op::Symbol
-    value::Union{Int,BigInt}
-    args::Vector{_FringeExpr}
-end
-
-_fringe_node(op, args...) = _FringeExpr(op, 0, _FringeExpr[args...])
-_fringe_literal(op, val) = _FringeExpr(op, val, _FringeExpr[])
-_fringe_boolean(e) = e.op in (:true_value, :false_value, :and, :or, :not, :exists,
-                              :(<), :(<=), :(==), :(>=), :(>))
 
 mutable struct _FringeParser
     tokens::Vector{String}
@@ -139,31 +119,4 @@ function _fringe_formula(text, name, params, analytic)
     isempty(_fringe_token(parser)) || _fringe_syntax(parser, "unexpected '$(_fringe_token(parser))'")
     _fringe_boolean(expr) || _fringe_syntax(parser, "expected a condition")
     return expr
-end
-
-# Membership at a specified grade uses exact Julia arithmetic. Even when the
-# matrix is over a prime field, coordinates and polynomial constants are real.
-function _fringe_eval(e::_FringeExpr, x)
-    op = e.op
-    op === :number && return QQ(e.value)
-    op === :var && return x[e.value]
-    op === :true_value && return true
-    op === :false_value && return false
-    a = _fringe_eval(e.args[1], x)
-    op === :neg && return -a
-    op === :^ && return a^e.value
-    op === :not && return !a
-    op === :and && return (a && _fringe_eval(e.args[2], x))
-    op === :or && return (a || _fringe_eval(e.args[2], x))
-    b = _fringe_eval(e.args[2], x)
-    op === :+ && return a+b
-    op === :- && return a-b
-    op === :* && return a*b
-    op === :/ && return a/b
-    op === :(<) && return a < b
-    op === :(<=) && return a <= b
-    op === :(==) && return a == b
-    op === :(>=) && return a >= b
-    op === :(>) && return a > b
-    _fringe_unsupported("cannot evaluate $op")
 end

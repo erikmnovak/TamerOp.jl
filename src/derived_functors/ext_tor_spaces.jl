@@ -899,58 +899,6 @@ module ExtTorSpaces
         return data[degree - first_degree + 1].dimH
     end
 
-    dim(E::ExtSpaceProjective, t::Int) = _derived_dimension(E.cohom, t, E.tmin)
-
-    function cycles(E::ExtSpaceProjective, t::Int)
-        return E.cohom[t+1].K
-    end
-
-    function boundaries(E::ExtSpaceProjective, t::Int)
-        return E.cohom[t+1].B
-    end
-
-    function representative(E::ExtSpaceProjective, t::Int, i::Int)
-        Hrep = E.cohom[t+1].Hrep
-        return Hrep[:, i]
-    end
-
-    """
-        representative(E::ExtSpaceProjective, t::Int, coords::AbstractVector{K}) -> Vector{K} where {K}
-
-    Return an explicit cocycle representative in the cochain space C^t of the Ext class
-    whose coordinates (in the basis chosen internally by `E`) are given by `coords`.
-
-    Mathematically:
-    - `E` stores a basis of H^t(C) by choosing cocycle representatives (columns of `Hrep`).
-    - This function returns the linear combination of those cocycles.
-
-    This is useful when you want:
-    - explicit chain-level representatives of arbitrary Ext elements,
-    - Yoneda products on representatives,
-    - custom linear combinations without manually forming them.
-    """
-    function representative(E::ExtSpaceProjective{K}, t::Int, coords::AbstractVector{K}) where {K}
-        if t < 0 || t > E.tmax
-            error("representative: degree t must satisfy 0 <= t <= tmax.")
-        end
-        Hrep = E.cohom[t+1].Hrep
-        if length(coords) != size(Hrep, 2)
-            error("representative: coordinate vector has length $(length(coords)), expected $(size(Hrep,2)).")
-        end
-        v = FieldLinAlg._matmul(Hrep, coords)
-        return vec(v)
-    end
-
-
-    function basis(E::ExtSpaceProjective{K}, t::Int) where {K}
-        Hrep = E.cohom[t+1].Hrep
-        out = Vector{Vector{K}}(undef, size(Hrep, 2))
-        for i in 1:size(Hrep, 2)
-            out[i] = Vector{K}(Hrep[:, i])
-        end
-        return out
-    end
-
     # Split a cochain vector into a list of fiber-vectors, one per projective summand generator.
     function split_cochain(E::ExtSpaceProjective, t::Int, v::AbstractVector{K}) where {K}
         offs = E.offsets[t+1]
@@ -960,12 +908,6 @@ module ExtTorSpaces
             parts[i] = Vector{K}(v[(offs[i]+1):offs[i+1]])
         end
         return gens, parts
-    end
-
-    # Reduce a cocycle in C^t to Ext-coordinates in the chosen basis.
-    function coordinates(E::ExtSpaceProjective, t::Int, cocycle::AbstractVector{K}) where {K}
-        data = E.cohom[t+1]
-        return ChainComplexes.cohomology_coordinates(data, cocycle)[:, 1]
     end
 
     function _blockdiag_on_hom_cochains(g::PMorphism{K}, gens::Vector{Int}, offs_src::Vector{Int}, offs_tgt::Vector{Int}) where {K}
@@ -1061,59 +1003,35 @@ module ExtTorSpaces
     end
 
 
+    # Either resolution supplies the same graded interface to its cohomology.
+    const _ExtModel{K} = Union{ExtSpaceProjective{K},ExtSpaceInjective{K}}
+
+    dim(E::_ExtModel, t::Int) = _derived_dimension(E.cohom, t, E.tmin)
+    cycles(E::_ExtModel, t::Int) = E.cohom[t+1].K
+    boundaries(E::_ExtModel, t::Int) = E.cohom[t+1].B
+
+    # Ext and Tor expose independent vectors. The quotient owns a shared
+    # matrix, so copy its columns at this interface.
+    _representative_columns(R::AbstractMatrix{K}) where {K} =
+        [Vector{K}(col) for col in eachcol(R)]
+
+    basis(E::_ExtModel, t::Int) = _representative_columns(ChainComplexes.basis(E.cohom[t+1]))
+    representative(E::_ExtModel, t::Int, i::Int) = ChainComplexes.basis(E.cohom[t+1])[:, i]
+
     """
-        representative(E::ExtSpaceInjective, t::Int, coords::AbstractVector{K}) -> Vector{K}
+        representative(E, t, coords)
 
-    Same as the projective-model method, but for an Ext space computed via an injective
-    resolution of the second argument.
-
-    Returns a cocycle in the cochain space Hom(M, E^t) (assembled over all degrees).
+    Lift Ext coordinates to a cocycle in degree `t` of the chosen Hom
+    complex. A projective resolution uses `Hom(P_t, N)` and an injective
+    resolution uses `Hom(M, I^t)`.
     """
-    function representative(E::ExtSpaceInjective{K}, t::Int, coords::AbstractVector{K}) where {K}
-        if t < 0 || t > E.tmax
-            error("representative: degree t must satisfy 0 <= t <= tmax.")
-        end
-        Hrep = E.cohom[t+1].Hrep
-        if length(coords) != size(Hrep, 2)
-            error("representative: coordinate vector has length $(length(coords)), expected $(size(Hrep,2)).")
-        end
-        v = FieldLinAlg._matmul(Hrep, coords)
-        return vec(v)
+    function representative(E::_ExtModel{K}, t::Int, coords::AbstractVector{K}) where {K}
+        0 <= t <= E.tmax || error("representative: degree t must satisfy 0 <= t <= tmax.")
+        return ChainComplexes.cohomology_representative(E.cohom[t+1], coords)
     end
 
-    # -----------------------------------------------------------------------------
-    # Basic queries for ExtSpaceInjective (parity with ExtSpaceProjective)
-    # -----------------------------------------------------------------------------
-
-    dim(E::ExtSpaceInjective, t::Int) = _derived_dimension(E.cohom, t, E.tmin)
-
-    function cycles(E::ExtSpaceInjective, t::Int)
-        return E.cohom[t + 1].K
-    end
-
-    function boundaries(E::ExtSpaceInjective, t::Int)
-        return E.cohom[t + 1].B
-    end
-
-    function representative(E::ExtSpaceInjective, t::Int, i::Int)
-        Hrep = E.cohom[t + 1].Hrep
-        return Hrep[:, i]
-    end
-
-    function basis(E::ExtSpaceInjective{K}, t::Int) where {K}
-        Hrep = E.cohom[t + 1].Hrep
-        out = Vector{Vector{K}}(undef, size(Hrep, 2))
-        for i in 1:size(Hrep, 2)
-            out[i] = Vector{K}(Hrep[:, i])
-        end
-        return out
-    end
-
-    # Reduce a cocycle in C^t = Hom(M, E^t) to Ext-coordinates in the chosen basis.
-    function coordinates(E::ExtSpaceInjective, t::Int, cocycle::AbstractVector{K}) where {K}
-        data = E.cohom[t + 1]
-        return ChainComplexes.cohomology_coordinates(data, cocycle)[:, 1]
-    end
+    coordinates(E::_ExtModel, t::Int, z::AbstractVector) =
+        vec(ChainComplexes.cohomology_coordinates(E.cohom[t+1], z))
 
     mutable struct _PostcomposeWorkspace{K}
         rhs::Matrix{K}
@@ -1921,9 +1839,7 @@ module ExtTorSpaces
         # entire canonical basis together, then copy its representative columns.
         transport = model === :projective ? _comparison_I2P(E, t) : _comparison_P2I(E, t)
         native = model === :projective ? _ensure_ext_projective!(E) : _ensure_ext_injective!(E)
-        Hrep = native.cohom[t + 1].Hrep
-        representatives = K === QQ ? FieldLinAlg._mulQQ(Hrep, transport) : Hrep * transport
-        return [Vector{K}(column) for column in eachcol(representatives)]
+        return _representative_columns(ChainComplexes.cohomology_representative(native.cohom[t+1], transport))
     end
 
     # ----------------------------
@@ -2135,24 +2051,6 @@ module ExtTorSpaces
         return _tor_boundary_denseassign(Mmod, plan, cod_offs, dom_offs, out_dim, in_dim)
     end
 
-    function _tor_homology(bd::AbstractVector{<:AbstractMatrix{K}}, dims::Vector{Int},
-                           maxdeg::Int; threads::Bool, field::AbstractCoeffField) where {K}
-        homol = Vector{ChainComplexes.HomologyData{K}}(undef, maxdeg + 1)
-        bd_zero = zeros(K, 0, dims[1])
-        if threads && Threads.nthreads() > 1 && maxdeg >= 1
-            Threads.@threads for s in 0:maxdeg
-                local bd_curr = s == 0 ? bd_zero : bd[s]
-                homol[s + 1] = ChainComplexes.homology_data(bd[s + 1], bd_curr, s; field=field)
-            end
-        else
-            for s in 0:maxdeg
-                bd_curr = s == 0 ? bd_zero : bd[s]
-                homol[s + 1] = ChainComplexes.homology_data(bd[s + 1], bd_curr, s; field=field)
-            end
-        end
-        return homol
-    end
-
     function _tor_boundary_chunk!(boundaries, M, resolution, offsets, dims, indices)
         workspace = _tor_boundary_workspace(M)
         for s in indices
@@ -2198,7 +2096,7 @@ module ExtTorSpaces
         end
 
         # The extra chain group supplies boundaries in the final requested degree.
-        homol = _tor_homology(bd, dims, maxdeg; threads=threads, field=L.field)
+        homol = ChainComplexes.homology_data(view(bd, 1:maxdeg+1); threads, field=L.field)
 
         return TorSpace{K}(res, L, bd, dims, offs, homol)
     end
@@ -2236,7 +2134,7 @@ module ExtTorSpaces
             _tor_boundary_chunk!(bd, Rop, resL, offs, dims, indices)
         end
 
-        homol = _tor_homology(bd, dims, maxdeg; threads=threads, field=Rop.field)
+        homol = ChainComplexes.homology_data(view(bd, 1:maxdeg+1); threads, field=Rop.field)
 
         return TorSpaceSecond{K}(resL, Rop, bd, dims, offs, homol)
     end
@@ -2314,107 +2212,24 @@ module ExtTorSpaces
     # Graded-space API for Tor objects
     # -------------------------------------------------------------------------
 
-    """
-        dim(T::TorSpace, s::Int) -> Int
-    """
-    dim(T::TorSpace, s::Int) = _derived_dimension(T.homol, s)
+    const _TorModel{K} = Union{TorSpace{K},TorSpaceSecond{K}}
+
+    dim(T::_TorModel, s::Int) = _derived_dimension(T.homol, s)
+    cycles(T::_TorModel, s::Int) = T.homol[s+1].Z
+    boundaries(T::_TorModel, s::Int) = T.homol[s+1].B
+
+    """Return a list of cycle representatives for a basis of Tor in degree s."""
+    basis(T::_TorModel, s::Int) = _representative_columns(ChainComplexes.basis(T.homol[s+1]))
+
+    """Lift the given coordinates to a cycle in degree s of the tensor complex."""
+    representative(T::_TorModel{K}, s::Int, coords::AbstractVector) where {K} =
+        ChainComplexes.homology_representative(T.homol[s+1], Vector{K}(coords))
+
+    """Return the homology coordinates of a cycle in degree s of the tensor complex."""
+    coordinates(T::_TorModel{K}, s::Int, z::AbstractVector) where {K} =
+        vec(ChainComplexes.homology_coordinates(T.homol[s+1], Vector{K}(z)))
 
     """
-        cycles(T::TorSpace, s::Int) -> Matrix
-    """
-    cycles(T::TorSpace, s::Int) = T.homol[s + 1].Z
-
-    """
-        boundaries(T::TorSpace, s::Int) -> Matrix
-    """
-    boundaries(T::TorSpace, s::Int) = T.homol[s + 1].B
-
-    """
-        basis(T::TorSpace, s::Int) -> Vector{Vector}
-
-    List of cycle representatives for a basis of Tor_s.
-    """
-    function basis(T::TorSpace{K}, s::Int) where {K}
-        Hrep = T.homol[s + 1].Hrep
-        out = Vector{Vector{K}}(undef, size(Hrep, 2))
-        for i in 1:size(Hrep, 2)
-            out[i] = Vector{K}(Hrep[:, i])
-        end
-        return out
-    end
-
-    """
-        representative(T::TorSpace, s::Int, coords::AbstractVector) -> Vector
-
-    Chain-level representative of the Tor class with coordinates `coords`.
-    """
-    function representative(T::TorSpace{K}, s::Int, coords::AbstractVector) where {K}
-        data = T.homol[s + 1]
-        KT = eltype(data.Hrep)
-        c = Vector{KT}(coords)
-        size(data.Hrep, 2) == length(c) || throw(DimensionMismatch(
-            "representative(TorSpace): expected coords of length $(size(data.Hrep,2)), got $(length(c))"
-        ))
-        return FieldLinAlg._matmul(data.Hrep, c)
-    end
-
-    """
-        coordinates(T::TorSpace, s::Int, z::AbstractVector) -> Vector
-
-    Homology coordinates of a cycle `z`. Uses ChainComplexes.homology_coordinates.
-    """
-    function coordinates(T::TorSpace{K}, s::Int, z::AbstractVector) where {K}
-        data = T.homol[s + 1]
-        KT = eltype(data.Hrep)
-        zvec = Vector{KT}(z)
-        c = ChainComplexes.homology_coordinates(data, zvec)
-        return vec(c)
-    end
-
-    # -------------------------------------------------------------------------
-    # Resolve-second Tor object (TorSpaceSecond)
-    # -------------------------------------------------------------------------
-
-    dim(T::TorSpaceSecond, s::Int) = _derived_dimension(T.homol, s)
-
-    # BUGFIX: homology_data returns HomologyData, which has fields Z and B, not Zrep/Brep.
-    cycles(T::TorSpaceSecond, s::Int) = T.homol[s + 1].Z
-    boundaries(T::TorSpaceSecond, s::Int) = T.homol[s + 1].B
-
-    """
-        basis(T::TorSpaceSecond, s::Int) -> Vector{Vector}
-
-    List of cycle representatives for a basis of Tor_s (resolve-second model).
-    """
-    function basis(T::TorSpaceSecond{K}, s::Int) where {K}
-        Hrep = T.homol[s + 1].Hrep
-        out = Vector{Vector{K}}(undef, size(Hrep, 2))
-        for i in 1:size(Hrep, 2)
-            out[i] = Vector{K}(Hrep[:, i])
-        end
-        return out
-    end
-
-    function representative(T::TorSpaceSecond{K}, s::Int, coords::AbstractVector) where {K}
-        data = T.homol[s + 1]
-        KT = eltype(data.Hrep)
-        c = Vector{KT}(coords)
-        size(data.Hrep, 2) == length(c) || throw(DimensionMismatch(
-            "representative(TorSpaceSecond): expected coords of length $(size(data.Hrep,2)), got $(length(c))"
-        ))
-        return FieldLinAlg._matmul(data.Hrep, c)
-    end
-
-    function coordinates(T::TorSpaceSecond{K}, s::Int, z::AbstractVector) where {K}
-        data = T.homol[s + 1]
-        KT = eltype(data.Hrep)
-        zvec = Vector{KT}(z)
-        c = ChainComplexes.homology_coordinates(data, zvec)
-        return vec(c)
-    end
-
-
-        """
         degree_range(E::ExtSpaceProjective) -> UnitRange{Int}
     """
     degree_range(E::ExtSpaceProjective) = E.tmin:E.tmax

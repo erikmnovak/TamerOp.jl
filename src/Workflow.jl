@@ -554,11 +554,6 @@ end
 # Presentation conversions (module <-> fringe/flange)
 # -----------------------------------------------------------------------------
 
-"""
-    flange_presentation(M::PModule{K}, pi::GridEncodingMap) -> Flange{K}
-
-Construct a Z^n flange presentation for an integer-valued grid encoding.
-"""
 function _workflow_grid_tuples(sizes::NTuple{N,Int}) where {N}
     total = 1
     for i in 1:N
@@ -590,78 +585,25 @@ function _workflow_poset_vertex_coords(axes::NTuple{N,Vector{T}}) where {N,T}
     return coords
 end
 
+"""
+    flange_presentation(M::PModule{K}, pi::GridEncodingMap) -> Flange{K}
+
+Construct a Z^n flange presentation for an integer-valued grid encoding.
+"""
 function flange_presentation(M::PModule{K}, pi::GridEncodingMap) where {K}
-    P = M.Q
     n = length(pi.coords)
     for ax in pi.coords
         all(x -> x isa Integer || (x isa Real && isinteger(x)), ax) ||
             error("flange_presentation: axes must be integer-valued.")
     end
-    F0, pi0, gens_at_F0 = IndicatorResolutions.projective_cover(M)
-    E0, iota0, gens_at_E0 = IndicatorResolutions._injective_hull(M)
-
-    comps = Vector{Matrix{K}}(undef, nvertices(P))
-    for i in 1:nvertices(P)
-        comps[i] = iota0.comps[i] * pi0.comps[i]
-    end
-    f = PMorphism(F0, E0, comps)
-
+    c = IndicatorResolutions._fringe_coordinates(M)
     tau = Face(n, falses(n))
     coords = _workflow_poset_vertex_coords(pi.coords)
-
-    flats = IndFlat{n}[]
-    for p in 1:nvertices(P)
-        for _ in gens_at_F0[p]
-            push!(flats, IndFlat(tau, coords[p]; id=:F))
-        end
-    end
-
-    injectives = IndInj{n}[]
-    for u in 1:nvertices(P)
-        for _ in gens_at_E0[u]
-            push!(injectives, IndInj(tau, coords[u]; id=:E))
-        end
-    end
-
-    L0 = IndicatorResolutions._local_index_list_up(P, gens_at_F0)
-    L1 = IndicatorResolutions._local_index_list_down(P, gens_at_E0)
-
-    globalU = Tuple{Int,Int}[]
-    for p in 1:nvertices(P)
-        append!(globalU, gens_at_F0[p])
-    end
-    globalD = Tuple{Int,Int}[]
-    for u in 1:nvertices(P)
-        append!(globalD, gens_at_E0[u])
-    end
-
-    function local_pos(L, g::Tuple{Int,Int}, i::Int)
-        for (j, gg) in enumerate(L[i])
-            if gg == g
-                return j
-            end
-        end
-        return 0
-    end
-
-    Phi = spzeros(K, length(injectives), length(flats))
-    for (lambda, (plambda, jlambda)) in enumerate(globalU)
-        for (theta, (ptheta, jtheta)) in enumerate(globalD)
-            if leq(P, plambda, ptheta)
-                i = plambda
-                col = local_pos(L0, (plambda, jlambda), i)
-                row = local_pos(L1, (ptheta, jtheta), i)
-                if col > 0 && row > 0
-                    val = f.comps[i][row, col]
-                    if val != 0
-                        Phi[theta, lambda] = val
-                    end
-                end
-            end
-        end
-    end
-
-    return Flange{K}(n, flats, injectives, Matrix{K}(Phi))
+    flats = IndFlat{n}[IndFlat(tau, coords[v]; id=:F)
+                       for v in IndicatorResolutions._generator_bases(c.sources)]
+    injectives = IndInj{n}[IndInj(tau, coords[v]; id=:E)
+                           for v in IndicatorResolutions._generator_bases(c.targets)]
+    return Flange{K}(n, flats, injectives, Matrix(c.phi))
 end
 
 @inline function _normalize_encoding_output(output::Symbol)

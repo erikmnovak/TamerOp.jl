@@ -3315,8 +3315,8 @@ end
             # Differential d : P1 -> P0
             d = DF.compose(iota, pi1)
 
-            dom_bases = DF._flatten_gens_at(gens1)
-            cod_bases = DF._flatten_gens_at(gens0)
+            dom_bases = [v for group in gens1 for (v, _) in group]
+            cod_bases = [v for group in gens0 for (v, _) in group]
 
             C = DF._coeff_matrix_upsets(P, dom_bases, cod_bases, d)
 
@@ -3463,7 +3463,7 @@ end
     @test plan1.data != plan2.data
 
     Einj, _, gens_at = IR._injective_hull(M; threads=false)
-    basesD = DF._flatten_gens_at(gens_at)
+    basesD = [v for group in gens_at for (v, _) in group]
     @test DF.Resolutions._coeff_matrix_downsets(P, basesD, basesD, IR.id_morphism(Einj)) ==
           sparse(Matrix{K}(I, length(basesD), length(basesD)))
 
@@ -3502,7 +3502,7 @@ end
         n = FF.nvertices(M.Q)
         cc = MD._get_cover_cache(M.Q)
         map_memo = IR._indicator_new_array_memo(K, n)
-        ws = IR._new_resolution_workspace(K, n)
+        ws = IR._new_resolution_workspace(K)
         cokernel_cache = Vector{Any}(undef, n)
         fill!(cokernel_cache, nothing)
         full = collect(1:n)
@@ -3516,14 +3516,14 @@ end
             threads=false,
         )
         Emods = MD.PModule{K}[E0]
-        gens = [DF._flatten_gens_at(gens0)]
+        gens = [[v for group in gens0 for (v, _) in group]]
         d_mor = MD.PMorphism{K}[]
 
         C0, pi0 = TO.cokernel_with_projection(iota0; cache=cc, incremental_cache=cokernel_cache)
         prevC, prevPi = C0, pi0
 
         for _ in 1:maxlen
-            DF.Resolutions._reset_indicator_memo!(map_memo)
+            fill!(map_memo, nothing)
             En, iotan, gensn = IR._injective_hull(
                 prevC;
                 cache=cc,
@@ -3533,7 +3533,7 @@ end
                 threads=false,
             )
             push!(Emods, En)
-            push!(gens, DF._flatten_gens_at(gensn))
+            push!(gens, [v for group in gensn for (v, _) in group])
             push!(d_mor, DF.compose(iotan, prevPi))
             Cn, pin = TO.cokernel_with_projection(iotan; cache=cc, incremental_cache=cokernel_cache)
             prevC, prevPi = Cn, pin

@@ -53,6 +53,19 @@ versions. The two comparison maps and both witnesses use those bases.
 `cokernel(f)` to divide its codomain by its image. A supplied cover
 cache must belong to the poset of the input module.
 
+### Resolutions and presentations
+
+Explicit and indicator resolutions now use the same sequence of covers
+or hulls. With `maxlen=0` they construct only the initial map. A positive
+limit counts differentials. Bounded explicit resolutions still pad with
+zero terms after termination. Indicator resolutions stop at the last
+nonzero term and retain the initial presentation even for the zero module.
+Negative limits now raise `ArgumentError`.
+
+The individual upset presentation and downset copresentation come from
+the first step of the corresponding resolution and retain the original
+fringe presentation.
+
 ### Spectral sequences and quotient coordinates
 
 `page_terms_dict` and `page_dims_dict` now include the same bidegrees by

@@ -17,22 +17,13 @@ function _algebra_with_title(spec, title; subtitle=spec.subtitle, kind=spec.kind
         interaction=spec.interaction, metadata=spec.metadata)
 end
 
-function _algebra_equation(field, lhs, rhs)
+function _algebra_equation(lhs, rhs)
     size(lhs) == size(rhs) || throw(DimensionMismatch("Equation matrices must have the same shape."))
-    if field isa CoreModules.RealField
-        residual = maximum(abs, lhs-rhs; init=zero(field.atol))
-        scale = max(maximum(abs, lhs; init=zero(field.atol)),
-                    maximum(abs, rhs; init=zero(field.atol)))
-        tolerance = field.atol + field.rtol * scale
-        return (; valid=isfinite(residual) && residual <= tolerance, exact=false, residual, tolerance)
-    end
-    return (; valid=lhs == rhs, exact=true, residual=nothing, tolerance=nothing)
+    return (; valid=lhs == rhs, exact=true)
 end
 
 function _algebra_equation_text(e)
-    e.exact && return e.valid ? "Equal over the coefficient field" : "Unequal over the coefficient field"
-    return "Residual $(e.residual); tolerance $(e.tolerance)\n" *
-        (e.valid ? "Agreement within tolerance" : "Disagreement at this tolerance")
+    return e.valid ? "Equal over the coefficient field" : "Unequal over the coefficient field"
 end
 
 function _algebra_matrix_panel(A, title, field, limit; subtitle="", metadata=NamedTuple(),
@@ -107,12 +98,12 @@ function _algebra_morphism_validation(f)
     for (p,q) in FiniteFringe.cover_edges(f.dom.Q)
         lhs = Modules.structure_map(f.cod;source=p,target=q) * Modules.component(f,p)
         rhs = Modules.component(f,q) * Modules.structure_map(f.dom;source=p,target=q)
-        e = _algebra_equation(field,lhs,rhs)
+        e = _algebra_equation(lhs,rhs)
         push!(equations, (; pair=(p,q), e...))
         e.valid || push!(issues,"Naturality fails on cover ($p,$q).")
     end
     return (; valid=isempty(issues), issues, equations,
-        exact=!(field isa CoreModules.RealField), scope=:all_cover_squares)
+        exact=true, scope=:all_cover_squares)
 end
 
 function _algebra_module_panel(M, title; vertex=nothing, pair=nothing, prepared=nothing)
@@ -157,7 +148,7 @@ function _morphism_naturality_spec(f; pair, matrix_limit=(12,12))
     B = copy(Modules.structure_map(f.cod;source=p,target=q))
     Fp,Fq = copy(Modules.component(f,p)),copy(Modules.component(f,q))
     left,right = B*Fp,Fq*A
-    equation = _algebra_equation(field,left,right)
+    equation = _algebra_equation(left,right)
     panels = VisualizationSpec[_algebra_square_diagram(p,q,(f.dom.dims[p],f.dom.dims[q]),
         (f.cod.dims[p],f.cod.dims[q]))]
     for (matrix,title,source,target) in ((Fp,"f($p)","M($p)","N($p)"),
@@ -186,7 +177,7 @@ function _morphism_visual_spec(f,kind; vertex=nothing,pair=nothing,matrix_limit=
     panels=VisualizationSpec[_algebra_module_panel(f.dom,"Source M";vertex,prepared),
         _algebra_module_panel(f.cod,"Target N";vertex,prepared)]
     validation=_algebra_morphism_validation(f)
-    status=validation.valid ? (validation.exact ? "All cover squares commute." : "All cover residuals satisfy the displayed field tolerances.") :
+    status=validation.valid ? "All cover squares commute." :
         join(validation.issues,"\n")
     A=vertex === nothing ? nothing : copy(Modules.component(f,vertex))
     r=A === nothing ? nothing : FieldLinAlg.rank(field,A)
@@ -232,8 +223,6 @@ function _sequence_visual_spec(ses;vertex=nothing,matrix_limit=(12,12))
     # sequence may have subsequently acquired different component matrices.
     fresh=AbelianCategories.short_exact_sequence(ses.i,ses.p;check=false)
     owner_validation=AbelianCategories.check_short_exact_sequence(fresh)
-    # The existing morphism checker uses a fixed floating threshold. For numerical
-    # inputs retain its report but validate naturality at the declared tolerance.
     inclusion_validation=_algebra_morphism_validation(ses.i)
     projection_validation=_algebra_morphism_validation(ses.p)
     issues=String[]
@@ -249,7 +238,7 @@ function _sequence_visual_spec(ses;vertex=nothing,matrix_limit=(12,12))
     component=nothing
     if vertex !== nothing
         A=copy(Modules.component(ses.i,vertex)); B=copy(Modules.component(ses.p,vertex))
-        equation=_algebra_equation(field,B*A,zeros(eltype(A),size(B,1),size(A,2)))
+        equation=_algebra_equation(B*A,zeros(eltype(A),size(B,1),size(A,2)))
         component=(;inclusion=A,projection=B,composite=B*A,equation)
         for (X,title,source,target) in ((A,"i($vertex)","A","B"),(B,"p($vertex)","B","C"),
             (B*A,"p($vertex) i($vertex)","A","C"))
@@ -259,10 +248,9 @@ function _sequence_visual_spec(ses;vertex=nothing,matrix_limit=(12,12))
     end
     status=validation.valid ? "Exactness checked: naturality, injectivity, image = kernel, surjectivity and zero composite." :
         "Not a verified exact sequence: "*join(validation.issues," ")
-    field isa CoreModules.RealField && (status *= "\nNumerical checks use field tolerances; this is not a symbolic certificate.")
     return VisualizationSpec(:exact_sequence;title="0 \u2192 A  \u2014i\u2192  B  \u2014p\u2192  C \u2192 0",subtitle=status,panels,
         metadata=(;field,category=:finite_poset_representations,vertex,component,validation,
-            exact=validation.valid,exact_arithmetic=!(field isa CoreModules.RealField),
+            exact=validation.valid,exact_arithmetic=true,
             panel_columns=3,figure_size=(1440,vertex===nothing ? 640 : 980)))
 end
 

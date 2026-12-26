@@ -132,11 +132,7 @@ with_fields(FIELDS_FULL) do field
         for (u, v) in FF.cover_edges(M1.Q)
             A = M1.edge_maps[u, v]
             B = M2.edge_maps[u, v]
-            if field isa CM.RealField
-                @test isapprox(A, B; rtol=1e-8, atol=1e-10)
-            else
-                @test A == B
-            end
+            @test A == B
         end
     end
 
@@ -1764,15 +1760,9 @@ end
     E23 = Matrix{K}(I, 2, 2)
     E34 = reshape(K[c(0), c(1)], 1, 2)
 
-    if field isa CM.RealField
-        @test isapprox(A12, E12; rtol=1e-10, atol=1e-12)
-        @test isapprox(A23, E23; rtol=1e-10, atol=1e-12)
-        @test isapprox(A34, E34; rtol=1e-10, atol=1e-12)
-    else
-        @test A12 == E12
-        @test A23 == E23
-        @test A34 == E34
-    end
+    @test A12 == E12
+    @test A23 == E23
+    @test A34 == E34
 
     # Composition oracle: map 1->4 should be zero (rank 0).
     @test Inv.rank_map(M, 1, 4) == 0
@@ -1801,93 +1791,70 @@ end
         end
     end
 
-    if field isa CM.RealField
-        # Real-field differential checks are deterministic and numerically stable.
-        rng = MersenneTwister(0xA11CE)
+    seeds = (0xC0FFEE, 0xBAD5EED, 0x1234567)
+    for seed in seeds
+        rng = MersenneTwister(seed)
 
-        FG1 = FZ.Flange{K}(2,
-            [mk_flat([0, 0], [false, true]), mk_flat([20, 0], [false, true]), mk_flat([40, 0], [false, true])],
-            [mk_inj([10, 0], [false, true]), mk_inj([30, 0], [false, true]), mk_inj([50, 0], [false, true])],
-            Matrix{K}(I, 3, 3)
-        )
-        _assert_fast_vs_naive(FG1, (-5, -20), (55, 20), rng; nsample=144)
+        for trial in 1:4
+            n = 2
+            m = 8
+            r = 8
 
-        FG2 = FZ.Flange{K}(2,
-            [mk_flat([-3, -2], [false, false]; id=:RF1),
-             mk_flat([ 0, -1], [false, false]; id=:RF2),
-             mk_flat([ 2,  1], [false, false]; id=:RF3)],
-            [mk_inj([ 4,  2], [false, false]; id=:RE1),
-             mk_inj([ 5,  3], [false, false]; id=:RE2),
-             mk_inj([ 6,  4], [false, false]; id=:RE3)],
-            Matrix{K}(I, 3, 3)
-        )
-        _assert_fast_vs_naive(FG2, (-4, -4), (6, 6), rng; nsample=128)
-    else
-        seeds = (0xC0FFEE, 0xBAD5EED, 0x1234567)
-        for seed in seeds
-            rng = MersenneTwister(seed)
-
-            for trial in 1:4
-                n = 2
-                m = 8
-                r = 8
-
-                flats = Vector{FZ.IndFlat{2}}(undef, m)
-                injs  = Vector{FZ.IndInj{2}}(undef, r)
-                for i in 1:m
-                    bvec = [rand(rng, -6:6), rand(rng, -6:6)]
-                    cvec = [rand(rng, Bool), rand(rng, Bool)]
-                    flats[i] = mk_flat(bvec, cvec; id=Symbol("RF$(seed)_$(trial)_$i"))
-                end
-                for j in 1:r
-                    bvec = [rand(rng, -6:6), rand(rng, -6:6)]
-                    cvec = [rand(rng, Bool), rand(rng, Bool)]
-                    injs[j] = mk_inj(bvec, cvec; id=Symbol("RE$(seed)_$(trial)_$j"))
-                end
-
-                Phi = Matrix{K}(undef, r, m)
-                @inbounds for i in 1:r, j in 1:m
-                    Phi[i, j] = c(rand(rng, -2:2))
-                end
-                FG = FZ.Flange{K}(n, flats, injs, Phi)
-                _assert_fast_vs_naive(FG, (-5, -5), (5, 5), rng; nsample=128)
+            flats = Vector{FZ.IndFlat{2}}(undef, m)
+            injs  = Vector{FZ.IndInj{2}}(undef, r)
+            for i in 1:m
+                bvec = [rand(rng, -6:6), rand(rng, -6:6)]
+                cvec = [rand(rng, Bool), rand(rng, Bool)]
+                flats[i] = mk_flat(bvec, cvec; id=Symbol("RF$(seed)_$(trial)_$i"))
+            end
+            for j in 1:r
+                bvec = [rand(rng, -6:6), rand(rng, -6:6)]
+                cvec = [rand(rng, Bool), rand(rng, Bool)]
+                injs[j] = mk_inj(bvec, cvec; id=Symbol("RE$(seed)_$(trial)_$j"))
             end
 
-            # Adversarial fixture A: repeated/near-repeated columns with shifted windows.
-            flatsA = [mk_flat([i - 3, 0], [false, true]; id=Symbol(:AF, i)) for i in 1:8]
-            injsA  = [mk_inj([i + 1, 0], [false, true]; id=Symbol(:AE, i)) for i in 1:8]
-            PhiA = zeros(K, 8, 8)
-            @inbounds for i in 1:8
-                PhiA[i, i] = c(1)
-                i < 8 && (PhiA[i, i + 1] = c(1))
+            Phi = Matrix{K}(undef, r, m)
+            @inbounds for i in 1:r, j in 1:m
+                Phi[i, j] = c(rand(rng, -2:2))
             end
-            FGA = FZ.Flange{K}(2, flatsA, injsA, PhiA)
-            _assert_fast_vs_naive(FGA, (-6, -4), (8, 4), rng; nsample=144)
-
-            # Adversarial fixture B: mixed free/locked coordinates creating abrupt signature flips.
-            flatsB = [
-                mk_flat([-4, -1], [false, false]; id=:BF1),
-                mk_flat([-2,  0], [false, true];  id=:BF2),
-                mk_flat([ 0, -2], [true,  false]; id=:BF3),
-                mk_flat([ 2,  1], [false, false]; id=:BF4),
-                mk_flat([ 4,  0], [false, true];  id=:BF5),
-                mk_flat([ 1,  3], [true,  false]; id=:BF6),
-            ]
-            injsB = [
-                mk_inj([ 3,  2], [false, false]; id=:BE1),
-                mk_inj([ 1,  4], [false, true];  id=:BE2),
-                mk_inj([ 5,  1], [true,  false]; id=:BE3),
-                mk_inj([ 7,  3], [false, false]; id=:BE4),
-                mk_inj([ 6,  0], [false, true];  id=:BE5),
-                mk_inj([ 2,  5], [true,  false]; id=:BE6),
-            ]
-            PhiB = Matrix{K}(undef, 6, 6)
-            @inbounds for i in 1:6, j in 1:6
-                PhiB[i, j] = c((i == j) ? 1 : ((i + j) % 3 == 0 ? -1 : 0))
-            end
-            FGB = FZ.Flange{K}(2, flatsB, injsB, PhiB)
-            _assert_fast_vs_naive(FGB, (-6, -6), (8, 8), rng; nsample=160)
+            FG = FZ.Flange{K}(n, flats, injs, Phi)
+            _assert_fast_vs_naive(FG, (-5, -5), (5, 5), rng; nsample=128)
         end
+
+        # Adversarial fixture A: repeated/near-repeated columns with shifted windows.
+        flatsA = [mk_flat([i - 3, 0], [false, true]; id=Symbol(:AF, i)) for i in 1:8]
+        injsA  = [mk_inj([i + 1, 0], [false, true]; id=Symbol(:AE, i)) for i in 1:8]
+        PhiA = zeros(K, 8, 8)
+        @inbounds for i in 1:8
+            PhiA[i, i] = c(1)
+            i < 8 && (PhiA[i, i + 1] = c(1))
+        end
+        FGA = FZ.Flange{K}(2, flatsA, injsA, PhiA)
+        _assert_fast_vs_naive(FGA, (-6, -4), (8, 4), rng; nsample=144)
+
+        # Adversarial fixture B: mixed free/locked coordinates creating abrupt signature flips.
+        flatsB = [
+            mk_flat([-4, -1], [false, false]; id=:BF1),
+            mk_flat([-2,  0], [false, true];  id=:BF2),
+            mk_flat([ 0, -2], [true,  false]; id=:BF3),
+            mk_flat([ 2,  1], [false, false]; id=:BF4),
+            mk_flat([ 4,  0], [false, true];  id=:BF5),
+            mk_flat([ 1,  3], [true,  false]; id=:BF6),
+        ]
+        injsB = [
+            mk_inj([ 3,  2], [false, false]; id=:BE1),
+            mk_inj([ 1,  4], [false, true];  id=:BE2),
+            mk_inj([ 5,  1], [true,  false]; id=:BE3),
+            mk_inj([ 7,  3], [false, false]; id=:BE4),
+            mk_inj([ 6,  0], [false, true];  id=:BE5),
+            mk_inj([ 2,  5], [true,  false]; id=:BE6),
+        ]
+        PhiB = Matrix{K}(undef, 6, 6)
+        @inbounds for i in 1:6, j in 1:6
+            PhiB[i, j] = c((i == j) ? 1 : ((i + j) % 3 == 0 ? -1 : 0))
+        end
+        FGB = FZ.Flange{K}(2, flatsB, injsB, PhiB)
+        _assert_fast_vs_naive(FGB, (-6, -6), (8, 8), rng; nsample=160)
     end
 end
 

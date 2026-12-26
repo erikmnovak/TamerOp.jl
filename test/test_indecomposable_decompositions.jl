@@ -273,7 +273,6 @@ end
     @test_throws ArgumentError D.bipath_decomposition(M;budget=D.IndecomposableDecompositionBudget(max_bipath_intervals=1))
     @test_throws ArgumentError D.bipath_decomposition(_a50_interval_sum(chain_poset(4),[[1]],field))
     @test_throws ArgumentError D.bipath_decomposition(_a50_interval_sum(_a50_star(3),[[1]],field))
-    @test_throws ArgumentError D.indecomposable_decomposition(_a50_interval_sum(Q,[[1]],CM.RealField(Float64)))
     for P in (Q,FF.FinitePoset(falses(0,0)))
         z = MD.zero_pmodule(P;field)
         rz = D.indecomposable_decomposition(z;witnesses=true)

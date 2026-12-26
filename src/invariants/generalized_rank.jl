@@ -42,7 +42,7 @@ end
 function _gr_field(M::_QueryDiagram)
     field = _coefficient_field(M)
     field isa Union{QQField,PrimeField} ||
-        throw(ArgumentError("generalized rank requires an exact QQField or PrimeField; RealField is not supported"))
+        throw(ArgumentError("generalized rank requires a rational or prime field"))
     return field
 end
 

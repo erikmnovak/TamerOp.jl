@@ -17,7 +17,7 @@ end
 
 @testset "A88 realized square and exact comparison matrices" begin
     V=TamerOp.Visualization;CO=TamerOp.ChangeOfPosets
-    for field in (FIELD_QQ,CM.F2(),CM.F3(),CM.RealField(Float64))
+    for field in (FIELD_QQ,CM.F2(),CM.F3())
         a=_a88_square(;field)
         spec=V.visual_spec(a.result;sources=(a.left,a.right),joint=a.joint,comparison=a.f,point=(1//2,1//2),box=((-1,-1),(3,3)))
         @test V.check_visual_spec(spec).valid
@@ -41,7 +41,7 @@ end
             if FF.leq(CO.common_poset(a.result),p,q)
                 e=s.metadata.naturality
                 @test e.valid
-                @test e.exact==!(field isa CM.RealField)
+                @test e.exact
                 @test e.left==e.right
                 @test e.source_map==MD.structure_map(a.f.dom;source=p,target=q)
                 @test e.target_component==MD.component(a.f,q)
@@ -202,9 +202,9 @@ end
     end
 end
 
-@testset "A88 nontrivial coordinates and numerical residuals" begin
+@testset "A88 nontrivial coordinates" begin
     V=TamerOp.Visualization
-    for field in (FIELD_QQ,CM.F2(),CM.F3(),CM.RealField(Float64;atol=1e-8,rtol=0.0))
+    for field in (FIELD_QQ,CM.F2(),CM.F3())
         K=CM.coeff_type(field);P=chain_poset(2);pi=EN.EncodingMap(P,P,[1,2])
         A=K[1 2;0 1];B=K[1 1;1 2];F=K[1 1;0 1];G=K[1 0;1 1]
         M=MD.PModule{K}(P,[2,2],Dict((1,2)=>A);field)
@@ -218,14 +218,5 @@ end
         @test e.left==e.right==K[1 2;1 3]
         @test size(e.left)==(2,2)
         @test all(p->size(only(p.layers).entries)==(1,1),filter(p->get(p.metadata,:panel_style,nothing)===:matrix,spec.panels))
-        if field isa CM.RealField
-            for (epsilon,expected) in ((1e-10,true),(1e-3,false))
-                perturbed=MD.PMorphism(M,N,[F,G+[epsilon 0;0 0]])
-                s=V.visual_spec(pi;sources=(M,N),comparison=perturbed,pair=(1,2),view=:square)
-                @test s.metadata.naturality.valid==expected
-                @test s.metadata.naturality.residual>0
-                @test s.metadata.naturality.tolerance==1e-8
-            end
-        end
     end
 end

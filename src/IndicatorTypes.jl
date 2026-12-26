@@ -86,7 +86,7 @@ using ..FiniteFringe: AbstractPoset, Upset, Downset, FringeModule,
                       check_poset, check_upset, check_downset, check_fringe_module,
                       nvertices
 import ..FiniteFringe: ambient_poset, base_poset, field
-using ..CoreModules: AbstractCoeffField, QQField, RealField, PrimeField,
+using ..CoreModules: AbstractCoeffField, QQField, PrimeField,
                      coeff_type, field_from_eltype
 
 @inline function _coerce_indicator_matrix(::Type{K}, A::SparseMatrixCSC) where {K}
@@ -125,7 +125,6 @@ end
 
 @inline _indicator_field_label(::QQField) = "QQ"
 @inline _indicator_field_label(field::PrimeField) = "Fp($(field.p))"
-@inline _indicator_field_label(field::RealField{T}) where {T<:AbstractFloat} = "RealField($(T))"
 @inline _indicator_field_label(field::AbstractCoeffField) = string(nameof(typeof(field)))
 
 @inline _indicator_field(::Type{K}, H) where {K} = H === nothing ? field_from_eltype(K) : H.field

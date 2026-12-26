@@ -24,7 +24,7 @@ import Nemo
 import ..DataTypes, ..FiniteFringe, ..Modules, ..EncodingCore
 import ..Results, ..Encoding, ..ChangeOfPosets, ..FieldLinAlg, ..ZnEncoding
 import ..PLBackend, ..PLPolyhedra
-using ..CoreModules: QQ, AbstractCoeffField, QQField, RealField, coeff_type,
+using ..CoreModules: QQ, AbstractCoeffField, QQField, coeff_type,
                      coerce, FpElem, string_to_rational
 using ..FiniteFringe: AbstractPoset, FinitePoset, ProductOfChainsPoset, GridPoset, leq_matrix
 import ..FiniteFringe: nvertices, field

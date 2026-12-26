@@ -429,12 +429,8 @@ end
             result = V.inspection_snapshot(s).metadata.slice_result
             if field isa CM.QQField
                 @test result.coefficient_field == "QQ"
-            elseif field isa CM.PrimeField
-                @test result.coefficient_field == "F$(field.p)"
             else
-                @test occursin("numerical rank",result.coefficient_field)
-                @test occursin("atol=$(field.atol)",result.coefficient_field)
-                @test occursin("rtol=$(field.rtol)",result.coefficient_field)
+                @test result.coefficient_field == "F$(field.p)"
             end
             @test Set((r.birth,r.death,r.multiplicity,r.left_closed,r.right_closed)
                 for r in result.intervals) == Set(((0//1,2//1,1,true,true),(1//1,3//1,1,true,true)))
@@ -2575,7 +2571,7 @@ end
             @test selected.target_dimension == size(c.matrix, 1)
             @test selected.basis_convention == :module_coordinates
             @test selected.field == field
-            @test selected.exact == !(field isa CM.RealField)
+            @test selected.exact
             table = only(l for l in last(spec.panels).layers if l isa V.MatrixLayer)
             @test size(table.entries) == size(c.matrix)
             @test length(table.row_labels) == size(c.matrix, 1)
@@ -2590,8 +2586,7 @@ end
 
         A = K[1 1; 1 -1]
         N = MD.PModule{K}(chain_poset(2), [2, 2], Dict((1, 2) => A); field=field)
-        # det(A)=-2: only characteristic 2 drops rank, independently of the
-        # numerical/exact rank implementation used by the visualization.
+        # The determinant is -2, so only characteristic 2 drops rank.
         expected_rank = field isa CM.PrimeField && field.p == 2 ? 1 : 2
         char_spec = V.visual_spec(N; kind=:module_inspector, pair=(1, 2))
         @test char_spec.metadata.inspection.rank == expected_rank
@@ -2608,19 +2603,6 @@ end
     @test spec.metadata.inspection.matrix == A
     table = only(l for l in last(spec.panels).layers if l isa V.MatrixLayer)
     @test table.entries == reshape(["1/3"], 1, 1)
-
-    # Rank follows the declared RealField tolerance, not Float64's default.
-    for (atol, expected_rank) in ((1e-6, 1), (1e-10, 2))
-        real_field = CM.RealField(Float64; rtol=0.0, atol)
-        N = MD.PModule{Float64}(chain_poset(2), [2, 2],
-            Dict((1, 2) => [1.0 0.0; 0.0 1e-8]); field=real_field)
-        numerical = V.visual_spec(N; kind=:module_inspector, pair=(1, 2)).metadata.inspection
-        @test numerical.rank == expected_rank
-        @test numerical.kernel_dimension == 2 - expected_rank
-        @test !numerical.exact
-        @test numerical.atol == atol
-        @test numerical.rtol == 0.0
-    end
 end
 
 @testset "A42a empty maps and matrix table limits" begin

@@ -70,7 +70,7 @@ save_record()
 try
     for file in files
         log = joinpath(output, replace(file, ".jl" => ".log"))
-        args = ["--file=" * file, "--fields=QQ,F2,F3,F5,Real64"]
+        args = ["--file=" * file, "--fields=QQ,F2,F3,F5"]
         append!(args, ["--require-extension=" * name for name in extensions])
         cmd = `$(Base.julia_cmd()) --startup-file=no --project=$environment $(joinpath(root, "test", "runtests.jl")) $args`
         command_text = string(cmd)

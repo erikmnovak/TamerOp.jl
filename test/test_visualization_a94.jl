@@ -107,7 +107,7 @@ end
         vertices=(f2=1:typemax(Int),f3=1:typemax(Int)),correspondence="Budget before materialization")
 end
 
-@testset "A94 exact parameter probes and numerical ambiguity" begin
+@testset "A94 exact parameter probes and identity ranks" begin
     V=TamerOp.Visualization
     a=_a94_encoding(([0,2],[0,2]));b=_a94_encoding(([0,1,2],[0,1,2]))
     epsilon=1//big(2)^60
@@ -125,21 +125,10 @@ end
     @test _a94_values(V.visual_spec(mapped;view=:rank),:reversed)==[1,1]
     @test_throws ArgumentError V.compare_visuals((a=V.ComparisonCase(a;units="m"),b=V.ComparisonCase(b;units="cm"));
         points=[(0,0)],correspondence="No implicit conversion")
-    F=CM.RealField(Float64;atol=0.001,rtol=0.0)
-    real=_a94_module(F;matrix=[1.0 0;0 0.0008])
     exact=_a94_module(CM.QQField();matrix=[1//1 0;0 8//10000])
-    cc=V.compare_visuals((numerical=real,rational=exact);vertices=(numerical=[1,2],rational=[1,2]),correspondence="Declared rational reference")
-    rr=V.visual_spec(cc;view=:rank,probe=2)
-    @test rr.metadata.values.numerical[2].sensitivity.sensitive
-    @test rr.metadata.values.numerical[2].sensitivity.ranks==(2,1)
-    @test _a94_values(rr,:numerical)==[2,1]
-    @test _a94_values(rr,:rational)==[2,2]
-    @test rr.metadata.selected.numerical.matrix===nothing
-    loose=_a94_module(CM.RealField(Float64;atol=2.0,rtol=0.0))
-    identity=V.compare_visuals((a=loose,b=loose);vertices=(a=[1],b=[1]),correspondence="The identity of a stored two-dimensional space")
+    identity=V.compare_visuals((a=exact,b=exact);vertices=(a=[1],b=[1]),correspondence="The identity of a stored two-dimensional space")
     idspec=V.visual_spec(identity;view=:rank,matrix=true)
     @test idspec.metadata.selected.a.value==only(idspec.metadata.values.a).value==2
-    @test idspec.metadata.selected.a.sensitivity===nothing
 end
 
 @testset "A94 ordinary endpoints, degrees and coverage" begin

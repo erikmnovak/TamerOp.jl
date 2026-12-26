@@ -81,7 +81,7 @@ end
     for kw in ((;parameters=[]),(;parameters=[0,0]),(;parameters=[NaN]),(;parameters=[0],grid=([0],[0])),
         (;parameters=[0,1],max_states=1),(;parameters=[0,1],max_transitions=1),
         (;parameters=[0],max_cells=6),(;parameters=[0],max_matrix_entries=1),
-        (;parameters=[0],degree=-1),(;parameters=[0],witnesses=1),(;parameters=[0],field=C.RealField(Float64)))
+        (;parameters=[0],degree=-1),(;parameters=[0],witnesses=1))
         @test_throws ArgumentError TamerOp.parameter_atlas(x;kw...)
     end
     a=TamerOp.parameter_atlas(x;parameters=[0,1,2],degree=1,witnesses=true)

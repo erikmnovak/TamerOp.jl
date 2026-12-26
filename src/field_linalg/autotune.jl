@@ -86,11 +86,6 @@ end
     ((72, 48), (96, 64), (120, 80), (96, 48), (144, 72)) :
     ((72, 48), (96, 64), (120, 80), (144, 96), (96, 48), (144, 72), (192, 96))
 
-@inline _autotune_float_dense_shapes(profile::Symbol=:full) =
-    profile == :startup ?
-    ((96, 96), (128, 128), (96, 192), (192, 96)) :
-    ((96, 96), (128, 128), (160, 160), (96, 192), (192, 96), (128, 256), (256, 128))
-
 @inline _autotune_modular_nullspace_shapes(profile::Symbol=:full) =
     profile == :startup ?
     ((56, 56), (64, 96), (96, 64), (72, 72)) :
@@ -184,7 +179,6 @@ function _autotune_total_steps(profile::Symbol)
                  length(_autotune_fp_nullspace_shapes(profile)) +
                  length(_autotune_fp_solve_shapes(profile))
     end
-    steps += length(_autotune_float_dense_shapes(profile))
     if profile == :full
         steps += _autotune_modular_steps(profile)
         steps += _autotune_zn_dimat_steps(profile)
@@ -1152,30 +1146,6 @@ function _autotune_fp_thresholds!(profile::Symbol=:full, progress_step::Function
     FP_NEMO_SOLVE_THRESHOLD[] = _pick_crossover_threshold(ws, tsj, tsn, FP_NEMO_SOLVE_THRESHOLD[])
 end
 
-function _autotune_float_thresholds!(profile::Symbol=:full, progress_step::Function=_noop_progress_step)
-    F = RealField(Float64; rtol=1e-10, atol=1e-12)
-    rng = Random.MersenneTwister(0x464c4f4154)
-    shapes = _autotune_float_dense_shapes(profile)
-    works = Int[]
-    tqr = Float64[]
-    tsvd = Float64[]
-    cases = Matrix{Float64}[]
-    for (k, (m, n)) in enumerate(shapes)
-        A = rand(rng, Float64, m, n)
-        push!(cases, A)
-        push!(works, m * n)
-        push!(tqr, _bench_elapsed(() -> _nullspace_float_qr_dense(F, A); reps=1))
-        push!(tsvd, _bench_elapsed(() -> _nullspace_float_svd(F, A); reps=1))
-        progress_step("float-dense nullspace threshold probe $(k)/$(length(shapes))")
-    end
-    _refine_crossover_boundary!(works, tqr, tsvd,
-        (i, reps) -> (_bench_elapsed(() -> _nullspace_float_qr_dense(F, cases[i]); reps=reps),
-                      _bench_elapsed(() -> _nullspace_float_svd(F, cases[i]); reps=reps));
-        extra_reps=(profile == :full ? 4 : 3),
-        window=(profile == :full ? 2 : 1))
-    FLOAT_NULLSPACE_SVD_THRESHOLD[] = _pick_crossover_threshold(works, tqr, tsvd, FLOAT_NULLSPACE_SVD_THRESHOLD[])
-end
-
 function _autotune_modular_thresholds!(profile::Symbol=:full, progress_step::Function=_noop_progress_step)
     rng = Random.MersenneTwister(0x4d4f44554c) # "MODUL"
 
@@ -1617,7 +1587,6 @@ function autotune_linalg_thresholds!(; path::AbstractString=_linalg_thresholds_p
     try
         profile == :full && _autotune_modular_thresholds!(profile, step)
         _autotune_fp_thresholds!(profile, step)
-        _autotune_float_thresholds!(profile, step)
         _autotune_qq_routing_thresholds!(profile, step)
         _autotune_rank_words_threshold!(profile, step)
         profile == :full && _autotune_zn_dimat_threshold!(profile, step)

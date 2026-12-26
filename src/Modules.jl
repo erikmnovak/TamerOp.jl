@@ -1,7 +1,7 @@
 module Modules
 
 using SparseArrays, LinearAlgebra
-using ..CoreModules: _TaskLocalCache, _task_local!, _task_local_context, _clear_task_local!, QQ, AbstractCoeffField, QQField, PrimeField, RealField,
+using ..CoreModules: _TaskLocalCache, _task_local!, _task_local_context, _clear_task_local!, QQ, AbstractCoeffField, QQField, PrimeField,
     BackendMatrix, coeff_type, field_from_eltype, eye, coerce
 using ..Options: ModuleOptions
 import ..CoreModules: change_field, _append_scaled_triplets!
@@ -31,41 +31,30 @@ const MAP_LEQ_MANY_ONEOFF_LONG_MIN_LEN = Ref(128)
 const MAP_LEQ_MANY_ONEOFF_LONG_MIN_LONG = Ref(64)
 const MAP_LEQ_MANY_ONEOFF_MIN_OVERLAP_QQ = Ref(0.28)
 const MAP_LEQ_MANY_ONEOFF_MIN_OVERLAP_PRIME = Ref(0.26)
-const MAP_LEQ_MANY_ONEOFF_MIN_OVERLAP_REAL = Ref(0.30)
 const MAP_LEQ_MANY_ONEOFF_MIN_TARGET_REPEAT_QQ = Ref(0.45)
 const MAP_LEQ_MANY_ONEOFF_MIN_TARGET_REPEAT_PRIME = Ref(0.30)
-const MAP_LEQ_MANY_ONEOFF_MIN_TARGET_REPEAT_REAL = Ref(0.34)
 const MAP_LEQ_MANY_LONG_SCALAR_MAX_OVERLAP_QQ = Ref(0.15)
 const MAP_LEQ_MANY_LONG_SCALAR_MAX_OVERLAP_PRIME = Ref(0.10)
-const MAP_LEQ_MANY_LONG_SCALAR_MAX_OVERLAP_REAL = Ref(0.12)
 const MAP_LEQ_MANY_LONG_SCALAR_MAX_TARGET_REPEAT_QQ = Ref(0.35)
 const MAP_LEQ_MANY_LONG_SCALAR_MAX_TARGET_REPEAT_PRIME = Ref(0.14)
-const MAP_LEQ_MANY_LONG_SCALAR_MAX_TARGET_REPEAT_REAL = Ref(0.16)
 const MAP_LEQ_MANY_LONG_MIN_AVG_HOPS_QQ = Ref(4.0)
 const MAP_LEQ_MANY_LONG_MIN_AVG_HOPS_PRIME = Ref(4.5)
-const MAP_LEQ_MANY_LONG_MIN_AVG_HOPS_REAL = Ref(5.0)
 const MAP_LEQ_MANY_PLAN_MIN_SCORE_QQ = Ref(0.18)
 const MAP_LEQ_MANY_PLAN_MIN_SCORE_PRIME = Ref(0.20)
-const MAP_LEQ_MANY_PLAN_MIN_SCORE_REAL = Ref(0.22)
 const MAP_LEQ_MANY_TRIPLET_PLAN_MIN_LEN = Ref(32)
 const MAP_LEQ_QQ_NEMO_LONG_MIN_HOPS = Ref(5)
 const MAP_LEQ_QQ_NEMO_LONG_MIN_WORK = Ref(192)
 const DIRECT_SUM_SPARSE_MIN_TOTAL_ENTRIES = Ref(16_384)
 const DIRECT_SUM_SPARSE_MIN_AVG_EDGE_ENTRIES_QQ = Ref(128.0)
 const DIRECT_SUM_SPARSE_MIN_AVG_EDGE_ENTRIES_PRIME = Ref(256.0)
-const DIRECT_SUM_SPARSE_MIN_AVG_EDGE_ENTRIES_REAL = Ref(256.0)
 const DIRECT_SUM_SPARSE_MAX_DENSITY = Ref(0.55)
 const DIRECT_SUM_SPARSE_MAX_DENSITY_PRIME = Ref(0.28)
-const DIRECT_SUM_SPARSE_MAX_DENSITY_REAL = Ref(0.20)
 const DIRECT_SUM_COST_DENSE_WEIGHT_QQ = Ref(1.25)
 const DIRECT_SUM_COST_DENSE_WEIGHT_PRIME = Ref(1.00)
-const DIRECT_SUM_COST_DENSE_WEIGHT_REAL = Ref(0.90)
 const DIRECT_SUM_COST_SPARSE_NNZ_WEIGHT_QQ = Ref(0.92)
 const DIRECT_SUM_COST_SPARSE_NNZ_WEIGHT_PRIME = Ref(1.10)
-const DIRECT_SUM_COST_SPARSE_NNZ_WEIGHT_REAL = Ref(1.18)
 const DIRECT_SUM_COST_SPARSE_EDGE_OVERHEAD_QQ = Ref(2.0)
 const DIRECT_SUM_COST_SPARSE_EDGE_OVERHEAD_PRIME = Ref(4.0)
-const DIRECT_SUM_COST_SPARSE_EDGE_OVERHEAD_REAL = Ref(5.0)
 
 """
     CoverEdgeMapStore{K,MatT}
@@ -903,29 +892,11 @@ end
 @inline function _module_field_label(field::AbstractCoeffField)
     field isa QQField && return "QQ"
     field isa PrimeField && return "F$(field.p)"
-    field isa RealField && return "Real"
     return string(typeof(field))
 end
 
-@inline function _module_matrix_zero(A::AbstractMatrix{K}) where {K}
-    if K <: AbstractFloat
-        tol = sqrt(eps(K))
-        @inbounds for x in A
-            abs(x) <= tol || return false
-        end
-        return true
-    end
-    if A isa SparseMatrixCSC
-        return nnz(A) == 0
-    end
-    @inbounds for x in A
-        iszero(x) || return false
-    end
-    return true
-end
-
 @inline function _module_nonzero_components(comps)
-    count(A -> !_module_matrix_zero(A), comps)
+    count(!iszero, comps)
 end
 
 @inline function _pmodule_total_dim(M::PModule)
@@ -1193,60 +1164,12 @@ end
 
 # Coefficient reinterpretation is not generally induced by a field
 # homomorphism. Certify its defining relations in the target coefficient field.
-# Real relations use max-entry norms and the supplied field tolerances; reject
-# nonfinite entries before comparisons (Inf <= Inf would otherwise pass).
-@inline _coefficient_relation_equal(::AbstractCoeffField, A, B) = A == B
-function _coefficient_relation_equal(field::RealField, A, B)
-    size(A) == size(B) || return false
-    scale = zero(field.atol)
-    residual = zero(field.atol)
-    for (a, b) in zip(A, B)
-        (isfinite(a) && isfinite(b)) || return false
-        scale = max(scale, abs(a), abs(b))
-        residual = max(residual, abs(a - b))
-    end
-    isfinite(residual) || return false
-    return residual <= field.atol + field.rtol * scale
-end
+@inline _coefficient_products_equal(A, B, C, D) =
+    FieldLinAlg._matmul(A, B) == FieldLinAlg._matmul(C, D)
 
-@inline _coefficient_products_equal(field::AbstractCoeffField, A, B, C, D) =
-    _coefficient_relation_equal(field, FieldLinAlg._matmul(A, B), FieldLinAlg._matmul(C, D))
-
-function _coefficient_products_equal(field::RealField, A, B, C, D)
-    left, right = A * B, C * D
-    size(left) == size(right) || return false
-    for matrix in (A, B, C, D, left, right)
-        all(isfinite, matrix) || return false
-    end
-    # Include operand scales: products that nearly cancel to zero still have
-    # roundoff proportional to the original multiplication, not its residual.
-    left_scale = size(A,2) * maximum(abs,A;init=zero(field.atol)) * maximum(abs,B;init=zero(field.atol))
-    right_scale = size(C,2) * maximum(abs,C;init=zero(field.atol)) * maximum(abs,D;init=zero(field.atol))
-    scale = max(left_scale,right_scale)
-    isfinite(scale) || return false
-    residual = maximum(abs,left-right;init=zero(field.atol))
-    isfinite(residual) || return false
-    return residual <= field.atol + field.rtol * scale
-end
-
-@inline _coefficient_product_zero(::AbstractCoeffField, A, B) = iszero(FieldLinAlg._matmul(A, B))
-
-function _coefficient_product_zero(field::RealField, A, B)
-    product = A * B
-    all(isfinite, A) && all(isfinite, B) && all(isfinite, product) || return false
-    scale = size(A, 2) * maximum(abs, A; init=zero(field.atol)) *
-            maximum(abs, B; init=zero(field.atol))
-    isfinite(scale) || return false
-    residual = maximum(abs, product; init=zero(field.atol))
-    return residual <= field.atol + field.rtol * scale
-end
+@inline _coefficient_product_zero(A, B) = iszero(FieldLinAlg._matmul(A, B))
 
 function _check_coefficient_functoriality(M::PModule)
-    field = M.field
-    for (_, A) in M.edge_maps
-        _coefficient_relation_equal(field, A, A) ||
-            throw(ArgumentError("change_field: converted structure maps contain nonfinite values."))
-    end
     # All factorizations u->v->w with v a cover predecessor of w must agree.
     # Induction on path length proves independence of every cover path; this
     # checks arbitrary merge shapes, not only four-vertex diamonds.
@@ -1263,7 +1186,7 @@ function _check_coefficient_functoriality(M::PModule)
                     reference = v
                     continue
                 end
-                _coefficient_products_equal(field,
+                _coefficient_products_equal(
                     M.edge_maps[reference,w],map_leq(M,u,reference),
                     M.edge_maps[v,w],map_leq(M,u,v)) ||
                     throw(ArgumentError("change_field: coefficient reinterpretation breaks path independence from $u to $w through $v; recompute the module over the requested field."))
@@ -1277,9 +1200,8 @@ end
     Modules.check_module_functoriality(M; throw=false)
 
 Check the stored module and independence of every cover-path composite. This
-strengthens `check_module`, which checks storage and matrix shapes only. Exact
-fields use exact equality; `RealField` uses its declared multiplication-scaled
-tolerances. A fresh composition cache keeps the check independent of any maps
+strengthens `check_module`, which checks storage and matrix shapes only.
+A fresh composition cache keeps the check independent of any maps
 previously queried on the input object.
 """
 function check_module_functoriality(M::PModule;throw::Bool=false)
@@ -1306,9 +1228,8 @@ end
 Return `nothing` when all cover paths agree, or the first conflicting pair of
 paths and their actual composite matrices. The record contains `source`,
 `target`, `first_path`, `second_path`, `first_composite`, `second_composite`
-and `field`. Structural errors throw before multiplication. Exact fields use
-exact equality; RealField uses the multiplication-scaled tolerance of
-`check_module_functoriality`. No cached composite on M is read or changed.
+and `field`. Structural errors throw before multiplication.
+No cached composite on M is read or changed.
 
 The dynamic program retains one path per reachable vertex for each source;
 it checks arbitrary merge shapes without enumerating exponentially many paths.
@@ -1338,7 +1259,7 @@ function module_path_witness(M::PModule)
                 edge=M.edge_maps[u,v]
                 if haskey(paths,v)
                     p=previous[v]
-                    if !_coefficient_products_equal(M.field,M.edge_maps[p,v],composites[p],edge,composites[u])
+                    if !_coefficient_products_equal(M.edge_maps[p,v],composites[p],edge,composites[u])
                         return (;source,target=v,first_path=copy(paths[v]),second_path=[paths[u];v],
                             first_composite=copy(composites[v]),
                             second_composite=Matrix(edge)*composites[u],field=M.field)
@@ -1346,7 +1267,6 @@ function module_path_witness(M::PModule)
                 else
                     paths[v]=[paths[u];v];previous[v]=u
                     composites[v]=Matrix(edge)*composites[u]
-                    all(isfinite,composites[v]) || throw(ArgumentError("A cover-path product has nonfinite coefficients."))
                 end
             end
         end
@@ -1360,9 +1280,7 @@ end
 Coerce the stored structure matrices into `field` and verify path independence
 in the target field. This is a matrix reinterpretation, not an assertion that
 homology or other constructions commute with coefficient change. Incompatible
-relations and nonfinite target maps throw `ArgumentError`. For `RealField`,
-relations use its configured absolute tolerance and a relative max-entry
-multiplication bound from the factors.
+relations throw `ArgumentError`.
 """
 function change_field(M::PModule{K}, field::AbstractCoeffField) where {K}
     K2 = coeff_type(field)
@@ -1544,7 +1462,7 @@ function check_morphism_data(dom::PModule{K},
             size(comps[v]) == (cod.dims[v], dom.dims[v]) || continue
             lhs = cod.edge_maps[u, v] * comps[u]
             rhs = comps[v] * dom.edge_maps[u, v]
-            _module_matrix_zero(lhs - rhs) || push!(issues,
+            lhs == rhs || push!(issues,
                 "expected the square on cover edge ($(u), $(v)) to commute")
         end
     end
@@ -1620,7 +1538,7 @@ function check_morphism(f::PMorphism{K}; throw::Bool=false) where {K}
             try
                 lhs = cod.edge_maps[u, v] * f.comps[u]
                 rhs = f.comps[v] * dom.edge_maps[u, v]
-                _module_matrix_zero(lhs - rhs) || push!(issues,
+                lhs == rhs || push!(issues,
                     "expected the square on cover edge ($(u), $(v)) to commute")
             catch
                 push!(issues, "could not compare the commutative square on cover edge ($(u), $(v)) because the component sizes are incompatible")
@@ -1676,12 +1594,8 @@ end
 function _coerce_morphism_on_modules(f::PMorphism, dom::PModule{K}, cod::PModule{K}) where {K}
     comps = Matrix{K}[_coerce_matrix(dom.field, A) for A in f.comps]
     out = PMorphism(dom, cod, comps)
-    for A in out.comps
-        _coefficient_relation_equal(dom.field, A, A) ||
-            throw(ArgumentError("change_field: converted morphism components contain nonfinite values."))
-    end
     for (u, v) in cover_edges(dom.Q)
-        _coefficient_products_equal(dom.field,
+        _coefficient_products_equal(
             cod.edge_maps[u, v],out.comps[u],out.comps[v],dom.edge_maps[u, v]) ||
             throw(ArgumentError("change_field: coefficient reinterpretation breaks morphism naturality on cover $u -> $v."))
     end
@@ -1693,7 +1607,7 @@ end
 
 Coerce domain, codomain and components into `field`, checking the resulting
 module relations and morphism naturality in that field. Invalid reinterpretations
-throw `ArgumentError`; `RealField` uses its configured relation tolerances.
+throw `ArgumentError`.
 """
 function change_field(f::PMorphism, field::AbstractCoeffField)
     dom = change_field(f.dom, field)
@@ -2229,63 +2143,27 @@ end
 end
 
 @inline function _map_leq_many_oneoff_overlap_threshold(field::AbstractCoeffField)
-    if field isa QQField
-        return MAP_LEQ_MANY_ONEOFF_MIN_OVERLAP_QQ[]
-    elseif field isa PrimeField
-        return MAP_LEQ_MANY_ONEOFF_MIN_OVERLAP_PRIME[]
-    else
-        return MAP_LEQ_MANY_ONEOFF_MIN_OVERLAP_REAL[]
-    end
+    return field isa PrimeField ? MAP_LEQ_MANY_ONEOFF_MIN_OVERLAP_PRIME[] : MAP_LEQ_MANY_ONEOFF_MIN_OVERLAP_QQ[]
 end
 
 @inline function _map_leq_many_oneoff_target_repeat_threshold(field::AbstractCoeffField)
-    if field isa QQField
-        return MAP_LEQ_MANY_ONEOFF_MIN_TARGET_REPEAT_QQ[]
-    elseif field isa PrimeField
-        return MAP_LEQ_MANY_ONEOFF_MIN_TARGET_REPEAT_PRIME[]
-    else
-        return MAP_LEQ_MANY_ONEOFF_MIN_TARGET_REPEAT_REAL[]
-    end
+    return field isa PrimeField ? MAP_LEQ_MANY_ONEOFF_MIN_TARGET_REPEAT_PRIME[] : MAP_LEQ_MANY_ONEOFF_MIN_TARGET_REPEAT_QQ[]
 end
 
 @inline function _map_leq_many_scalar_overlap_threshold(field::AbstractCoeffField)
-    if field isa QQField
-        return MAP_LEQ_MANY_LONG_SCALAR_MAX_OVERLAP_QQ[]
-    elseif field isa PrimeField
-        return MAP_LEQ_MANY_LONG_SCALAR_MAX_OVERLAP_PRIME[]
-    else
-        return MAP_LEQ_MANY_LONG_SCALAR_MAX_OVERLAP_REAL[]
-    end
+    return field isa PrimeField ? MAP_LEQ_MANY_LONG_SCALAR_MAX_OVERLAP_PRIME[] : MAP_LEQ_MANY_LONG_SCALAR_MAX_OVERLAP_QQ[]
 end
 
 @inline function _map_leq_many_scalar_target_repeat_threshold(field::AbstractCoeffField)
-    if field isa QQField
-        return MAP_LEQ_MANY_LONG_SCALAR_MAX_TARGET_REPEAT_QQ[]
-    elseif field isa PrimeField
-        return MAP_LEQ_MANY_LONG_SCALAR_MAX_TARGET_REPEAT_PRIME[]
-    else
-        return MAP_LEQ_MANY_LONG_SCALAR_MAX_TARGET_REPEAT_REAL[]
-    end
+    return field isa PrimeField ? MAP_LEQ_MANY_LONG_SCALAR_MAX_TARGET_REPEAT_PRIME[] : MAP_LEQ_MANY_LONG_SCALAR_MAX_TARGET_REPEAT_QQ[]
 end
 
 @inline function _map_leq_many_min_avg_hops(field::AbstractCoeffField)
-    if field isa QQField
-        return MAP_LEQ_MANY_LONG_MIN_AVG_HOPS_QQ[]
-    elseif field isa PrimeField
-        return MAP_LEQ_MANY_LONG_MIN_AVG_HOPS_PRIME[]
-    else
-        return MAP_LEQ_MANY_LONG_MIN_AVG_HOPS_REAL[]
-    end
+    return field isa PrimeField ? MAP_LEQ_MANY_LONG_MIN_AVG_HOPS_PRIME[] : MAP_LEQ_MANY_LONG_MIN_AVG_HOPS_QQ[]
 end
 
 @inline function _map_leq_many_plan_score_threshold(field::AbstractCoeffField)
-    if field isa QQField
-        return MAP_LEQ_MANY_PLAN_MIN_SCORE_QQ[]
-    elseif field isa PrimeField
-        return MAP_LEQ_MANY_PLAN_MIN_SCORE_PRIME[]
-    else
-        return MAP_LEQ_MANY_PLAN_MIN_SCORE_REAL[]
-    end
+    return field isa PrimeField ? MAP_LEQ_MANY_PLAN_MIN_SCORE_PRIME[] : MAP_LEQ_MANY_PLAN_MIN_SCORE_QQ[]
 end
 
 @inline function _map_leq_many_plan_score(stats::_MapLeqManyBatchStats)::Float64
@@ -2673,48 +2551,23 @@ end
 @inline _is_sparse_map_type(::Type{MatT}) where {MatT} = MatT <: SparseMatrixCSC
 
 @inline function _direct_sum_sparse_density_cap(field::AbstractCoeffField)
-    if field isa RealField
-        return DIRECT_SUM_SPARSE_MAX_DENSITY_REAL[]
-    elseif field isa PrimeField
-        return DIRECT_SUM_SPARSE_MAX_DENSITY_PRIME[]
-    end
-    return DIRECT_SUM_SPARSE_MAX_DENSITY[]
+    return field isa PrimeField ? DIRECT_SUM_SPARSE_MAX_DENSITY_PRIME[] : DIRECT_SUM_SPARSE_MAX_DENSITY[]
 end
 
 @inline function _direct_sum_sparse_min_avg_edge_entries(field::AbstractCoeffField)
-    if field isa RealField
-        return DIRECT_SUM_SPARSE_MIN_AVG_EDGE_ENTRIES_REAL[]
-    elseif field isa PrimeField
-        return DIRECT_SUM_SPARSE_MIN_AVG_EDGE_ENTRIES_PRIME[]
-    end
-    return DIRECT_SUM_SPARSE_MIN_AVG_EDGE_ENTRIES_QQ[]
+    return field isa PrimeField ? DIRECT_SUM_SPARSE_MIN_AVG_EDGE_ENTRIES_PRIME[] : DIRECT_SUM_SPARSE_MIN_AVG_EDGE_ENTRIES_QQ[]
 end
 
 @inline function _direct_sum_dense_weight(field::AbstractCoeffField)
-    if field isa RealField
-        return DIRECT_SUM_COST_DENSE_WEIGHT_REAL[]
-    elseif field isa PrimeField
-        return DIRECT_SUM_COST_DENSE_WEIGHT_PRIME[]
-    end
-    return DIRECT_SUM_COST_DENSE_WEIGHT_QQ[]
+    return field isa PrimeField ? DIRECT_SUM_COST_DENSE_WEIGHT_PRIME[] : DIRECT_SUM_COST_DENSE_WEIGHT_QQ[]
 end
 
 @inline function _direct_sum_sparse_nnz_weight(field::AbstractCoeffField)
-    if field isa RealField
-        return DIRECT_SUM_COST_SPARSE_NNZ_WEIGHT_REAL[]
-    elseif field isa PrimeField
-        return DIRECT_SUM_COST_SPARSE_NNZ_WEIGHT_PRIME[]
-    end
-    return DIRECT_SUM_COST_SPARSE_NNZ_WEIGHT_QQ[]
+    return field isa PrimeField ? DIRECT_SUM_COST_SPARSE_NNZ_WEIGHT_PRIME[] : DIRECT_SUM_COST_SPARSE_NNZ_WEIGHT_QQ[]
 end
 
 @inline function _direct_sum_sparse_edge_overhead(field::AbstractCoeffField)
-    if field isa RealField
-        return DIRECT_SUM_COST_SPARSE_EDGE_OVERHEAD_REAL[]
-    elseif field isa PrimeField
-        return DIRECT_SUM_COST_SPARSE_EDGE_OVERHEAD_PRIME[]
-    end
-    return DIRECT_SUM_COST_SPARSE_EDGE_OVERHEAD_QQ[]
+    return field isa PrimeField ? DIRECT_SUM_COST_SPARSE_EDGE_OVERHEAD_PRIME[] : DIRECT_SUM_COST_SPARSE_EDGE_OVERHEAD_QQ[]
 end
 
 @inline function _direct_sum_estimated_entries(sa::_DirectSumEdgeStats, sb::_DirectSumEdgeStats)
@@ -4021,8 +3874,7 @@ end
 
 Finite-dimensional linear dual over the opposite finite poset. Vertex labels
 and the coefficient field are unchanged; structure maps are transposed and
-morphisms reverse direction. This is an exact contravariant equivalence over
-exact coefficient fields. `RealField` uses the existing numerical contracts.
+morphisms reverse direction. This is an exact contravariant equivalence.
 
 Reuse one `opposite` poset when dualizing related objects separately. A morphism
 or complex creates a shared opposite poset for all its objects automatically.

@@ -90,17 +90,13 @@ end
     end
 
     # A smaller number of random Ext-vs-Hom checks (can be expensive).
-    if field isa CM.RealField
-        @test true
-    else
-        for trial in 1:3
-            P = random_chain_subposet(rand(4:6); p=0.4)
-            M = random_fringe_module(P; mbound=3, rbound=3, density=0.5)
-            N = random_fringe_module(P; mbound=3, rbound=3, density=0.5)
+    for trial in 1:3
+        P = random_chain_subposet(rand(4:6); p=0.4)
+        M = random_fringe_module(P; mbound=3, rbound=3, density=0.5)
+        N = random_fringe_module(P; mbound=3, rbound=3, density=0.5)
 
-            extMN = DF.ext_dimensions_via_indicator_resolutions(M, N; maxlen=3)
-            @test get(extMN, 0, 0) == FF.hom_dimension(M, N)
-        end
+        extMN = DF.ext_dimensions_via_indicator_resolutions(M, N; maxlen=3)
+        @test get(extMN, 0, 0) == FF.hom_dimension(M, N)
     end
 end
 
@@ -110,10 +106,6 @@ end
         return
     end
 
-    if field isa CM.RealField
-        @test true
-        return
-    end
 
     Random.seed!(12345)
 

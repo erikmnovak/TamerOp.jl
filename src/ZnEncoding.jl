@@ -9,7 +9,7 @@ using ..CoreModules: QQ, AbstractCoeffField, coeff_type, eye, SessionCache, _fie
                      _session_get_zn_encoding_artifact, _session_set_zn_encoding_artifact!,
                      _session_get_zn_pushforward_plan, _session_set_zn_pushforward_plan!,
                      _session_get_zn_pushforward_fringe, _session_set_zn_pushforward_fringe!
-using ..CoreModules.CoeffFields: QQField, PrimeField, RealField
+using ..CoreModules.CoeffFields: QQField, PrimeField
 using ..Options: EncodingOptions
 using ..EncodingCore: AbstractPLikeEncodingMap, CompiledEncoding
 using ..Stats: _wilson_interval
@@ -710,7 +710,6 @@ end
     return densB <= 0.20 && densI <= 0.20
 end
 
-@inline _should_sparse_transition_solve(::RealField, Bv::AbstractMatrix, Im::AbstractMatrix) = false
 
 @inline function _hash_word_state(words::AbstractVector{UInt64}, seed::UInt)
     h = seed

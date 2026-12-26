@@ -38,17 +38,13 @@ function _render_module_editor(spec;display=:inline,figure=nothing,size=nothing,
         x=tryparse(Int,s);x===nothing && throw(ArgumentError("Use integer vertex IDs."));x
     end for s in split(strip(t),r"[ ,]+";keepempty=false)]
     support_lists(t)=isempty(strip(t)) ? Vector{Int}[] : [strip(row)=="-" ? Int[] : integers(row) for row in split(t,';')]
-    field_name(f)=f isa TO.CoreModules.QQField ? "QQ" : f isa TO.CoreModules.PrimeField ? "F$(f.p)" :
-        "Real("*string(TO.CoreModules.coeff_type(f))*")"
+    field_name(f)=f isa TO.CoreModules.QQField ? "QQ" : "F$(f.p)"
     function chosen_field()
         value=strip(field.value[]);old=VIZ.editor_draft(session).field
         value==field_name(old) && return old
         value=="QQ" && return TO.CoreModules.QQField()
-        for T in (Float16,Float32,Float64)
-            value=="Real($T)" && return TO.CoreModules.RealField(T)
-        end
         match_=match(r"^F([0-9]+)$",value)
-        match_===nothing && throw(ArgumentError("Use QQ, F followed by a prime (such as F3), or Real(Float16), Real(Float32), Real(Float64)."))
+        match_===nothing && throw(ArgumentError("Use QQ or F followed by a prime, such as F3."))
         TO.CoreModules.Fp(parse(Int,only(match_.captures)))
     end
     function commit(f)

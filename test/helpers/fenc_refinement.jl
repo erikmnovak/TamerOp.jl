@@ -127,17 +127,17 @@ end
     end
 end
 
-@testset "Certificates for numerical diagrams" begin
-    function real_arrow(X)
+@testset "Rational diagrams with floating point witnesses" begin
+    function rational_arrow(X)
         P = FF.ProductOfChainsPoset((2,))
         pi = EC.GridEncodingMap(P,([0.,1.],))
-        M = MD.PModule{Float64}(P,[2,2],Dict((1,2)=>X))
+        M = MD.PModule{QQ}(P,[2,2],Dict((1,2)=>QQ.(X)))
         return RES.EncodingResult(P,M,pi)
     end
     equiv = TOA.check_encoding_equivalence
-    a = real_arrow([2. 2.; 2. 2.])
-    b = real_arrow([2. 2.; 2. 3.])
-    # Every entry of both products overflows, although the ranks differ.
+    a = rational_arrow([2. 2.; 2. 2.])
+    b = rational_arrow([2. 2.; 2. 3.])
+    # The exact products exceed the range of the supplied witness type.
     X = [1e308 0.; 0. 1e308]
     w = (bases=(X,X),)
     @test equiv(a,b;mode=:pullback,witness=w).status === :obstruction
@@ -145,13 +145,13 @@ end
     @test !TOA.check_coarsening(a,b;witness=(;w...,labels=[1,2])).valid
     @test_throws ArgumentError TOA.identification(a,b;witness=w)
     @test equiv(a,a;mode=:pullback,witness=w).valid
-    # Underflow also hides a failed square, here between maps of equal rank.
+    # Products below the smallest Float64 must still distinguish unequal maps.
     Y = [1e-200 0.; 0. 1e-200]
-    @test equiv(real_arrow(Y),real_arrow(2Y);mode=:pullback,witness=(bases=(Y,Y),)).status === :rejected
+    @test equiv(rational_arrow(Y),rational_arrow(2Y);mode=:pullback,witness=(bases=(Y,Y),)).status === :rejected
 
     s = 2.0^-14
-    left = real_arrow([1. 0.; 0. s^2])
-    right = real_arrow([1. 0.; 0. 1.])
+    left = rational_arrow([1. 0.; 0. s^2])
+    right = rational_arrow([1. 0.; 0. 1.])
     @test equiv(left,right;mode=:pullback).status === :rejected
     witness = (bases=([1. 0.; 0. s],[1. 0.; 0. inv(s)]),)
     @test equiv(left,right;mode=:pullback,witness).valid

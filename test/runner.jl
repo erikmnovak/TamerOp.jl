@@ -96,7 +96,7 @@ const _TEST_FILES = (
     "test_examples.jl",
     "test_random_stress.jl",
 )
-const _FIELD_NAMES = ("QQ", "F2", "F3", "F5", "Real64")
+const _FIELD_NAMES = ("QQ", "F2", "F3", "F5")
 const _PROJECT_FILE = normpath(joinpath(@__DIR__, "..", "Project.toml"))
 
 struct _Configuration
@@ -158,7 +158,7 @@ function _print_help(io=stdout)
     println(io, "Usage: julia --project=. test/runtests.jl [options]")
     println(io, "  --file=test_NAME.jl            Repeat to select owner files; default: all")
     println(io, "  --prefix=TEXT                  Repeat to select testset name prefixes")
-    println(io, "  --fields=QQ,F2,F3,F5,Real64    Select shared parameterized field loops")
+    println(io, "  --fields=QQ,F2,F3,F5    Select shared parameterized field loops")
     println(io, "  --require-extension=NAME      Load and require a declared package extension")
     println(io, "  --list                         List selected owner files without loading TamerOp")
     println(io, "  --help                         Print this help")

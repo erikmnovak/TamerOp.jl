@@ -273,7 +273,6 @@ end
     @test_throws ArgumentError ZZ.ZigzagModule([1,1],[[1;;]];directions=[:forward],times=[2,1])
     @test_throws ArgumentError ZZ.ZigzagModule([1],[];directions=[],times=[Inf])
     @test_throws ArgumentError ZZ.ZigzagModule([true],[];directions=[])
-    @test_throws ArgumentError ZZ.ZigzagModule([1],[];directions=[],field=CM.RealField(Float64))
     @test_throws ArgumentError ZZ.ZigzagModule([1,1],[[1//2;;]];directions=[:forward])
     @test_throws ArgumentError ZZ.ZigzagModule([1,1],[CM.coeff_type(CM.F3()).([1;;])];directions=[:forward])
     @test_throws ArgumentError ZZ.ZigzagBudget(max_vertices=-1)

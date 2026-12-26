@@ -72,7 +72,7 @@ end
         c,d=[s.metadata.selection.coordinates for s in specs]
         # The dual diamond relation is the sum of the two length-two paths.
         @test !iszero(c[1])
-        @test field isa CM.RealField ? isapprox(c,-d;atol=field.atol,rtol=field.rtol) : c == -d
+        @test c == -d
         for spec in specs
             @test V.check_visual_spec(spec).valid
             s=spec.metadata.selection
@@ -155,8 +155,6 @@ end
     T=TamerOp.tor(R,L;maxdeg=1)
     A=DF.TorAlgebra(T;mu_chain=Dict((0,0)=>sparse(K[0 0 0 0;1 0 0 0])))
     @test_throws Exception V.visual_spec(A;kind=:product_table)
-    real=_a90_ext_fixture(CM.RealField(Float64))
-    @test_throws ArgumentError V.visual_spec(real.E14;kind=:derived_class,degree=2,vector=[NaN])
 end
 
 @testset "A90 nontrivial boundaries and coordinate changes" begin
@@ -192,7 +190,7 @@ end
             lhs=V.visual_spec(E;kind=:yoneda_product,right=E,p=1,q=1,left_vector=b,right_vector=a,target=E)
             rhs=V.visual_spec(F;kind=:yoneda_product,right=F,p=1,q=1,
                 left_vector=transport[2]*b,right_vector=transport[2]*a,target=F)
-            @test V._algebra_equation(field,transport[3]*lhs.metadata.selection.coordinates,rhs.metadata.selection.coordinates).valid
+            @test transport[3] * lhs.metadata.selection.coordinates == rhs.metadata.selection.coordinates
         end
     end
 end

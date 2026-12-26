@@ -27,8 +27,6 @@ end
 function _inspection_field_label(field)
     field isa CoreModules.QQField && return "QQ"
     field isa CoreModules.PrimeField && return "F$(field.p)"
-    field isa CoreModules.RealField && return string(CoreModules.coeff_type(field),
-        " (numerical rank; atol=", field.atol, ", rtol=", field.rtol, ")")
     return string(field)
 end
 
@@ -151,7 +149,7 @@ function _inspection_readout(obj, dims, selection, label_relation, matrix_limit)
     field = _inspection_field(obj)
     field_label = _inspection_field_label(field)
     common = (; field, basis_convention=:module_coordinates,
-                exact=!(field isa CoreModules.RealField))
+                exact=true)
     if selection.vertex !== nothing
         q = selection.vertex
         if q == 0
@@ -201,9 +199,7 @@ function _inspection_readout(obj, dims, selection, label_relation, matrix_limit)
     truncated = length(rows) < size(A, 1) || length(cols) < size(A, 2)
     info = merge(info, (; matrix=A, matrix_size=size(A), rank=r, kernel_dimension=size(A, 2)-r,
         image_dimension=r, cokernel_dimension=size(A, 1)-r,
-        displayed_rows=rows, displayed_columns=cols, truncated,
-        atol=field isa CoreModules.RealField ? field.atol : nothing,
-        rtol=field isa CoreModules.RealField ? field.rtol : nothing))
+        displayed_rows=rows, displayed_columns=cols, truncated))
     subtitle = "$field_label\n$(size(A,1)) x $(size(A,2)); rank $r; kernel $(size(A,2)-r); image $r"
     truncated && (subtitle *= "\nShowing $(length(rows)) x $(length(cols)) entries; full matrix retained in metadata.")
     panel = VisualizationSpec(:structure_matrix; title="Map $u -> $v", subtitle,

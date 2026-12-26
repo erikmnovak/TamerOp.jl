@@ -276,7 +276,6 @@ provenance(les::Union{TorLongExactSequenceFirst,TorLongExactSequenceSecond}) =
     merge(provenance(les.TorA), (degree=degree_range(les), construction=:long_exact_sequence))
 
 # Raw vector-space complexes erase the module/encoding from which they arose.
-# They retain the coefficient field, including numerical tolerance policy.
 function provenance(C::ChainComplexes.CochainComplex{K}) where {K}
     return (category=:vector_space_complexes, base_poset=nothing,
             field=C.field, field_source=:stored_field,

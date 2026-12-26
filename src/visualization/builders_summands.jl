@@ -56,7 +56,7 @@ Check actual maps exhibiting `M = pieces[1] + ... + pieces[end] + residual`.
 For every vertex, all projection/inclusion composites are the appropriate
 identity or zero, and the idempotents sum to the identity of M. Cover naturality
 and module functoriality are checked too. Omitting the residual means the zero
-module, so the pieces must reconstruct all of M. Numerical fields are rejected.
+module, so the pieces must reconstruct all of M.
 
 The A46 overload needs `witnesses=true` and retains one block per interval type,
 with its actual multiplicity. Supplied general pieces have multiplicity one;

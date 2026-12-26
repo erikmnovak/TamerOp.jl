@@ -9,7 +9,7 @@ using LinearAlgebra
 using SparseArrays
 import Base.Threads
 
-using ..CoreModules: AbstractCoeffField, RealField, QQField, PrimeField, FpElem, QQ, coeff_type, field_from_eltype
+using ..CoreModules: AbstractCoeffField, QQField, PrimeField, FpElem, QQ, coeff_type, field_from_eltype
 using ..Options: FiltrationSpec, ConstructionBudget, ConstructionOptions, DataFileOptions,
                  PipelineOptions, EncodingOptions, ResolutionOptions, InvariantOptions,
                  DerivedFunctorOptions, ModuleOptions, _option_describe
@@ -333,8 +333,7 @@ cohomology_dims(res::CohomologyDimsResult) = _cohomology_dims_payload(res)
 # ----------------------------
 
 # Solve A * X = B over a field, returning one particular solution with all free vars set to 0.
-# For exact fields: uses RREF and throws if inconsistent.
-# For RealField: uses least-squares and checks residual.
+# RREF detects inconsistent systems.
 @inline _field_of(A::AbstractMatrix) = field_from_eltype(eltype(A))
 
 function solve_particular(field::AbstractCoeffField, A::AbstractMatrix, B::AbstractMatrix)
@@ -342,15 +341,6 @@ function solve_particular(field::AbstractCoeffField, A::AbstractMatrix, B::Abstr
     B0 = Matrix(B)
     m, n = size(A0)
     @assert size(B0, 1) == m
-
-    if field isa RealField
-        X = A0 \ B0
-        R = A0 * X - B0
-        maxabs = isempty(R) ? 0.0 : maximum(abs, R)
-        tol = field.atol + field.rtol * (isempty(A0) ? 0.0 : opnorm(A0, 1))
-        maxabs <= tol || error("solve_particular: inconsistent system (residual=$maxabs, tol=$tol)")
-        return X
-    end
 
     Aug = hcat(A0, B0)
     R, pivs_all = FieldLinAlg.rref(field, Aug)
@@ -434,10 +424,7 @@ Performance notes:
   sparse equations into a sparse RREF builder (`FieldLinAlg._SparseRREFAugmented`).
 """
 function solve_particular(A::SparseMatrixCSC{K,Int}, B::AbstractMatrix{K}) where {K}
-    field = _field_of(B)
-    if field isa RealField
-        return solve_particular(field, Matrix(A), B)
-    end
+    _field_of(B)  # Require coefficients in a supported field.
     m, n = size(A)
     mB, nrhs = size(B)
     @assert mB == m
@@ -511,10 +498,6 @@ end
 function _validate_complex_field(::Type{K}, field::AbstractCoeffField) where {K}
     coeff_type(field) === K || throw(ArgumentError(
         "coefficient field has scalar type $(coeff_type(field)); expected $K"))
-    if field isa RealField
-        isfinite(field.atol) && isfinite(field.rtol) && field.atol >= 0 && field.rtol >= 0 ||
-            throw(ArgumentError("real-field tolerances must be finite and nonnegative"))
-    end
     return field
 end
 
@@ -542,7 +525,7 @@ paths keep typed integer labels; heterogeneous user metadata is preserved in
 `annotations` and stays out of hot loops.
 
 If labels is omitted, each degree stores an empty label list.
-The coefficient field, including numerical tolerances, is retained by all
+The coefficient field is retained by all
 cohomology and change-of-complex constructions. Its scalar type must be `K`.
 """
 function CochainComplex{K}(tmin::Int,
@@ -617,13 +600,7 @@ function CochainComplex{K}(tmin::Int,
     return CochainComplex{K,annT}(tmin, tmax, dims, d, labs, anns, field)
 end
 
-@inline function _check_zero_matrix(M::SparseMatrixCSC{K,Int};
-                                    field::AbstractCoeffField=field_from_eltype(K),
-                                    scale::Real=1) where {K}
-    if field isa RealField
-        residual = norm(M)
-        return isfinite(residual) && residual <= field.atol + field.rtol * scale
-    end
+@inline function _check_zero_matrix(M::SparseMatrixCSC)
     # Sparse multiplication can retain explicit zeros after cancellation.
     return all(iszero, nonzeros(M))
 end
@@ -685,8 +662,7 @@ function check_complex(C::CochainComplex{K}; throw::Bool=false) where {K}
 
     for i in 1:max(ndiff - 1, 0)
         try
-            _check_zero_matrix(C.d[i + 1] * C.d[i]; field=C.field,
-                               scale=C.field isa RealField ? norm(C.d[i + 1]) * norm(C.d[i]) : 1) || push!(issues,
+            _check_zero_matrix(C.d[i + 1] * C.d[i]) || push!(issues,
                  "expected d^$(C.tmin + i) circ d^$(C.tmin + i - 1) = 0")
         catch
             push!(issues,
@@ -1175,12 +1151,7 @@ function is_cochain_map(f::CochainMap{K})::Bool where {K}
         # Compare as sparse, do not densify:
         lhs = _diff_at(f.D, t) * _map_at(f, t)
         rhs = _map_at(f, t + 1) * _diff_at(f.C, t)
-        diff = lhs - rhs
-        dropzeros!(diff)
-        scale = f.C.field isa RealField ? max(norm(lhs), norm(rhs)) : 1
-        if !_check_zero_matrix(diff; field=f.C.field, scale=scale)
-            return false
-        end
+        lhs == rhs || return false
     end
     return true
 end
@@ -1627,7 +1598,7 @@ Storage convention:
 - `dv[aidx,bidx]` is the matrix for dv^{a,b} (or a correctly-sized zero matrix at the boundary).
 - `dh[aidx,bidx]` is the matrix for dh^{a,b} (or a correctly-sized zero matrix at the boundary).
 
-Pass `field=...` to preserve a numerical field's tolerances. The same field is
+The same coefficient field is
 used in total cohomology, spectral pages, quotient coordinates, and validation.
 """
 struct DoubleComplex{K}
@@ -1700,8 +1671,7 @@ function check_bicomplex(DC::DoubleComplex{K}; throw::Bool=false) where {K}
         b = DC.bmin + bi - 1
         if bi < nb
             try
-                _check_zero_matrix(DC.dv[ai, bi + 1] * DC.dv[ai, bi]; field=DC.field,
-                    scale=DC.field isa RealField ? norm(DC.dv[ai, bi + 1]) * norm(DC.dv[ai, bi]) : 1) || push!(issues,
+                _check_zero_matrix(DC.dv[ai, bi + 1] * DC.dv[ai, bi]) || push!(issues,
                     "expected d_v^($(a),$(b + 1)) circ d_v^($(a),$(b)) = 0")
             catch
                 push!(issues, "could not form d_v^($(a),$(b + 1)) circ d_v^($(a),$(b)) because the block sizes are incompatible")
@@ -1709,8 +1679,7 @@ function check_bicomplex(DC::DoubleComplex{K}; throw::Bool=false) where {K}
         end
         if ai < na
             try
-                _check_zero_matrix(DC.dh[ai + 1, bi] * DC.dh[ai, bi]; field=DC.field,
-                    scale=DC.field isa RealField ? norm(DC.dh[ai + 1, bi]) * norm(DC.dh[ai, bi]) : 1) || push!(issues,
+                _check_zero_matrix(DC.dh[ai + 1, bi] * DC.dh[ai, bi]) || push!(issues,
                     "expected d_h^($(a + 1),$(b)) circ d_h^($(a),$(b)) = 0")
             catch
                 push!(issues, "could not form d_h^($(a + 1),$(b)) circ d_h^($(a),$(b)) because the block sizes are incompatible")
@@ -1719,10 +1688,7 @@ function check_bicomplex(DC::DoubleComplex{K}; throw::Bool=false) where {K}
         if ai < na && bi < nb
             try
                 mixed = DC.dv[ai + 1, bi] * DC.dh[ai, bi] + DC.dh[ai, bi + 1] * DC.dv[ai, bi]
-                _check_zero_matrix(mixed; field=DC.field,
-                    scale=DC.field isa RealField ?
-                        norm(DC.dv[ai + 1, bi]) * norm(DC.dh[ai, bi]) +
-                        norm(DC.dh[ai, bi + 1]) * norm(DC.dv[ai, bi]) : 1) || push!(issues,
+                _check_zero_matrix(mixed) || push!(issues,
                     "expected d_v d_h + d_h d_v = 0 at bidegree ($(a),$(b))")
             catch
                 push!(issues, "could not form d_v d_h + d_h d_v at bidegree ($(a),$(b)) because the block sizes are incompatible")
@@ -2491,7 +2457,7 @@ function _ss_compute_page_term(DC::DoubleComplex{K}, Tot::CochainComplex{K},
         return _subquotient_from_generators(space, den)
     end
 
-    # Preserve ambient pivot choices and the numerical field's rank test.
+    # Preserve ambient pivot choices.
     deeper = FieldLinAlg.colspace(field, deeper)
     den = field isa QQField ? hcat(B, deeper) :
           FieldLinAlg.colspace(field, _ss_den_buf!(ws, B, deeper))

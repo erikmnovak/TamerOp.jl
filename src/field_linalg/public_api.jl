@@ -370,19 +370,6 @@ end
 
 Return the reduced row echelon form of `A`, with increasing pivot-column indices
 as `(R, pivots)`. With `pivots=false`, return only `R`. The input is unchanged.
-
-For `RealField`, use partial row pivoting without permuting columns. An
-unreduced column is discarded when its remaining entries have magnitude at most
-`field.atol + field.rtol * opnorm(A, 1)`, measured in the input's coefficient
-type. This is tolerance-based Gaussian elimination, not a QR/SVD rank decision;
-near singularity these methods can disagree. Tolerances and entries must be
-finite, and tolerances nonnegative. Arithmetic overflow raises `ArgumentError`;
-rescale the input or use higher precision. `R` uses `coeff_type(field)`.
-
-Real backends are `:float_dense_rref` and `:float_sparse_rref`; `:auto` preserves
-dense/sparse storage (including sparse views). Sparse elimination can introduce
-fill. Use `rank`, `nullspace`, or `colspace` when reduced rows are not needed;
-their numerical QR/SVD backends remain independent of this operation.
 """
 function rref(field::AbstractCoeffField, A; pivots::Bool=true, backend::Symbol=:auto)
     if field isa QQField
@@ -405,13 +392,6 @@ function rref(field::AbstractCoeffField, A; pivots::Bool=true, backend::Symbol=:
         end
         return _rref_fp(A; pivots=pivots)
     end
-    if field isa RealField
-        be = _choose_linalg_backend(field, A; op=:rref, backend=backend)
-        be in (:float_dense_rref, :float_sparse_rref) ||
-            throw(ArgumentError("rref: RealField backend must be :auto, :float_dense_rref, or :float_sparse_rref"))
-        return be == :float_sparse_rref ? _rref_float_sparse(field, A; pivots=pivots) :
-                                         _rref_float_dense(field, A; pivots=pivots)
-    end
     error("FieldLinAlg.rref: unsupported field $(typeof(field))")
 end
 
@@ -419,8 +399,9 @@ function rank(field::AbstractCoeffField, A; backend::Symbol=:auto)
     # Call path:
     # `rank` -> backend routing (`backend_routing.jl`) -> QQ/non-QQ kernel
     # (`qq_engine.jl` or `nonqq_engines.jl`).
-    if backend == :auto && _is_tiny_matrix(A) && !(field isa RealField)
-        return _rank_tiny(field, A)
+    # The tiny kernel performs arithmetic in the input element type.
+    if backend == :auto && eltype(A) === coeff_type(field) && _is_tiny_matrix(A)
+        return _rank_tiny_exact(A)
     end
     if field isa QQField
         trait = _matrix_backend_trait(field, A; op=:rank, backend=backend)
@@ -442,20 +423,12 @@ function rank(field::AbstractCoeffField, A; backend::Symbol=:auto)
         end
         return _rank_fp(A)
     end
-    if field isa RealField
-        A = _real_sparse_input(A)
-        be = _choose_linalg_backend(field, A; op=:rank, backend=backend)
-        if be == :float_dense_svd
-            return _rank_float_svd(field, _real_backend_matrix(field, A, be))
-        end
-        return _rank_float(field, _real_backend_matrix(field, A, be))
-    end
     error("FieldLinAlg.rank: unsupported field $(typeof(field))")
 end
 
 function nullspace(field::AbstractCoeffField, A; backend::Symbol=:auto)
     # Call path:
-    # `nullspace` -> backend routing (`backend_routing.jl`) -> exact/float
+    # `nullspace` -> backend routing (`backend_routing.jl`) -> exact
     # kernel (`qq_engine.jl` or `nonqq_engines.jl`).
     if field isa QQField
         trait = _matrix_backend_trait(field, A; op=:nullspace, backend=backend)
@@ -483,14 +456,6 @@ function nullspace(field::AbstractCoeffField, A; backend::Symbol=:auto)
             return _nemo_nullspace_fp_mat(field, _nemo_matrix(trait, field, A))
         end
         return _nullspace_fp(A)
-    end
-    if field isa RealField
-        A = _real_sparse_input(A)
-        be = _choose_linalg_backend(field, A; op=:nullspace, backend=backend)
-        if be == :float_dense_svd
-            return _nullspace_float_svd(field, _real_backend_matrix(field, A, be))
-        end
-        return _nullspace_float(field, _real_backend_matrix(field, A, be))
     end
     error("FieldLinAlg.nullspace: unsupported field $(typeof(field))")
 end
@@ -532,13 +497,6 @@ function _colspace_with_pivots(field::AbstractCoeffField, A; backend::Symbol=:au
         cpivs = Int[collect(pivs)...]
         return (A[:, cpivs], cpivs)
     end
-    if field isa RealField
-        A = _real_sparse_input(A)
-        be = _choose_linalg_backend(field, A; op=:colspace, backend=backend)
-        input = _real_backend_matrix(field, A, be)
-        cpivs = _pivot_columns_float(field, input)
-        return (_img_from_pivots(eltype(A), A, cpivs), cpivs)
-    end
     error("FieldLinAlg._colspace_with_pivots: unsupported field $(typeof(field))")
 end
 
@@ -547,18 +505,10 @@ end
                      factor=nothing, analysis=nothing)
 
 Solve `B * X = Y` for a matrix with independent columns, preserving vector or
-matrix RHS shape. Exact fields verify equality when `check_rhs=true`.
+matrix RHS shape. Both inputs must have element type `coeff_type(field)`.
+Verify equality when `check_rhs=true`.
 
-For `RealField`, dense or sparse QR checks full column rank at the field's
-input-scale tolerance. Every RHS column is checked separately using
-`norm(B*x-y) <= atol + rtol*(norm(B)*norm(x) + norm(y))`, with Frobenius/Euclidean
-norms. This is a backward-error contract, not a bound on solution error for an
-ill-conditioned matrix. Inputs and outputs must be finite even when RHS
-verification is disabled. Explicit real solve backends are
-`:float_dense_qr` and `:float_sparse_qr`.
-
-Cached or explicitly factored solves require an unchanged left matrix. Sparse
-numerical cache entries distinguish the effective rank tolerance. Reusable
+Cached or explicitly factored solves require an unchanged left matrix. Reusable
 `factor_fullcolumn`/`analysis` objects are currently a QQ capability.
 For one-shot rational solves, `cache=false` permits direct native solving
 without constructing a reusable inverse; automatic routing retains the
@@ -567,18 +517,17 @@ structured and small-matrix paths.
 function solve_fullcolumn(field::AbstractCoeffField, B, Y;
                           check_rhs::Bool=true, backend::Symbol=:auto,
                           cache::Bool=true, factor=nothing, analysis=nothing)
-    # Call path:
-    # `solve_fullcolumn` -> routing/factor selection (`backend_routing.jl`) ->
-    # backend factorization/solve kernel (`qq_engine.jl` or
-    # `nonqq_engines.jl`).
+    K = coeff_type(field)
+    eltype(B) === K && eltype(Y) === K ||
+        throw(ArgumentError("solve_fullcolumn: both inputs must have element type $K"))
     if analysis !== nothing
         factor === nothing || error("solve_fullcolumn: pass either factor=... or analysis=..., not both")
         fullcolumn_factor(analysis) === nothing &&
             error("solve_fullcolumn: analysis object does not carry a full-column factor; build it with fullcolumn_factor=true")
         factor = analysis
     end
-    if backend == :auto && _is_tiny_solve(B, Y) && !(field isa RealField)
-        return _solve_fullcolumn_tiny(field, B, Y; check_rhs=check_rhs)
+    if backend == :auto && _is_tiny_solve(B, Y)
+        return _solve_fullcolumn_tiny(B, Y; check_rhs=check_rhs)
     end
     factor_backend = _resolve_factor_backend(field, B; backend=backend, factor=factor, cache=cache)
     factor_payload = _unwrap_factor(factor)
@@ -609,15 +558,6 @@ function solve_fullcolumn(field::AbstractCoeffField, B, Y;
         end
         return _solve_fullcolumn_fp(B, Y; check_rhs=check_rhs)
     end
-    if field isa RealField
-        be = factor_backend
-        _choose_linalg_backend(field, B; op=:solve, backend=be)
-        if be == :float_sparse_qr
-            Bs = _real_backend_matrix(field, B, be)
-            return _solve_fullcolumn_float(field, Bs, Y; check_rhs=check_rhs, cache=cache, factor=factor_payload)
-        end
-        return _solve_fullcolumn_float(field, _real_backend_matrix(field, B, be), Y; check_rhs=check_rhs)
-    end
     error("FieldLinAlg.solve_fullcolumn: unsupported field $(typeof(field))")
 end
 
@@ -634,14 +574,7 @@ Rational queries also accept `max_primes=4` (a nonnegative probe-attempt budget)
 `small_threshold=RANKQQ_DIM_SMALL_THRESHOLD[]`. Primes dividing a denominator
 or exceeding the modular kernels' safe integer range are skipped; attempted
 composite moduli raise `ArgumentError`. An empty
-prime list or `max_primes=0` selects exact fallback. Over `RealField`, rank uses
-`atol + rtol * opnorm(A, 1)` with an operation-specific QR or SVD backend.
-Sparse QR applies this tolerance during factorization, before selecting pivot
-columns. QR and SVD can make different decisions near a numerical rank
-boundary; neither certifies the exact rank of the represented real matrix.
-Explicit real backends are `:float_dense_qr`, `:float_sparse_qr` and
-`:float_dense_svd`. All require finite entries and finite nonnegative
-tolerances.
+prime list or `max_primes=0` selects exact fallback.
 """
 function rank_dim(field::AbstractCoeffField, A; backend::Symbol=:auto, kwargs...)
     if field isa QQField
@@ -660,14 +593,6 @@ function rank_dim(field::AbstractCoeffField, A; backend::Symbol=:auto, kwargs...
         end
         return _rank_fp(A)
     end
-    if field isa RealField
-        A = _real_sparse_input(A)
-        be = _choose_linalg_backend(field, A; op=:rank, backend=backend)
-        if be == :float_dense_svd
-            return _rank_float_svd(field, _real_backend_matrix(field, A, be))
-        end
-        return _rank_float(field, _real_backend_matrix(field, A, be))
-    end
     return rank(field, A; backend=backend)
 end
 
@@ -675,7 +600,6 @@ function rank_restricted(field::AbstractCoeffField, A::SparseMatrixCSC,
                          rows::AbstractVector{Int}, cols::AbstractVector{Int};
                          backend::Symbol=:auto, kwargs...)
     if _is_tiny_matrix_dims(length(rows), length(cols)) &&
-       !(field isa RealField) &&
        !(field isa PrimeField && field.p > 3)
         check = haskey(kwargs, :check) ? kwargs[:check] : false
         S = Matrix(_sparse_extract_restricted(A, rows, cols; check=check))
@@ -692,10 +616,6 @@ function rank_restricted(field::AbstractCoeffField, A::SparseMatrixCSC,
     end
     if field isa PrimeField && field.p > 3
         return _rank_restricted_sparse_generic(A, rows, cols; kwargs...)
-    end
-    if field isa RealField
-        S = _sparse_extract_restricted(A, rows, cols; kwargs...)
-        return rank_dim(field, S; backend=backend)
     end
     error("FieldLinAlg.rank_restricted: unsupported field $(typeof(field))")
 end

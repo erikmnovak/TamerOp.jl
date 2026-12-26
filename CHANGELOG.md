@@ -2,6 +2,15 @@
 
 ## 0.2.3 (unreleased)
 
+### Coefficient fields
+
+Module and homology calculations now use the rationals or a prime field.
+Floating point coefficient fields and their numerical solvers have been
+removed. Saved objects that declare a floating point coefficient field
+cannot be opened in this version. Rebuild them from the original data
+with the intended exact coefficients. Real filtration values and grading
+coordinates remain supported.
+
 ### From a `.fringe` presentation to a `.fenc` encoding
 
 TamerOp now reads, checks and writes [Fringe presentations](FRINGE.md)
@@ -104,10 +113,6 @@ constructing the full diagram.
   leaves other choices open. An obstruction rules them all out. With
   `on_limit=:report`, an unsupported check or an exhausted budget gives an
   inconclusive result.
-- For `RealField`, TamerOp checks the equations for a change of basis
-  using the exact binary values of the stored entries. To transport
-  vectors back, the basis matrices must also be invertible at the chosen
-  numerical tolerance.
 - [Transport vectors](FENC.md#keep-coordinates-through-a-transformation)
   through coarsening and refinement. Disconnected parts of a fiber can
   use different changes of basis. Reduce and lift vectors in the

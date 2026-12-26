@@ -141,18 +141,18 @@ function _derived_class_data(x,t,v;representative=nothing)
     ct=_derived_tor(E) ? -t : t;K=CoreModules.coeff_type(field)
     z=representative===nothing ? DerivedFunctors.representative(E,t,c) : copy(representative)
     A=copy(ChainComplexes.differential(C,ct));B=copy(ChainComplexes.differential(C,ct-1))
-    chain=_algebra_equation(field,A*B,zeros(K,size(A,1),size(B,2)))
-    cycle=_algebra_equation(field,A*z,zeros(K,size(A,1)))
+    chain=_algebra_equation(A*B,zeros(K,size(A,1),size(B,2)))
+    cycle=_algebra_equation(A*z,zeros(K,size(A,1)))
     chain.valid && cycle.valid || throw(ArgumentError("The supplied representative complex or selected cycle is invalid."))
     recovered=DerivedFunctors.coordinates(E,t,z)
-    equation=_algebra_equation(field,recovered,c)
+    equation=_algebra_equation(recovered,c)
     equation.valid || throw(ArgumentError("The representative does not recover its requested quotient coordinates."))
     canonical=DerivedFunctors.representative(E,t,c)
     adjustment=_chain_preimage(field,B,z-canonical)
     return (;degree=t,complex_degree=ct,coordinates=copy(c),representative=copy(z),canonical=copy(canonical),
         incoming=B,outgoing=A,boundary_adjustment=adjustment,cycle_equation=cycle,coordinate_equation=equation,
-        quotient_equation=_algebra_equation(field,z,canonical+B*adjustment),
-        zero_class=_algebra_equation(field,c,zeros(K,length(c))).valid)
+        quotient_equation=_algebra_equation(z,canonical+B*adjustment),
+        zero_class=_algebra_equation(c,zeros(K,length(c))).valid)
 end
 function _derived_class_view(x;degree=0,vector=nothing,matrix_limit=(12,12))
     E=_derived_space(x);ctx=_derived_context(x)

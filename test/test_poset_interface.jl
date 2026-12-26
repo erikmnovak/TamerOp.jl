@@ -1613,7 +1613,7 @@ with_fields(FIELDS_FULL) do field
                     columns = findall(b -> b <= x, births)
                     expected = small_rank(Phi[rows, columns])
                     actual = MD.map_leq(M, labels[i], labels[j])
-                    actual_rank = field isa CM.RealField ? count(>(1e-10), svdvals(actual)) : small_rank(actual)
+                    actual_rank = small_rank(actual)
                     @test actual_rank == expected
                 end
                 # Also check the actual maps compose, including intervals where
@@ -1621,11 +1621,7 @@ with_fields(FIELDS_FULL) do field
                 for (i, j, k) in ((2, 3, 5), (2, 4, 6), (3, 4, 5))
                     composite = MD.map_leq(M, labels[j], labels[k]) * MD.map_leq(M, labels[i], labels[j])
                     direct = MD.map_leq(M, labels[i], labels[k])
-                    if field isa CM.RealField
-                        @test isapprox(composite, direct; atol=1e-12, rtol=1e-10)
-                    else
-                        @test composite == direct
-                    end
+                    @test composite == direct
                 end
             end
         end

@@ -1,14 +1,6 @@
 # Images of selected stalk coordinates and their generated subobject.
 import ..Results
 
-function _propagation_equal(field, A, B)
-    size(A)==size(B) || return false
-    field isa RealField || return A==B
-    all(isfinite,A) && all(isfinite,B) || return false
-    scale=max(maximum(abs,A;init=0.0),maximum(abs,B;init=0.0))
-    return maximum(abs,A-B;init=0.0)<=field.atol+field.rtol*scale
-end
-
 """
     VectorPropagation
 
@@ -45,7 +37,6 @@ allowed. Storage is checked, then columns are propagated through cover maps;
 every alternate route is checked on those columns. The ambient object must be
 a valid module; unselected vectors are not certified by this computation.
 No generated module, quotient, or direct-summand certificate is computed.
-Exact fields give exact images/ranks; RealField uses its rank tolerances.
 For an encoding use the root workflow, which retains the classifier as well.
 """
 function propagate(M::PModule{K}; source, vectors) where {K}
@@ -55,7 +46,6 @@ function propagate(M::PModule{K}; source, vectors) where {K}
     X = vectors isa AbstractVector ? reshape(collect(vectors), :, 1) : vectors
     size(X, 1) == M.dims[p] || throw(DimensionMismatch("Selected coordinates must have $(M.dims[p]) rows."))
     B = Matrix{K}(X)
-    M.field isa RealField && !all(isfinite, B) && throw(ArgumentError("Selected coordinates must be finite."))
     Modules.check_module(M; throw=true)
     images = Union{Nothing,Matrix{K}}[nothing for _ in M.dims]
     images[p] = copy(B)
@@ -66,9 +56,8 @@ function propagate(M::PModule{K}; source, vectors) where {K}
         u = queue[head]; head += 1
         for (j, v) in enumerate(M.edge_maps.succs[u])
             Y = Matrix{K}(M.edge_maps.maps_to_succ[u][j] * images[u])
-            M.field isa RealField && !all(isfinite,Y) && throw(ArgumentError("Propagation produced nonfinite coordinates."))
             if images[v] !== nothing
-                _propagation_equal(M.field,Y,images[v]) ||
+                Y == images[v] ||
                     throw(ArgumentError("Selected columns are path-dependent at cover ($u,$v)."))
                 continue
             end
@@ -107,7 +96,7 @@ function propagation_summary(r::VectorPropagation)
        image_dimensions=copy(r.image_dimensions),
        nonzero_support=findall(d -> d !== nothing && d > 0, r.image_dimensions),
        applicable_vertices=findall(!isnothing, r.images),
-       encoding=r.context.encoding, exact=!(r.ambient.field isa RealField),
+       encoding=r.context.encoding, exact=true,
        path_independence=:selected_columns_checked, summand=:not_certified)
 end
 ambient_module(r::VectorPropagation) = r.ambient
@@ -132,8 +121,8 @@ Base.show(io::IO, r::VectorPropagation) = print(io, "VectorPropagation(source=",
     check_propagation(r; throw=false)
 
 Validate retained shapes, ranks, the source columns, and every applicable cover
-equation against the retained ambient module. Exact for exact fields; numerical
-checks use RealField tolerances. Returns an abelian `ValidationSummary` report.
+equation against the retained ambient module. Returns an abelian
+`ValidationSummary` report.
 """
 function check_propagation(r::VectorPropagation; throw::Bool=false)
     issues = String[]
@@ -155,15 +144,14 @@ function check_propagation(r::VectorPropagation; throw::Bool=false)
                 continue
             end
             A !== nothing && size(A) == (M.dims[q],k) || error("Invalid image shape at $q.")
-            M.field isa RealField && !all(isfinite,A) && error("Nonfinite image at $q.")
             d == FieldLinAlg.rank(M.field,A) || error("Incorrect image dimension at $q.")
         end
-        _propagation_equal(M.field, r.images[p], r.vectors) || error("Source columns disagree.")
+        r.images[p] == r.vectors || error("Source columns disagree.")
         for (u,v) in cover_edges(M.Q)
             r.images[u] === nothing && continue
             lhs = Modules.structure_map(M;source=u,target=v)*r.images[u]
             rhs = r.images[v]
-            _propagation_equal(M.field,lhs,rhs) || error("Propagation fails on ($u,$v).")
+            lhs == rhs || error("Propagation fails on ($u,$v).")
         end
     catch err
         err isa InterruptException && rethrow()

@@ -17,33 +17,8 @@
 #   - later engine files for the kernels selected here.
 # -----------------------------------------------------------------------------
 
-# Sparse-backed views do not dispatch to the CSC floating-point kernels.
-# Normalize those wrappers before choosing a RealField rank/nullspace backend;
-# keep direct sparse, sparse transpose/adjoint, and dense storage unchanged.
-@inline function _real_sparse_input(A)
-    return issparse(A) && !_is_sparse_like(A) ? sparse(A) : A
-end
-
-# Explicit numerical backend requests also select storage: a dense QR request
-# on a sparse input must not silently run SPQR (or conversely).
-@inline function _real_backend_matrix(field::RealField, A, backend::Symbol)
-    K = coeff_type(field)
-    if backend == :float_sparse_qr
-        return A isa SparseMatrixCSC{K} ? A : sparse(K.(A))
-    end
-    return A isa StridedMatrix{K} ? A : Matrix{K}(A)
-end
-
 function _choose_linalg_backend(field::AbstractCoeffField, A; op::Symbol=:rank, backend::Symbol=:auto)
-    if backend != :auto
-        if field isa RealField
-            allowed = op == :rref ? (:float_dense_rref, :float_sparse_rref) :
-                op in (:rank, :nullspace) ? (:float_dense_qr, :float_sparse_qr, :float_dense_svd) :
-                (:float_dense_qr, :float_sparse_qr)
-            backend in allowed || throw(ArgumentError("$(op): unsupported RealField backend $(backend); expected one of $(allowed)"))
-        end
-        return backend
-    end
+    backend == :auto || return backend
     if field isa QQField
         m, n = size(A)
         shape = _qq_shape_bucket(m, n)
@@ -132,18 +107,6 @@ function _choose_linalg_backend(field::AbstractCoeffField, A; op::Symbol=:rank, 
             end
         end
         return :julia_exact
-    end
-    if field isa RealField
-        if op == :rref
-            return issparse(A) ? :float_sparse_rref : :float_dense_rref
-        end
-        if _is_sparse_like(A)
-            return :float_sparse_qr
-        end
-        if op == :nullspace && size(A, 1) * size(A, 2) >= FLOAT_NULLSPACE_SVD_THRESHOLD[]
-            return :float_dense_svd
-        end
-        return :float_dense_qr
     end
     return :julia_exact
 end
@@ -248,17 +211,6 @@ function _explain_backend_choice(field::AbstractCoeffField, A; op::Symbol=:rank,
             reason = chosen == :nemo ?
                 "generic prime-field dense input crossed the Nemo threshold" :
                 "generic prime-field dense input stayed on the Julia exact path"
-        end
-    elseif field isa RealField
-        if op == :rref
-            reason = "real RREF uses ordered columns and partial row pivoting"
-        elseif sparse_like
-            reason = "real sparse input uses tolerance-aware sparse QR"
-        else
-            push!(thresholds, (name=:float_nullspace_svd_threshold, value=FLOAT_NULLSPACE_SVD_THRESHOLD[]))
-            reason = chosen == :float_dense_svd ?
-                "real dense nullspace crossed the dense-SVD threshold" :
-                "real dense input stayed on the dense QR path"
         end
     end
 

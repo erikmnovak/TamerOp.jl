@@ -296,7 +296,6 @@ end
         @test TOA.graphcode_continuations===GRC.graphcode_continuations
     end
     rows=[[(1,2)],[(1,2)]]
-    @test_throws ArgumentError GRC.graphcode(rows,[ones(Int,1,1)];x=[0,1],y=[0,1],field=CM.RealField(Float64))
     @test_throws ArgumentError GRC.graphcode(rows,[ones(CM.coeff_type(CM.F3()),1,1)];x=[0,1],y=[0,1],field=CM.Fp(5))
     @test_throws ArgumentError GRC.graphcode(rows,[ones(CM.coeff_type(CM.F3()),1,1)];x=[0,1],y=[0,1],field=CM.QQField())
     @test_throws ArgumentError GRC.graphcode(rows,[ones(Float64,1,1)];x=[0,1],y=[0,1],field=CM.QQField())

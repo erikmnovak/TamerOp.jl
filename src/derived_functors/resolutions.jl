@@ -17,7 +17,7 @@ module Resolutions
     using SparseArrays
     import Base.Threads
 
-    using ...CoreModules: AbstractCoeffField, RealField, ResolutionCache, ResolutionKey2, _resolution_key2,
+    using ...CoreModules: AbstractCoeffField, ResolutionCache, ResolutionKey2, _resolution_key2,
                           field_from_eltype, coeff_type,
                           ProjectiveResolutionPayload, InjectiveResolutionPayload
     using ...Options: ResolutionOptions
@@ -40,8 +40,7 @@ module Resolutions
     import ...FiniteFringe: opposite_poset, _check_opposite_poset
 
     import ..Utils
-    import ..Utils
-    import ..Utils
+    import ..Utils: _ParticularSolvePlan, _particular_solve_plan, _solve_particular
     import ..Utils: compose
     import ..DerivedFunctors: resolution_terms, resolution_differentials, augmentation_map,
                               coaugmentation_map, source_module, resolution_summary,
@@ -331,81 +330,6 @@ module Resolutions
     const _RESOLUTIONS_USE_INJECTIVE_DOWNSET_SYSTEM_CACHE = Ref(true)
     const _RESOLUTIONS_USE_INJECTIVE_DOWNSET_SOLVE_PLAN_CACHE = Ref(true)
     const _RESOLUTIONS_USE_PROJECTIVE_LIFT_STRUCTURE_CACHE = Ref(true)
-
-    @inline function _downset_dense_identity(::Type{K}, n::Int) where {K}
-        I = zeros(K, n, n)
-        @inbounds for i in 1:n
-            I[i, i] = one(K)
-        end
-        return I
-    end
-
-    abstract type _AbstractDownsetSolvePlan{K} end
-
-    struct _ExactDownsetSolvePlan{K,F<:AbstractCoeffField} <: _AbstractDownsetSolvePlan{K}
-        field::F
-        transform::Matrix{K}
-        pivcols::Vector{Int}
-        rank::Int
-        nvars::Int
-    end
-
-    struct _RealDownsetSolvePlan{K,F<:AbstractCoeffField} <: _AbstractDownsetSolvePlan{K}
-        field::F
-        A::Matrix{K}
-    end
-
-    function _downset_particular_solve_plan(field::RealField, A::AbstractMatrix{K}) where {K}
-        return _RealDownsetSolvePlan{K,typeof(field)}(field, Matrix(A))
-    end
-
-    function _downset_particular_solve_plan(field::AbstractCoeffField, A::AbstractMatrix{K}) where {K}
-        m, n = size(A)
-        Aug = hcat(Matrix(A), _downset_dense_identity(K, m))
-        R, pivs_all = rref(field, Aug)
-        pivs = Int[]
-        for p in pivs_all
-            p <= n && push!(pivs, p)
-        end
-        return _ExactDownsetSolvePlan{K,typeof(field)}(
-            field,
-            Matrix(@view R[:, n+1:n+m]),
-            pivs,
-            length(pivs),
-            n,
-        )
-    end
-
-    function _downset_solve_particular(plan::_RealDownsetSolvePlan{K}, B::AbstractMatrix{K}) where {K}
-        X = try
-            plan.A \ Matrix(B)
-        catch err
-            if err isa LinearAlgebra.SingularException
-                error("_downset_solve_particular: inconsistent system")
-            end
-            rethrow()
-        end
-        R = plan.A * X - B
-        maxabs = isempty(R) ? zero(K) : maximum(abs, R)
-        tol = plan.field.atol + plan.field.rtol * (isempty(plan.A) ? zero(K) : opnorm(plan.A, 1))
-        maxabs <= tol || error("_downset_solve_particular: inconsistent system (residual=$maxabs, tol=$tol)")
-        return X
-    end
-
-    function _downset_solve_particular(plan::_ExactDownsetSolvePlan{K}, B::AbstractMatrix{K}) where {K}
-        size(B, 1) == size(plan.transform, 2) || error("_downset_solve_particular: row mismatch")
-        Y = plan.transform * Matrix(B)
-        if plan.rank < size(Y, 1)
-            @inbounds for j in 1:size(Y, 2), i in (plan.rank + 1):size(Y, 1)
-                iszero(Y[i, j]) || error("_downset_solve_particular: inconsistent system")
-            end
-        end
-        X = zeros(K, plan.nvars, size(Y, 2))
-        @inbounds for (row, pcol) in enumerate(plan.pivcols)
-            X[pcol, :] = Y[row, :]
-        end
-        return X
-    end
 
     @inline function _active_index_plan_key(P::AbstractPoset, base_vertices::Vector{Int}, upset_side::Bool)
         return (hash(P, zero(UInt64)), hash(base_vertices, zero(UInt64)), upset_side)
@@ -1107,7 +1031,6 @@ module Resolutions
 
         if check_cover
             # The checker needs top multiplicities, not a newly assembled cover.
-            # Reuse the cover's local choice, including its RealField convention.
             cc = _get_cover_cache(Q)
             cover_expected = [length(_choose_projective_generators(res.M.field,
                 _incoming_image_basis(res.M,v;cache=cc),res.M.dims[v])) for v in 1:n]
@@ -1648,8 +1571,6 @@ module Resolutions
     shapes, and the chain relation `d_a * d_(a+1) = 0`. When `check_cover=true`,
     the report also records whether the built-in minimality diagnostics certify
     the cover stage, but a nonminimal resolution is not treated as invalid.
-    For `RealField`, chain relations use the field tolerances scaled by the
-    operands of each composition; exact fields require exact vanishing.
     """
     function check_projective_resolution(
         res::ProjectiveResolution{K};
@@ -1686,11 +1607,11 @@ module Resolutions
         if isempty(issues)
             try
                 for a in 1:max(0, length(res.d_mor) - 1)
-                    _zero_composition(res.M.field, res.d_mor[a], res.d_mor[a + 1]) ||
+                    _zero_composition(res.d_mor[a], res.d_mor[a + 1]) ||
                         push!(issues, "d_$a * d_$(a + 1) must vanish.")
                 end
 
-                isempty(res.d_mor) || _zero_composition(res.M.field, res.aug, res.d_mor[1]) ||
+                isempty(res.d_mor) || _zero_composition(res.aug, res.d_mor[1]) ||
                     push!(issues, "augmentation must kill the first differential.")
             catch error
                 push!(issues, "differential composition is malformed: " * sprint(showerror, error))
@@ -1727,8 +1648,6 @@ module Resolutions
     shapes, and the chain relation `d^(b+1) * d^b = 0`. When `check_hull=true`,
     the report also records whether the built-in minimality diagnostics certify
     the hull stage, but a nonminimal resolution is not treated as invalid.
-    For `RealField`, chain relations use the field tolerances scaled by the
-    operands of each composition; exact fields require exact vanishing.
     """
     function check_injective_resolution(
         res::InjectiveResolution{K};
@@ -1761,11 +1680,11 @@ module Resolutions
         if isempty(issues)
             try
                 for b in 1:max(0, length(res.d_mor) - 1)
-                    _zero_composition(res.N.field, res.d_mor[b + 1], res.d_mor[b]) ||
+                    _zero_composition(res.d_mor[b + 1], res.d_mor[b]) ||
                         push!(issues, "d^$b * d^$((b - 1)) must vanish.")
                 end
 
-                isempty(res.d_mor) || _zero_composition(res.N.field, res.d_mor[1], res.iota0) ||
+                isempty(res.d_mor) || _zero_composition(res.d_mor[1], res.iota0) ||
                     push!(issues, "first differential must kill the coaugmentation.")
             catch error
                 push!(issues, "differential composition is malformed: " * sprint(showerror, error))
@@ -1865,11 +1784,11 @@ module Resolutions
         return A
     end
 
-    struct _DownsetPostcomposeSystem{K,PlanT<:_AbstractDownsetSolvePlan{K}}
+    struct _DownsetPostcomposeSystem{K}
         structure::_DownsetHomStructure
         rows::Vector{SparseRow{K}}
         rhs_refs::Vector{_DownsetSystemRowRef}
-        solve_plan::PlanT
+        solve_plan::_ParticularSolvePlan{K}
     end
 
     const _DOWNSET_HOM_STRUCTURE_CACHE = Dict{_DownsetStructureKey,Any}()
@@ -1946,8 +1865,8 @@ module Resolutions
                 end
             end
         end
-        plan = _downset_particular_solve_plan(f.dom.field, _dense_from_sparse_rows(K, rows, structure.nunk))
-        return _DownsetPostcomposeSystem{K,typeof(plan)}(structure, rows, rhs_refs, plan)
+        plan = _particular_solve_plan(f.dom.field, _dense_from_sparse_rows(K, rows, structure.nunk))
+        return _DownsetPostcomposeSystem{K}(structure, rows, rhs_refs, plan)
     end
 
     @inline function _cached_downset_postcompose_system(f::PMorphism{K},
@@ -2056,7 +1975,7 @@ module Resolutions
                 ref = system.rhs_refs[eq]
                 rhs_mat[eq, 1] = g.comps[ref.u][ref.rpos, ref.j]
             end
-            _downset_solve_particular(system.solve_plan, rhs_mat)[:, 1]
+            _solve_particular(system.solve_plan, rhs_mat)[:, 1]
         else
             R = _SparseRREFAugmented{K}(nunk, 1)
             rhs = Vector{K}(undef, 1)

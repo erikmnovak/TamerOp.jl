@@ -50,7 +50,7 @@ end
         det2=MD.PModule{K}(chain_poset(2),[2,2],Dict((1,2)=>K[1 1; 1 -1]);field)
         r=V.visual_spec(det2;kind=:rank_section,source=1,vertex=2)
         @test only(r.metadata.rank_sections).ranks == [2, field isa CM.PrimeField && field.p == 2 ? 1 : 2]
-        @test r.metadata.inspection.exact == !(field isa CM.RealField)
+        @test r.metadata.inspection.exact
     end
 end
 
@@ -387,15 +387,11 @@ end
     end
 end
 
-@testset "A84 numerical rank uses the declared tolerance" begin
+@testset "A84 exact rank retains small nonzero coefficients" begin
     V=TamerOp.Visualization
-    for (atol,expected) in ((1e-6,1),(1e-12,2))
-        field=CM.RealField(Float64;atol,rtol=0.0)
-        M=MD.PModule{Float64}(chain_poset(2),[2,2],Dict((1,2)=>[1.0 0;0 1e-8]);field)
-        spec=V.visual_spec(M;kind=:rank_section,source=1,vertex=2)
-        @test only(spec.metadata.rank_sections).ranks == [2,expected]
-        @test spec.metadata.inspection.rank == expected
-        @test !spec.metadata.inspection.exact
-        @test occursin("atol=",spec.subtitle)
-    end
+    M=MD.PModule{QQ}(chain_poset(2),[2,2],Dict((1,2)=>QQ[1 0; 0 1//(2^40)]))
+    spec=V.visual_spec(M;kind=:rank_section,source=1,vertex=2)
+    @test only(spec.metadata.rank_sections).ranks == [2,2]
+    @test spec.metadata.inspection.rank == 2
+    @test spec.metadata.inspection.exact
 end

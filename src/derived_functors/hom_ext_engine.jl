@@ -17,7 +17,7 @@ module HomExtEngine
     # -----------------------------------------------------------------------------
 
     using SparseArrays
-    using ...CoreModules: AbstractCoeffField, RealField, ResolutionCache, ResolutionKey5,
+    using ...CoreModules: AbstractCoeffField, ResolutionCache, ResolutionKey5,
                           HomBicomplexPayload, _resolution_key5, field_from_eltype
     using ...FieldLinAlg
     using ...FiniteFringe: AbstractPoset, FinitePoset, Upset, Downset, cover_edges, nvertices

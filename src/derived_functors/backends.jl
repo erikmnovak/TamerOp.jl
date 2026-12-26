@@ -16,7 +16,7 @@ module Backends
     using LinearAlgebra
     using SparseArrays
 
-    using ...CoreModules: AbstractCoeffField, RealField, ResolutionCache, field_from_eltype
+    using ...CoreModules: AbstractCoeffField, ResolutionCache, field_from_eltype
     using ...Options: EncodingOptions, ResolutionOptions, DerivedFunctorOptions
     using ...Modules: PModule, PMorphism
     using ...ChainComplexes

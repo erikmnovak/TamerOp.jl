@@ -121,7 +121,6 @@ end
 function _resolution_check_coefficients(data,A,dom,cod)
     A isa AbstractMatrix{CoreModules.coeff_type(data.field)} || throw(ArgumentError("Coefficient matrix has the wrong field."))
     size(A) == (length(cod),length(dom)) || throw(ArgumentError("Coefficient matrix shape disagrees with its summand labels."))
-    data.field isa CoreModules.RealField && !all(isfinite,A) && throw(ArgumentError("Coefficients must be finite."))
     for j in eachindex(dom), i in eachindex(cod)
         !leq(data.P,cod[i],dom[j]) && !iszero(A[i,j]) &&
             throw(ArgumentError("A nonzero coefficient is forbidden by the principal summand order."))
@@ -215,7 +214,7 @@ function _resolution_verify(data)
         for k in eachindex(ds)
             previous = k==1 ? A : ds[k-1]
             product = up ? previous*ds[k] : ds[k]*previous
-            eq = _algebra_equation(field,product,zero(product))
+            eq = _algebra_equation(product,zero(product))
             push!(checks,(;vertex=q,degree=k,equation=eq))
             eq.valid || throw(ArgumentError("The augmented resolution equation fails at vertex $q, degree $k."))
             ranks[k]+ranks[k+1] == dims[k] || throw(ArgumentError("The stored prefix is not exact at vertex $q, degree $(k-1)."))
@@ -240,7 +239,7 @@ function _resolution_verify(data)
         end
         if data.terms !== nothing
             for k in eachindex(ds)
-                eq = _algebra_equation(field,Modules.component(data.maps[k],q),ds[k])
+                eq = _algebra_equation(Modules.component(data.maps[k],q),ds[k])
                 eq.valid || throw(ArgumentError("Stored differential and summand coefficients disagree at vertex $q."))
             end
         end
@@ -249,17 +248,17 @@ function _resolution_verify(data)
     for (u,v) in FiniteFringe.cover_edges(P)
         local_active = [[_resolution_active(P,g,q,up) for g in data.gens] for q in (u,v)]
         term_maps = [CoreModules.coerce.(Ref(field),Int.(reshape(local_active[2][k],:,1) .== reshape(local_active[1][k],1,:))) for k in eachindex(data.gens)]
-        _algebra_equation(field,Modules.structure_map(first_term;source=u,target=v),term_maps[1]).valid ||
+        _algebra_equation(Modules.structure_map(first_term;source=u,target=v),term_maps[1]).valid ||
             throw(ArgumentError("Degree-zero structure maps disagree with principal summands."))
         if data.terms !== nothing
             for k in eachindex(data.terms)
-                _algebra_equation(field,Modules.structure_map(data.terms[k];source=u,target=v),term_maps[k]).valid ||
+                _algebra_equation(Modules.structure_map(data.terms[k];source=u,target=v),term_maps[k]).valid ||
                     throw(ArgumentError("Term structure maps are not in the recorded principal-summand bases."))
             end
         end
         mu,mv = Modules.component(aug,u),Modules.component(aug,v)
         mapM = Modules.structure_map(M;source=u,target=v)
-        eq = up ? _algebra_equation(field,mapM*mu,mv*term_maps[1]) : _algebra_equation(field,term_maps[1]*mu,mv*mapM)
+        eq = up ? _algebra_equation(mapM*mu,mv*term_maps[1]) : _algebra_equation(term_maps[1]*mu,mv*mapM)
         eq.valid || throw(ArgumentError("(Co)augmentation fails naturality on $u -> $v."))
     end
     return (;minimality=minimal ? :minimal : :nonminimal,completion=complete ? :complete : :truncated,checks)
@@ -341,7 +340,7 @@ function _resolution_basis_change(data,A,dom,cod,change)
     _resolution_check_coefficients(data,Tinv,cod,cod)
     B=Tinv*A*S
     _resolution_check_coefficients(data,B,dom,cod)
-    equation=_algebra_equation(field,A*S,T*B)
+    equation=_algebra_equation(A*S,T*B)
     equation.valid || throw(ArgumentError("Basis-change equation A*S = T*B failed."))
     return (;source=copy(S),target=copy(T),source_inverse=Sinv,target_inverse=Tinv,matrix=B,equation,
         scope=:selected_differential,whole_resolution_transformed=false)

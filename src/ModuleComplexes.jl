@@ -36,7 +36,7 @@ using LinearAlgebra
 using SparseArrays
 import Base.Threads
 
-using ..CoreModules: _append_scaled_triplets!, AbstractCoeffField, RealField, coeff_type
+using ..CoreModules: _append_scaled_triplets!, AbstractCoeffField, coeff_type
 import ..CoreModules: change_field
 using ..Options: ResolutionOptions
 using ..FieldLinAlg
@@ -665,8 +665,6 @@ _coefficient_field(C::ModuleCochainComplex) = isempty(C.terms) ? nothing : first
 Reinterpret the stored module and differential matrices over `field`. Validate
 path independence of every term, naturality of every differential, and `d*d=0`
 in the target field. This does not identify the old and new homology groups.
-`RealField` uses its supplied tolerances; the `d*d=0` residual is scaled by
-the differential factors as in the checked complex constructor.
 """
 function change_field(C::ModuleCochainComplex, field::AbstractCoeffField)
     isempty(C.terms) && throw(ArgumentError("change_field: complex terms must be nonempty."))
@@ -686,10 +684,9 @@ function change_field(C::ModuleCochainComplex, field::AbstractCoeffField)
     diffs = PMorphism{K}[_coerce_morphism_on_modules(d, terms[i], terms[i + 1])
                         for (i, d) in enumerate(C.diffs)]
     for i in 1:(length(diffs) - 1), u in 1:nvertices(Q)
-        _coefficient_product_zero(field, diffs[i + 1].comps[u], diffs[i].comps[u]) ||
+        _coefficient_product_zero(diffs[i + 1].comps[u], diffs[i].comps[u]) ||
             throw(ArgumentError("change_field: coefficient reinterpretation breaks d*d=0 in degree $(C.tmin + i - 1), vertex $u."))
     end
-    # Relations were checked above with the target field's own tolerance policy.
     return ModuleCochainComplex(terms, diffs; tmin=C.tmin, check=false)
 end
 
@@ -746,11 +743,6 @@ If `check=true`, we validate:
   * all terms live over the same poset;
   * each differential has the correct domain/codomain;
   * d^(t+1) circ d^t = 0 in every degree (fiberwise, vertex-by-vertex).
-
-Exact fields use exact identities. For `RealField`, each product `A*B` has
-the entrywise scale `size(A,2)*maximum(abs,A)*maximum(abs,B)`; a zero product
-has maximum-entry residual at most `field.atol + field.rtol*scale`.
-Nonfinite factors or products are rejected.
 """
 function ModuleCochainComplex(
     terms::AbstractVector{<:PModule{K}},
@@ -787,7 +779,7 @@ function ModuleCochainComplex(
             d1 = diffs[i]
             d2 = diffs[i+1]
             for u in 1:Qn
-                if !_coefficient_product_zero(field, d2.comps[u], d1.comps[u])
+                if !_coefficient_product_zero(d2.comps[u], d1.comps[u])
                     error("ModuleCochainComplex: d^(t+1)*d^t != 0 at degree $t, vertex $u")
                 end
             end
@@ -1035,7 +1027,7 @@ function ModuleCochainMap(
                                   comps[t + 1 - tmin + 1]
 
             for u in 1:nvertices(Q)
-                if !_coefficient_products_equal(field, dD.comps[u], ft.comps[u],
+                if !_coefficient_products_equal(dD.comps[u], ft.comps[u],
                                            ftp.comps[u], dC.comps[u])
                     error("ModuleCochainMap: chain map equation fails at degree $t, vertex $u")
                 end
@@ -1479,10 +1471,8 @@ function cohomology_module_data(C::ModuleCochainComplex{K}, t::Int) where {K}
 end
 
 # An exact cycle basis often contains an identity minor at its free rows.
-# Those rows read off coordinates without elimination or an inverse. Numerical
-# bases retain the general solver and its field-specific tolerance semantics.
-function _cohomology_cycle_rows(field, Z)
-    field isa RealField && return nothing
+# Those rows read off coordinates without elimination or an inverse.
+function _cohomology_cycle_rows(Z)
     m, n = size(Z)
     row_columns = zeros(Int, m)
     @inbounds for j in 1:n, i in 1:m
@@ -1506,24 +1496,23 @@ end
 function _cohomology_stalk(field, A, B, n::Int)
     K = coeff_type(field)
     n == 0 && return (Z=zeros(K,0,0), q=zeros(K,0,0), lift=zeros(K,0,0), rows=Int[])
-    Z = AbelianCategories._is_partial_permutation(field,B) ?
+    Z = AbelianCategories._is_partial_permutation(B) ?
         AbelianCategories._kernel_basis_partial_permutation(K,B) : FieldLinAlg.nullspace(field,B)
-    cycle_rows = _cohomology_cycle_rows(field, Z)
+    cycle_rows = _cohomology_cycle_rows(Z)
     J = if cycle_rows === nothing
         boundaries = FieldLinAlg.colspace(field, A)
-        _cohomology_cycle_coordinates(field, Z, cycle_rows, boundaries; check_rhs=field isa RealField)
+        _cohomology_cycle_coordinates(field, Z, cycle_rows, boundaries)
     else
         # The quotient only needs generators for the boundary image. Reading
         # their exact coordinates preserves sparse incidences and avoids a
         # separate column-space elimination; dependent generators are valid.
         A[cycle_rows,:]
     end
-    q = AbelianCategories._is_partial_permutation(field,J) ?
+    q = AbelianCategories._is_partial_permutation(J) ?
         AbelianCategories._cokernel_q_partial_permutation(K,J) :
         Matrix{K}(transpose(FieldLinAlg.nullspace(field,
             J isa SparseMatrixCSC ? copy(transpose(J)) : transpose(J))))
-    rows = field isa RealField ? AbelianCategories._selector_rows_from_basis(field,transpose(q)) :
-           _cohomology_cycle_rows(field,transpose(q))
+    rows = _cohomology_cycle_rows(transpose(q))
     lift = rows === nothing ? FieldLinAlg._matmul(Z,AbelianCategories._right_inverse_full_row(field,q)) : Z[:,rows]
     return (Z=Z, q=q, lift=lift, rows=cycle_rows)
 end
@@ -1612,7 +1601,7 @@ Return the natural evaluation isomorphism
 `H^(-t)(pointwise_dual(C)) -> pointwise_dual(H^t(C))` as a `PMorphism`.
 It pairs cocycles with cycles, so its matrix accounts for the independently
 chosen cohomology bases. The hypothesis is finite-dimensional stalks over a
-field; for `RealField` invertibility is subject to the configured tolerances.
+field.
 This statement concerns the finite poset and uses no global graded duality.
 """
 function cohomology_duality(C::ModuleCochainComplex{K}, t::Int;
@@ -3134,7 +3123,7 @@ Validate a hand-built [`ModuleCochainComplex`](@ref).
 The report checks poset/field consistency across terms, differential
 domain/codomain compatibility, and the identity `d^(t+1) * d^t = 0`. Use
 `throw=true` when invalid complexes should raise immediately instead of
-returning a report. `RealField` uses the constructor's factor-based tolerance.
+returning a report.
 """
 function check_module_complex(C::ModuleCochainComplex{K}; throw::Bool=false) where {K}
     issues = String[]
@@ -3153,7 +3142,7 @@ function check_module_complex(C::ModuleCochainComplex{K}; throw::Bool=false) whe
         left = C.diffs[i]
         right = C.diffs[i + 1]
         for u in 1:nvertices(Q)
-            if !_coefficient_product_zero(field, right.comps[u], left.comps[u])
+            if !_coefficient_product_zero(right.comps[u], left.comps[u])
                 d_squared_zero = false
                 push!(issues, "d^(t+1) * d^t is nonzero at degree $(C.tmin + i - 1), vertex $u.")
                 break
@@ -3177,10 +3166,7 @@ end
 Validate a hand-built [`ModuleCochainMap`](@ref).
 
 The report checks domain/codomain compatibility of the degreewise components and
-the chain-map identity `d_D * f = f * d_C`. Exact fields use equality. For
-`RealField`, the maximum-entry residual must be at most `field.atol` plus
-`field.rtol` times the larger of the two factor-based product scales documented
-for [`ModuleCochainComplex`](@ref). Nonfinite factors or products fail.
+the chain-map identity `d_D * f = f * d_C`.
 """
 function check_module_complex_map(f::ModuleCochainMap{K}; throw::Bool=false) where {K}
     issues = String[]
@@ -3203,7 +3189,7 @@ function check_module_complex_map(f::ModuleCochainMap{K}; throw::Bool=false) whe
             ft = _map(f, t)
             ftp = _map(f, t + 1)
             for u in 1:nvertices(Q)
-                if !_coefficient_products_equal(field, dD.comps[u], ft.comps[u],
+                if !_coefficient_products_equal(dD.comps[u], ft.comps[u],
                                                ftp.comps[u], dC.comps[u])
                     chain_map = false
                     push!(issues, "chain-map identity fails at degree $t, vertex $u.")
@@ -3265,7 +3251,6 @@ function _triangle_morphism_matches(f::PMorphism, dom::PModule, cod::PModule)
     for u in 1:n
         size(f.comps[u]) == (cod.dims[u], dom.dims[u]) || return false
     end
-    # Use the owner validator's numerical contract for real morphisms.
     return check_morphism(f).valid
 end
 

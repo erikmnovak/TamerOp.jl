@@ -83,9 +83,7 @@ end
 
 function _subspace_coordinates(Z::_Subspace, z::AbstractMatrix)
     size(z, 1) == size(Z.basis, 1) || throw(DimensionMismatch("wrong ambient dimension"))
-    # A numerical field may accept small residuals outside the support.
-    # Only the full solve can apply its tolerance to that input.
-    _supported_input(Z, z) || return _solve_fullcolumn_cached(Z.field, Z.basis, z)
+    _supported_input(Z, z) || error("input has nonzero entries outside the numerator")
     rhs = Z.basis === Z.block ? z : view(z, Z.rows, :)
     return _solve_fullcolumn_cached(Z.field, Z.block, rhs, Z.factor)
 end

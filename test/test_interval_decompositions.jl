@@ -169,7 +169,6 @@ end
     @test_throws ArgumentError D.interval_candidates(N;budget=D.IntervalDecompositionBudget(max_antichains=2))
     @test_throws ArgumentError D.interval_candidates(N;budget=D.IntervalDecompositionBudget(max_candidates=2))
     @test_throws ArgumentError D.interval_decomposition(N;family=[[1],[2]],budget=D.IntervalDecompositionBudget(max_candidates=1))
-    @test_throws ArgumentError D.interval_decomposition(_a46_sum(P,[[1,2]],CM.RealField(Float64)))
     point = _a46_sum(chain_poset(1),[[1],[1],[1]],CM.F2())
     @test_throws ArgumentError D.interval_decomposition(point;family=[],
         budget=D.IntervalDecompositionBudget(max_matrix_entries=4))

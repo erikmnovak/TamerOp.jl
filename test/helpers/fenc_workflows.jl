@@ -114,12 +114,12 @@ let
         @test_throws ArgumentError TOA.transport(TOA.identification(arrow(1;field="Fp 3")),1,[1.0])
     end
 
-    @testset "Transport rounds the final coordinates" begin
+    @testset "Rational transport preserves the binary values of witnesses" begin
         function change(C)
             P = FF.ProductOfChainsPoset((2,))
             pi = EC.GridEncodingMap(P,([0.,1.],))
             n = size(C,1)
-            M = MD.PModule{Float64}(P,[n,n],Dict((1,2)=>Matrix{Float64}(I,n,n)))
+            M = MD.PModule{QQ}(P,[n,n],Dict((1,2)=>Matrix{QQ}(I,n,n)))
             e = RES.EncodingResult(P,M,pi)
             return TOA.identification(e,e;witness=(bases=(C,C),))
         end

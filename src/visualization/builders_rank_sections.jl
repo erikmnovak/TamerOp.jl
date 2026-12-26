@@ -323,7 +323,7 @@ small multiples with different exact anchors. No all-pairs table is made and
 no row matrices are retained. The row uses individual rank queries.
 Only the selected map is copied into the readout. `matrix_limit` limits shown
 entries, not matrix construction. Finite viewing `box` bounds the drawing,
-not the mathematical rank. Numerical fields use their rank tolerances.
+not the mathematical rank.
 
 For interactive selections use `inspection_session(obj; view=:rank_from)`
 or `view=:rank_to`, then `visualize(session)` with WGLMakie loaded.

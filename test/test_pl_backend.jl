@@ -15,7 +15,6 @@ using Test
         active(x) = [k for k in 1:4 if !iszero(scalars[k]) &&
             all(lows[k][j] <= x[j] <= highs[k][j] for j in 1:2)]
         expected(x,y) = K[CM.coerce(field,s == t) for s in active(y), t in active(x)]
-        same(A,B) = field isa CM.RealField ? isapprox(A,B;atol=1e-12,rtol=1e-12) : A == B
         function identifications(H,pi)
             Dict(x => begin
                 stalk = IR.presentation_stalk(H;vertex=EC.locate(pi,x),basis=true)
@@ -24,7 +23,7 @@ using Test
                 S = E[Int[findfirst(==(k),rows) for k in active(x)],:]
                 @test size(S) == (length(active(x)),length(active(x)))
                 # These diagonal-summand fibers have a scaled/permuted diagonal
-                # basis, even when numerical pivoting reorders columns.
+                # basis.
                 @test all(count(!iszero,row) == 1 for row in eachrow(S))
                 @test all(count(!iszero,col) == 1 for col in eachcol(S))
                 S
@@ -61,8 +60,8 @@ using Test
                 all(x .<= y) || continue
                 a,b = EC.locate(pi,x),EC.locate(pi,y)
                 ga,gb = EC.locate(gp,x),EC.locate(gp,y)
-                @test same(MI[y] * Matrix(MD.map_leq(M,a,b)), expected(x,y) * MI[x])
-                @test same(GI[y] * Matrix(MD.map_leq(GM,ga,gb)), expected(x,y) * GI[x])
+                @test MI[y] * Matrix(MD.map_leq(M,a,b)) == expected(x,y) * MI[x]
+                @test GI[y] * Matrix(MD.map_leq(GM,ga,gb)) == expected(x,y) * GI[x]
             end
             batch = hcat(collect.(points)...)
             for mode in (:fast,:verified), threaded in (false,true)
@@ -70,7 +69,6 @@ using Test
                 EC.locate_many!(labels,pi,batch;mode=mode,threaded=threaded)
                 @test labels == [EC.locate(pi,x) for x in points]
             end
-            field isa CM.RealField && continue
             mktemp() do path,io
                 close(io)
                 SER.write_fenc(path,enc)
@@ -81,7 +79,7 @@ using Test
                 @test EC.check_encoding_map(rp).valid
                 for x in points, y in points
                     all(x .<= y) || continue
-                    @test same(MI[y] * Matrix(MD.map_leq(RM,EC.locate(rp,x),EC.locate(rp,y))), expected(x,y) * MI[x])
+                    @test MI[y] * Matrix(MD.map_leq(RM,EC.locate(rp,x),EC.locate(rp,y))) == expected(x,y) * MI[x]
                 end
             end
         end

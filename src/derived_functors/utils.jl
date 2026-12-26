@@ -5,7 +5,7 @@ module Utils
     using SparseArrays
 
     # Sibling modules under TamerOp (two levels up from this nested module).
-    using ...CoreModules: AbstractCoeffField, RealField, coeff_type, field_from_eltype
+    using ...CoreModules: AbstractCoeffField
     using ...FieldLinAlg
     using ...Modules: PModule, PMorphism, _get_cover_cache
     using ...FiniteFringe: nvertices
@@ -24,37 +24,29 @@ module Utils
         return PMorphism{K}(f.dom, g.cod, comps)
     end
 
-    function is_zero_matrix(field::AbstractCoeffField, A::AbstractMatrix)
-        if field isa RealField
-            isempty(A) && return true
-            maxabs = maximum(abs, A)
-            tol = field.atol + field.rtol * maxabs
-            return maxabs <= tol
-        end
-        return all(iszero, A)
+    # Reduce [A I] once. The last block records the row operations for
+    # every subsequent right hand side, with free variables set to zero.
+    struct _ParticularSolvePlan{K}
+        transform::Matrix{K}
+        pivcols::Vector{Int}
+        nvars::Int
     end
 
-    # Choose numerical pivots from A alone. Pivoting [A B] can choose a
-    # right-hand-side column. Use QR column selection for conditioning without
-    # forming a reduced matrix; solve on those independent coefficient columns
-    # and leave the other variables zero.
-    function solve_particular(field::RealField, A::AbstractMatrix, B::AbstractMatrix)
-        K = coeff_type(field)
-        A0, B0 = Matrix{K}(A), Matrix{K}(B)
-        m, n = size(A0)
-        size(B0, 1) == m || throw(DimensionMismatch("solve_particular: right-hand-side row count must match A"))
-        X = zeros(K, n, size(B0, 2))
-        isempty(B0) && return X
-        if isempty(A0)
-            is_zero_matrix(field, B0) || error("solve_particular: inconsistent system")
-            return X
+    function _particular_solve_plan(field::AbstractCoeffField, A::AbstractMatrix{K}) where {K}
+        m, n = size(A)
+        R, pivots = FieldLinAlg.rref(field, hcat(Matrix(A), Matrix{K}(I, m, m)))
+        return _ParticularSolvePlan(Matrix(@view R[:, n+1:end]), Int[p for p in pivots if p <= n], n)
+    end
+
+    function _solve_particular(plan::_ParticularSolvePlan{K}, B::AbstractMatrix{K}) where {K}
+        size(B, 1) == size(plan.transform, 2) || throw(DimensionMismatch("right hand side has the wrong row count"))
+        Y = FieldLinAlg._matmul(plan.transform, Matrix(B))
+        r = length(plan.pivcols)
+        all(iszero, @view Y[r+1:end, :]) || error("solve_particular: inconsistent system")
+        X = zeros(K, plan.nvars, size(Y, 2))
+        @inbounds for (row, pcol) in enumerate(plan.pivcols)
+            X[pcol, :] = Y[row, :]
         end
-        independent, pivots = FieldLinAlg._colspace_with_pivots(field, A0)
-        if isempty(pivots)
-            is_zero_matrix(field, B0) || error("solve_particular: inconsistent system")
-            return X
-        end
-        X[pivots, :] = FieldLinAlg.solve_fullcolumn(field, independent, B0)
         return X
     end
 

@@ -1,26 +1,6 @@
-# Queries that resolve regions of a Fringe document.
-function _fringe_pair(d, spec, x, y)
-    if d.domain === :finite
-        p, q = _fringe_grade(spec.order, x), _fringe_grade(spec.order, y)
-        _fringe_leq(spec.order, p, q) || _fringe_error("expected source <= target")
-        return p, q
-    end
-    return _fringe_coordinate_pair(length(d.parameters), d.domain === :lattice, x, y)
-end
-
-function _fringe_coordinate_pair(n, lattice, x, y)
-    p = _fringe_coordinates(n, x, lattice)
-    q = _fringe_coordinates(n, y, lattice)
-    all(i -> p[i] <= q[i], 1:n) || _fringe_error("expected source <= target")
-    return p, q
-end
-
 function _fringe_selected(d, x, y)
     spec = _fringe_checked(d)
-    p, q = _fringe_pair(d, spec, x, y)
-    a = _fringe_bits(spec, p)
-    b = p == q ? a : _fringe_bits(spec, q)
-    return a[spec.cols], b[spec.rows]
+    return _fringe_selection(spec, _fringe_pair(d, spec, x, y)...)
 end
 
 """

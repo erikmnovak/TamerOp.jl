@@ -55,17 +55,6 @@ function _check_finite_source(Q,R,limit)
     return nothing
 end
 
-# Normalize parameter names by index. The parsed expressions already refer
-# to positions, and only the text for a subsequent export needs renaming.
-function _joint_cases(enc, partition, params)
-    _, stages = _classifier_stages(enc.pi, nvertices(enc.P))
-    return map(partition.cases) do c
-        label = foldl((i,stage) -> stage[i], stages; init=c.label)
-        formula = partition.parameters == params ? c.formula : _predicate_text(c.predicate, params)
-        _RegionCase(label, formula, c.predicate)
-    end
-end
-
 function _region_cases(enc,d,params,limit;cell=nothing)
     d.classifier === :regions && return _joint_cases(enc,d,params)
     axes = _partition_axes(d)
@@ -109,20 +98,6 @@ function _polynomial_joint(emit,lists,source,limit)
             expr = reduce((x,y) -> _fringe_node(:and,x,y),map(c -> c.predicate,cases))
             emit(map(c -> c.label,cases),(formula,expr))
         end
-    end
-end
-
-# The join only changes when a generator or a relation enters. Lookup
-# still uses the original axes, so the numerical labels do not change.
-function _partition_axes(d)
-    hasproperty(d,:index) && d.index isa _JoinIndex || return d.axes
-    return map(1:2) do k
-        a = d.axes[k]
-        coords = k == 1 ? d.index.x.coords : d.index.y.coords
-        indices = [c-1 for c in coords if c>1]
-        values = _GradeValue[_cut_value(a,i) for i in indices]
-        flags = isempty(a.strict) ? falses(length(values)) : a.strict[indices]
-        _CutAxis(values,flags,zero(QQ),length(coords))
     end
 end
 

@@ -77,3 +77,42 @@ function _source_partition(pi::_FringeEncodingMap)
 end
 
 _source_partition(pi) = _unsupported("no source partition for $(typeof(pi))")
+
+# Normalize parameter names by index. The parsed expressions already refer
+# to positions, and only the text for a subsequent export needs renaming.
+function _joint_cases(enc, partition, params)
+    _, stages = _classifier_stages(enc.pi, nvertices(enc.P))
+    return _assigned_cases(partition, stages, params)
+end
+
+function _assigned_cases(partition, stages, params)
+    return map(partition.cases) do c
+        label = foldl((i,stage) -> stage[i], stages; init=c.label)
+        formula = partition.parameters == params ? c.formula : _predicate_text(c.predicate, params)
+        _RegionCase(label, formula, c.predicate)
+    end
+end
+
+# A join changes only where a generator or relation can enter. Keep those
+# thresholds on each axis. Otherwise a single change along y could force the
+# writer to repeat the same row for billions of unused cuts along x.
+function _image_cells(d)
+    I = d.index
+    I isa _JoinIndex && return (I.x.coords,I.y.coords)
+    return (1:d.axes[1].size,1:d.axes[2].size)
+end
+
+# The join only changes when a generator or a relation enters. Lookup
+# still uses the original axes, so the numerical labels do not change.
+function _partition_axes(d)
+    hasproperty(d,:index) && d.index isa _JoinIndex || return d.axes
+    return map(1:2) do k
+        a = d.axes[k]
+        coords = _image_cells(d)[k]
+        length(coords) == a.size && return a
+        indices = [c-1 for c in coords if c>1]
+        values = _GradeValue[_cut_value(a,i) for i in indices]
+        flags = isempty(a.strict) ? falses(length(values)) : a.strict[indices]
+        _CutAxis(values,flags,zero(QQ),length(coords))
+    end
+end

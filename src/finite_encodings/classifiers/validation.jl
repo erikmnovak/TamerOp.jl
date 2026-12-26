@@ -1,21 +1,3 @@
-# A classifier must respect the order. For a generated target, insert
-# the necessary relations. For a fixed target, verify them in place.
-function _project_assignment!(T, Q, labels, generated)
-    project(a,b) = _project_edge!(T, labels[a],labels[b],generated)
-    # Within a repetition all projected steps are loops. A range
-    # in one chain is already monotone in a second numbered chain.
-    if length(Q.sizes)==1 && length(T.sizes)==1
-        for k in 1:length(labels.ends)-1
-            project(labels.ends[k],labels.ends[k]+1)
-        end
-    elseif !isempty(Q.sizes)
-        _project_runs!(T,Q,labels,generated)
-    elseif length(labels.ends) != 1 || any(labels.ranges)
-        _foreach_order_edge(project,Q)
-    end
-    return T
-end
-
 function _check_region_partition(ctx, n)
     n > 0 || _encoding_error("no case covers the source")
     outside = join(("(not xr$i)" for i in 1:n), " ")

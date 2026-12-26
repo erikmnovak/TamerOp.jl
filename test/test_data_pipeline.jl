@@ -2009,7 +2009,7 @@ end
                 @test !describe(enc).materialized
                 spec = SER._fringe_checked(d)
                 for item in key.active
-                    bits = SER._fringe_bits(spec, item.at)
+                    bits = TamerOp.FringePresentations._fringe_bits(spec, item.at)
                     @test findall(bits[spec.cols]) == collect(item.columns[1]:item.columns[2])
                     @test findall(bits[spec.rows]) == collect(item.rows[1]:item.rows[2])
                     @test rank_map(d, item.at, item.at) == key.dimension
@@ -2023,15 +2023,15 @@ end
                 order = spec.order
                 for (name, vertices) in pairs(key.regions)
                     region = spec.definitions[String(name)]
-                    expected = Set(SER._fringe_grade(order, v) for v in vertices)
-                    @test Set(i for i in 1:order.n if SER._fringe_contains(order, region, i)) == expected
+                    expected = Set(TamerOp.FringePresentations._fringe_grade(order, v) for v in vertices)
+                    @test Set(i for i in 1:order.n if TamerOp.FringePresentations._fringe_contains(order, region, i)) == expected
                 end
             elseif d.domain === :lattice
                 spec = SER._fringe_checked(d)
                 for (x,names) in key.membership
                     point = grade(d,x)
                     @test Set(name for (name,e) in spec.definitions if
-                              SER._fringe_contains(nothing,e,point)) == Set(names)
+                              TamerOp.FringePresentations._fringe_contains(nothing,e,point)) == Set(names)
                 end
             end
             enc = encode(d)

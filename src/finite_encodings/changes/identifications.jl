@@ -45,6 +45,44 @@ describe(t::EncodingIdentification) = (;kind=:encoding_identification,
 Base.show(io::IO,t::EncodingIdentification) =
     print(io,"EncodingIdentification(",length(t.path)," steps)")
 
+# A reclassification can reuse the preceding quotient when the two
+# encodings use the same cells. A different subdivision needs its own
+# endpoint even if the underlying modules are isomorphic.
+function _step_target(e)
+    e.link.mode === :quotient || return e
+    a, b = _original_model(e.link.previous), _original_model(e)
+    if a.parameters == b.parameters && a.domain === b.domain &&
+            all(_same_tests(x, y) for (x, y) in zip(a.axes, b.axes))
+        return (; b.classifier, b.contractions)
+    end
+    return e
+end
+
+function _identification_steps(t::EncodingIdentification)
+    return ((; e.link.mode, e.link.reversed, e.link.witness, target=_step_target(e))
+            for e in t.path)
+end
+
+# Resolve one endpoint at a time. Check each step in its original
+# direction before the next step can use its target and chosen bases.
+function _restore_identification(source, steps, max_regions, max_cells)
+    previous = source
+    path = EncodingResult[]
+    for step in steps
+        target = step.target
+        if !(target isa EncodingResult)
+            d = _original_model(previous)
+            step.mode === :quotient && d !== nothing && d.diagram === :quotient ||
+                _encoding_error("expected a quotient reclassification")
+            target = _quotient_encoding(d, target.classifier, max_regions, target.contractions, max_cells)
+        end
+        previous = _checked_step(previous, target, step.mode, step.witness,
+                                 step.reversed, max_regions, max_cells)
+        push!(path, previous)
+    end
+    return EncodingIdentification(source, path)
+end
+
 function _verify_step(a,b,mode,witness,max_regions,max_cells;lookup=nothing)
     if mode === :quotient
         isempty(witness) && _same_quotient(_original_model(a),_original_model(b)) ||

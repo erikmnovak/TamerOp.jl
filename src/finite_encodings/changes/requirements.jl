@@ -36,6 +36,39 @@ function _computation_requirements(enc::EncodingResult, method, max_cells)
 end
 
 """
+    encoding_requirements(enc; method=:auto, max_cells=250_000)
+
+Inspect the size and available computation paths before expanding an encoding.
+`source_cells` counts cells before assignment, when known. `max_regions`
+is the active Fenc diagram limit. `within_limit` checks the vertex count.
+The coarsening path is `:constant_grid`, `:constant`, `:chain`, `:grid`,
+`:joins`, `:fringe` or `:module`. For constant, chain and grid reductions, `coarsened_vertices`
+gives the resulting size. For grids, `coarsened_axes` lists the new widths.
+`table_runs` counts the runs required for a finite identity classifier.
+Cell classifiers need zero runs. When the number of runs in a composed
+grid assignment is unknown, `table_runs` and, under a finite `max_cells`,
+`coarsening_within_limit` are `nothing`. For a product of chains,
+`local_betti` indicates that the local formula applies, subject to
+the size of each predecessor cube.
+
+Inspect `serialization.fenc` and `serialization.companion` for the original
+generator coordinates and steps retained on reopening. These describe the
+contents of successful writes. Field, classifier and size limits still apply.
+"""
+function encoding_requirements(enc::EncodingResult; method::Symbol=:auto, max_cells=_DEFAULT_MAX_CELLS)
+    computation = _computation_requirements(enc, method, max_cells)
+    retained = _generator_retention(enc)
+    fenc = (; generator_coordinates=retained.original, quotient=retained.quotient,
+            cell_transport=retained.implicit_step, retains_steps=false)
+    companion = (; generator_coordinates=retained.generators,
+                 retains_steps=retained.steps || retained.implicit_step)
+    serialization = (; generator_coordinates=retained.generators, fenc, companion,
+                     companion_for_coordinates=retained.generators && !retained.original,
+                     companion_for_steps=retained.steps)
+    return (; computation..., serialization, original_fenc=retained.has_model)
+end
+
+"""
     encoding_requirements(A,B; mode=:pullback, witness=(;),
                           max_regions=10_000, max_cells=250_000)
 

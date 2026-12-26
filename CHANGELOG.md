@@ -43,10 +43,10 @@ default. Pass `field` to choose how to interpret the scalar.
 
 ### Abelian constructions
 
-`pushout(f, g)` and `pullback(f, g)` now use the cokernel and kernel of the
-signed map on a direct sum. Passing the same morphism twice can give
-different bases from earlier versions. The returned injections or
-projections and the two witnesses use the new bases consistently.
+`pushout(f, g)` takes the cokernel of the signed map into a direct sum.
+`pullback(f, g)` takes the kernel of the signed map out of a direct sum.
+Passing the same morphism twice can give different bases from earlier
+versions. The two comparison maps and both witnesses use those bases.
 
 `quotient(i)` now checks that `i` is injective, as
 `quotient_with_projection(i)` does. For a general morphism `f`, use

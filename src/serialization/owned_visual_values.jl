@@ -125,8 +125,6 @@ function _visual_data_encode(x,budget,depth,path)
         return Dict("tag"=>"qq_field")
     elseif x isa PrimeField
         return Dict("tag"=>"prime_field","characteristic"=>x.p)
-    elseif x isa RealField
-        return Dict("tag"=>"real_field","rtol"=>write(x.rtol,"$path.rtol"),"atol"=>write(x.atol,"$path.atol"))
     elseif x isa FpElem
         return Dict("tag"=>"prime_scalar","characteristic"=>typeof(x).parameters[1],"value"=>x.val)
     elseif x isa NamedTuple
@@ -284,11 +282,6 @@ function _visual_data_decode(obj,budget,depth,path)
         v=obj["value"]
         v isa Integer && !(v isa Bool) && 0<=v<p || throw(ArgumentError("invalid canonical prime-field scalar"))
         return coerce(F,v)
-    elseif tag=="real_field"
-        keys!(("rtol","atol")); r=read(obj["rtol"],"$path.rtol"); a=read(obj["atol"],"$path.atol")
-        r isa AbstractFloat && typeof(r)===typeof(a) && all(v->isfinite(v)&&v>=0,(r,a)) ||
-            throw(ArgumentError("invalid real-field tolerances"))
-        return RealField(typeof(r);rtol=r,atol=a)
     elseif tag=="named_tuple"
         keys!(("names","values")); ns=obj["names"]; vs=obj["values"]
         ns isa AbstractVector && vs isa AbstractVector && length(ns)==length(vs) &&

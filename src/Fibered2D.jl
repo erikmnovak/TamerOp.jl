@@ -2973,7 +2973,6 @@ The diagonal direction, changes of optimal matching, and limits of degenerate
 lines are included. This is an exact optimization of the computed barcodes:
 geometric predicates, switching intersections, and bottleneck comparisons use
 rational arithmetic (real algebraic arithmetic for exact physical radii), and the final value is converted to `Float64`.
-Coefficient-field computations retain their usual exact or numerical contract.
 
 Supported encodings are axis-aligned coordinate-cell classifiers, including
 `PLBackend.PLEncodingMapBoxes` and positively oriented `GridEncodingMap`.

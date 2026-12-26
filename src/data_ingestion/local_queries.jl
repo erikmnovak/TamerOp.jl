@@ -16,8 +16,8 @@ function Modules._restricted_diagram(M::_LazyEncodedModule, P, labels)
         active[i] = _active_lists(L.births_by_dim[i], points, L.orientation; multicritical=L.multicritical)
     end
     local_complex = LazyModuleCochainComplex(L.tmin, L.tmax, P, L.axes, L.orientation,
-        L.field, L.multicritical, L.grades_by_dim, L.boundaries,
-        Any[nothing for _ in L.boundaries], points, L.births_by_dim, active,
+        L.multicritical, L.grades_by_dim, L.boundaries,
+        fill!(similar(L.boundaries_field), nothing), points, L.births_by_dim, active,
         Any[nothing for _ in 1:nd], Any[nothing for _ in 1:nd],
         Any[nothing for _ in L.diffs])
     return _cohomology_module_from_lazy(local_complex, M.degree)

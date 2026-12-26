@@ -349,7 +349,7 @@ relative_homology(pair::FilteredPair;scale::Real) = relative_homology(relative_c
 function relative_homology(c::RelativeComplex{T,K}) where {T,K}
     groups = map(keys(c.indices)) do part
         [ChainComplexes.homology_data(relative_boundary(c;dim=d+1,part),
-             relative_boundary(c;dim=d,part),d;field=c.pair.field) for d in 0:length(c.pair.indices)-1]
+             relative_boundary(c;dim=d,part),d) for d in 0:length(c.pair.indices)-1]
     end
     return RelativeHomology(c,NamedTuple{keys(c.indices)}(groups))
 end

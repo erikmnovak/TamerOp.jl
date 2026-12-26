@@ -273,7 +273,7 @@ CohomologyDimsResult(P, dims, pi;
     CohomologyDimsResult(P, dims, pi, degree, field, meta)
 
 """
-    EncodedComplexResult(P, C, pi; field=QQField(), meta=NamedTuple())
+    EncodedComplexResult(P, C, pi; meta=NamedTuple())
 
 Workflow-facing wrapper for encoded-complex outputs.
 
@@ -281,7 +281,6 @@ Workflow-facing wrapper for encoded-complex outputs.
 - the finite encoding poset `P`,
 - the encoded cochain complex payload `C`,
 - the encoding map `pi`,
-- the ground field used for the encoded complex,
 - lightweight metadata/provenance.
 
 Use this when downstream work needs the full encoded complex rather than a
@@ -290,6 +289,7 @@ single encoded module. Prefer semantic accessors such as
 over direct field access. Prefer `describe(enc)` or [`result_summary`](@ref)
 for inspection before falling back to [`unwrap`](@ref).
 
+The field is read from the complex, including before materialization.
 The complex payload may be either a materialized `ModuleCochainComplex` or a
 lazy encoded-cochain storage object that is materialized only when a
 downstream workflow actually needs full term/differential data.
@@ -298,18 +298,21 @@ Data ingestion places cell chains in nonpositive cohomological degrees:
 `C^{-k}=C_k`. Its degree `-k` cohomology is the covariant persistence module
 `H_k`, with inclusion-induced maps.
 """
-struct EncodedComplexResult{PType,CType,PiType,FType,MetaType}
+struct EncodedComplexResult{PType,CType,PiType,MetaType}
     P::PType
     C::CType
     pi::PiType
-    field::FType
     meta::MetaType
 end
 
-EncodedComplexResult(P, C, pi;
-                     field::AbstractCoeffField=QQField(),
-                     meta=NamedTuple()) =
-    EncodedComplexResult(P, C, pi, field, meta)
+EncodedComplexResult(P, C, pi; meta=NamedTuple()) = EncodedComplexResult(P, C, pi, meta)
+
+@inline function Base.getproperty(enc::EncodedComplexResult, name::Symbol)
+    name === :field && return _coefficient_field(getfield(enc, :C))
+    return getfield(enc, name)
+end
+Base.propertynames(enc::EncodedComplexResult, private::Bool=false) =
+    (fieldnames(typeof(enc))..., :field)
 
 """
     ModuleTranslationResult(kind, M, map; classifier=nothing, source=nothing, meta=NamedTuple())
@@ -663,9 +666,7 @@ end
                                               session_cache::Union{Nothing,SessionCache})
     session_cache === nothing && return enc
     pi2 = _compile_encoding_cached(enc.P, enc.pi, session_cache)
-    return EncodedComplexResult(enc.P, enc.C, pi2;
-                                field=enc.field,
-                                meta=enc.meta)
+    return EncodedComplexResult(enc.P, enc.C, pi2; meta=enc.meta)
 end
 
 """
@@ -703,7 +704,6 @@ function change_field(enc::EncodedComplexResult, field::AbstractCoeffField)
     enc.field == field && return enc
     C = change_field(_materialize_complex(enc.C), field)
     return EncodedComplexResult(enc.P, C, enc.pi;
-                                field=field,
                                 meta=_complex_field_reinterpretation_meta(enc, field))
 end
 
@@ -782,7 +782,6 @@ function check_encoded_complex_result(enc::EncodedComplexResult; throw::Bool=fal
     _result_poset_length(enc.P) === nothing && push!(issues, "encoding poset must be a supported finite poset.")
     _check_result_base!(issues, enc.P, _result_payload_poset(enc.C), "encoded complex")
     enc.field isa AbstractCoeffField || push!(issues, "field must be an AbstractCoeffField.")
-    isequal(_coefficient_field(enc.C), enc.field) || push!(issues, "complex coefficient field disagrees with the result field.")
     if _try_complex_term_count(enc.C) === nothing
         push!(issues, "encoded complex should expose term storage for inspection.")
     else

@@ -55,7 +55,7 @@ _transport_module(x::Union{Modules.PModule,EncodingResult})=Modules._query_diagr
 _transport_module(::Nothing)=nothing
 function _transport_module_equal(A,B)
     A.Q === B.Q && A.field==B.field && A.dims==B.dims || return false
-    return all(_algebra_equation(A.field,Modules.structure_map(A;source=p,target=q),
+    return all(_algebra_equation(Modules.structure_map(A;source=p,target=q),
         Modules.structure_map(B;source=p,target=q)).valid for (p,q) in FiniteFringe.cover_edges(A.Q))
 end
 function _transport_validate_module(M,P)
@@ -159,7 +159,7 @@ function _prepare_transport(x; sources=nothing,joint=nothing,comparison=nothing,
         issues=String[];_append_visual_request_issues!(issues,f,:morphism_inspector)
         isempty(issues) || throw(ArgumentError(join(issues," ")))
         v=_algebra_morphism_validation(f)
-        ranks=[FieldLinAlg.rank(f.dom.field,Modules.component(f,q)) for q in 1:nvertices(base)]
+        ranks=[FieldLinAlg.rank(Modules.component(f,q)) for q in 1:nvertices(base)]
         iso=v.valid && all(q->ranks[q]==f.dom.dims[q]==f.cod.dims[q],1:nvertices(base))
         validation=(;v...,component_ranks=ranks,isomorphism=iso)
     end

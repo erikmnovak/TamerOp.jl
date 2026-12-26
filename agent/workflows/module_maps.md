@@ -42,9 +42,9 @@ the dimensions and a matrix for every **cover relation**, an ordered pair with
 no label strictly between its endpoints. Other maps are obtained by composition.
 
 A map's rows correspond to its target space and its columns to its source.
-For example, the map from `1` to `2` has shape `(2,1)`. The matrices use `OP.QQ`
-entries and `OP.CoreModules.QQField()`, so calculations use exact rational
-arithmetic.
+For example, the map from `1` to `2` has shape `(2,1)`. The matrices have
+entries of type `OP.QQ`, so `OA.PModule` infers that the coefficient field
+is the rationals.
 
 `OA.check_module` checks dimensions and stored map shapes.
 `OA.check_module_functoriality` checks that different paths give the same

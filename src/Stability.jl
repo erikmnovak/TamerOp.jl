@@ -10,7 +10,7 @@ import ..Results
 using ..ZnEncoding: SignaturePoset, region_signature
 
 using Random: MersenneTwister, rand
-using ..CoreModules: QQ, QQField, PrimeField, coeff_type, eye
+using ..CoreModules: _CoefficientObject, QQ, QQField, PrimeField, coeff_type, eye
 using ..FiniteFringe: nvertices, leq, cover_edges, GridPoset, ProductOfChainsPoset
 using ..Modules: PModule, PMorphism, map_leq, check_module_functoriality, check_morphism
 import ..FieldLinAlg as FL

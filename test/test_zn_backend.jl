@@ -45,8 +45,7 @@ with_fields(FIELDS_FULL) do field
 
     function _naive_pmodule_on_box(FG::FZ.Flange{K},
                                    a::NTuple{N,Int},
-                                   b::NTuple{N,Int},
-                                   field::CM.AbstractCoeffField) where {K,N}
+                                   b::NTuple{N,Int}) where {K,N}
         Q, coords = ZE.grid_poset(a, b)
         ncoords = length(coords)
         rows_at = Vector{Vector{Int}}(undef, ncoords)
@@ -60,7 +59,7 @@ with_fields(FIELDS_FULL) do field
                 B[u] = zeros(K, length(rows), 0)
                 dims[u] = 0
             else
-                Bu = TamerOp.FieldLinAlg.colspace(field, A)
+                Bu = TamerOp.FieldLinAlg.colspace(A)
                 B[u] = Bu
                 dims[u] = size(Bu, 2)
             end
@@ -75,10 +74,10 @@ with_fields(FIELDS_FULL) do field
                 continue
             end
             Im = _gather_projection_rows_naive(B[u], rows_at[u], rows_at[v])
-            edge_maps[(u, v)] = TamerOp.FieldLinAlg.solve_fullcolumn(field, B[v], Im)
+            edge_maps[(u, v)] = TamerOp.FieldLinAlg.solve_fullcolumn(B[v], Im)
         end
 
-        return TO.PModule{K}(Q, dims, edge_maps; field=field)
+        return TO.PModule{K}(Q, dims, edge_maps)
     end
 
     function _sample_comparable_pairs(Q; rng::AbstractRNG, nsample::Int=64)
@@ -132,11 +131,7 @@ with_fields(FIELDS_FULL) do field
         for (u, v) in FF.cover_edges(M1.Q)
             A = M1.edge_maps[u, v]
             B = M2.edge_maps[u, v]
-            if field isa CM.RealField
-                @test isapprox(A, B; rtol=1e-8, atol=1e-10)
-            else
-                @test A == B
-            end
+            @test A == B
         end
     end
 
@@ -152,7 +147,7 @@ with_fields(FIELDS_FULL) do field
             FZ.IndInj(tau, [2, 0]; id=:E2),
         ]
         phi = Matrix{K}(I, length(injectives), length(flats))
-        FG = FZ.Flange{K}(2, flats, injectives, phi; field=field)
+        FG = FZ.Flange{K}(2, flats, injectives, phi)
         opts = TO.EncodingOptions(backend=:zn, max_regions=512)
         P, pi = ZE.encode_poset_from_flanges(FG, opts; poset_kind=:signature)
 
@@ -187,7 +182,7 @@ with_fields(FIELDS_FULL) do field
             FZ.IndInj(tau, [2, 0]; id=:E2),
         ]
         phi = reshape([c(1), c(0), c(0), c(1)], 2, 2)
-        FG = FZ.Flange{K}(2, flats, injectives, phi; field=field)
+        FG = FZ.Flange{K}(2, flats, injectives, phi)
         opts = TO.EncodingOptions(backend=:zn, max_regions=512)
         P, pi = ZE.encode_poset_from_flanges(FG, opts; poset_kind=:signature)
 
@@ -230,7 +225,7 @@ with_fields(FIELDS_FULL) do field
         flanges = [FZ.Flange{K}(1,
             [FZ.IndFlat(tau, [j]; id=Symbol("F", j))],
             [FZ.IndInj(tau, [j + 3]; id=Symbol("E", j))],
-            reshape(K[c(1)], 1, 1); field=field) for j in 1:8]
+            reshape(K[c(1)], 1, 1)) for j in 1:8]
         opts = TO.EncodingOptions(backend=:zn, max_regions=512, field=field)
         for use_session in (false, true)
             session = use_session ? CM.SessionCache() : nothing
@@ -288,7 +283,7 @@ with_fields(FIELDS_FULL) do field
                 expected = Int.(expected_upsets[j] .& expected_downsets[j])
                 @test M.dims == expected
                 for (u, v) in FF.cover_edges(P)
-                    @test TamerOp.FieldLinAlg.rank(field, M.edge_maps[u, v]) == expected[u] * expected[v]
+                    @test TamerOp.FieldLinAlg.rank(M.edge_maps[u, v]) == expected[u] * expected[v]
                 end
             end
         end
@@ -297,7 +292,7 @@ with_fields(FIELDS_FULL) do field
     @testset "ZnEncoding A11 Bool batch destinations ($(field))" begin
         tau = FZ.face(1, [true])
         FG = FZ.Flange{K}(1, [FZ.IndFlat(tau, [0])], [FZ.IndInj(tau, [0])],
-                          reshape(K[c(1)], 1, 1); field=field)
+                          reshape(K[c(1)], 1, 1))
         cache = ZE.compile_zn_cache(FG, TO.EncodingOptions(backend=:zn, field=field))
         @test FF.nvertices(cache.P) == 1
         X = reshape(collect(-2049:2049), 1, :)
@@ -320,7 +315,7 @@ with_fields(FIELDS_FULL) do field
         FG = FZ.Flange{K}(1,
             [FZ.IndFlat(tau, [0]), FZ.IndFlat(tau, [2])],
             [FZ.IndInj(tau, [1]), FZ.IndInj(tau, [3])],
-            K[c(1) c(0); c(0) c(1)]; field=field)
+            K[c(1) c(0); c(0) c(1)])
         cache = FZ.FlangeDimCache(FG)
         for outer in ([0], (0,)), inner in ([2], (2,))
             calls = Ref(0)
@@ -331,7 +326,7 @@ with_fields(FIELDS_FULL) do field
                 # This changes both active row and column indices in the cache.
                 @test FZ.dim_at(FG, inner; cache=cache) == 1
                 @test Matrix(A) == before
-                return TamerOp.FieldLinAlg.rank(field, A)
+                return TamerOp.FieldLinAlg.rank(A)
             end
             @test FZ.dim_at(FG, outer; cache=cache, rankfun=callback) == 1
             @test calls[] == 1
@@ -350,7 +345,7 @@ with_fields(FIELDS_FULL) do field
             FZ.IndInj(tau, [2, 0]; id=:E2),
         ]
         phi = reshape([c(1), c(0), c(1), c(0), c(1), c(0)], 2, 3)
-        FG = FZ.Flange{K}(2, flats, injectives, phi; field=field)
+        FG = FZ.Flange{K}(2, flats, injectives, phi)
         opts = TO.EncodingOptions(backend=:zn, max_regions=512, field=field)
         P, pi = ZE.encode_poset_from_flanges(FG, opts; poset_kind=:signature)
 
@@ -373,7 +368,7 @@ with_fields(FIELDS_FULL) do field
             FZ.IndInj(tau, [2, 0]; id=:E2),
         ]
         phi = reshape([c(1), c(0), c(0), c(1), c(1), c(0)], 2, 3)
-        FG = FZ.Flange{K}(2, flats, injectives, phi; field=field)
+        FG = FZ.Flange{K}(2, flats, injectives, phi)
         opts = TO.EncodingOptions(backend=:zn, max_regions=512)
         _, pi = ZE.encode_poset_from_flanges(FG, opts; poset_kind=:signature)
 
@@ -402,7 +397,7 @@ with_fields(FIELDS_FULL) do field
             FZ.IndInj(tau, [2, 0]; id=:E2),
         ]
         phi = reshape([c(1), c(0), c(0), c(1)], 2, 2)
-        FG = FZ.Flange{K}(2, flats, injectives, phi; field=field)
+        FG = FZ.Flange{K}(2, flats, injectives, phi)
         opts = TO.EncodingOptions(backend=:zn, max_regions=512, field=field)
         sc = CM.SessionCache()
 
@@ -438,7 +433,7 @@ with_fields(FIELDS_FULL) do field
             FZ.IndInj(tau, [2, 0]; id=:E2),
         ]
         phi = reshape([c(1), c(0), c(0), c(1)], 2, 2)
-        FG = FZ.Flange{K}(2, flats, injectives, phi; field=field)
+        FG = FZ.Flange{K}(2, flats, injectives, phi)
         opts = TO.EncodingOptions(backend=:zn, max_regions=512, field=field)
         _, pi = ZE.encode_poset_from_flanges((FG,), opts; poset_kind=:signature)
 
@@ -463,7 +458,7 @@ with_fields(FIELDS_FULL) do field
             FZ.IndInj(tau, [2, 0]; id=:E2),
         ]
         phi = reshape([c(1), c(0), c(0), c(1)], 2, 2)
-        FG = FZ.Flange{K}(2, flats, injectives, phi; field=field)
+        FG = FZ.Flange{K}(2, flats, injectives, phi)
         opts = TO.EncodingOptions(backend=:zn, max_regions=512, field=field)
         sc = CM.SessionCache()
 
@@ -490,7 +485,7 @@ with_fields(FIELDS_FULL) do field
             FZ.IndInj(tau, [2, 0]; id=:E2),
         ]
         phi = reshape([c(1), c(0), c(0), c(1)], 2, 2)
-        FG = FZ.Flange{K}(2, flats, injectives, phi; field=field)
+        FG = FZ.Flange{K}(2, flats, injectives, phi)
         opts = TO.EncodingOptions(backend=:zn, max_regions=512, field=field)
         sc = CM.SessionCache()
 
@@ -510,13 +505,11 @@ with_fields(FIELDS_FULL) do field
         FG1 = FZ.Flange{K}(1,
                            [FZ.IndFlat(tau, [0]; id=:F1)],
                            [FZ.IndInj(tau, [5]; id=:E1)],
-                           reshape([c(1)], 1, 1);
-                           field=field)
+                           reshape([c(1)], 1, 1))
         FG2 = FZ.Flange{K}(1,
                            [FZ.IndFlat(tau, [2]; id=:F2)],
                            [FZ.IndInj(tau, [7]; id=:E2)],
-                           reshape([c(1)], 1, 1);
-                           field=field)
+                           reshape([c(1)], 1, 1))
         opts = TO.EncodingOptions(backend=:zn, max_regions=512, field=field)
         sc = CM.SessionCache()
 
@@ -634,7 +627,15 @@ with_fields(FIELDS_FULL) do field
     tau = FZ.face(2, [1])
     F = FZ.IndFlat(tau, [1, 2]; id=:F1)
     E = FZ.IndInj(tau, [3, 4]; id=:E1)
-    FG = FZ.Flange{K}(2, [F], [E], reshape(K[c(1)], 1, 1); field=field)
+    FG = FZ.Flange{K}(2, [F], [E], reshape(K[c(1)], 1, 1))
+
+    @test FZ.Flange(2, [F], [E], K[c(1)]).phi == FG.phi
+    @test FZ.Flange(2, [F], [E], FG.phi).field == field
+    for x in (FG, FZ.FlangeDimCache(FG))
+        @test FZ.field(x) == field
+        @test hasproperty(x, :field) && !(:field in fieldnames(typeof(x)))
+    end
+    @test_throws MethodError FZ.Flange(2, [F], [E], FG.phi; field)
 
     tau_desc = TamerOp.describe(tau)
     @test tau_desc.kind == :face
@@ -753,7 +754,7 @@ with_fields(FIELDS_FULL) do field
     tau = FZ.Face(1, [false])
     F = FZ.IndFlat(tau, [0])
     E = FZ.IndInj(tau, [2])
-    FG = FZ.Flange{K}(1, [F], [E], reshape(K[c(1)], 1, 1); field=field)
+    FG = FZ.Flange{K}(1, [F], [E], reshape(K[c(1)], 1, 1))
     P, pi = ZE.encode_poset_from_flanges(FG, TO.EncodingOptions(backend=:zn);
                                         poset_kind=:signature)
     cache = ZE.compile_zn_cache(P, pi)
@@ -791,7 +792,7 @@ with_fields(FIELDS_FULL) do field
     tau0 = FZ.Face(1, [false])
     F = FZ.IndFlat(tau0, [0]; id=:F1)
     E = FZ.IndInj(tau0, [2]; id=:E1)
-    FG = FZ.Flange{K}(1, [F], [E], reshape(K[c(1)], 1, 1); field=field)
+    FG = FZ.Flange{K}(1, [F], [E], reshape(K[c(1)], 1, 1))
     opts = TO.EncodingOptions(backend=:zn, max_regions=128)
 
     Psig, _, pi = ZE.encode_from_flange(FG, opts; poset_kind=:signature)
@@ -943,7 +944,7 @@ with_fields(FIELDS_FULL) do field
     # dim is 1 on [b,c], 0 otherwise
     for g in (b-2):(cmax+2)
         d_fast = FZ.dim_at(FG, (g,))
-        d = FZ.dim_at(FG, [g]; rankfun=A -> TamerOp.FieldLinAlg.rank(field, A))
+        d = FZ.dim_at(FG, [g]; rankfun=A -> TamerOp.FieldLinAlg.rank(A))
         expected = (b <= g <= cmax) ? 1 : 0
         @test d_fast == expected
         @test d == expected
@@ -968,8 +969,8 @@ with_fields(FIELDS_FULL) do field
 
     for g in (b-1):(cmax+1)
         d0 = FZ.dim_at(FG2, (g,))
-        d1 = FZ.dim_at(FG2, [g];  rankfun=A -> TamerOp.FieldLinAlg.rank(field, A))
-        d2 = FZ.dim_at(FG2m, [g]; rankfun=A -> TamerOp.FieldLinAlg.rank(field, A))
+        d1 = FZ.dim_at(FG2, [g]; rankfun=A -> TamerOp.FieldLinAlg.rank(A))
+        d2 = FZ.dim_at(FG2m, [g]; rankfun=A -> TamerOp.FieldLinAlg.rank(A))
         @test d0 == d1
         @test d1 == d2
     end
@@ -1311,7 +1312,7 @@ with_fields(FIELDS_FULL) do field
     Phi = reshape(K[c(1)], 1, 1)
     FG = FZ.Flange{K}(n, [F1], [E1], Phi)
 
-    ok, report = FZ.cross_validate(FG; margin=1, rankfun=A -> TamerOp.FieldLinAlg.rank(field, A))
+    ok, report = FZ.cross_validate(FG; margin=1, rankfun=A -> TamerOp.FieldLinAlg.rank(A))
     @test ok == true
     @test haskey(report, "mismatches")
     @test isempty(report["mismatches"])
@@ -1464,7 +1465,7 @@ end
 
     # Neighboring box should reuse the same cache surface and remain oracle-equivalent.
     Mbox3 = ZE.pmodule_on_box(FG; a=(-1, -2), b=(4, 3), cache=bcache)
-    Mbox3_ref = _naive_pmodule_on_box(FG, (-1, -2), (4, 3), field)
+    Mbox3_ref = _naive_pmodule_on_box(FG, (-1, -2), (4, 3))
     _module_equal_on_covers(Mbox3, Mbox3_ref, field)
 end
 
@@ -1609,7 +1610,7 @@ end
             if isempty(rows) || isempty(cols)
                 return 0
             end
-            return TamerOp.FieldLinAlg.rank(field, FG_perf.phi[rows, cols])
+            return TamerOp.FieldLinAlg.rank(FG_perf.phi[rows, cols])
         end
 
         # Warmup compile/runtime paths.
@@ -1764,15 +1765,9 @@ end
     E23 = Matrix{K}(I, 2, 2)
     E34 = reshape(K[c(0), c(1)], 1, 2)
 
-    if field isa CM.RealField
-        @test isapprox(A12, E12; rtol=1e-10, atol=1e-12)
-        @test isapprox(A23, E23; rtol=1e-10, atol=1e-12)
-        @test isapprox(A34, E34; rtol=1e-10, atol=1e-12)
-    else
-        @test A12 == E12
-        @test A23 == E23
-        @test A34 == E34
-    end
+    @test A12 == E12
+    @test A23 == E23
+    @test A34 == E34
 
     # Composition oracle: map 1->4 should be zero (rank 0).
     @test Inv.rank_map(M, 1, 4) == 0
@@ -1785,14 +1780,14 @@ end
                                    rng::AbstractRNG;
                                    nsample::Int=72) where {K}
         M_fast = ZE.pmodule_on_box(FG; a=a, b=b, cache=ZE.compile_zn_box_cache(FG))
-        M_ref  = _naive_pmodule_on_box(FG, a, b, field)
+        M_ref = _naive_pmodule_on_box(FG, a, b)
 
         @test FF.poset_equal(M_fast.Q, M_ref.Q)
         @test M_fast.dims == M_ref.dims
 
         for (u, v) in FF.cover_edges(M_fast.Q)
-            rf = TamerOp.FieldLinAlg.rank(field, M_fast.edge_maps[u, v])
-            rr = TamerOp.FieldLinAlg.rank(field, M_ref.edge_maps[u, v])
+            rf = TamerOp.FieldLinAlg.rank(M_fast.edge_maps[u, v])
+            rr = TamerOp.FieldLinAlg.rank(M_ref.edge_maps[u, v])
             @test rf == rr
         end
 
@@ -1801,93 +1796,70 @@ end
         end
     end
 
-    if field isa CM.RealField
-        # Real-field differential checks are deterministic and numerically stable.
-        rng = MersenneTwister(0xA11CE)
+    seeds = (0xC0FFEE, 0xBAD5EED, 0x1234567)
+    for seed in seeds
+        rng = MersenneTwister(seed)
 
-        FG1 = FZ.Flange{K}(2,
-            [mk_flat([0, 0], [false, true]), mk_flat([20, 0], [false, true]), mk_flat([40, 0], [false, true])],
-            [mk_inj([10, 0], [false, true]), mk_inj([30, 0], [false, true]), mk_inj([50, 0], [false, true])],
-            Matrix{K}(I, 3, 3)
-        )
-        _assert_fast_vs_naive(FG1, (-5, -20), (55, 20), rng; nsample=144)
+        for trial in 1:4
+            n = 2
+            m = 8
+            r = 8
 
-        FG2 = FZ.Flange{K}(2,
-            [mk_flat([-3, -2], [false, false]; id=:RF1),
-             mk_flat([ 0, -1], [false, false]; id=:RF2),
-             mk_flat([ 2,  1], [false, false]; id=:RF3)],
-            [mk_inj([ 4,  2], [false, false]; id=:RE1),
-             mk_inj([ 5,  3], [false, false]; id=:RE2),
-             mk_inj([ 6,  4], [false, false]; id=:RE3)],
-            Matrix{K}(I, 3, 3)
-        )
-        _assert_fast_vs_naive(FG2, (-4, -4), (6, 6), rng; nsample=128)
-    else
-        seeds = (0xC0FFEE, 0xBAD5EED, 0x1234567)
-        for seed in seeds
-            rng = MersenneTwister(seed)
-
-            for trial in 1:4
-                n = 2
-                m = 8
-                r = 8
-
-                flats = Vector{FZ.IndFlat{2}}(undef, m)
-                injs  = Vector{FZ.IndInj{2}}(undef, r)
-                for i in 1:m
-                    bvec = [rand(rng, -6:6), rand(rng, -6:6)]
-                    cvec = [rand(rng, Bool), rand(rng, Bool)]
-                    flats[i] = mk_flat(bvec, cvec; id=Symbol("RF$(seed)_$(trial)_$i"))
-                end
-                for j in 1:r
-                    bvec = [rand(rng, -6:6), rand(rng, -6:6)]
-                    cvec = [rand(rng, Bool), rand(rng, Bool)]
-                    injs[j] = mk_inj(bvec, cvec; id=Symbol("RE$(seed)_$(trial)_$j"))
-                end
-
-                Phi = Matrix{K}(undef, r, m)
-                @inbounds for i in 1:r, j in 1:m
-                    Phi[i, j] = c(rand(rng, -2:2))
-                end
-                FG = FZ.Flange{K}(n, flats, injs, Phi)
-                _assert_fast_vs_naive(FG, (-5, -5), (5, 5), rng; nsample=128)
+            flats = Vector{FZ.IndFlat{2}}(undef, m)
+            injs  = Vector{FZ.IndInj{2}}(undef, r)
+            for i in 1:m
+                bvec = [rand(rng, -6:6), rand(rng, -6:6)]
+                cvec = [rand(rng, Bool), rand(rng, Bool)]
+                flats[i] = mk_flat(bvec, cvec; id=Symbol("RF$(seed)_$(trial)_$i"))
+            end
+            for j in 1:r
+                bvec = [rand(rng, -6:6), rand(rng, -6:6)]
+                cvec = [rand(rng, Bool), rand(rng, Bool)]
+                injs[j] = mk_inj(bvec, cvec; id=Symbol("RE$(seed)_$(trial)_$j"))
             end
 
-            # Adversarial fixture A: repeated/near-repeated columns with shifted windows.
-            flatsA = [mk_flat([i - 3, 0], [false, true]; id=Symbol(:AF, i)) for i in 1:8]
-            injsA  = [mk_inj([i + 1, 0], [false, true]; id=Symbol(:AE, i)) for i in 1:8]
-            PhiA = zeros(K, 8, 8)
-            @inbounds for i in 1:8
-                PhiA[i, i] = c(1)
-                i < 8 && (PhiA[i, i + 1] = c(1))
+            Phi = Matrix{K}(undef, r, m)
+            @inbounds for i in 1:r, j in 1:m
+                Phi[i, j] = c(rand(rng, -2:2))
             end
-            FGA = FZ.Flange{K}(2, flatsA, injsA, PhiA)
-            _assert_fast_vs_naive(FGA, (-6, -4), (8, 4), rng; nsample=144)
-
-            # Adversarial fixture B: mixed free/locked coordinates creating abrupt signature flips.
-            flatsB = [
-                mk_flat([-4, -1], [false, false]; id=:BF1),
-                mk_flat([-2,  0], [false, true];  id=:BF2),
-                mk_flat([ 0, -2], [true,  false]; id=:BF3),
-                mk_flat([ 2,  1], [false, false]; id=:BF4),
-                mk_flat([ 4,  0], [false, true];  id=:BF5),
-                mk_flat([ 1,  3], [true,  false]; id=:BF6),
-            ]
-            injsB = [
-                mk_inj([ 3,  2], [false, false]; id=:BE1),
-                mk_inj([ 1,  4], [false, true];  id=:BE2),
-                mk_inj([ 5,  1], [true,  false]; id=:BE3),
-                mk_inj([ 7,  3], [false, false]; id=:BE4),
-                mk_inj([ 6,  0], [false, true];  id=:BE5),
-                mk_inj([ 2,  5], [true,  false]; id=:BE6),
-            ]
-            PhiB = Matrix{K}(undef, 6, 6)
-            @inbounds for i in 1:6, j in 1:6
-                PhiB[i, j] = c((i == j) ? 1 : ((i + j) % 3 == 0 ? -1 : 0))
-            end
-            FGB = FZ.Flange{K}(2, flatsB, injsB, PhiB)
-            _assert_fast_vs_naive(FGB, (-6, -6), (8, 8), rng; nsample=160)
+            FG = FZ.Flange{K}(n, flats, injs, Phi)
+            _assert_fast_vs_naive(FG, (-5, -5), (5, 5), rng; nsample=128)
         end
+
+        # Adversarial fixture A: repeated/near-repeated columns with shifted windows.
+        flatsA = [mk_flat([i - 3, 0], [false, true]; id=Symbol(:AF, i)) for i in 1:8]
+        injsA  = [mk_inj([i + 1, 0], [false, true]; id=Symbol(:AE, i)) for i in 1:8]
+        PhiA = zeros(K, 8, 8)
+        @inbounds for i in 1:8
+            PhiA[i, i] = c(1)
+            i < 8 && (PhiA[i, i + 1] = c(1))
+        end
+        FGA = FZ.Flange{K}(2, flatsA, injsA, PhiA)
+        _assert_fast_vs_naive(FGA, (-6, -4), (8, 4), rng; nsample=144)
+
+        # Adversarial fixture B: mixed free/locked coordinates creating abrupt signature flips.
+        flatsB = [
+            mk_flat([-4, -1], [false, false]; id=:BF1),
+            mk_flat([-2,  0], [false, true];  id=:BF2),
+            mk_flat([ 0, -2], [true,  false]; id=:BF3),
+            mk_flat([ 2,  1], [false, false]; id=:BF4),
+            mk_flat([ 4,  0], [false, true];  id=:BF5),
+            mk_flat([ 1,  3], [true,  false]; id=:BF6),
+        ]
+        injsB = [
+            mk_inj([ 3,  2], [false, false]; id=:BE1),
+            mk_inj([ 1,  4], [false, true];  id=:BE2),
+            mk_inj([ 5,  1], [true,  false]; id=:BE3),
+            mk_inj([ 7,  3], [false, false]; id=:BE4),
+            mk_inj([ 6,  0], [false, true];  id=:BE5),
+            mk_inj([ 2,  5], [true,  false]; id=:BE6),
+        ]
+        PhiB = Matrix{K}(undef, 6, 6)
+        @inbounds for i in 1:6, j in 1:6
+            PhiB[i, j] = c((i == j) ? 1 : ((i + j) % 3 == 0 ? -1 : 0))
+        end
+        FGB = FZ.Flange{K}(2, flatsB, injsB, PhiB)
+        _assert_fast_vs_naive(FGB, (-6, -6), (8, 8), rng; nsample=160)
     end
 end
 
@@ -2330,7 +2302,7 @@ end # with_fields
 
 @testset "A14 Zn owner encoding options govern representation and coefficients" begin
     tau = FZ.face(1, [false])
-    FG = FZ.Flange{QQ}(1, [FZ.IndFlat(tau, [0])], [FZ.IndInj(tau, [2])], fill(QQ(3), 1, 1); field=CM.QQField())
+    FG = FZ.Flange{QQ}(1, [FZ.IndFlat(tau, [0])], [FZ.IndInj(tau, [2])], fill(QQ(3), 1, 1))
     with_fields(FIELDS_FULL) do field
         opts = TO.EncodingOptions(backend=:zn, poset_kind=:dense, field=field)
         P, H, pi = ZE.encode_from_flange(FG, opts)

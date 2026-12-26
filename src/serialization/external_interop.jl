@@ -837,40 +837,6 @@ function _decode_phi(phi_obj::_PhiFpFlatJSON,
     return Phi
 end
 
-function _decode_phi(phi_obj::_PhiRealFlatJSON,
-                     saved_field::RealField,
-                     target_field::RealField,
-                     m_expected::Int,
-                     k_expected::Int)
-    m, k = _phi_dims(phi_obj)
-    (m == m_expected && k == k_expected) || error("phi dimensions mismatch (expected $(m_expected)x$(k_expected), got $(m)x$(k)).")
-    len = m * k
-    length(phi_obj.data) == len || error("real_flat_v1.data length mismatch.")
-    K = coeff_type(target_field)
-    Phi = Matrix{K}(undef, m, k)
-    @inbounds for idx in 1:len
-        Phi[idx] = K(phi_obj.data[idx])
-    end
-    return Phi
-end
-
-function _decode_phi(phi_obj::_PhiRealFlatJSON,
-                     saved_field::RealField,
-                     target_field::AbstractCoeffField,
-                     m_expected::Int,
-                     k_expected::Int)
-    m, k = _phi_dims(phi_obj)
-    (m == m_expected && k == k_expected) || error("phi dimensions mismatch (expected $(m_expected)x$(k_expected), got $(m)x$(k)).")
-    len = m * k
-    length(phi_obj.data) == len || error("real_flat_v1.data length mismatch.")
-    K = coeff_type(target_field)
-    Phi = Matrix{K}(undef, m, k)
-    @inbounds for idx in 1:len
-        Phi[idx] = coerce(target_field, phi_obj.data[idx])
-    end
-    return Phi
-end
-
 function _decode_phi(phi_obj::_PhiJSON,
                      saved_field::AbstractCoeffField,
                      target_field::AbstractCoeffField,
@@ -1111,7 +1077,7 @@ function load_pmodule_json(path::AbstractString; field::Union{Nothing,AbstractCo
         end
         edge_maps[(src, dst)] = M
     end
-    return PModule{K}(P, dims, edge_maps; field=target_field)
+    return PModule{K}(P, dims, edge_maps)
 end
 
 # -----------------------------------------------------------------------------

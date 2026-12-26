@@ -98,10 +98,9 @@ function _check_grid_paths(adj, maps)
     end
 end
 
-function _check_paths(F,adj,topo,maps)
+function _check_paths(adj, topo, maps::AbstractDict{_Cell,<:AbstractMatrix{K}}) where {K}
     # Two paths first differ at a vertex with at least two outgoing arrows.
     all(bs->length(bs)<2,adj) && return
-    K = coeff_type(F)
     for s in topo
         length(adj[s])<2 && continue
         products = Dict{Int,AbstractMatrix{K}}()
@@ -122,7 +121,7 @@ end
 
 # A cover diagram stores dimensions as runs and nontrivial maps by edge.
 # The adjacency lists permit one path query without a dense order matrix.
-struct _CoverDiagram{K}
+struct _CoverDiagram{K} <: _CoefficientObject{K}
     dims::_Assignment
     maps::Dict{_Cell,AbstractMatrix{K}}
     adj::Vector{Vector{Int}}
@@ -130,16 +129,16 @@ end
 _diagram_kind(::_CoverDiagram) = :matrices
 
 # In a Fringe diagram the resolved regions determine the active columns
-# and rows. Only the coefficient field and matrix survive from the input.
-struct _FringeDiagram{D,S}
-    doc::D
+# and rows. The coefficients stay in their original matrix.
+struct _FringeDiagram{K,M<:AbstractMatrix{K},S} <: _CoefficientObject{K}
+    matrix::M
     spec::S
 end
 _diagram_kind(::_FringeDiagram) = :fringe
-_fringe_diagram(d, spec) = _FringeDiagram((; d.field, d.matrix), spec)
+_fringe_diagram(d, spec) = _FringeDiagram(d.matrix, spec)
 
 # Complete forced zero maps, check the covers and verify path independence.
-function _matrix_diagram(F, P, dims, maps; strict=true)
+function _matrix_diagram(P, dims, maps::Dict{_Cell,AbstractMatrix{K}}; strict=true) where {K}
     adj = Vector{Int}[]
     if strict && !all(iszero,dims.first)
         P.n <= 5_000_000 || _unsupported("too many explicit vertices to validate cover maps")
@@ -148,13 +147,13 @@ function _matrix_diagram(F, P, dims, maps; strict=true)
         for a in eachindex(adj), b in adj[a]
             n += 1
             if dims[a]==0 || dims[b]==0
-                maps[(a,b)] = zeros(coeff_type(F),dims[b],dims[a])
+                maps[(a,b)] = zeros(K,dims[b],dims[a])
             else
                 haskey(maps,(a,b)) || _encoding_error("missing cover matrix $a to $b")
             end
         end
         length(maps)==n || _encoding_error("map is not on a cover")
-        isempty(P.sizes) ? _check_paths(F,adj,topo,maps) : _check_grid_paths(adj,maps)
+        isempty(P.sizes) ? _check_paths(adj,topo,maps) : _check_grid_paths(adj,maps)
     end
     return _CoverDiagram(dims, maps, adj)
 end

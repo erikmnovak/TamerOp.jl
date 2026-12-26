@@ -4,7 +4,7 @@ function _a86_cross(;field=FIELD_QQ)
     xs=[0,2,5];P=FF.ProductOfChainsPoset((3,3));pi=EC.GridEncodingMap(P,(xs,xs))
     K=CM.coeff_type(field)
     dims=[x<=2 || y<=2 ? 1 : 0 for y in xs for x in xs]
-    M=MD.PModule{K}(P,dims,Dict((a,b)=>fill(one(K),dims[b],dims[a]) for (a,b) in FF.cover_edges(P));field)
+    M=MD.PModule{K}(P,dims,Dict((a,b)=>fill(one(K),dims[b],dims[a]) for (a,b) in FF.cover_edges(P)))
     return M,pi,xs
 end
 
@@ -130,7 +130,7 @@ end
     V=TamerOp.Visualization;I=TamerOp.Invariants
     P=FF.FinitePoset(Bool[1 0 0 1;0 1 0 1;0 0 1 1;0 0 0 1])
     K=CM.coeff_type(FIELD_QQ)
-    M=MD.PModule{K}(P,[1,1,1,2],Dict((1,4)=>reshape(K[1,0],2,1),(2,4)=>reshape(K[0,1],2,1),(3,4)=>reshape(K[1,1],2,1));field=FIELD_QQ)
+    M=MD.PModule{K}(P,[1,1,1,2],Dict((1,4)=>reshape(K[1,0],2,1),(2,4)=>reshape(K[0,1],2,1),(3,4)=>reshape(K[1,1],2,1)))
     family=[[4],[1,4],[2,4],[3,4]]
     summary=I.interval_rank_summary(M;family)
     for vertices in family

@@ -14,7 +14,7 @@ module Algebras
     using LinearAlgebra
     using SparseArrays
 
-    using ...CoreModules: AbstractCoeffField, RealField, field_from_eltype, coerce, coeff_type
+    using ...CoreModules: _CoefficientObject, coerce
     using ...Options: DerivedFunctorOptions
     using ...Modules: PModule, PMorphism, map_leq, map_leq_many, map_leq_many!, _prepare_map_leq_batch_owned,
                         _accum_map_leq_many_scaled_matvecs!, _accum_map_leq_many_scaled_sourcevec!
@@ -51,7 +51,7 @@ module Algebras
                               cached_product_degrees, _derived_validation_report,
                               _throw_invalid_derived_functor
 
-    @inline function _map_blocks_buffer(M::PModule{K,F,MatT}, n::Int) where {K,F,MatT<:AbstractMatrix{K}}
+    @inline function _map_blocks_buffer(M::PModule{K,MatT}, n::Int) where {K,MatT<:AbstractMatrix{K}}
         return Vector{MatT}(undef, n)
     end
 
@@ -509,7 +509,7 @@ module Algebras
     Truncation:
     The product is only defined when deg(x) + deg(y) <= A.tmax.
     """
-    mutable struct ExtAlgebra{K}
+    mutable struct ExtAlgebra{K} <: _CoefficientObject{K}
         lock::ReentrantLock
         E::ExtSpaceProjective{K}
         mult_cache::Dict{Tuple{Int,Int}, Matrix{K}}
@@ -533,7 +533,7 @@ module Algebras
         return out
     end
 
-    @inline algebra_field(A::ExtAlgebra) = A.E.M.field
+    @inline algebra_field(A::ExtAlgebra) = A.field
     @inline total_dimension(A::ExtAlgebra) = sum(dim(A, t) for t in degree_range(A))
 
     """
@@ -627,7 +627,7 @@ module Algebras
     - `basis(A, deg)` or `A[deg, i]` for basis elements,
     - multiplication via `*`.
     """
-    struct ExtElement{K}
+    struct ExtElement{K} <: _CoefficientObject{K}
         A::ExtAlgebra{K}
         deg::Int
         coords::Vector{K}
@@ -819,7 +819,7 @@ module Algebras
     Base.:*(x::ExtElement{K}, c::K) where {K} = c * x
 
     Base.:*(c::Integer, x::ExtElement{K}) where {K} =
-        coerce(x.A.E.M.field, c) * x
+        coerce(x.field, c) * x
     Base.:*(x::ExtElement{K}, c::Integer) where {K} = c * x
 
     Base.iszero(x::ExtElement{K}) where {K} = all(x.coords .== 0)
@@ -1157,7 +1157,7 @@ module Algebras
     Missing products are not assumed zero unless their source or target chain
     group is zero. Without `unit_coords`, the algebra may be nonunital.
     """
-    mutable struct TorAlgebra{K}
+    mutable struct TorAlgebra{K} <: _CoefficientObject{K}
         lock::ReentrantLock
         generation::UInt
         T::Union{TorSpace{K},TorSpaceSecond{K}}
@@ -1199,7 +1199,7 @@ module Algebras
         return out
     end
 
-    @inline algebra_field(A::TorAlgebra) = A.T isa TorSpaceSecond ? A.T.resL.M.field : A.T.resRop.M.field
+    @inline algebra_field(A::TorAlgebra) = A.field
     @inline total_dimension(A::TorAlgebra) = sum(dim(A, t) for t in degree_range(A))
 
     """
@@ -1289,7 +1289,7 @@ module Algebras
     both unit identities if a unit was supplied. This may generate every
     needed product and is intentionally opt-in. It does not fill the original
     algebra's product caches. Strict associativity or a strict unit on chains
-    is not required. RealField identities use its `atol` and `rtol`.
+    is not required.
 
     The report distinguishes `checks=:structural` from `checks=:algebraic`
     and gives `verified_through` only for a successful algebraic check.
@@ -1307,7 +1307,6 @@ module Algebras
             else
                 expected = (dim(snapshot, p + q), dim(snapshot, p) * dim(snapshot, q))
                 size(MU) == expected || push!(issues, "cached homology product ($p,$q) has size $(size(MU)); expected $expected.")
-                _tor_finite(MU) || push!(issues, "cached homology product ($p,$q) contains nonfinite entries.")
             end
         end
         for ((p, q), mu) in snapshot.mu_chain
@@ -1321,7 +1320,6 @@ module Algebras
         u = snapshot.unit_coords
         if u !== nothing
             length(u) == dim(snapshot, 0) || push!(issues, "unit coordinates must have length $(dim(snapshot, 0)).")
-            _tor_finite(u) || push!(issues, "unit coordinates contain nonfinite entries.")
         end
         if algebraic && isempty(issues)
             # Recompute from chain data, so stale/hand-built homology tables do
@@ -1331,7 +1329,7 @@ module Algebras
             try
                 _check_tor_algebraic!(issues, snapshot)
                 for (pair, stored) in stored_products
-                    _tor_equal(algebra_field(snapshot), stored, snapshot.mu_H_cache[pair]) ||
+                    stored == snapshot.mu_H_cache[pair] ||
                         push!(issues, "cached homology product $pair disagrees with the supplied chain product.")
                 end
             catch err
@@ -1359,18 +1357,12 @@ module Algebras
     end
 
     @inline _tor_product_degrees(p::Int, q::Int, n::Int) = 0 <= p <= n && 0 <= q <= n - p
-    @inline _tor_finite(A::AbstractArray{<:AbstractFloat}) = all(isfinite, A)
-    @inline _tor_finite(A::AbstractArray) = true
-    @inline _tor_equal(field, X, Y) = _tor_finite(X) && _tor_finite(Y) &&
-        (field isa RealField ? isapprox(X, Y; atol=field.atol, rtol=field.rtol) : X == Y)
-
     function _tor_check_chain_product(T, p::Int, q::Int, mu)
         n = length(T.dims) - 1
         _tor_product_degrees(p, q, n) ||
             throw(ArgumentError("Tor chain product ($p,$q) is outside available chain degrees 0:$n."))
         expected = (T.dims[p + q + 1], T.dims[p + 1] * T.dims[q + 1])
         size(mu) == expected || throw(ArgumentError("Tor chain product ($p,$q) has size $(size(mu)); expected $expected."))
-        _tor_finite(mu) || throw(ArgumentError("Tor chain product ($p,$q) contains nonfinite entries."))
         return nothing
     end
 
@@ -1386,16 +1378,13 @@ module Algebras
     end
 
     function _tor_homology_coordinates(H, z)
-        _tor_finite(z) || throw(ArgumentError("Tor product arithmetic produced nonfinite chain coordinates."))
         c = ChainComplexes.homology_coordinates(H, z)
-        _tor_finite(c) || throw(ArgumentError("Tor product arithmetic produced nonfinite homology coordinates."))
         return c
     end
 
     function _tor_product_coordinates(A::TorAlgebra{K}, p::Int, q::Int, mu) where {K}
         _tor_check_chain_product(A.T, p, q, mu)
         Hp, Hq, Hr = A.T.homol[p + 1], A.T.homol[q + 1], A.T.homol[p + q + 1]
-        field = algebra_field(A)
         # Z = B + span(Hrep): these two ideal conditions plus the Hrep products
         # certify every cycle product and independence of both representatives.
         Rp = ChainComplexes.basis(Hp)
@@ -1408,7 +1397,7 @@ module Algebras
                 (err isa ErrorException || err isa ArgumentError) || rethrow()
                 throw(ArgumentError("Tor product ($p,$q) does not preserve cycles: $(sprint(showerror, err))"))
             end
-            _tor_equal(field, c, zeros(K, size(c))) ||
+            iszero(c) ||
                 throw(ArgumentError("Tor product ($p,$q) does not preserve boundaries; it is not independent of representatives."))
         end
         z = _tor_product_images(mu, Rp, ChainComplexes.basis(Hq))
@@ -1421,7 +1410,7 @@ module Algebras
     end
 
     function _check_tor_algebraic!(issues, A::TorAlgebra{K}) where {K}
-        T, field = A.T, algebra_field(A)
+        T = A.T
         n = last(degree_range(A))
         # One additional degree is essential: boundaries in H_n come from C_{n+1}.
         for s in 1:(n + 1), p in 0:s
@@ -1439,7 +1428,7 @@ module Algebras
                 Ip = spdiagm(0 => fill(one(K), T.dims[p + 1]))
                 rhs .+= (isodd(p) ? -one(K) : one(K)) .* (lower * kron(Ip, T.bd[q]))
             end
-            _tor_equal(field, lhs, rhs) || push!(issues, "chain Leibniz identity fails in degrees ($p,$q).")
+            lhs == rhs || push!(issues, "chain Leibniz identity fails in degrees ($p,$q).")
         end
         for s in 0:n, p in 0:s
             multiplication_matrix(A, p, s - p)
@@ -1452,7 +1441,7 @@ module Algebras
             Ir = Matrix{K}(I, dim(A, r), dim(A, r))
             lhs = multiplication_matrix(A, p + q, r) * kron(pq, Ir)
             rhs = multiplication_matrix(A, p, q + r) * kron(Ip, qr)
-            _tor_equal(field, lhs, rhs) || push!(issues, "homology associativity fails in degrees ($p,$q,$r).")
+            lhs == rhs || push!(issues, "homology associativity fails in degrees ($p,$q,$r).")
         end
         _check_tor_unit!(issues, A)
         return nothing
@@ -1461,13 +1450,12 @@ module Algebras
     function _check_tor_unit!(issues, A::TorAlgebra{K}) where {K}
         u = A.unit_coords
         u === nothing && return nothing
-        field = algebra_field(A)
         for p in degree_range(A)
             Ip = Matrix{K}(I, dim(A, p), dim(A, p))
             lhs = multiplication_matrix(A, 0, p) * kron(u, Ip)
             rhs = multiplication_matrix(A, p, 0) * kron(Ip, u)
-            _tor_equal(field, lhs, Ip) || push!(issues, "left unit identity fails in degree $p.")
-            _tor_equal(field, rhs, Ip) || push!(issues, "right unit identity fails in degree $p.")
+            lhs == Ip || push!(issues, "left unit identity fails in degree $p.")
+            rhs == Ip || push!(issues, "right unit identity fails in degree $p.")
         end
         return nothing
     end
@@ -1503,7 +1491,7 @@ module Algebras
 
     A Tor class in degree `deg`, expressed in the basis used by `A.T`.
     """
-    struct TorElement{K}
+    struct TorElement{K} <: _CoefficientObject{K}
         A::TorAlgebra{K}
         deg::Int
         coords::Vector{K}
@@ -1556,7 +1544,6 @@ module Algebras
     function element(A::TorAlgebra{K}, deg::Int, coords::AbstractVector{K}) where {K}
         deg in degree_range(A) || throw(ArgumentError("Tor element degree $deg is outside $(degree_range(A))."))
         length(coords) == dim(A, deg) || throw(DimensionMismatch("Tor element expects $(dim(A, deg)) coordinates in degree $deg."))
-        _tor_finite(coords) || throw(ArgumentError("Tor element contains nonfinite coordinates."))
         return TorElement{K}(A, deg, collect(coords))
     end
 
@@ -1666,10 +1653,8 @@ module Algebras
         p in degree_range(A) && q in degree_range(A) || throw(ArgumentError("Tor factor degree is outside the computed range."))
         length(x.coords) == dim(A, p) && length(y.coords) == dim(A, q) ||
             throw(DimensionMismatch("Tor factor coordinate lengths do not match their degrees."))
-        _tor_finite(x.coords) && _tor_finite(y.coords) || throw(ArgumentError("Tor factor contains nonfinite coordinates."))
         M = multiplication_matrix(A, p, q)
         out_coords = M * kron(x.coords, y.coords)
-        _tor_finite(out_coords) || throw(ArgumentError("Tor multiplication produced nonfinite coordinates."))
         return TorElement{K}(A, p + q, out_coords)
     end
 

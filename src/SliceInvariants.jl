@@ -4328,8 +4328,8 @@ const _SampledBarcodes = Union{PackedBarcodeGrid{PackedFloatBarcode},
                               PackedBarcodeGrid{PackedBarcode{Rational{BigInt}}},
                               PackedBarcodeGrid{PackedBarcode{AlgebraicReal}}}
 
-mutable struct SliceModuleCache{K,F<:AbstractCoeffField,MatT<:AbstractMatrix{K}}
-    M::PModule{K,F,MatT}
+mutable struct SliceModuleCache{K,MatT<:AbstractMatrix{K}}
+    M::PModule{K,MatT}
     lock::ReentrantLock
     packed_plan_barcodes::Dict{SliceBarcodeCacheKey,_SampledBarcodes}
     landscape_plan_features::Dict{SliceLandscapeCacheKey,Vector{Vector{Float64}}}
@@ -4358,12 +4358,12 @@ function clear_slice_module_cache!()
     return nothing
 end
 
-function module_cache(M::PModule{K,F,MatT}) where {K,F<:AbstractCoeffField,MatT<:AbstractMatrix{K}}
+function module_cache(M::PModule{K,MatT}) where {K,MatT<:AbstractMatrix{K}}
     Base.lock(_GLOBAL_SLICE_MODULE_CACHE_LOCK)
     try
         cache = get(_GLOBAL_SLICE_MODULE_CACHE, M, nothing)
         if cache === nothing
-            cache = SliceModuleCache{K,F,MatT}(
+            cache = SliceModuleCache{K,MatT}(
                 M,
                 ReentrantLock(),
                 Dict{SliceBarcodeCacheKey,_SampledBarcodes}(),
@@ -4371,7 +4371,7 @@ function module_cache(M::PModule{K,F,MatT}) where {K,F<:AbstractCoeffField,MatT<
             )
             _GLOBAL_SLICE_MODULE_CACHE[M] = cache
         end
-        return cache::SliceModuleCache{K,F,MatT}
+        return cache::SliceModuleCache{K,MatT}
     finally
         Base.unlock(_GLOBAL_SLICE_MODULE_CACHE_LOCK)
     end

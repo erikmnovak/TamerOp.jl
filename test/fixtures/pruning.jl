@@ -12,9 +12,9 @@ function _pruning_square_fixture(;field=TamerOp.CoreModules.F2(),closed=false)
     active=[findall((1<=x && 0<=y && upper(x)&&upper(y),0<=x && 1<=y && upper(x)&&upper(y))) for (x,y) in points]
     Q=F.GridPoset((collect(1:9),collect(1:9)))
     maps=Dict(e=>K[Int(a==b) for a in active[e[2]],b in active[e[1]]] for e in F.cover_edges(Q))
-    S=M.PModule{K}(Q,length.(active),maps;field)
+    S=M.PModule{K}(Q,length.(active),maps)
     dims=[Int(3<=x && 3<=y && upper(x)&&upper(y)) for (x,y) in points]
-    J=M.PModule{K}(Q,dims,Dict((u,v)=>ones(K,dims[v],dims[u]) for (u,v) in F.cover_edges(Q));field)
+    J=M.PModule{K}(Q,dims,Dict((u,v)=>ones(K,dims[v],dims[u]) for (u,v) in F.cover_edges(Q)))
     incl=M.PMorphism(J,S,Matrix{K}[ones(K,S.dims[v],dims[v]) for v in eachindex(points)])
     quotient,_=A.quotient_with_projection(incl)
     return I.RectilinearModule(quotient,cuts)
@@ -28,5 +28,5 @@ function _pruning_box_fixture(;field=TamerOp.CoreModules.F2())
     dims=[Int(0<=x<4 && -1<=y<5) for (x,y) in points]
     Q=F.GridPoset((collect(1:5),collect(1:5)))
     maps=Dict((u,v)=>ones(K,dims[v],dims[u]) for (u,v) in F.cover_edges(Q))
-    I.RectilinearModule(M.PModule{K}(Q,dims,maps;field),([0,4],[-1,5]))
+    I.RectilinearModule(M.PModule{K}(Q,dims,maps),([0,4],[-1,5]))
 end

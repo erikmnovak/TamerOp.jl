@@ -12,9 +12,9 @@ function _a42d_staircase(field; r=2, multiplicity=1, partial=false, horizontal=f
     for a in 0:r-1;dh[a+1,r-a]=sparse(Matrix{K}(I,multiplicity,multiplicity));end
     partial && (dh[r,1][end,end]=zero(K))
     if horizontal
-        dc=CC.DoubleComplex{K}(0,r-1,0,r+2,permutedims(dims),permutedims(dh),permutedims(dv);field)
+        dc=CC.DoubleComplex{K}(0,r-1,0,r+2,permutedims(dims),permutedims(dh),permutedims(dv))
     else
-        dc=CC.DoubleComplex{K}(0,r+2,0,r-1,dims,dv,dh;field)
+        dc=CC.DoubleComplex{K}(0,r+2,0,r-1,dims,dv,dh)
     end
     return CC.spectral_sequence(dc;output=:full,first=horizontal ? :horizontal : :vertical)
 end

@@ -7896,7 +7896,7 @@ function encode_from_PL_fringe(Ups::Vector{PLUpset},
         Uhat = FiniteFringe.Upset[FiniteFringe.upset_closure(P, BitVector([false])) for _ in 1:length(Ups)]
         Dhat = FiniteFringe.Downset[FiniteFringe.downset_closure(P, BitVector([false])) for _ in 1:length(Downs)]
         Phi0 = zeros(coeff_type(opts.field), length(Downs), length(Ups))
-        H = FiniteFringe.FringeModule{coeff_type(opts.field)}(P, Uhat, Dhat, Phi0; field=opts.field)
+        H = FiniteFringe.FringeModule{coeff_type(opts.field)}(P, Uhat, Dhat, Phi0)
         n0 = (length(Ups) > 0 ? Ups[1].U.n : (length(Downs) > 0 ? Downs[1].D.n : 0))
         pi = PLEncodingMap(n0, BitVector[], BitVector[], HPoly[], Tuple[])
         return P, H, pi
@@ -7926,7 +7926,7 @@ function encode_from_PL_fringe(Ups::Vector{PLUpset},
     Uhat, Dhat = _images_on_P(P, sigy, sigz, 1:m, 1:r)
 
     Phi = _monomialize_phi(Phi_in, Uhat, Dhat, opts.field)
-    H = FiniteFringe.FringeModule{coeff_type(opts.field)}(P, Uhat, Dhat, Phi; field=opts.field)
+    H = FiniteFringe.FringeModule{coeff_type(opts.field)}(P, Uhat, Dhat, Phi)
 
     pi = PLEncodingMap(n, sigy, sigz, regs, wits)
     return P, H, pi
@@ -8034,7 +8034,7 @@ function encode_from_PL_fringes(Fs::AbstractVector{<:PLFringe}, opts::EncodingOp
                 FiniteFringe.downset_closure(P, BitVector([false])) for _ in 1:length(F.Downs)
             ]
             Phi0 = zeros(QQ, length(F.Downs), length(F.Ups))
-            H = FiniteFringe.FringeModule{QQ}(P, Uhat, Dhat, Phi0; field=QQField())
+            H = FiniteFringe.FringeModule{QQ}(P, Uhat, Dhat, Phi0)
             Hs[k] = opts.field == QQField() ? H : FiniteFringe.change_field(H, opts.field)
         end
 
@@ -8067,7 +8067,7 @@ function encode_from_PL_fringes(Fs::AbstractVector{<:PLFringe}, opts::EncodingOp
     for (k, F) in enumerate(Fs)
         Uhat, Dhat = _images_on_P(P, sigy, sigz, up_ranges[k], dn_ranges[k])
         Phi = _monomialize_phi(F.Phi, Uhat, Dhat, opts.field)
-        Hs[k] = FiniteFringe.FringeModule{coeff_type(opts.field)}(P, Uhat, Dhat, Phi; field=opts.field)
+        Hs[k] = FiniteFringe.FringeModule{coeff_type(opts.field)}(P, Uhat, Dhat, Phi)
     end
 
     return P, Hs, pi

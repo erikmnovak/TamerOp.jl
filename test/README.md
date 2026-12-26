@@ -28,7 +28,7 @@ fails the run.
 julia --project=. -e 'using Pkg; Pkg.instantiate()'
 julia --project=. test/runtests.jl --list
 julia --project=. test/runtests.jl --file=test_data_pipeline.jl --prefix=A14
-julia --project=. --threads=4 test/runtests.jl --file=test_derived_functors.jl --prefix=A14 --fields=QQ,F3,Real64
+julia --project=. --threads=4 test/runtests.jl --file=test_derived_functors.jl --prefix=A14 --fields=QQ,F3
 ```
 
 The generalized-rank and GRIL checks use independent canonical-map elimination,
@@ -61,9 +61,9 @@ names produced in loops. Selecting a parent includes its descendants; selecting
 a descendant retains its ancestor's setup and assertions. Code outside testsets
 still runs, so use both file and prefix selection to bound work.
 
-`--fields=QQ,F2,F3,F5,Real64` selects the coefficient fields used by shared
-test loops: rational numbers (`QQ`), the prime fields with two, three or five
-elements, and floating point arithmetic (`Real64`). An *oracle* is an
+`--fields=QQ,F2,F3,F5` selects the coefficient fields used by shared
+test loops. These are the rationals (`QQ`) and the prime fields with two, three
+or five elements. An *oracle* is an
 independently calculated expected answer. Oracles written for a particular
 field and comparisons across characteristics retain those fields. The runner prints the selected fields and Julia thread counts.
 
@@ -447,7 +447,7 @@ maps and identity morphisms on equal, separately stored posets. Run its five
 fields with multiple worker threads:
 
 ```sh
-julia --project=. --threads=4 test/runtests.jl --file=test_encoding.jl --prefix='A16 Kan maps respect module-owned caches on equal posets' --fields=QQ,F2,F3,F5,Real64
+julia --project=. --threads=4 test/runtests.jl --file=test_encoding.jl --prefix='A16 Kan maps respect module-owned caches on equal posets' --fields=QQ,F2,F3,F5
 ```
 
 ## Finite encoding release requirements
@@ -514,7 +514,7 @@ one interactive thread, and current Julia 1.12 on macOS and Windows. Seven group
 partition the complete owner list in `release_groups.toml`; both ordinary CI
 and the release runner reject missing or duplicated owners. Each owner runs in
 a fresh Julia process to bound compiler memory and avoid state leaking from
-one owner into another. All shared QQ/F2/F3/F5/Real64
+one owner into another. All shared QQ/F2/F3/F5
 loops and the long randomized tests execute. Individual mathematical fixtures
 retain their explicit field, backend and random-seed choices.
 
@@ -631,12 +631,12 @@ Run the morphism and comparison owners through the package-mode runner:
 julia --project=. test/runtests.jl --file=test_visualization_a42b.jl --file=test_visualization_a42b_comparisons.jl
 ```
 
-The core fixtures check component and naturality matrices over rationals,
-prime fields and a numerical field; nonzero maps with zero composites; empty
-spaces; and the actual kernel/image/cokernel inclusions and projections.
+The core fixtures check component and naturality matrices over rational and
+prime fields, nonzero maps with zero composites, empty
+spaces and the actual kernel/image/cokernel inclusions and projections.
 Two candidate exact sequences have identical dimensions and component ranks,
 but a nonzero composite makes one fail. Rechecking after mutation must not
-reuse a stale exactness claim. Numerical equations straddle declared tolerances.
+reuse a stale exactness claim.
 Support tests distinguish overlap from the image of a supplied map and reject
 an unrelated classifier with coincidentally matching label numbers.
 
@@ -664,11 +664,11 @@ julia --project=. test/runtests.jl --file=test_visualization_a42c.jl --file=test
 The diamond's bottom simple has independently predicted projective
 multiplicities `(1,2,1)`; the top simple gives the injective dual. The fixtures
 check their actual degree-by-vertex tables, indicator-resolution parity,
-nonzero differentials and augmented equations over QQ, F2, F3, F5 and a real
-field. One-vertex resolutions with a contractible extra summand distinguish
+nonzero differentials and augmented equations over QQ, F2, F3 and F5.
+Resolutions on one vertex with a contractible extra summand distinguish
 exactness from minimality. Zero modules, truncated prefixes, malformed stored
 matrices, nonprincipal supports, order-forbidden coefficients, singular or
-ungraded basis changes, numerical tolerance boundaries and grade-coordinate
+ungraded basis changes and grade-coordinate
 collisions have separate assertions. Cropped incidence must retain a selected
 summand's global label and preserve the full mathematical matrix in metadata.
 
@@ -682,8 +682,8 @@ and spectral-page views require their own tests.
 
 ## Anchored rank sections
 
-`test/test_visualization_a84.jl` checks ordinary pair ranks over QQ, F2, F3,
-F5 and Real64. Its independent oracles include two maps of rank one whose
+The tests in `test/test_visualization_a84.jl` check pair ranks over QQ, F2, F3
+and F5. Independent oracles include two maps of rank one whose
 composite is zero, a second module with the same stalk dimensions and a
 nonzero composite, and a matrix whose rank changes in characteristic two.
 The square fixtures check actual endpoint dimensions and boundary ranks.
@@ -843,7 +843,7 @@ exercise actual degree/arrow selection, vector input, recovery and lifecycle.
 ## Refinement and transport inspection
 
 Run `test/runtests.jl --file=test_visualization_a88.jl` for finite-source
-realization, exact/numerical comparison equations, incompatible endpoints,
+realization, comparison equations, incompatible endpoints,
 zero maps, category counterexamples, transactional selection and renderer/export
 checks. Optional CairoMakie/WGLMakie imports enable native figure and control
 checks. `test/browser/transport.spec.mjs` checks actual canvas selection,
@@ -903,9 +903,9 @@ Its independent fixtures use a determinant of minus two across characteristics,
 explicit invertible basis changes satisfying a commuting equation, exact grid
 queries (including points closer than display precision), reversed parameter
 order, a cellular differential of two, ordinary open/closed endpoints and cutoff
-coverage. A numerical diagonal distinguishes exact rank from tolerance-sensitive
-rank. Session checks cover transactional rejection, bounded row reuse and release;
-a lazy encoding separates dimensions from the first materialized map.
+coverage. Session checks cover rejection of invalid requests, bounded row
+reuse and release.
+A lazy encoding separates dimensions from the first materialized map.
 
 The two Chromium scenarios in
 `test/browser/comparison.spec.mjs` cover live pointer and linked-view behavior;

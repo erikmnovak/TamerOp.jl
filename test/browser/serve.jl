@@ -29,8 +29,7 @@ function _band_encoding()
         [BitVector() for _ in regions],regions,[(-1,0),(1,0),(3,0)])
     poset = TamerOp.FiniteFringe.FinitePoset(BitMatrix([i <= j for i in 1:3,j in 1:3]))
     module_ = TamerOp.Modules.PModule{QQ}(poset,[2,3,2],
-        Dict((1,2)=>QQ[1 0;0 1;0 0],(2,3)=>QQ[1 0 0;0 0 1]);
-        field=TamerOp.CoreModules.QQField())
+        Dict((1,2)=>QQ[1 0;0 1;0 0],(2,3)=>QQ[1 0 0;0 0 1]))
     return TamerOp.Results.EncodingResult(poset,module_,
         TamerOp.EncodingCore.compile_encoding(poset,classifier))
 end

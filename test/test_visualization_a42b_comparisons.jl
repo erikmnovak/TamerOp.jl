@@ -6,8 +6,8 @@ using SparseArrays
     field = CM.QQField()
     K = CM.coeff_type(field)
     P = FF.FinitePoset(trues(1, 1))
-    M = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}(); field)
-    N = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}(); field)
+    M = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}())
+    N = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}())
     H = DF.Hom(M, N)
     @test DF.dim(H) == 2
     @test V.available_visuals(H) == (:hom_basis,:graded_dimensions)
@@ -36,12 +36,12 @@ end
 
 @testset "A42b cochain lifts, homotopies and nonzero induced maps" begin
     V, MC = TamerOp.Visualization, TamerOp.ModuleComplexes
-    for field in (CM.QQField(), CM.PrimeField(3), CM.RealField(Float64; atol=1e-8, rtol=1e-8))
+    for field in (CM.QQField(), CM.PrimeField(3))
         K = CM.coeff_type(field)
         c(x) = CM.coerce(field, x)
         P = FF.FinitePoset(trues(1, 1))
-        C0 = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}(); field)
-        C1 = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}(); field)
+        C0 = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}())
+        C1 = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}())
         Z = MD.zero_pmodule(P; field)
         d = MD.PMorphism(C0, C1, [reshape(K[c(0), c(1)], 1, 2)])
         C = MC.ModuleCochainComplex([C0, C1], [d]; tmin=0)
@@ -67,7 +67,7 @@ end
         @test witness_spec.metadata.matrices.left == K[c(0) c(0); c(0) c(1)]
         @test witness_spec.metadata.matrices.left == witness_spec.metadata.matrices.right
         @test witness_spec.metadata.induced_equality.valid
-        @test witness_spec.metadata.induced_equality.exact == !(field isa CM.RealField)
+        @test witness_spec.metadata.induced_equality.exact
         @test MD.component(witness_spec.metadata.induced_maps[1], 1) == reshape(K[c(1)], 1, 1)
         @test MD.component(witness_spec.metadata.induced_maps[2], 1) == reshape(K[c(1)], 1, 1)
         @test V.check_visual_spec(witness_spec).valid
@@ -86,14 +86,6 @@ end
         @test_throws ArgumentError V.visual_spec(f; induced=:yes)
         bad_h = MC.ModuleCochainHomotopy(f, g, [h0, MD.zero_morphism(C1, C0)]; check=false)
         @test_throws ArgumentError V.visual_spec(bad_h; degree=0)
-        if field isa CM.RealField
-            near_h1 = MD.PMorphism(C1, C0, [reshape([0.0, 1.0 + 1e-10], 2, 1)])
-            near = MC.ModuleCochainHomotopy(f, g, [h0, near_h1]; check=false)
-            near_spec = V.visual_spec(near; degree=0)
-            @test near_spec.metadata.validation.valid
-            @test !near_spec.metadata.validation.owner.valid
-            @test 0 < near_spec.metadata.equation.residual < near_spec.metadata.equation.tolerance
-        end
     end
 end
 
@@ -102,7 +94,7 @@ end
     field = CM.QQField()
     K = CM.coeff_type(field)
     P = FF.FinitePoset(Bool[1 1; 0 1])
-    M = MD.PModule{K}(P, [1, 1], Dict((1, 2) => reshape(K[1], 1, 1)); field)
+    M = MD.PModule{K}(P, [1, 1], Dict((1, 2) => reshape(K[1], 1, 1)))
     Z = MD.zero_pmodule(P; field)
     C = MC.ModuleCochainComplex([M, M], [MD.zero_morphism(M, M)])
     z = MC.ModuleCochainMap(C, C, [MD.zero_morphism(M, M), MD.zero_morphism(M, M)])
@@ -117,9 +109,9 @@ end
     field = CM.QQField()
     K = CM.coeff_type(field)
     P = FF.FinitePoset(trues(1, 1))
-    M = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}(); field)
-    P0 = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}(); field)
-    P1 = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}(); field)
+    M = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}())
+    P0 = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}())
+    P1 = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}())
     D = reshape(K[0, 1], 2, 1)
     d = MD.PMorphism(P1, P0, [D])
     aug = MD.PMorphism(P0, M, [reshape(K[1, 0], 1, 2)])
@@ -170,7 +162,7 @@ end
     field = CM.QQField()
     K = CM.coeff_type(field)
     P = FF.FinitePoset(Bool[1 1; 0 1])
-    M = MD.PModule{K}(P, [1, 2], Dict((1, 2) => reshape(K[1, 0], 2, 1)); field)
+    M = MD.PModule{K}(P, [1, 2], Dict((1, 2) => reshape(K[1, 0], 2, 1)))
     f = MD.id_morphism(M)
     res = DF.ProjectiveResolution(M, [M], [[1, 2]], MD.PMorphism{K}[],
         SparseMatrixCSC{K,Int}[], f)

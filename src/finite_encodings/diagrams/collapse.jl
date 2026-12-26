@@ -239,8 +239,7 @@ struct _ComponentGrid{K}
     count::Int
 end
 _cell_representative(I::_ComponentGrid,p) = I.labels[I.cells[p...]]
-function _component_grid(q,h,v,m,n,F)
-    K=coeff_type(F)
+function _component_grid(q::_QuotientPresentation{K}, h, v, m, n) where {K}
     labels=_Cell[]
     ids=zeros(Int,m,n)
     trans=Matrix{Matrix{K}}(undef,m,n)
@@ -250,7 +249,7 @@ function _component_grid(q,h,v,m,n,F)
         push!(labels,root)
         dim = _quotient_rank(q,root,root)
         ids[x,y]=length(labels)
-        trans[x,y]=Matrix(_identity_map(F,dim))
+        trans[x,y]=Matrix{K}(I,dim,dim)
         todo=_Cell[root]
         for p in todo
             i,j=p
@@ -259,7 +258,7 @@ function _component_grid(q,h,v,m,n,F)
                 _marked_step(S,a,b) || continue
                 ids[r...]==0 || continue
                 ids[r...]=length(labels)
-                step=p<r ? _inverse_map(F,_quotient_map(q,p,r)) : _quotient_map(q,r,p)
+                step=p<r ? _inverse_map(_quotient_map(q,p,r)) : _quotient_map(q,r,p)
                 trans[r...]=trans[p...]*step
                 push!(todo,r)
             end
@@ -277,7 +276,7 @@ function _component_grid(q,h,v,m,n,F)
             if a==b
                 lhs==trans[p...] || _encoding_error("nonidentity loop in a component")
             else
-                C=lhs*_inverse_map(F,trans[p...])
+                C=lhs*_inverse_map(trans[p...])
                 if haskey(maps,(a,b))
                     maps[(a,b)]==C || _encoding_error("inconsistent projected arrows")
                 else
@@ -288,11 +287,11 @@ function _component_grid(q,h,v,m,n,F)
         end
     end
     adj=[get(P.succ,a,Int[]) for a in 1:P.n]
-    _check_paths(F,adj,_topological_order(P.n,adj),maps)
+    _check_paths(adj,_topological_order(P.n,adj),maps)
     return _ComponentGrid(labels,Dict(v=>i for (i,v) in enumerate(labels)),ids,P,maps,P.n)
 end
 
-function _collapse_index(q,boxes,sizes,F,limit)
+function _collapse_index(q,boxes,sizes,limit)
     m,n=sizes
     widen(m)+n<=20_000_000 || _unsupported("axis index is too large for the contraction sweep")
     h = _contraction_steps(b for (dir,b) in boxes if dir == 1)
@@ -310,5 +309,5 @@ function _collapse_index(q,boxes,sizes,F,limit)
         I !== nothing && return I
     end
     limit===nothing || m*n<=limit || _unsupported("general contraction exceeds max_cells=$limit")
-    return _component_grid(q,h,v,m,n,F)
+    return _component_grid(q,h,v,m,n)
 end

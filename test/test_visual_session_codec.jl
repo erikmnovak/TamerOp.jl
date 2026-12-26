@@ -15,12 +15,14 @@ end
         @test isequal(reopened,value)
         value isa BigFloat && @test precision(reopened)==211
     end
-    for field in (C.QQField(),C.F2(),C.F3(),C.Fp(101),C.RealField(Float32;rtol=0.01f0,atol=0.001f0),
-            C.RealField(BigFloat;rtol=BigFloat("0.01";precision=113),atol=BigFloat(0;precision=113)))
+    for field in (C.QQField(),C.F2(),C.F3(),C.Fp(101))
         reopened=_a100_codec_roundtrip(field)
         @test typeof(reopened)===typeof(field)
         @test reopened==field
     end
+    old_field = Dict("tag"=>"real_field", "rtol"=>S.visual_data_to_json(1e-8),
+                     "atol"=>S.visual_data_to_json(0.0))
+    @test_throws ArgumentError S.visual_data_from_json(old_field)
     for p in (2,3,101)
         x=C.coerce(C.Fp(p),p-1)
         @test _a100_codec_roundtrip(x)===x
@@ -140,13 +142,13 @@ function _a100_source_module(field)
     C=TamerOp.CoreModules; F=TamerOp.FiniteFringe; M=TamerOp.Modules
     P=F.GridPoset(([0,1,2],))
     A=C.coerce.(Ref(field),[1 2;0 1]); B=C.coerce.(Ref(field),[2 1;1 1])
-    object=M.PModule{C.coeff_type(field)}(P,[2,2,2],Dict((1,2)=>A,(2,3)=>B);field)
+    object=M.PModule{C.coeff_type(field)}(P,[2,2,2],Dict((1,2)=>A,(2,3)=>B))
     return object,A,B
 end
 
 @testset "A100 owned mathematical source coordinates and identity" begin
     S=TamerOp.Serialization; C=TamerOp.CoreModules; M=TamerOp.Modules; F=TamerOp.FiniteFringe
-    for field in (C.QQField(),C.F2(),C.F3(),C.Fp(101),C.RealField(Float64;rtol=1e-10,atol=1e-12))
+    for field in (C.QQField(),C.F2(),C.F3(),C.Fp(101))
         object,A,B=_a100_source_module(field)
         before=S.visual_source_identity(object)
         @test M.structure_map(object;source=1,target=3)==B*A
@@ -162,17 +164,17 @@ end
         @test !isempty(sprint(show,restored))
     end
     object,A,B=_a100_source_module(C.QQField())
-    changed=M.PModule{eltype(A)}(object.Q,[2,2,2],Dict((1,2)=>[1//1 0;2 1],(2,3)=>B);field=object.field)
+    changed=M.PModule{eltype(A)}(object.Q,[2,2,2],Dict((1,2)=>[1//1 0;2 1],(2,3)=>B))
     @test S.visual_source_identity(changed)!=S.visual_source_identity(object)
     @test_throws ArgumentError S.visual_source_to_json(object;max_vertices=2)
     @test_throws ArgumentError S.visual_source_from_json(S.visual_source_to_json(object);max_vertices=2)
     @test_throws ArgumentError S.visual_source_to_json(identity)
     zero_maps=M.PModule{Rational{BigInt}}(object.Q,[0,2,0],
-        Dict((1,2)=>zeros(Rational{BigInt},2,0),(2,3)=>zeros(Rational{BigInt},0,2));field=C.QQField())
+        Dict((1,2)=>zeros(Rational{BigInt},2,0),(2,3)=>zeros(Rational{BigInt},0,2)))
     zero_restored=S.visual_source_from_json(S.visual_source_to_json(zero_maps))
     @test size(M.structure_map(zero_restored;source=1,target=2))==(2,0)
     @test size(M.structure_map(zero_restored;source=2,target=3))==(0,2)
-    sparse_maps=M.PModule{eltype(A)}(object.Q,[2,2,2],Dict((1,2)=>sparse(A),(2,3)=>sparse(B));field=object.field)
+    sparse_maps=M.PModule{eltype(A)}(object.Q,[2,2,2],Dict((1,2)=>sparse(A),(2,3)=>sparse(B)))
     @test S.visual_source_identity(S.visual_source_from_json(S.visual_source_to_json(sparse_maps)))==S.visual_source_identity(sparse_maps)
     raw=S.JSON3.read(S.visual_source_to_json(object),Dict{String,Any})
     pop!(raw["payload"]["module"]["edges"])
@@ -186,10 +188,10 @@ end
 
     # A source file must not turn a noncommuting diamond into a module.
     P=F.FinitePoset(Bool[1 1 1 1;0 1 0 1;0 0 1 1;0 0 0 1])
-    for field in (C.QQField(),C.F2(),C.F3(),C.RealField(Float64;rtol=1e-10,atol=1e-12))
+    for field in (C.QQField(),C.F2(),C.F3())
         one=reshape([C.coerce(field,1)],1,1); zero=reshape([C.coerce(field,0)],1,1)
-        good=M.PModule{C.coeff_type(field)}(P,ones(Int,4),Dict((1,2)=>one,(1,3)=>one,(2,4)=>one,(3,4)=>one);field)
-        bad=M.PModule{C.coeff_type(field)}(P,ones(Int,4),Dict((1,2)=>one,(1,3)=>one,(2,4)=>one,(3,4)=>zero);field)
+        good=M.PModule{C.coeff_type(field)}(P,ones(Int,4),Dict((1,2)=>one,(1,3)=>one,(2,4)=>one,(3,4)=>one))
+        bad=M.PModule{C.coeff_type(field)}(P,ones(Int,4),Dict((1,2)=>one,(1,3)=>one,(2,4)=>one,(3,4)=>zero))
         @test M.check_module(bad).valid
         @test !M.check_module_functoriality(bad).valid
         @test_throws Exception M.check_module_functoriality(bad;throw=true)
@@ -208,7 +210,7 @@ end
         L[u,v] |= L[u,k] && L[k,v]
     end
     stale=M.PModule{Rational{BigInt}}(F.FinitePoset(L),ones(Int,6),
-        Dict(edge=>reshape([big(1)//big(1)],1,1) for edge in cover);field=C.QQField())
+        Dict(edge=>reshape([big(1)//big(1)],1,1) for edge in cover))
     @test M.structure_map(stale;source=1,target=3)==ones(Rational{BigInt},1,1)
     stale.edge_maps[2,3][1,1]=0
     @test !M.check_module_functoriality(stale).valid
@@ -217,7 +219,7 @@ end
 
 @testset "A100 owned encoding bases and ordinary result reuse" begin
     S=TamerOp.Serialization; C=TamerOp.CoreModules; R=TamerOp.Results; M=TamerOp.Modules
-    for field in (C.QQField(),C.F3(),C.RealField(Float64))
+    for field in (C.QQField(),C.F3())
         object,A,B=_a100_source_module(field)
         pi=TamerOp.EncodingCore.GridEncodingMap(object.Q,([0,1,2],))
         enc=R.EncodingResult(object.Q,object,pi;opts=TamerOp.Options.EncodingOptions(;field))
@@ -231,9 +233,9 @@ end
         @test M.structure_map(N;source=1,target=3)==B*A
         @test S.visual_source_to_json(restored)==text
     end
-    # A finite numerical classifier has no coordinate grid. Its order and
+    # A finite classifier has no coordinate grid. Its order and
     # matrices still refer to the same vertices after a second save.
-    field=C.RealField(Float64)
+    field=C.QQField()
     object,A,B=_a100_source_module(field)
     table=TamerOp.Encoding.EncodingMap(object.Q,object.Q,[1,2,3])
     enc=R.EncodingResult(object.Q,object,table;opts=TamerOp.Options.EncodingOptions(;field))

@@ -26,7 +26,7 @@ function _keeps_generators(e)
     # regenerating the entire table or serializing either endpoint.
     p,q = x.data.spec,y.data.spec
     p.rows == q.rows && p.cols == q.cols &&
-        _same_map(x.data.doc.matrix,y.data.doc.matrix) || return false
+        _same_map(x.data.matrix,y.data.matrix) || return false
     return all(r.kind === t.kind && _block_generators(blocks.labels,r) == t.generators
                for (r,t) in zip(p.exprs,q.exprs))
 end
@@ -99,7 +99,7 @@ function _generator_basis(obj,x)
     c = _generator_context(obj,x)
     d = c.doc
     b = if d.diagram === :fringe
-        _fringe_basis(d.field,d.data,c.cell)
+        _fringe_basis(d.data,c.cell)
     else
         active = map(g -> _cell_leq(g,c.cell),d.data.births)
         (;active,_quotient_basis(d.data,c.cell)...)
@@ -163,7 +163,7 @@ function representative(obj::_PresentedEncoding,x,w::AbstractVector)
     c = _generator_basis(obj,x)
     u = _generator_vector(c.field,w,length(c.free))
     v = zeros(eltype(u),length(c.active))
-    v[c.free] = _apply_change(_transport_inverse(c.field,c.B),u)
+    v[c.free] = _apply_change(_transport_inverse(c.B),u)
     return v
 end
 
@@ -179,5 +179,5 @@ function basis(obj::_PresentedEncoding,x)
     c = _generator_basis(obj,x)
     n = length(c.free)
     lift = sparse(c.free,1:n,ones(coeff_type(c.field),n),length(c.active),n)
-    return _multiply_maps(lift,_transport_inverse(c.field,c.B))
+    return _multiply_maps(lift,_transport_inverse(c.B))
 end

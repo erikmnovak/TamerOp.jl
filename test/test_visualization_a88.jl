@@ -5,8 +5,8 @@ function _a88_square(;field=FIELD_QQ)
     id=EN.EncodingMap(P,P,collect(1:9));coarse=EN.EncodingMap(P,R,[1,1,2,1,1,2,3,3,4])
     joint=CO.joint_encoding(id,coarse)
     dims=[1,1,0,1,1,0,0,0,0]
-    M=MD.PModule{K}(P,dims,Dict((a,b)=>ones(K,dims[b],dims[a]) for (a,b) in FF.cover_edges(P));field)
-    ds=[1,0,0,0];N=MD.PModule{K}(R,ds,Dict((a,b)=>ones(K,ds[b],ds[a]) for (a,b) in FF.cover_edges(R));field)
+    M=MD.PModule{K}(P,dims,Dict((a,b)=>ones(K,dims[b],dims[a]) for (a,b) in FF.cover_edges(P)))
+    ds=[1,0,0,0];N=MD.PModule{K}(R,ds,Dict((a,b)=>ones(K,ds[b],ds[a]) for (a,b) in FF.cover_edges(R)))
     left=RES.EncodingResult(P,M,EC.GridEncodingMap(P,([0,1,2],[0,1,2])))
     right=RES.EncodingResult(R,N,EC.GridEncodingMap(R,([0,2],[0,2])))
     result=CO.encode_pmodules_to_common_poset(M,N,joint)
@@ -17,7 +17,7 @@ end
 
 @testset "A88 realized square and exact comparison matrices" begin
     V=TamerOp.Visualization;CO=TamerOp.ChangeOfPosets
-    for field in (FIELD_QQ,CM.F2(),CM.F3(),CM.RealField(Float64))
+    for field in (FIELD_QQ,CM.F2(),CM.F3())
         a=_a88_square(;field)
         spec=V.visual_spec(a.result;sources=(a.left,a.right),joint=a.joint,comparison=a.f,point=(1//2,1//2),box=((-1,-1),(3,3)))
         @test V.check_visual_spec(spec).valid
@@ -41,7 +41,7 @@ end
             if FF.leq(CO.common_poset(a.result),p,q)
                 e=s.metadata.naturality
                 @test e.valid
-                @test e.exact==!(field isa CM.RealField)
+                @test e.exact
                 @test e.left==e.right
                 @test e.source_map==MD.structure_map(a.f.dom;source=p,target=q)
                 @test e.target_component==MD.component(a.f,q)
@@ -92,8 +92,8 @@ end
     @test !sp.metadata.comparison_validation.valid
     @test !sp.metadata.naturality.valid
     # Same dimensions, different edge maps: do not accept a coordinate fiction.
-    P=chain_poset(2);M=MD.PModule{QQ}(P,[1,1],Dict((1,2)=>ones(QQ,1,1));field=FIELD_QQ)
-    N=MD.PModule{QQ}(P,[1,1],Dict((1,2)=>zeros(QQ,1,1));field=FIELD_QQ)
+    P=chain_poset(2);M=MD.PModule{QQ}(P,[1,1],Dict((1,2)=>ones(QQ,1,1)))
+    N=MD.PModule{QQ}(P,[1,1],Dict((1,2)=>zeros(QQ,1,1)))
     pi=EN.EncodingMap(P,P,[1,2])
     @test_throws ArgumentError V.visual_spec(pi;sources=(M,N),comparison=MD.id_morphism(M))
     @test V.visual_spec(pi;sources=(M,N),comparison=MD.zero_morphism(M,N)).metadata.comparison_validation.valid
@@ -105,7 +105,7 @@ end
 @testset "A88 finite category counterexample and Kan directions" begin
     V=TamerOp.Visualization;CO=TamerOp.ChangeOfPosets
     P=FF.FinitePoset(Bool[1 0 1 1;0 1 1 1;0 0 1 0;0 0 0 1]);R=chain_poset(1)
-    M=MD.PModule{QQ}(P,ones(Int,4),Dict(e=>ones(QQ,1,1) for e in FF.cover_edges(P));field=FIELD_QQ)
+    M=MD.PModule{QQ}(P,ones(Int,4),Dict(e=>ones(QQ,1,1) for e in FF.cover_edges(P)))
     pi=EN.EncodingMap(P,R,ones(Int,4));enc=RES.EncodingResult(P,M,nothing)
     lan=TamerOp.pushforward_left(pi,enc);eta=CO.kan_unit(pi,M)
     sp=V.visual_spec(lan;comparison=eta,pair=(1,3),view=:square)
@@ -202,13 +202,13 @@ end
     end
 end
 
-@testset "A88 nontrivial coordinates and numerical residuals" begin
+@testset "A88 nontrivial coordinates" begin
     V=TamerOp.Visualization
-    for field in (FIELD_QQ,CM.F2(),CM.F3(),CM.RealField(Float64;atol=1e-8,rtol=0.0))
+    for field in (FIELD_QQ,CM.F2(),CM.F3())
         K=CM.coeff_type(field);P=chain_poset(2);pi=EN.EncodingMap(P,P,[1,2])
         A=K[1 2;0 1];B=K[1 1;1 2];F=K[1 1;0 1];G=K[1 0;1 1]
-        M=MD.PModule{K}(P,[2,2],Dict((1,2)=>A);field)
-        N=MD.PModule{K}(P,[2,2],Dict((1,2)=>B);field)
+        M=MD.PModule{K}(P,[2,2],Dict((1,2)=>A))
+        N=MD.PModule{K}(P,[2,2],Dict((1,2)=>B))
         f=MD.PMorphism(M,N,[F,G])
         spec=V.visual_spec(pi;sources=(M,N),comparison=f,pair=(1,2),view=:square,matrix_limit=(1,1))
         @test spec.metadata.comparison_validation.isomorphism
@@ -218,14 +218,5 @@ end
         @test e.left==e.right==K[1 2;1 3]
         @test size(e.left)==(2,2)
         @test all(p->size(only(p.layers).entries)==(1,1),filter(p->get(p.metadata,:panel_style,nothing)===:matrix,spec.panels))
-        if field isa CM.RealField
-            for (epsilon,expected) in ((1e-10,true),(1e-3,false))
-                perturbed=MD.PMorphism(M,N,[F,G+[epsilon 0;0 0]])
-                s=V.visual_spec(pi;sources=(M,N),comparison=perturbed,pair=(1,2),view=:square)
-                @test s.metadata.naturality.valid==expected
-                @test s.metadata.naturality.residual>0
-                @test s.metadata.naturality.tolerance==1e-8
-            end
-        end
     end
 end

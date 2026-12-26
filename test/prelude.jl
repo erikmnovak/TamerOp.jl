@@ -255,12 +255,11 @@ const FIELD_QQ = CM.QQField()
 const FIELD_F2 = CM.F2()
 const FIELD_F3 = CM.F3()
 const FIELD_F5 = CM.Fp(5)
-const FIELD_R64 = CM.RealField(Float64; rtol=1e-10, atol=1e-12)
 
 # The runner selects the shared parameterized field loops. Dedicated tests of
 # characteristic changes and fixed-field algorithms retain their own fields.
 const FIELDS_FULL = Tuple(getproperty((QQ=FIELD_QQ, F2=FIELD_F2, F3=FIELD_F3,
-                                     F5=FIELD_F5, Real64=FIELD_R64), Symbol(name))
+                                     F5=FIELD_F5), Symbol(name))
                           for name in _TEST_CONFIG.fields)
 
 with_fields(fields, f::Function) = foreach(f, fields)

@@ -1,6 +1,4 @@
 using Test
-
-using Test
 using LinearAlgebra
 
 
@@ -11,7 +9,7 @@ using LinearAlgebra
         M = MD.PModule{K}(P, [1, 0, 2],
             Dict{Tuple{Int,Int},Matrix{K}}(
                 (1, 2) => zeros(K, 0, 1),
-                (2, 3) => zeros(K, 2, 0)); field=field)
+                (2, 3) => zeros(K, 2, 0)))
         hull = IR.injective_hull(M; threads=false)
         generators = IR.resolution_generators(hull)
         expected = [[(1, 1)], Tuple{Int,Int}[], [(3, 1), (3, 2)]]
@@ -37,53 +35,46 @@ end
 @testset "A58 projective generators preserve the incoming-image prefix" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same(A, B) = field isa CM.RealField ?
-            isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
         # The incoming image must be retained before choosing standard basis
-        # complements. A column-pivoted QR of [Img I] instead prefers I when
-        # Img has small norm, and can choose a vector already in Img.
-        s = field isa CM.RealField ? K(0.01) : one(K)
+        # complements, so the chosen coordinates are independent modulo Img.
+        s = one(K)
         Img = reshape(K[s, 0], 2, 1)
-        @test IR._choose_projective_generators(field, Img, 2) == [2]
+        @test FL.complement_indices(Img) == [2]
         Img4 = K[s 0; 0 s; s s; 0 0]
-        chosen = IR._choose_projective_generators(field, Img4, 4)
+        chosen = FL.complement_indices(Img4)
         @test chosen == [1, 4]
-        @test FL.rank(field, hcat(Img4, CM.eye(field, 4)[:, chosen])) == 4
-        @test IR._choose_projective_generators(field, zeros(K, 3, 0), 3) == [1, 2, 3]
-        @test isempty(IR._choose_projective_generators(field, CM.eye(field, 3), 3))
-        @test isempty(IR._choose_projective_generators(field, zeros(K, 0, 0), 0))
+        @test FL.rank(hcat(Img4, CM.eye(field, 4)[:, chosen])) == 4
+        @test FL.complement_indices(zeros(K, 3, 0)) == [1, 2, 3]
+        @test isempty(FL.complement_indices(CM.eye(field, 3)))
+        @test isempty(FL.complement_indices(zeros(K, 0, 0)))
 
         # M = P1 + P2 on the two-vertex chain, with a scaled basis at vertex 2.
         # Its cover has the same dimensions and an invertible augmentation.
         P = chain_poset(2)
         M = MD.PModule{K}(P, [1, 2],
-            Dict{Tuple{Int,Int},Matrix{K}}((1, 2) => Img); field=field)
+            Dict{Tuple{Int,Int},Matrix{K}}((1, 2) => Img))
         cover = IR.projective_cover(M; threads=false)
         F0, pi0, _ = cover
         @test F0.dims == [1, 2]
         @test IR.generator_count(cover) == 2
-        @test same(pi0.comps[1], CM.eye(field, 1))
-        @test same(pi0.comps[2], K[s 0; 0 1])
-        @test FL.rank(field, pi0.comps[2]) == 2
+        @test pi0.comps[1] == CM.eye(field, 1)
+        @test pi0.comps[2] == K[s 0; 0 1]
+        @test FL.rank(pi0.comps[2]) == 2
         @test IR.check_projective_cover(cover).valid
         ker, _ = TamerOp.AbelianCategories.kernel_with_inclusion(pi0)
         @test ker.dims == [0, 0]
 
-        # This augmented solve consumer must remain on its RealField-specific
-        # left-inverse route while exact fields use normalized RREF rows.
         S = K[s 0; 0 s; s s]
-        @test same(IR._left_inverse_full_column(field, S) * S, CM.eye(field, 2))
+        @test FL.left_inverse(S) * S == CM.eye(field, 2)
     end
 
-    # Relative-only rank accepts a tiny but nonzero incoming map. Its span
-    # must survive the change in scale caused by appending the identity.
-    field = CM.RealField(Float64; rtol=1e-10, atol=0.0)
-    Img = reshape([1e-12, 0.0], 2, 1)
-    @test FL.rank(field, Img) == 1
-    chosen = IR._choose_projective_generators(field, Img, 2)
+    field = CM.QQField()
+    Img = reshape(QQ[1//10^12, 0], 2, 1)
+    @test FL.rank(Img) == 1
+    chosen = FL.complement_indices(Img)
     @test chosen == [2]
-    @test FL.rank(field, hcat(Img / norm(Img), CM.eye(field, 2)[:, chosen])) == 2
-    @test Img == reshape([1e-12, 0.0], 2, 1)
+    @test FL.rank(hcat(Img, CM.eye(field, 2)[:, chosen])) == 2
+    @test Img == reshape(QQ[1//10^12, 0], 2, 1)
 end
 
 @testset "IndicatorResolutions internal invariants + Ext on A2" begin
@@ -101,13 +92,13 @@ end
     # Projective cover should be surjective on each vertex (full row rank).
     F0, pi0, _ = IR.projective_cover(PMM)
     for q in 1:P.n
-        @test FL.rank(field, pi0.comps[q]) == PMM.dims[q]
+        @test FL.rank(pi0.comps[q]) == PMM.dims[q]
     end
 
     # Kernel inclusion iota: K -> F0 should be injective and satisfy pi0 * iota = 0.
     K, iota = TO.kernel_with_inclusion(pi0)
     for q in 1:P.n
-        @test FL.rank(field, iota.comps[q]) == K.dims[q]
+        @test FL.rank(iota.comps[q]) == K.dims[q]
         Z = pi0.comps[q] * iota.comps[q]
         @test Z == CM.zeros(field, size(Z,1), size(Z,2))
     end
@@ -143,24 +134,10 @@ end
     @test get(ext22, 0, 0) == FF.hom_dimension(S2, S2)
 end
 
-@testset "IndicatorResolutions cached birth plans + typed workspace" begin
-    P = diamond_poset()
-    field = CM.QQField()
-    K = CM.coeff_type(field)
-
-    IR._clear_indicator_prefix_caches!()
-    up1 = IR._upset_birth_block_plan(P)
-    down1 = IR._downset_birth_block_plan(P)
-    @test up1 === IR._upset_birth_block_plan(P)
-    @test down1 === IR._downset_birth_block_plan(P)
-
-    ws = IR._new_resolution_workspace(K, FF.nvertices(P))
-    EntryT = TamerOp.AbelianCategories._VertexIncrementalCacheEntry{K}
+@testset "IndicatorResolutions typed workspace" begin
+    ws = IR._new_resolution_workspace(CM.QQ)
+    EntryT = TamerOp.AbelianCategories._VertexIncrementalCacheEntry{CM.QQ}
     @test eltype(ws.kernel_vertex_cache) === EntryT
-
-    IR._clear_indicator_prefix_caches!()
-    @test IR._upset_birth_block_plan(P) !== up1
-    @test IR._downset_birth_block_plan(P) !== down1
 end
 
 @testset "IndicatorResolutions F3 left-inverse regression" begin
@@ -171,7 +148,7 @@ end
     S = reshape(K[c(1), c(1), c(1)], 3, 1)
     @test transpose(S) * S == reshape(K[c(0)], 1, 1)
 
-    L = IR._left_inverse_full_column(field, S)
+    L = FL.left_inverse(S)
     @test L * S == CM.eye(field, 1)
 end
 
@@ -186,7 +163,7 @@ end
         (1, 2) => reshape(K[c(1), c(2), c(0)], 1, 3),
         (1, 3) => reshape(K[c(1), c(0), c(2)], 1, 3),
     )
-    M = MD.PModule{K}(P, dims, edge; field=field)
+    M = MD.PModule{K}(P, dims, edge)
 
     E, dE = IR.downset_resolution(M; maxlen=2, threads=false)
     @test IR.verify_downset_resolution(E, dE)
@@ -202,16 +179,16 @@ end
     Phi = spzeros(K, 1, 2)
     Phi[1, 1] = CM.coerce(field, 1)
     Phi[1, 2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
+    H = FF.FringeModule{K}(P, U, D, Phi)
     M = IR.pmodule_from_fringe(H)
 
     FF.build_cache!(P; cover=true, updown=true)
     cc = MD._get_cover_cache(P)
 
     same_colspace(A, B) = (size(A, 2) == size(B, 2) &&
-                           FL.rank(field, hcat(A, B)) == size(A, 2))
+                           FL.rank(hcat(A, B)) == size(A, 2))
     same_rowspace(A, B) = (size(A, 1) == size(B, 1) &&
-                           FL.rank(field, hcat(transpose(A), transpose(B))) == size(A, 1))
+                           FL.rank(hcat(transpose(A), transpose(B))) == size(A, 1))
 
     for v in 1:FF.nvertices(P)
         Bv = IR._incoming_image_basis(M, v; cache=cc)
@@ -219,7 +196,7 @@ end
         Bref = if isempty(pv) || M.dims[v] == 0
             zeros(K, M.dims[v], 0)
         else
-            FL.colspace(field, hcat([M.edge_maps[u, v] for u in pv]...))
+            FL.colspace(hcat([M.edge_maps[u, v] for u in pv]...))
         end
         @test same_colspace(Bv, Bref)
     end
@@ -231,7 +208,7 @@ end
             zeros(K, 0, M.dims[u])
         else
             stacked = vcat([M.edge_maps[u, v] for v in su]...)
-            transpose(FL.colspace(field, transpose(stacked)))
+            transpose(FL.colspace(transpose(stacked)))
         end
         @test same_rowspace(Su, Sref)
 
@@ -240,7 +217,7 @@ end
             CM.eye(field, M.dims[u])
         else
             stacked = vcat([M.edge_maps[u, v] for v in su]...)
-            FL.nullspace(field, stacked)
+            FL.nullspace(stacked)
         end
         @test same_colspace(Zu, Zref)
     end
@@ -256,10 +233,8 @@ end
     Phi = spzeros(K, 1, 2)
     Phi[1, 1] = CM.coerce(field, 1)
     Phi[1, 2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
+    H = FF.FringeModule{K}(P, U, D, Phi)
 
-    old_store_edges = IR.INDICATOR_PMODULE_DIRECT_STORE_MIN_EDGES[]
-    old_store_work = IR.INDICATOR_PMODULE_DIRECT_STORE_MIN_WORK[]
     old_up_inc = IR.INDICATOR_INCREMENTAL_LINALG[]
     old_up_inc_maps = IR.INDICATOR_INCREMENTAL_LINALG_MIN_MAPS[]
     old_up_inc_entries = IR.INDICATOR_INCREMENTAL_LINALG_MIN_ENTRIES[]
@@ -267,20 +242,15 @@ end
     old_down_inc_entries = IR.INDICATOR_DOWNSET_INCREMENTAL_LINALG_MIN_ENTRIES[]
 
     try
-        M_base = IR.pmodule_from_fringe(H)
-
-        IR.INDICATOR_PMODULE_DIRECT_STORE_MIN_EDGES[] = typemax(Int)
-        IR.INDICATOR_PMODULE_DIRECT_STORE_MIN_WORK[] = typemax(Int)
-        M_dict = IR.pmodule_from_fringe(H)
-
-        IR.INDICATOR_PMODULE_DIRECT_STORE_MIN_EDGES[] = 0
-        IR.INDICATOR_PMODULE_DIRECT_STORE_MIN_WORK[] = 0
         M_store = IR.pmodule_from_fringe(H)
-
-        @test M_base.dims == M_store.dims
-        @test M_base.edge_maps == M_store.edge_maps
-        @test M_dict.dims == M_store.dims
-        @test M_dict.edge_maps == M_store.edge_maps
+        @test M_store.dims == [0,1,1,1]
+        @test MD.check_module_functoriality(M_store).valid
+        for (u, v) in FF.cover_edges(P)
+            @test FL.rank(M_store.edge_maps[u,v]) == M_store.dims[u]
+            i = findfirst(==(u), M_store.edge_maps.preds[v])
+            j = findfirst(==(v), M_store.edge_maps.succs[u])
+            @test M_store.edge_maps.maps_from_pred[v][i] === M_store.edge_maps.maps_to_succ[u][j]
+        end
 
         FF.build_cache!(P; cover=true, updown=true)
         cc = MD._get_cover_cache(P)
@@ -302,9 +272,9 @@ end
         inc_soc = [IR._socle_basis(M_store, u; cache=cc) for u in 1:FF.nvertices(P)]
 
         same_colspace(A, B) = (size(A, 2) == size(B, 2) &&
-                               FL.rank(field, hcat(A, B)) == size(A, 2))
+                               FL.rank(hcat(A, B)) == size(A, 2))
         same_rowspace(A, B) = (size(A, 1) == size(B, 1) &&
-                               FL.rank(field, hcat(transpose(A), transpose(B))) == size(A, 1))
+                               FL.rank(hcat(transpose(A), transpose(B))) == size(A, 1))
 
         for i in eachindex(dense_in)
             @test same_colspace(dense_in[i], inc_in[i])
@@ -312,8 +282,6 @@ end
             @test same_colspace(dense_soc[i], inc_soc[i])
         end
     finally
-        IR.INDICATOR_PMODULE_DIRECT_STORE_MIN_EDGES[] = old_store_edges
-        IR.INDICATOR_PMODULE_DIRECT_STORE_MIN_WORK[] = old_store_work
         IR.INDICATOR_INCREMENTAL_LINALG[] = old_up_inc
         IR.INDICATOR_INCREMENTAL_LINALG_MIN_MAPS[] = old_up_inc_maps
         IR.INDICATOR_INCREMENTAL_LINALG_MIN_ENTRIES[] = old_up_inc_entries
@@ -332,7 +300,7 @@ end
         (2, 4) => reshape(K[CM.coerce(field, 1)], 1, 1),
         (3, 4) => reshape(K[CM.coerce(field, 1)], 1, 1),
     )
-    M = MD.PModule{K}(P, ones(Int, 4), edge; field=field)
+    M = MD.PModule{K}(P, ones(Int, 4), edge)
     prof = IR._indicator_upset_auto_profile(M; maxlen=2)
     @test prof.n == FF.nvertices(P)
     @test prof.total_dims == sum(M.dims)
@@ -351,7 +319,7 @@ end
     Phi = spzeros(K, 1, 2)
     Phi[1, 1] = CM.coerce(field, 1)
     Phi[1, 2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
+    H = FF.FringeModule{K}(P, U, D, Phi)
     M = IR.pmodule_from_fringe(H)
     cc = MD._get_cover_cache(P)
 
@@ -451,7 +419,7 @@ end
     Phi = spzeros(K, 1, 2)
     Phi[1, 1] = CM.coerce(field, 1)
     Phi[1, 2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
+    H = FF.FringeModule{K}(P, U, D, Phi)
     M = IR.pmodule_from_fringe(H)
 
     F0s, pi0s, _ = IR.projective_cover(M; threads=false)
@@ -463,18 +431,32 @@ end
     end
 
     if Threads.nthreads() > 1
-        F0t, pi0t, _ = IR.projective_cover(M; threads=true)
-        @test F0t.dims == F0s.dims
-        @test pi0t.comps == pi0s.comps
-        for (u, v) in FF.cover_edges(P)
-            @test F0t.edge_maps[u, v] == F0s.edge_maps[u, v]
-        end
+        # Force both cover constructions through their threaded loops on
+        # this small example, then restore the normal scheduling policy.
+        thresholds = (IR.INDICATOR_THREADS_MIN_VERTICES, IR.INDICATOR_THREADS_MIN_TOTAL_DIMS,
+                      IR.INDICATOR_THREADS_MIN_WORK)
+        saved = map(x -> x[], thresholds)
+        try
+            for threshold in thresholds
+                threshold[] = 0
+            end
+            F0t, pi0t, _ = IR.projective_cover(M; threads=true)
+            @test F0t.dims == F0s.dims
+            @test pi0t.comps == pi0s.comps
+            for (u, v) in FF.cover_edges(P)
+                @test F0t.edge_maps[u, v] == F0s.edge_maps[u, v]
+            end
 
-        E0t, iotat, _ = IR._injective_hull(M; threads=true)
-        @test E0t.dims == E0s.dims
-        @test iotat.comps == iotas.comps
-        for (u, v) in FF.cover_edges(P)
-            @test E0t.edge_maps[u, v] == E0s.edge_maps[u, v]
+            E0t, iotat, _ = IR._injective_hull(M; threads=true)
+            @test E0t.dims == E0s.dims
+            @test iotat.comps == iotas.comps
+            for (u, v) in FF.cover_edges(P)
+                @test E0t.edge_maps[u, v] == E0s.edge_maps[u, v]
+            end
+        finally
+            for (threshold, value) in zip(thresholds, saved)
+                threshold[] = value
+            end
         end
     end
 
@@ -492,11 +474,10 @@ end
     P = diamond_poset()
     mult = [2, 0, 3, 0]
     active = [1, 3]
-    Edims_full, sources_full = IR._injective_active_plan(P, mult)
-    Edims_sparse, sources_sparse = IR._injective_active_plan(P, mult, active)
-    @test Edims_sparse == Edims_full
-    @test IR._packed_lists_to_vectors(sources_sparse, FF.nvertices(P)) ==
-          IR._packed_lists_to_vectors(sources_full, FF.nvertices(P))
+    dims, sources = IR._active_blocks(FF.downset_indices, P, mult, active)
+    expected = [[u for u in active if FF.leq(P, v, u)] for v in 1:4]
+    @test [IR._block_vertices(sources, v) for v in 1:4] == expected
+    @test dims == [sum(mult[us]) for us in expected]
 
     field = CM.QQField()
     K = CM.coeff_type(field)
@@ -507,7 +488,7 @@ end
         (2, 4) => zeros(K, 0, 1),
         (3, 4) => zeros(K, 0, 1),
     )
-    M = MD.PModule{K}(P, [2, 1, 1, 0], edge; field=field)
+    M = MD.PModule{K}(P, [2, 1, 1, 0], edge)
     support = IR._nonzero_dim_vertices(M.dims)
     E_full, iota_full, gens_full = IR._injective_hull(M; threads=false)
     E_sparse, iota_sparse, gens_sparse = IR._injective_hull(M; support_vertices=support, threads=false)
@@ -517,33 +498,131 @@ end
     @test gens_sparse == gens_full
 
     AB = TamerOp.AbelianCategories
-    C_full, q_full = AB._cokernel_module(iota_full; cache=:auto)
-    C_sparse, q_sparse = AB._cokernel_module(iota_sparse; cache=:auto, active_vertices=support)
+    C_full, q_full = AB.cokernel_with_projection(iota_full; cache=:auto)
+    C_sparse, q_sparse = AB.cokernel_with_projection(iota_sparse; cache=:auto)
     @test C_sparse.dims == C_full.dims
     @test C_sparse.edge_maps == C_full.edge_maps
     @test q_sparse.comps == q_full.comps
 
-    support_mask = IR._vertex_mask(FF.nvertices(P), support)
-    C_mask, q_mask = AB._cokernel_module(iota_sparse; cache=:auto, active_vertices=support, active_mask=support_mask)
-    @test C_mask.dims == C_full.dims
-    @test C_mask.edge_maps == C_full.edge_maps
-    @test q_mask.comps == q_full.comps
+    @test MD.check_morphism(q_sparse).valid
+    @test all(iszero(Q * I) for (Q, I) in zip(q_sparse.comps, iota_sparse.comps))
 end
 
-@testset "IndicatorResolutions packed injective plan parity" begin
-    P = diamond_poset()
-    mult = [2, 0, 3, 0]
-    active = [1, 3]
-    KQQ = CM.coeff_type(CM.QQField())
-    Edims, active_sources = IR._injective_active_plan(P, mult, active)
-    gid_starts = Vector{Int}(undef, FF.nvertices(P) + 1)
-    IR._fill_generator_starts!(gid_starts, mult)
-    gids = IR._injective_active_gid_plan(active_sources, gid_starts, Edims)
-    ids = IR._injective_active_ids(active_sources, gid_starts, Edims)
-    for u in 1:FF.nvertices(P)
-        @test IR._projection_identity_sparse(KQQ, gids, u, u) == IR._projection_identity_sparse(KQQ, ids[u], ids[u])
+@testset "IndicatorResolutions shared steps preserve stalk maps and truncation" begin
+    # Diamond with labels out of order. The constant summand makes the maps
+    # nonzero, and the simples force repeated blocks and two differentials.
+    P = FF.FinitePoset(Bool[1 1 0 0; 0 1 0 0; 1 1 1 1; 0 1 0 1])
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        maps = Dict(e => K[1 0 0; 0 0 0; 0 0 0] for e in FF.cover_edges(P))
+        M = MD.PModule{K}(P, fill(3, 4), maps)
+        for cap in (0, 1, 2, 4)
+            opts = TamerOp.Options.ResolutionOptions(maxlen=cap)
+            proj = DF.projective_resolution(M, opts)
+            inj = DF.injective_resolution(M, opts)
+            up = IR.upset_resolution(M; maxlen=cap)
+            down = IR.downset_resolution(M; maxlen=cap)
+            @test proj.aug.comps == IR.augmentation(up).comps
+            @test inj.iota0.comps == IR.coaugmentation(down).comps
+            @test HE._indicator_resolution_is_complete(up) == (cap >= 2)
+            @test HE._indicator_resolution_is_complete(down) == (cap >= 2)
+            @test proj.gens[1] == [1,1,2,2,3,3,3,4,4]
+            @test inj.gens[1] == [1,1,2,2,2,3,3,4,4]
+            for (r, indicators, projective) in ((proj, up, true), (inj, down, false))
+                @test length(r.d_mor) == cap
+                @test length(indicators.differentials) == min(cap, 2)
+                @test all(isempty, r.gens[4:end])
+                @test length(indicators.presentations) == min(cap, 2) + 1
+                for (j, plan) in enumerate(indicators.generator_plans)
+                    @test IR.generator_blocks(plan) == [count(==(v), r.gens[j]) for v in 1:4]
+                end
+                # An edge identifies exactly the summands present at both ends.
+                for (term, bases) in zip(DF.resolution_terms(r), r.gens)
+                    for (u, v) in FF.cover_edges(P)
+                        active = w -> findall(x -> projective ? FF.leq(P, x, w) : FF.leq(P, w, x), bases)
+                        expected = [i == j ? one(K) : zero(K) for i in active(v), j in active(u)]
+                        @test term.edge_maps[u, v] == expected
+                    end
+                end
+                # Restrict the reported generator matrix to every stalk
+                # directly from the order, independently of the packed plan.
+                for (j, A) in enumerate(indicators.differentials)
+                    if projective
+                        @test A == transpose(r.d_mat[j])
+                    end
+                    for v in 1:4
+                        active = u -> projective ? FF.leq(P, u, v) : FF.leq(P, v, u)
+                        before = findall(active, r.gens[j])
+                        after = findall(active, r.gens[j+1])
+                        block = A[after, before]
+                        @test r.d_mor[j].comps[v] == (projective ? transpose(block) : block)
+                    end
+                end
+                for j in 3:cap
+                    @test all(iszero, r.d_mor[j].comps)
+                    @test MD.check_morphism(r.d_mor[j]).valid
+                end
+            end
+        end
     end
+end
 
+@testset "IndicatorResolutions fringe and flange coordinates" begin
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        P = chain_poset(3)
+        M = MD.PModule{K}(P, fill(2, 3), Dict(e => K[1 0; 0 0] for e in FF.cover_edges(P)))
+        H = IR.fringe_presentation(M)
+        grid = TamerOp.EncodingCore.GridEncodingMap(P, ([-2, 1, 6],))
+        flange = TamerOp.Workflow.flange_presentation(M, grid)
+        @test [f.b for f in flange.flats] == [(-2,), (-2,), (1,), (6,)]
+        @test [g.b for g in flange.injectives] == [(-2,), (1,), (6,), (6,)]
+        @test flange.phi == H.phi
+        _, cover, _ = IR.projective_cover(M)
+        _, hull, _ = IR.injective_hull(M)
+        for v in 1:3
+            rows = findall(>=(v), [1, 2, 3, 3])
+            cols = findall(<=(v), [1, 1, 2, 3])
+            @test H.phi[rows, cols] == hull.comps[v] * cover.comps[v]
+        end
+        @test iszero(H.phi[1, 3:4]) && iszero(H.phi[2, 4])
+    end
+end
+
+@testset "IndicatorResolutions check the cutoff before looking up a cached result" begin
+    P = chain_poset(1)
+    H = one_by_one_fringe(P, FF.principal_upset(P, 1), FF.principal_downset(P, 1); field=CM.F3())
+    cache = CM.ResolutionCache()
+    IR.indicator_resolutions(H, H; cache)
+    @test_throws ArgumentError IR.indicator_resolutions(H, H; cache, maxlen=-1)
+    @test_throws ArgumentError IR.upset_resolution(H; maxlen=-1)
+    @test_throws ArgumentError IR.downset_resolution(H; maxlen=-1)
+    @test_throws ArgumentError TamerOp.Options.ResolutionOptions(-1, false, true)
+end
+
+@testset "IndicatorResolutions individual presentations retain their fringe" begin
+    P = diamond_poset()
+    with_fields(FIELDS_FULL) do field
+        for v in 1:4
+            H = one_by_one_fringe(P, FF.principal_upset(P, v), FF.principal_downset(P, v); field)
+            U = IR.upset_presentation_one_step(H)
+            D = IR.downset_copresentation_one_step(H)
+            @test U.H === H
+            @test D.H === H
+            @test U.U0 == [FF.principal_upset(P, v)]
+            @test D.D0 == [FF.principal_downset(P, v)]
+            successors = [w for (u, w) in FF.cover_edges(P) if u == v]
+            predecessors = [w for (w, u) in FF.cover_edges(P) if u == v]
+            @test U.U1 == [FF.principal_upset(P, w) for w in sort(successors)]
+            @test D.D1 == [FF.principal_downset(P, w) for w in sort(predecessors)]
+            @test U.delta == ones(CM.coeff_type(field), length(successors), 1)
+            @test D.rho == ones(CM.coeff_type(field), length(predecessors), 1)
+        end
+    end
+end
+
+@testset "IndicatorResolutions downset socle reuse parity" begin
+    P = diamond_poset()
     field = CM.QQField()
     K = CM.coeff_type(field)
     c(x) = CM.coerce(field, x)
@@ -553,49 +632,18 @@ end
         (2, 4) => zeros(K, 0, 1),
         (3, 4) => zeros(K, 0, 1),
     )
-    M = MD.PModule{K}(P, [2, 1, 1, 0], edge; field=field)
-    old_min_socle = IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_SOCLE_VERTICES[]
-    old_min_gens = IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_TOTAL_GENS[]
-    old_min_hull = IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_TOTAL_HULL_DIMS[]
-    try
-        IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_SOCLE_VERTICES[] = typemax(Int)
-        IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_TOTAL_GENS[] = typemax(Int)
-        IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_TOTAL_HULL_DIMS[] = typemax(Int)
-        E_ids, iota_ids, gens_ids = IR._injective_hull(M; support_vertices=IR._nonzero_dim_vertices(M.dims), threads=false)
-        IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_SOCLE_VERTICES[] = 0
-        IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_TOTAL_GENS[] = 0
-        IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_TOTAL_HULL_DIMS[] = 0
-        E_packed, iota_packed, gens_packed = IR._injective_hull(M; support_vertices=IR._nonzero_dim_vertices(M.dims), threads=false)
-        @test E_packed.dims == E_ids.dims
-        @test E_packed.edge_maps == E_ids.edge_maps
-        @test iota_packed.comps == iota_ids.comps
-        @test gens_packed == gens_ids
-    finally
-        IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_SOCLE_VERTICES[] = old_min_socle
-        IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_TOTAL_GENS[] = old_min_gens
-        IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_TOTAL_HULL_DIMS[] = old_min_hull
-    end
-end
-
-@testset "IndicatorResolutions downset rho value-only parity" begin
-    P = diamond_poset()
-    field = CM.QQField()
-    K = CM.coeff_type(field)
-    c(x) = CM.coerce(field, x)
-    edge = Dict{Tuple{Int,Int}, Matrix{K}}(
-        (1, 2) => reshape(K[c(1), c(0)], 1, 2),
-        (1, 3) => reshape(K[c(0), c(1)], 1, 2),
-        (2, 4) => zeros(K, 0, 1),
-        (3, 4) => zeros(K, 0, 1),
-    )
-    M = MD.PModule{K}(P, [2, 1, 1, 0], edge; field=field)
+    M = MD.PModule{K}(P, [2, 1, 1, 0], edge)
     FF.build_cache!(P; cover=true, updown=true)
     cc = MD._get_cover_cache(P)
-    old = IR._INDICATOR_DOWNSET_RHO_VALUE_ONLY_REUSE[]
+    old = IR._INDICATOR_DOWNSET_INJECTIVE_REUSE[]
+    old_min_vertices = IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_VERTICES[]
+    old_min_total_dims = IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_TOTAL_DIMS[]
     try
-        IR._INDICATOR_DOWNSET_RHO_VALUE_ONLY_REUSE[] = false
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_VERTICES[] = 0
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_TOTAL_DIMS[] = 0
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE[] = false
         E_old, dE_old = IR.downset_resolution(M; maxlen=2, cache=cc, threads=false)
-        IR._INDICATOR_DOWNSET_RHO_VALUE_ONLY_REUSE[] = true
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE[] = true
         E_new, dE_new = IR.downset_resolution(M; maxlen=2, cache=cc, threads=false)
         @test length(E_new) == length(E_old)
         @test length(dE_new) == length(dE_old)
@@ -603,119 +651,41 @@ end
         @test [Ei.D1 for Ei in E_new] == [Ei.D1 for Ei in E_old]
         @test dE_new == dE_old
     finally
-        IR._INDICATOR_DOWNSET_RHO_VALUE_ONLY_REUSE[] = old
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE[] = old
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_VERTICES[] = old_min_vertices
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_TOTAL_DIMS[] = old_min_total_dims
     end
 end
 
-@testset "IndicatorResolutions downset rho sparse-workspace parity" begin
+@testset "IndicatorResolutions reuse follows the actual outgoing maps" begin
     P = diamond_poset()
-    field = CM.QQField()
-    K = CM.coeff_type(field)
-
-    U = [FF.principal_upset(P, 2), FF.principal_upset(P, 3)]
-    D = [FF.principal_downset(P, 4)]
-    Phi = spzeros(K, 1, 2)
-    Phi[1, 1] = CM.coerce(field, 1)
-    Phi[1, 2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
-    M = IR.pmodule_from_fringe(H)
-    cc = MD._get_cover_cache(P)
-
-    old = IR._INDICATOR_DOWNSET_RHO_SPARSE_WORKSPACE[]
-    try
-        IR._INDICATOR_DOWNSET_RHO_SPARSE_WORKSPACE[] = false
-        E_off, dE_off = IR.downset_resolution(M; maxlen=2, cache=cc, threads=false)
-
-        IR._INDICATOR_DOWNSET_RHO_SPARSE_WORKSPACE[] = true
-        E_on, dE_on = IR.downset_resolution(M; maxlen=2, cache=cc, threads=false)
-
-        @test length(E_on) == length(E_off)
-        @test dE_on == dE_off
-    finally
-        IR._INDICATOR_DOWNSET_RHO_SPARSE_WORKSPACE[] = old
+    K = CM.QQ
+    cache = IR._InjectiveHullReuseCache{K}(nothing, Matrix{K}[])
+    function module_with_row(row)
+        maps = Dict((1,2) => reshape(row, 1, 2), (1,3) => zeros(K, 1, 2),
+                    (2,4) => zeros(K, 0, 1), (3,4) => zeros(K, 0, 1))
+        return MD.PModule{K}(P, [2,1,1,0], maps)
     end
-end
-
-@testset "IndicatorResolutions downset cokernel transport reuse parity" begin
-    P = diamond_poset()
-    field = CM.QQField()
-    K = CM.coeff_type(field)
-    c(x) = CM.coerce(field, x)
-    edge = Dict{Tuple{Int,Int}, Matrix{K}}(
-        (1, 2) => reshape(K[c(1), c(0)], 1, 2),
-        (1, 3) => reshape(K[c(0), c(1)], 1, 2),
-        (2, 4) => zeros(K, 0, 1),
-        (3, 4) => zeros(K, 0, 1),
-    )
-    M = MD.PModule{K}(P, [2, 1, 1, 0], edge; field=field)
-    FF.build_cache!(P; cover=true, updown=true)
-    cc = MD._get_cover_cache(P)
-    old = IR._INDICATOR_DOWNSET_COKERNEL_TRANSPORT_REUSE[]
-    old_min_vertices = IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_VERTICES[]
-    old_min_total_dims = IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_TOTAL_DIMS[]
-    try
-        IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_VERTICES[] = 0
-        IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_TOTAL_DIMS[] = 0
-        IR._INDICATOR_DOWNSET_COKERNEL_TRANSPORT_REUSE[] = false
-        E_old, dE_old = IR.downset_resolution(M; maxlen=2, cache=cc, threads=false)
-        IR._INDICATOR_DOWNSET_COKERNEL_TRANSPORT_REUSE[] = true
-        E_new, dE_new = IR.downset_resolution(M; maxlen=2, cache=cc, threads=false)
-        @test length(E_new) == length(E_old)
-        @test length(dE_new) == length(dE_old)
-        @test [Ei.D0 for Ei in E_new] == [Ei.D0 for Ei in E_old]
-        @test [Ei.D1 for Ei in E_new] == [Ei.D1 for Ei in E_old]
-        @test dE_new == dE_old
-    finally
-        IR._INDICATOR_DOWNSET_COKERNEL_TRANSPORT_REUSE[] = old
-        IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_VERTICES[] = old_min_vertices
-        IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_TOTAL_DIMS[] = old_min_total_dims
+    # The dimensions and socle multiplicities agree, but the socle at
+    # vertex 1 moves from the second coordinate to the first.
+    M = module_with_row(K[1,0])
+    N = module_with_row(K[0,1])
+    IR._injective_hull(M; reuse_cache=cache, threads=false)
+    old = cache.coordinates
+    E, j, gens = IR._injective_hull(N; reuse_cache=cache, threads=false)
+    E_ref, j_ref, gens_ref = IR._injective_hull(N; threads=false)
+    @test cache.coordinates[1] != old[1]
+    @test cache.coordinates[2] === old[2]
+    @test E.dims == E_ref.dims
+    @test E.edge_maps == E_ref.edge_maps
+    @test j.comps == j_ref.comps
+    @test gens == gens_ref
+    @test MD.check_morphism(j).valid
+    C, q = TamerOp.AbelianCategories.cokernel_with_projection(j)
+    @test MD.check_morphism(q).valid
+    for (u, v) in FF.cover_edges(P)
+        @test C.edge_maps[u,v] * q.comps[u] == q.comps[v] * E.edge_maps[u,v]
     end
-end
-
-@testset "IndicatorResolutions cached cover-graph parity" begin
-    P = diamond_poset()
-    AB = TamerOp.AbelianCategories
-    field = CM.QQField()
-    K = CM.coeff_type(field)
-    c(x) = CM.coerce(field, x)
-    edge = Dict{Tuple{Int,Int}, Matrix{K}}(
-        (1, 2) => reshape(K[c(1), c(0)], 1, 2),
-        (1, 3) => reshape(K[c(0), c(1)], 1, 2),
-        (2, 4) => zeros(K, 0, 1),
-        (3, 4) => zeros(K, 0, 1),
-    )
-    M = MD.PModule{K}(P, [2, 1, 1, 0], edge; field=field)
-    FF.build_cache!(P; cover=true, updown=true)
-    cc = MD._get_cover_cache(P)
-    graph_lists = AB._cover_graph_lists(cc)
-    support0 = IR._nonzero_dim_vertices(M.dims)
-
-    E0_ref, iota0_ref, gens0_ref = IR._injective_hull(M; cache=cc, support_vertices=support0, threads=false)
-    E0_new, iota0_new, gens0_new = IR._injective_hull(M; cache=cc, support_vertices=support0, graph_lists=graph_lists, threads=false)
-    @test E0_new.dims == E0_ref.dims
-    @test E0_new.edge_maps == E0_ref.edge_maps
-    @test iota0_new.comps == iota0_ref.comps
-    @test gens0_new == gens0_ref
-
-    C0_ref, q0_ref = AB._cokernel_module(iota0_ref; cache=cc, active_vertices=support0)
-    C0_new, q0_new = AB._cokernel_module(iota0_new; cache=cc, active_vertices=support0, graph_lists=graph_lists)
-    @test C0_new.dims == C0_ref.dims
-    @test C0_new.edge_maps == C0_ref.edge_maps
-    @test q0_new.comps == q0_ref.comps
-
-    support1 = IR._nonzero_dim_vertices(C0_ref.dims)
-    E1_ref, j_ref, gens1_ref = IR._injective_hull(C0_ref; cache=cc, support_vertices=support1, threads=false)
-    E1_new, j_new, gens1_new = IR._injective_hull(C0_new; cache=cc, support_vertices=support1, graph_lists=graph_lists, threads=false)
-    @test E1_new.dims == E1_ref.dims
-    @test E1_new.edge_maps == E1_ref.edge_maps
-    @test j_new.comps == j_ref.comps
-    @test gens1_new == gens1_ref
-
-    C1_ref, q1_ref = AB._cokernel_module(j_ref; cache=cc, active_vertices=support1)
-    C1_new, q1_new = AB._cokernel_module(j_new; cache=cc, active_vertices=support1, graph_lists=graph_lists)
-    @test C1_new.dims == C1_ref.dims
-    @test C1_new.edge_maps == C1_ref.edge_maps
-    @test q1_new.comps == q1_ref.comps
 end
 
 @testset "IndicatorResolutions injective generator plan parity" begin
@@ -729,7 +699,7 @@ end
         (2, 4) => zeros(K, 0, 1),
         (3, 4) => zeros(K, 0, 1),
     )
-    M = MD.PModule{K}(P, [2, 1, 1, 0], edge; field=field)
+    M = MD.PModule{K}(P, [2, 1, 1, 0], edge)
     FF.build_cache!(P; cover=true, updown=true)
     cc = MD._get_cover_cache(P)
     support = IR._nonzero_dim_vertices(M.dims)
@@ -739,30 +709,8 @@ end
     @test E_plan.edge_maps == E_ref.edge_maps
     @test iota_plan.comps == iota_ref.comps
     @test gens_ref isa IR.InjectiveGenerators
-    @test [collect(g) for g in gens_ref] == IR._materialize_injective_gens(plan)
-    @test IR._principal_downsets_from_plan(P, plan) == IR._principal_downsets_from_gens(P, gens_ref)
-
-    old_min_socle = IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_SOCLE_VERTICES[]
-    old_min_gens = IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_TOTAL_GENS[]
-    old_min_hull = IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_TOTAL_HULL_DIMS[]
-    try
-        IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_SOCLE_VERTICES[] = 0
-        IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_TOTAL_GENS[] = 0
-        IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_TOTAL_HULL_DIMS[] = 0
-        E_packed, iota_packed, plan_packed = IR._injective_hull(M; cache=cc, support_vertices=support, materialize_gens=false, threads=false)
-        IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_SOCLE_VERTICES[] = typemax(Int)
-        IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_TOTAL_GENS[] = typemax(Int)
-        IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_TOTAL_HULL_DIMS[] = typemax(Int)
-        E_simple, iota_simple, plan_simple = IR._injective_hull(M; cache=cc, support_vertices=support, materialize_gens=false, threads=false)
-        @test E_packed.dims == E_simple.dims == E_ref.dims
-        @test E_packed.edge_maps == E_simple.edge_maps == E_ref.edge_maps
-        @test iota_packed.comps == iota_simple.comps == iota_ref.comps
-        @test [collect(g) for g in gens_ref] == IR._materialize_injective_gens(plan_packed) == IR._materialize_injective_gens(plan_simple)
-    finally
-        IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_SOCLE_VERTICES[] = old_min_socle
-        IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_TOTAL_GENS[] = old_min_gens
-        IR._INDICATOR_INJECTIVE_PACKED_PLAN_MIN_TOTAL_HULL_DIMS[] = old_min_hull
-    end
+    @test [collect(g) for g in gens_ref] == IR.materialize_generators(plan)
+    @test IR._principal_downsets_from_plan(P, plan) == [FF.principal_downset(P, u) for group in gens_ref for (u, _) in group]
 end
 
 @testset "IndicatorResolutions downset auto profile" begin
@@ -784,13 +732,12 @@ end
         for (u, v) in FF.cover_edges(P)
             edge[(u, v)] = zeros(K, dim, dim)
         end
-        MD.PModule{K}(P, fill(dim, FF.nvertices(P)), edge; field=field)
+        MD.PModule{K}(P, fill(dim, FF.nvertices(P)), edge)
     end
     P_small = grid_poset(4, 4)
     FF.build_cache!(P_small; cover=true, updown=true)
     small = zero_edge_module(P_small, 1)
     prof_small = IR._indicator_downset_auto_profile(small; maxlen=2)
-    @test prof_small.transport_reuse == false
     @test prof_small.injective_reuse == false
     @test prof_small.prefix_cache == false
 
@@ -798,7 +745,6 @@ end
     FF.build_cache!(P_mid; cover=true, updown=true)
     mid = zero_edge_module(P_mid, 2)
     prof_mid = IR._indicator_downset_auto_profile(mid; maxlen=2)
-    @test prof_mid.transport_reuse == true
     @test prof_mid.injective_reuse == true
     @test prof_mid.prefix_cache == false
 
@@ -806,18 +752,17 @@ end
     FF.build_cache!(P_big; cover=true, updown=true)
     big = zero_edge_module(P_big, 2)
     prof_big = IR._indicator_downset_auto_profile(big; maxlen=3)
-    @test prof_big.transport_reuse == true
     @test prof_big.injective_reuse == true
     @test prof_big.prefix_cache == false
 end
 
 @testset "A02 downset truncation keeps socle recomputation valid" begin
-    old_reuse = IR._INDICATOR_DOWNSET_COKERNEL_TRANSPORT_REUSE[]
-    old_vertices = IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_VERTICES[]
-    old_dims = IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_TOTAL_DIMS[]
+    old_reuse = IR._INDICATOR_DOWNSET_INJECTIVE_REUSE[]
+    old_vertices = IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_VERTICES[]
+    old_dims = IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_TOTAL_DIMS[]
     try
-        IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_VERTICES[] = 0
-        IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_TOTAL_DIMS[] = 0
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_VERTICES[] = 0
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_TOTAL_DIMS[] = 0
         with_fields(FIELDS_FULL) do field
             K = CM.coeff_type(field)
             P = diamond_poset()
@@ -828,7 +773,7 @@ end
             # At vertex 1 successive cokernels retain dimension one but their
             # outgoing maps change: the final socle must be recomputed.
             for reuse in (false, true)
-                IR._INDICATOR_DOWNSET_COKERNEL_TRANSPORT_REUSE[] = reuse
+                IR._INDICATOR_DOWNSET_INJECTIVE_REUSE[] = reuse
                 for cap in (nothing, 0, 1, 2, 3)
                     res = IR.downset_resolution(S4; maxlen=cap, threads=false)
                     E, dE = res
@@ -839,11 +784,11 @@ end
                         @test Matrix(dE[1]) == ones(K, 2, 1)
                     end
                     if top == 2
-                        @test FL.rank(field, dE[2]) == 1
+                        @test FL.rank(dE[2]) == 1
                         @test iszero(dE[2] * dE[1])
                     end
                     prof = IR._indicator_downset_auto_profile(S4; maxlen=cap)
-                    @test prof.injective_reuse == prof.transport_reuse == (reuse && (cap === nothing || cap > 1))
+                    @test prof.injective_reuse == (reuse && (cap === nothing || cap > 1))
                     if cap !== nothing
                         dims = DF.ext_dimensions_via_indicator_resolutions(P1f, S4f; maxlen=cap, verify=true)
                         expected_top = cap == 0 ? -1 : cap == 1 ? 0 : 2
@@ -858,9 +803,9 @@ end
             end
         end
     finally
-        IR._INDICATOR_DOWNSET_COKERNEL_TRANSPORT_REUSE[] = old_reuse
-        IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_VERTICES[] = old_vertices
-        IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_TOTAL_DIMS[] = old_dims
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE[] = old_reuse
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_VERTICES[] = old_vertices
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_TOTAL_DIMS[] = old_dims
     end
 end
 
@@ -875,7 +820,7 @@ end
         (2, 4) => zeros(K, 0, 1),
         (3, 4) => zeros(K, 0, 1),
     )
-    M = MD.PModule{K}(P, [2, 1, 1, 0], edge; field=field)
+    M = MD.PModule{K}(P, [2, 1, 1, 0], edge)
     FF.build_cache!(P; cover=true, updown=true)
     cc = MD._get_cover_cache(P)
     F_ref, pi_ref, gens_ref = IR.projective_cover(M; cache=cc, threads=false)
@@ -884,8 +829,8 @@ end
     @test F_plan.edge_maps == F_ref.edge_maps
     @test pi_plan.comps == pi_ref.comps
     @test gens_ref isa IR.ProjectiveGenerators
-    @test [collect(g) for g in gens_ref] == IR._materialize_projective_gens(plan)
-    @test IR._principal_upsets_from_plan(P, plan) == IR._principal_upsets_from_gens(P, gens_ref)
+    @test [collect(g) for g in gens_ref] == IR.materialize_generators(plan)
+    @test IR._principal_upsets_from_plan(P, plan) == [FF.principal_upset(P, u) for group in gens_ref for (u, _) in group]
 end
 
 @testset "IndicatorResolutions explicit workspace/cache parity" begin
@@ -898,13 +843,13 @@ end
     Phi = spzeros(K, 1, 2)
     Phi[1, 1] = CM.coerce(field, 1)
     Phi[1, 2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
+    H = FF.FringeModule{K}(P, U, D, Phi)
     M = IR.pmodule_from_fringe(H)
 
     FF.build_cache!(P; cover=true, updown=true)
     cc = MD._get_cover_cache(P)
     memo = IR._indicator_new_array_memo(K, FF.nvertices(P))
-    ws = IR._new_resolution_workspace(K, FF.nvertices(P))
+    ws = IR._new_resolution_workspace(K)
 
     F_ref, dF_ref = IR.upset_resolution(M; maxlen=3, threads=false)
     E_ref, dE_ref = IR.downset_resolution(M; maxlen=3, threads=false)
@@ -932,88 +877,6 @@ end
     @test dE_opt == dE_ref
 end
 
-@testset "IndicatorResolutions downset support narrowing parity" begin
-    P = diamond_poset()
-    field = CM.QQField()
-    K = CM.coeff_type(field)
-
-    U = [FF.principal_upset(P, 2), FF.principal_upset(P, 3)]
-    D = [FF.principal_downset(P, 4)]
-    Phi = spzeros(K, 1, 2)
-    Phi[1, 1] = CM.coerce(field, 1)
-    Phi[1, 2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
-    M = IR.pmodule_from_fringe(H)
-
-    old = IR._INDICATOR_DOWNSET_SUPPORT_NARROWING[]
-    try
-        IR._INDICATOR_DOWNSET_SUPPORT_NARROWING[] = false
-        E_off, dE_off = IR.downset_resolution(M; maxlen=3, threads=false)
-        IR._INDICATOR_DOWNSET_SUPPORT_NARROWING[] = true
-        E_on, dE_on = IR.downset_resolution(M; maxlen=3, threads=false)
-        @test length(E_on) == length(E_off)
-        @test dE_on == dE_off
-        @test [length(E.D0) for E in E_on] == [length(E.D0) for E in E_off]
-    finally
-        IR._INDICATOR_DOWNSET_SUPPORT_NARROWING[] = old
-    end
-end
-
-@testset "IndicatorResolutions downset frontier-vertices parity" begin
-    P = diamond_poset()
-    field = CM.QQField()
-    K = CM.coeff_type(field)
-
-    U = [FF.principal_upset(P, 2), FF.principal_upset(P, 3)]
-    D = [FF.principal_downset(P, 4)]
-    Phi = spzeros(K, 1, 2)
-    Phi[1, 1] = CM.coerce(field, 1)
-    Phi[1, 2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
-    M = IR.pmodule_from_fringe(H)
-
-    old = IR._INDICATOR_DOWNSET_FRONTIER_VERTICES[]
-    try
-        IR._INDICATOR_DOWNSET_FRONTIER_VERTICES[] = false
-        E_off, dE_off = IR.downset_resolution(M; maxlen=3, threads=false)
-        IR._INDICATOR_DOWNSET_FRONTIER_VERTICES[] = true
-        E_on, dE_on = IR.downset_resolution(M; maxlen=3, threads=false)
-        @test length(E_on) == length(E_off)
-        @test dE_on == dE_off
-        @test [length(E.D0) for E in E_on] == [length(E.D0) for E in E_off]
-    finally
-        IR._INDICATOR_DOWNSET_FRONTIER_VERTICES[] = old
-    end
-end
-
-@testset "IndicatorResolutions upset active-source delta parity" begin
-    P = diamond_poset()
-    field = CM.QQField()
-    K = CM.coeff_type(field)
-
-    U = [FF.principal_upset(P, 2), FF.principal_upset(P, 3)]
-    D = [FF.principal_downset(P, 4)]
-    Phi = spzeros(K, 1, 2)
-    Phi[1, 1] = CM.coerce(field, 1)
-    Phi[1, 2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
-    M = IR.pmodule_from_fringe(H)
-
-    old = IR._INDICATOR_UPSET_ACTIVE_SOURCE_DELTA[]
-    try
-        IR._INDICATOR_UPSET_ACTIVE_SOURCE_DELTA[] = false
-        F_ref, dF_ref = IR.upset_resolution(M; maxlen=3, threads=false)
-
-        IR._INDICATOR_UPSET_ACTIVE_SOURCE_DELTA[] = true
-        F_opt, dF_opt = IR.upset_resolution(M; maxlen=3, threads=false)
-
-        @test length(F_opt) == length(F_ref)
-        @test dF_opt == dF_ref
-    finally
-        IR._INDICATOR_UPSET_ACTIVE_SOURCE_DELTA[] = old
-    end
-end
-
 @testset "IndicatorResolutions fringe wrapper parity" begin
     P = diamond_poset()
     field = CM.QQField()
@@ -1024,7 +887,7 @@ end
     Phi = spzeros(K, 1, 2)
     Phi[1, 1] = CM.coerce(field, 1)
     Phi[1, 2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
+    H = FF.FringeModule{K}(P, U, D, Phi)
     M = IR.pmodule_from_fringe(H)
 
     F_ref, dF_ref = IR.upset_resolution(M; maxlen=3, threads=false)
@@ -1050,7 +913,7 @@ end
     Phi[2, 3] = CM.coerce(field, 1)
     Phi[3, 2] = CM.coerce(field, 1)
     Phi[3, 3] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
+    H = FF.FringeModule{K}(P, U, D, Phi)
 
     M = IR.pmodule_from_fringe(H)
     H2 = IR.fringe_presentation(M)
@@ -1074,7 +937,7 @@ end
     Phi[2, 3] = CM.coerce(field, 1)
     Phi[3, 2] = CM.coerce(field, 1)
     Phi[3, 3] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
+    H = FF.FringeModule{K}(P, U, D, Phi)
     M = IR.pmodule_from_fringe(H)
 
     cover = IR.projective_cover(M; threads=false)
@@ -1195,7 +1058,7 @@ end
     Phi = spzeros(K, 1, 2)
     Phi[1, 1] = CM.coerce(field, 1)
     Phi[1, 2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
+    H = FF.FringeModule{K}(P, U, D, Phi)
 
     rc_fresh = CM.ResolutionCache()
     F_fresh, dF_fresh, E_fresh, dE_fresh = IR.indicator_resolutions(H, H; maxlen=3, threads=false, cache=rc_fresh)
@@ -1244,7 +1107,7 @@ end
     Phi = spzeros(K, 1, 2)
     Phi[1, 1] = CM.coerce(field, 1)
     Phi[1, 2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
+    H = FF.FringeModule{K}(P, U, D, Phi)
 
     payload = IR.indicator_resolutions(H, H; maxlen=3, threads=false)
     key = CM._resolution_key3(H, H, 3)
@@ -1292,13 +1155,13 @@ end
     Phi = spzeros(K, 1, 2)
     Phi[1, 1] = CM.coerce(field, 1)
     Phi[1, 2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
+    H = FF.FringeModule{K}(P, U, D, Phi)
     M = IR.pmodule_from_fringe(H)
 
     FF.build_cache!(P; cover=true, updown=true)
     cc = MD._get_cover_cache(P)
     memo = IR._indicator_new_array_memo(K, FF.nvertices(P))
-    ws = IR._new_resolution_workspace(K, FF.nvertices(P))
+    ws = IR._new_resolution_workspace(K)
 
     F_ref, dF_ref = IR.upset_resolution(M; maxlen=3, threads=false)
     E_ref, dE_ref = IR.downset_resolution(M; maxlen=3, threads=false)
@@ -1326,63 +1189,35 @@ end
     @test dE_thr == dE_ref
 end
 
-@testset "IndicatorResolutions batched map_leq cache helper parity" begin
-    P = chain_poset(4)
-    field = CM.QQField()
-    K = CM.coeff_type(field)
-
-    U = [FF.principal_upset(P, 1), FF.principal_upset(P, 2)]
-    D = [FF.principal_downset(P, 3), FF.principal_downset(P, 4)]
-    Phi = spzeros(K, 2, 2)
-    Phi[1, 1] = CM.coerce(field, 1)
-    Phi[2, 2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
-    M = IR.pmodule_from_fringe(H)
-
-    FF.build_cache!(P; cover=true, updown=true)
+@testset "IndicatorResolutions structure maps with partial and shared memos" begin
+    # Each stalk has a constant summand and a simple. Every comparable
+    # pair occurs in the cover and again in the hull, in opposite groups.
+    n = 12
+    P = chain_poset(n)
+    K = CM.coeff_type(CM.F3())
+    maps = Dict(e => sparse(K[1 0; 0 0]) for e in FF.cover_edges(P))
+    M = MD.PModule{K}(P, fill(2, n), maps)
     cc = MD._get_cover_cache(P)
-    memo = IR._indicator_new_array_memo(K, FF.nvertices(P))
-
-    pairs = Tuple{Int,Int}[(1, 2), (1, 4), (2, 4), (1, 4)]
-    mats = IR._map_leq_cached_many_indicator(M, pairs, cc, memo)
-    for i in eachindex(pairs)
-        u, v = pairs[i]
-        @test mats[i] == MD.map_leq(M, u, v; cache=cc)
-        @test IR._indicator_memo_get(memo, FF.nvertices(P), u, v) !== nothing
-    end
-end
-
-@testset "IndicatorResolutions map_leq_fill_memo threshold paths parity" begin
-    P = chain_poset(4)
-    field = CM.QQField()
-    K = CM.coeff_type(field)
-
-    U = [FF.principal_upset(P, 1), FF.principal_upset(P, 2)]
-    D = [FF.principal_downset(P, 3), FF.principal_downset(P, 4)]
-    Phi = spzeros(K, 2, 2)
-    Phi[1, 1] = CM.coerce(field, 1)
-    Phi[2, 2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
-    M = IR.pmodule_from_fringe(H)
-
-    FF.build_cache!(P; cover=true, updown=true)
-    cc = MD._get_cover_cache(P)
-    n = FF.nvertices(P)
+    reference = IR._indicator_resolutions_from_pmodules(M, M; maxlen=1, threads=false)
+    ws = IR._new_resolution_workspace(K)
     memo = IR._indicator_new_array_memo(K, n)
-    ws = IR._new_resolution_workspace(K, n)
-
-    small_pairs = Tuple{Int,Int}[(1, 2), (1, 4)]
-    IR._map_leq_fill_memo_indicator!(M, small_pairs, cc, memo, ws)
-    for (u, v) in small_pairs
+    A = Matrix(MD.map_leq(M, 1, n; cache=cc))
+    IR._indicator_memo_set!(memo, n, 1, n, A)
+    pool = IdDict{Any,Vector{Union{Nothing,Matrix{K}}}}()
+    up = IR.upset_resolution(M; maxlen=1, map_memo=memo, map_memo_pool=pool, workspace=ws)
+    @test pool[M] === memo
+    @test length(pool) == 2
+    @test IR._indicator_memo_get(memo, n, 1, n) === A
+    for u in 1:n, v in u:n
         @test IR._indicator_memo_get(memo, n, u, v) == MD.map_leq(M, u, v; cache=cc)
     end
-
-    fill!(memo, nothing)
-    large_pairs = Tuple{Int,Int}[(1, 2), (1, 3), (1, 4), (2, 3), (2, 4)]
-    IR._map_leq_fill_memo_indicator!(M, large_pairs, cc, memo, ws)
-    for (u, v) in large_pairs
-        @test IR._indicator_memo_get(memo, n, u, v) == MD.map_leq(M, u, v; cache=cc)
-    end
+    down = IR.downset_resolution(M; maxlen=1, map_memo_pool=pool, workspace=ws)
+    @test length(pool) == 3
+    @test IR._indicator_memo_get(memo, n, 1, n) === A
+    @test up.differentials == reference.upset.differentials
+    @test down.differentials == reference.downset.differentials
+    @test up.augmentation_map.comps == IR.upset_resolution(M; maxlen=0).augmentation_map.comps
+    @test down.coaugmentation_map.comps == IR.downset_resolution(M; maxlen=0).coaugmentation_map.comps
 end
 
 @testset "AbelianCategories structural selector kernel/cokernel path" begin
@@ -1393,18 +1228,17 @@ end
 
     edge_dom = Dict{Tuple{Int,Int}, Matrix{K}}((1, 2) => I2)
     edge_cod = Dict{Tuple{Int,Int}, Matrix{K}}((1, 2) => I2)
-    Dom = MD.PModule{K}(P, [2, 2], edge_dom; field=field)
-    Cod = MD.PModule{K}(P, [2, 2], edge_cod; field=field)
+    Dom = MD.PModule{K}(P, [2, 2], edge_dom)
+    Cod = MD.PModule{K}(P, [2, 2], edge_cod)
 
     S = zeros(K, 2, 2)
     S[1, 1] = one(K)
     f = MD.PMorphism{K}(Dom, Cod, [S, S])
 
     AB = TamerOp.AbelianCategories
-    @test AB._is_partial_permutation(field, S)
 
     Kmod, iota = AB.kernel_with_inclusion(f)
-    Cmod, q = AB._cokernel_module(f)
+    Cmod, q = AB.cokernel_with_projection(f)
 
     @test Kmod.dims == [1, 1]
     @test Cmod.dims == [1, 1]
@@ -1423,7 +1257,7 @@ end
     T[1, 2] = one(K)
     g = MD.PMorphism{K}(Dom, Cod, [T, T])
     K2, i2 = AB.kernel_with_inclusion(g)
-    C2, q2 = AB._cokernel_module(g)
+    C2, q2 = AB.cokernel_with_projection(g)
     @test K2.dims == [1, 1]
     @test C2.dims == [1, 1]
     @test size(i2.comps[1]) == (2, 1)
@@ -1439,14 +1273,14 @@ end
     I2 = Matrix{K}(I, 2, 2)
     I3 = Matrix{K}(I, 3, 3)
 
-    dom1 = MD.PModule{K}(P, [2, 2], Dict{Tuple{Int,Int}, Matrix{K}}((1, 2) => I2); field=field)
-    cod1 = MD.PModule{K}(P, [2, 2], Dict{Tuple{Int,Int}, Matrix{K}}((1, 2) => I2); field=field)
+    dom1 = MD.PModule{K}(P, [2, 2], Dict{Tuple{Int,Int}, Matrix{K}}((1, 2) => I2))
+    cod1 = MD.PModule{K}(P, [2, 2], Dict{Tuple{Int,Int}, Matrix{K}}((1, 2) => I2))
     S = zeros(K, 2, 2)
     S[1, 1] = one(K)
     f1 = MD.PMorphism{K}(dom1, cod1, [S, S])
 
-    dom2 = MD.PModule{K}(P, [3, 3], Dict{Tuple{Int,Int}, Matrix{K}}((1, 2) => I3); field=field)
-    cod2 = MD.PModule{K}(P, [3, 3], Dict{Tuple{Int,Int}, Matrix{K}}((1, 2) => I3); field=field)
+    dom2 = MD.PModule{K}(P, [3, 3], Dict{Tuple{Int,Int}, Matrix{K}}((1, 2) => I3))
+    cod2 = MD.PModule{K}(P, [3, 3], Dict{Tuple{Int,Int}, Matrix{K}}((1, 2) => I3))
     S3 = zeros(K, 3, 3)
     S3[1:2, 1:2] .= S
     f2 = MD.PMorphism{K}(dom2, cod2, [S3, S3])
@@ -1459,51 +1293,46 @@ end
     @test K_inc.dims == K_ref.dims
     @test i_inc.comps == i_ref.comps
 
-    m1 = MD.PModule{K}(P, [2, 2], Dict{Tuple{Int,Int}, Matrix{K}}((1, 2) => I2); field=field)
-    e1 = MD.PModule{K}(P, [2, 2], Dict{Tuple{Int,Int}, Matrix{K}}((1, 2) => I2); field=field)
+    i_inc.comps[1][1,1] = one(K)
+    _, again = AB.kernel_with_inclusion(f2; incremental_cache=kcache)
+    @test again.comps == i_ref.comps
+
+    # With two equal unit columns, appending a zero column changes where
+    # the relation appears in the ordinary basis ordering.
+    repeated = MD.PMorphism(dom1, cod1, [K[1 1; 0 0] for _ in 1:2])
+    extended = MD.PMorphism(dom2, cod2, [K[1 1 0; 0 0 0; 0 0 0] for _ in 1:2])
+    cache = Any[]
+    AB.kernel_with_inclusion(repeated; incremental_cache=cache)
+    _, updated = AB.kernel_with_inclusion(extended; incremental_cache=cache)
+    @test updated.comps == last(AB.kernel_with_inclusion(extended)).comps
+
+    m1 = MD.PModule{K}(P, [2, 2], Dict{Tuple{Int,Int}, Matrix{K}}((1, 2) => I2))
+    e1 = MD.PModule{K}(P, [2, 2], Dict{Tuple{Int,Int}, Matrix{K}}((1, 2) => I2))
     iota1 = MD.PMorphism{K}(m1, e1, [S, S])
 
-    m2 = MD.PModule{K}(P, [3, 3], Dict{Tuple{Int,Int}, Matrix{K}}((1, 2) => I3); field=field)
-    e2 = MD.PModule{K}(P, [3, 3], Dict{Tuple{Int,Int}, Matrix{K}}((1, 2) => I3); field=field)
+    m2 = MD.PModule{K}(P, [3, 3], Dict{Tuple{Int,Int}, Matrix{K}}((1, 2) => I3))
+    e2 = MD.PModule{K}(P, [3, 3], Dict{Tuple{Int,Int}, Matrix{K}}((1, 2) => I3))
     iota2 = MD.PMorphism{K}(m2, e2, [S3, S3])
 
     ccache = Any[]
-    AB._cokernel_module(iota1; incremental_cache=ccache)
-    C_inc, q_inc = AB._cokernel_module(iota2; incremental_cache=ccache)
-    C_ref, q_ref = AB._cokernel_module(iota2)
+    AB.cokernel_with_projection(iota1; incremental_cache=ccache)
+    C_inc, q_inc = AB.cokernel_with_projection(iota2; incremental_cache=ccache)
+    C_ref, q_ref = AB.cokernel_with_projection(iota2)
     @test C_inc.dims == C_ref.dims
     @test q_inc.comps == q_ref.comps
-end
 
-@testset "IndicatorResolutions map batch plan reuse in workspace" begin
-    P = diamond_poset()
-    field = CM.QQField()
-    K = CM.coeff_type(field)
-
-    U = [FF.principal_upset(P, 2), FF.principal_upset(P, 3)]
-    D = [FF.principal_downset(P, 4)]
-    Phi = spzeros(K, 1, 2)
-    Phi[1, 1] = CM.coerce(field, 1)
-    Phi[1, 2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
-    M = IR.pmodule_from_fringe(H)
-
-    ws = IR._new_resolution_workspace(K, FF.nvertices(P))
-    memo = IR._indicator_new_array_memo(K, FF.nvertices(P))
-    old_thresh = IR.INDICATOR_MAP_BATCH_THRESHOLD[]
-    try
-        IR.INDICATOR_MAP_BATCH_THRESHOLD[] = 1
-        IR.projective_cover(M; map_memo=memo, workspace=ws, threads=false)
-        n1 = length(ws.map_batch_cache)
-        IR.projective_cover(M; map_memo=memo, workspace=ws, threads=false)
-        n2 = length(ws.map_batch_cache)
-        IR.injective_hull(M; map_memo=memo, workspace=ws, threads=false)
-        n3 = length(ws.map_batch_cache)
-        @test n1 > 0
-        @test n2 == n1
-        @test n3 >= n2
-    finally
-        IR.INDICATOR_MAP_BATCH_THRESHOLD[] = old_thresh
+    # A cache must not take object identity as evidence of unchanged entries.
+    for (f, compute, cache) in ((f2, AB.kernel_with_inclusion, kcache),
+                                (iota2, AB.cokernel_with_projection, ccache))
+        for A in f.comps
+            A[2,2] = one(K)
+        end
+        changed, witness = compute(f; incremental_cache=cache)
+        fresh, expected = compute(f)
+        @test changed.dims == fresh.dims == [1,1]
+        @test changed.edge_maps == fresh.edge_maps
+        @test witness.comps == expected.comps
+        @test MD.check_morphism(witness).valid
     end
 end
 
@@ -1517,7 +1346,7 @@ end
     Phi = spzeros(K, 1, 2)
     Phi[1, 1] = CM.coerce(field, 1)
     Phi[1, 2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
+    H = FF.FringeModule{K}(P, U, D, Phi)
     M = IR.pmodule_from_fringe(H)
 
     old_up = IR.INDICATOR_INCREMENTAL_LINALG[]
@@ -1557,7 +1386,7 @@ end
     Phi = spzeros(K, 1, 2)
     Phi[1, 1] = CM.coerce(field, 1)
     Phi[1, 2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
+    H = FF.FringeModule{K}(P, U, D, Phi)
     M0 = IR.pmodule_from_fringe(H)
     M = M0
     for _ in 1:5
@@ -1574,20 +1403,47 @@ end
         IR.INDICATOR_UPSET_PREFIX_CACHE_MIN_VERTICES[] = 1
         IR.INDICATOR_UPSET_PREFIX_CACHE_MIN_TOTAL_DIMS[] = 0
         IR._clear_indicator_prefix_caches!()
-        F1, dF1 = IR.upset_resolution(M; maxlen=1, threads=false)
-        E1, dE1 = IR.downset_resolution(M; maxlen=1, threads=false)
-        @test length(dF1) <= 1
-        @test length(dE1) <= 1
-        @test IR._upset_prefix_steps(M) == length(dF1)
-
-        F2, dF2 = IR.upset_resolution(M; maxlen=2, threads=false)
-        E2, dE2 = IR.downset_resolution(M; maxlen=2, threads=false)
-        @test length(F2) >= length(F1)
-        @test length(E2) >= length(E1)
-        @test length(dF2) >= length(dF1)
-        @test length(dE2) >= length(dE1)
-        @test IR._upset_prefix_steps(M) == length(dF2)
+        # Repeated copies of the bottom simple give two nonzero steps.
+        S = MD.PModule{K}(P, [16,0,0,0],
+            Dict(e => zeros(K, 0, e[1] == 1 ? 16 : 0) for e in FF.cover_edges(P)))
+        for source in (M, S)
+            @test IR._indicator_upset_auto_profile(source; maxlen=1).prefix_cache
+            saved = 0
+            for cap in (1, 2, 4, 1, 2)
+                fresh = IR.upset_resolution(source; maxlen=cap, cache=MD._get_cover_cache(P), threads=false)
+                cached = IR.upset_resolution(source; maxlen=cap, threads=false)
+                @test cached.differentials == fresh.differentials
+                @test cached.augmentation_map.comps == fresh.augmentation_map.comps
+                @test cached.augmentation_map.dom.dims == fresh.augmentation_map.dom.dims
+                @test cached.augmentation_map.dom.edge_maps == fresh.augmentation_map.dom.edge_maps
+                @test IR.generator_count_by_degree(cached) == IR.generator_count_by_degree(fresh)
+                @test IR.generator_blocks.(cached.generator_plans) == IR.generator_blocks.(fresh.generator_plans)
+                saved = max(saved, length(fresh.differentials))
+                @test IR._upset_prefix_steps(source) == saved
+                # A caller can mutate its own result without corrupting a later request.
+                fill!(nonzeros(first(cached.differentials)), zero(K))
+                fill!(IR.generator_blocks(first(cached.generator_plans)), 0)
+                foreach(B -> fill!(B, zero(K)), cached.augmentation_map.comps)
+                cover = cached.augmentation_map.dom
+                fill!(cover.dims, 0)
+                for (u, v) in FF.cover_edges(P)
+                    fill!(nonzeros(cover.edge_maps[u, v]), zero(K))
+                end
+            end
+        end
+        IR._clear_indicator_prefix_caches!()
+        @test IR._upset_prefix_steps(S) == 0
+        # Requests for overlapping prefixes may arrive in any order.
+        caps = (1, 2, 4, 1)
+        tasks = [Threads.@spawn(IR.upset_resolution(S; maxlen=cap, threads=true)) for cap in caps]
+        for (cap, res) in zip(caps, fetch.(tasks))
+            exact = IR.upset_resolution(S; maxlen=cap, cache=MD._get_cover_cache(P), threads=false)
+            @test res.differentials == exact.differentials
+            @test IR.generator_blocks.(res.generator_plans) == IR.generator_blocks.(exact.generator_plans)
+        end
+        @test IR._upset_prefix_steps(S) == 2
     finally
+        IR._clear_indicator_prefix_caches!()
         IR.INDICATOR_PREFIX_CACHE_ENABLED[] = old_up_prefix
         IR.INDICATOR_UPSET_PREFIX_CACHE_MIN_STEPS[] = old_up_steps
         IR.INDICATOR_UPSET_PREFIX_CACHE_MIN_VERTICES[] = old_up_vertices
@@ -1620,7 +1476,7 @@ end
     Phi = spzeros(K, 1, 2)
     Phi[1,1] = CM.coerce(field, 1)
     Phi[1,2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi; field=field)
+    H = FF.FringeModule{K}(P, U, D, Phi)
 
     M = IR.pmodule_from_fringe(H)
 
@@ -2096,7 +1952,7 @@ end
     edge[(1, 2)] = K[c(2) c(0); c(0) c(3)]
     edge[(2, 3)] = K[c(5) c(0); c(0) c(7)]
     edge[(3, 4)] = K[c(11) c(0); c(0) c(13)]
-    M = MD.PModule{K}(P, dims, edge; field=field)
+    M = MD.PModule{K}(P, dims, edge)
     for d in CM._task_local_values(M.map_compose)
         empty!(d)
     end
@@ -2132,7 +1988,7 @@ end
         (3, 4) => K[c(1) c(0); c(3) c(1)],
         (4, 5) => K[c(1) c(2); c(0) c(1)],
     )
-    M = MD.PModule{K}(P, dims, edge; field=field)
+    M = MD.PModule{K}(P, dims, edge)
     MD._clear_map_leq_memo!(M)
 
     A15 = MD.map_leq(M, 1, 5; cache=cc)
@@ -2161,7 +2017,7 @@ end
         (2, 3) => reshape([c(3)], 1, 1),
         (3, 4) => reshape([c(5)], 1, 1),
     )
-    M1 = MD.PModule{K}(P1, dims1, edge1; field=field)
+    M1 = MD.PModule{K}(P1, dims1, edge1)
     cc1 = MD._get_cover_cache(P1)
     FF._clear_chain_parent_cache!(cc1)
     for d in CM._task_local_values(M1.map_compose)
@@ -2185,7 +2041,7 @@ end
             c(0) c(2)
         ],
     )
-    M2 = MD.PModule{K}(P2, dims2, edge2; field=field)
+    M2 = MD.PModule{K}(P2, dims2, edge2)
     cc2 = MD._get_cover_cache(P2)
     FF._clear_chain_parent_cache!(cc2)
     for d in CM._task_local_values(M2.map_compose)
@@ -2215,7 +2071,7 @@ end
     edge[(2, 4)] = reshape([c(5)], 1, 1)   # composite 10
     edge[(1, 3)] = reshape([c(1)], 1, 1)
     edge[(3, 4)] = reshape([c(10)], 1, 1)  # composite also 10
-    M = MD.PModule{K}(P, dims, edge; field=field)
+    M = MD.PModule{K}(P, dims, edge)
     for d in CM._task_local_values(M.map_compose)
         empty!(d)
     end
@@ -2241,8 +2097,8 @@ end
         (2, 3) => K[c(7) c(0); c(0) c(11)],
         (3, 4) => K[c(13) c(0); c(0) c(17)],
     )
-    M1 = MD.PModule{K}(P, dims, edgeA; field=field)
-    M2 = MD.PModule{K}(P, dims, edgeB; field=field)
+    M1 = MD.PModule{K}(P, dims, edgeA)
+    M2 = MD.PModule{K}(P, dims, edgeB)
 
     cc = MD._get_cover_cache(P)
     FF._clear_chain_parent_cache!(cc)
@@ -2278,7 +2134,7 @@ end
         (2, 3) => reshape([c(3)], 1, 1),
         (3, 4) => reshape([c(5)], 1, 1),
     )
-    M = MD.PModule{K}(P, dims, edge; field=field)
+    M = MD.PModule{K}(P, dims, edge)
     cc = MD._get_cover_cache(P)
     FF._clear_chain_parent_cache!(cc)
     for d in CM._task_local_values(M.map_compose)
@@ -2313,7 +2169,7 @@ end
     @inbounds for u in 1:6
         edge[(u, u + 1)] = K[c(1) c(2); c(0) c(1)]
     end
-    M = MD.PModule{K}(P, dims, edge; field=field)
+    M = MD.PModule{K}(P, dims, edge)
     cc = MD._get_cover_cache(P)
     old_min = MD.MAP_LEQ_MANY_PLAN_MIN_LEN[]
     try
@@ -2348,7 +2204,7 @@ end
     for (u, v) in FF.cover_edges(P)
         edge[(u, v)] = K[c(1) c(1); c(0) c(1)]
     end
-    M = MD.PModule{K}(P, dims, edge; field=field)
+    M = MD.PModule{K}(P, dims, edge)
     cc = MD._get_cover_cache(P)
     pairs = Tuple{Int,Int}[
         (1, 256), (2, 256), (17, 256), (18, 256),
@@ -2391,7 +2247,7 @@ end
     for (u, v) in FF.cover_edges(P)
         edge[(u, v)] = K[c(1) c(1); c(0) c(1)]
     end
-    M = MD.PModule{K}(P, dims, edge; field=field)
+    M = MD.PModule{K}(P, dims, edge)
     cc = MD._get_cover_cache(P)
 
     function long_hops(u, v)
@@ -2467,7 +2323,7 @@ end
     for (u, v) in FF.cover_edges(P)
         edge[(u, v)] = K[c(1) c(1); c(0) c(1)]
     end
-    M = MD.PModule{K}(P, dims, edge; field=field)
+    M = MD.PModule{K}(P, dims, edge)
     cc = MD._get_cover_cache(P)
 
     pairs = Tuple{Int,Int}[]
@@ -2534,7 +2390,7 @@ end
     for (u, v) in FF.cover_edges(P)
         edge[(u, v)] = K[c(1) c(1); c(0) c(1)]
     end
-    M = MD.PModule{K}(P, dims, edge; field=field)
+    M = MD.PModule{K}(P, dims, edge)
     cc = MD._get_cover_cache(P)
 
     function long_hops(u, v)
@@ -2636,7 +2492,7 @@ end
     @inbounds for u in 1:6
         edge[(u, u + 1)] = K[c(1) c(2); c(0) c(1)]
     end
-    M = MD.PModule{K}(P, dims, edge; field=field)
+    M = MD.PModule{K}(P, dims, edge)
     cc = MD._get_cover_cache(P)
     old_min = MD.MAP_LEQ_MANY_PLAN_MIN_LEN[]
     try
@@ -2705,7 +2561,7 @@ end
         (2, 4) => reshape([c(5)], 1, 1),
         (3, 4) => reshape([c(10)], 1, 1),
     )
-    M = MD.PModule{K}(P, dims, edge; field=field)
+    M = MD.PModule{K}(P, dims, edge)
 
     # map_leq contracts
     @test_throws ErrorException MD.map_leq(M, 0, 1; cache=cc)
@@ -2749,7 +2605,7 @@ end
         (1, 2) => reshape([c(2)], 1, 1),
         (2, 3) => reshape([c(3)], 1, 1),
     )
-    M = MD.PModule{K}(P, dims, edge; field=field)
+    M = MD.PModule{K}(P, dims, edge)
 
     # opts.cache should be equivalent to cache keyword.
     A_kw = MD.map_leq(M, 1, 3; cache=cc)
@@ -2766,14 +2622,13 @@ end
         (1, 2) => reshape([c(1), c(2)], 2, 1),  # wrong row count for dims[2] == 1
         (2, 3) => reshape([c(1)], 1, 1),
     )
-    @test_throws ErrorException MD.PModule{K}(P, dims, bad_edge; field=field)
-    M_bad = MD.PModule{K}(P, dims, bad_edge; field=field, opts=OPT.ModuleOptions(check_sizes=false))
+    @test_throws ErrorException MD.PModule{K}(P, dims, bad_edge)
+    M_bad = MD.PModule{K}(P, dims, bad_edge;  opts=OPT.ModuleOptions(check_sizes=false))
     @test M_bad.dims == dims
 
     # Passing both explicit keyword and non-default opts is rejected.
     @test_throws ErrorException MD.PModule{K}(
         P, dims, edge;
-        field=field,
         check_sizes=false,
         opts=OPT.ModuleOptions(check_sizes=false),
     )
@@ -2801,7 +2656,7 @@ end
         for (u, v) in FF.cover_edges(P)
             edge[(u, v)] = reshape([oneK], 1, 1)
         end
-        M = MD.PModule{K}(P, dims, edge; field=field)
+        M = MD.PModule{K}(P, dims, edge)
         for d in CM._task_local_values(M.map_compose)
             empty!(d)
         end
@@ -2833,8 +2688,8 @@ end
         (1, 2) => sparse([4, 9], [5, 11], K[c(7), c(11)], dimsB[2], dimsB[1]),
     )
 
-    A = MD.PModule{K}(P, dimsA, edgeA; field=field)
-    B = MD.PModule{K}(P, dimsB, edgeB; field=field)
+    A = MD.PModule{K}(P, dimsA, edgeA)
+    B = MD.PModule{K}(P, dimsB, edgeB)
     S = MD.direct_sum(A, B)
     @test S.edge_maps.maps_from_pred[2][1] isa SparseMatrixCSC{K,Int}
     M12 = S.edge_maps[1, 2]
@@ -2855,10 +2710,10 @@ end
         (1, 2) => reshape(K[oneK, oneK, oneK, oneK], 2, 2),
         (2, 3) => reshape(K[oneK, oneK, oneK, oneK], 2, 2),
     )
-    M = MD.PModule{K}(P, dims, edge; field=field)
+    M = MD.PModule{K}(P, dims, edge)
     cc = MD._get_cover_cache(P)
 
-    @test M isa MD.PModule{K,typeof(field),Matrix{K},typeof(P)}
+    @test M isa MD.PModule{K,Matrix{K},typeof(P)}
 
     A22 = MD.map_leq(M, 2, 2; cache=cc)
     B22 = MD.map_leq(M, 2, 2; cache=cc)
@@ -2885,7 +2740,7 @@ end
     try
         MD.MAP_LEQ_DENSE_MEMO_MIN_ENTRIES[] = 1
         MD.MAP_LEQ_DENSE_MEMO_MAX_ENTRIES_PER_TASK[] = 10_000
-        M = MD.PModule{K}(P, dims, edge; field=field)
+        M = MD.PModule{K}(P, dims, edge)
         cc = MD._get_cover_cache(P)
 
         @test M.map_compose_dense !== nothing
@@ -2909,7 +2764,7 @@ end
 
 @testset "direct_sum route policy picks dense for high-density sparse inputs" begin
     P = chain_poset(2)
-    field = CM.RealField(Float64; rtol=1e-10, atol=1e-12)
+    field = CM.Fp(5)
     K = CM.coeff_type(field)
     dims = [64, 64]
 
@@ -2942,14 +2797,14 @@ end
         MD.DIRECT_SUM_SPARSE_MIN_TOTAL_ENTRIES[] = 1
 
         Slow = MD.direct_sum(
-            MD.PModule{K}(P, dims, low_edgeA; field=field),
-            MD.PModule{K}(P, dims, low_edgeB; field=field),
+            MD.PModule{K}(P, dims, low_edgeA),
+            MD.PModule{K}(P, dims, low_edgeB),
         )
         @test Slow.edge_maps[1, 2] isa SparseMatrixCSC{K,Int}
 
         Shigh = MD.direct_sum(
-            MD.PModule{K}(P, dims, high_edgeA; field=field),
-            MD.PModule{K}(P, dims, high_edgeB; field=field),
+            MD.PModule{K}(P, dims, high_edgeA),
+            MD.PModule{K}(P, dims, high_edgeB),
         )
         @test Shigh.edge_maps[1, 2] isa Matrix{K}
     finally
@@ -2977,7 +2832,6 @@ end
     cases = (
         (CM.QQField(), true),
         (CM.F3(), false),
-        (CM.RealField(Float64; rtol=1e-10, atol=1e-12), false),
     )
 
     old_min = MD.DIRECT_SUM_SPARSE_MIN_TOTAL_ENTRIES[]
@@ -2985,8 +2839,8 @@ end
         MD.DIRECT_SUM_SPARSE_MIN_TOTAL_ENTRIES[] = 1
         for (field, expect_sparse) in cases
             K = CM.coeff_type(field)
-            A = MD.PModule{K}(P, [40, 40], Dict((1, 2) => denseish_sparse(field, 0)); field=field)
-            B = MD.PModule{K}(P, [40, 40], Dict((1, 2) => denseish_sparse(field, 2)); field=field)
+            A = MD.PModule{K}(P, [40, 40], Dict((1, 2) => denseish_sparse(field, 0)))
+            B = MD.PModule{K}(P, [40, 40], Dict((1, 2) => denseish_sparse(field, 2)))
             S = MD.direct_sum(A, B)
 
             @test A.direct_sum_stats.n_edges == 1
@@ -3018,7 +2872,6 @@ end
     cases = (
         (CM.QQField(), true),
         (CM.F3(), false),
-        (CM.RealField(Float64; rtol=1e-10, atol=1e-12), false),
     )
 
     old_min = MD.DIRECT_SUM_SPARSE_MIN_TOTAL_ENTRIES[]
@@ -3026,8 +2879,8 @@ end
         MD.DIRECT_SUM_SPARSE_MIN_TOTAL_ENTRIES[] = 1
         for (field, expect_sparse) in cases
             K = CM.coeff_type(field)
-            A = MD.PModule{K}(P, [6, 6], Dict((1, 2) => low_sparse_edge(field, 0)); field=field)
-            B = MD.PModule{K}(P, [6, 6], Dict((1, 2) => low_sparse_edge(field, 1)); field=field)
+            A = MD.PModule{K}(P, [6, 6], Dict((1, 2) => low_sparse_edge(field, 0)))
+            B = MD.PModule{K}(P, [6, 6], Dict((1, 2) => low_sparse_edge(field, 1)))
 
             @test MD._direct_sum_sparse_preferred(A, B) == expect_sparse
 
@@ -3054,7 +2907,7 @@ end
         (1, 2) => K[c(2) c(1); c(0) c(3)],
         (2, 3) => K[c(5) c(0); c(1) c(4)],
     )
-    M = MD.PModule{K}(P, dims, edge; field=field)
+    M = MD.PModule{K}(P, dims, edge)
     cc = MD._get_cover_cache(P)
 
     MD._clear_map_leq_memo!(M)
@@ -3083,7 +2936,7 @@ end
         (1, 2) => K[c(1) c(2); c(0) c(1)],
         (2, 3) => K[c(2) c(1); c(1) c(0)],
     )
-    M = MD.PModule{K}(P, dims, edge; field=field)
+    M = MD.PModule{K}(P, dims, edge)
     cc = MD._get_cover_cache(P)
 
     FF._clear_chain_parent_cache!(cc)
@@ -3116,7 +2969,7 @@ end
         @inbounds for u in 1:5
             edge[(u, u + 1)] = reshape(K[oneK], 1, 1)
         end
-        M = MD.PModule{K}(P, dims, edge; field=field)
+        M = MD.PModule{K}(P, dims, edge)
         cc = MD._get_cover_cache(P)
 
         # Repeated queries select plan construction in every field, without
@@ -3159,7 +3012,7 @@ end
 end
 
 @testset "Modules direct oracle checks across non-QQ fields" begin
-    nonqq_fields = (CM.F2(), CM.F3(), CM.Fp(5), CM.RealField(Float64; rtol=1e-10, atol=1e-12))
+    nonqq_fields = (CM.F2(), CM.F3(), CM.Fp(5))
 
     for field in nonqq_fields
         K = CM.coeff_type(field)
@@ -3176,7 +3029,7 @@ end
             (2, 3) => E23,
             (3, 4) => E34,
         )
-        M = MD.PModule{K}(P, dims, edge; field=field)
+        M = MD.PModule{K}(P, dims, edge)
         cc = MD._get_cover_cache(P)
         FF._clear_chain_parent_cache!(cc)
         for d in CM._task_local_values(M.map_compose)
@@ -3200,8 +3053,8 @@ end
 
         # direct_sum: hand-assembled block oracle.
         Q2 = chain_poset(2)
-        A = MD.PModule{K}(Q2, [2, 1], Dict((1, 2) => reshape(K[c(2), c(3)], 1, 2)); field=field)
-        B = MD.PModule{K}(Q2, [1, 2], Dict((1, 2) => reshape(K[c(5), c(7)], 2, 1)); field=field)
+        A = MD.PModule{K}(Q2, [2, 1], Dict((1, 2) => reshape(K[c(2), c(3)], 1, 2)))
+        B = MD.PModule{K}(Q2, [1, 2], Dict((1, 2) => reshape(K[c(5), c(7)], 2, 1)))
         S = MD.direct_sum(A, B)
         M12 = S.edge_maps[1, 2]
         oracle12 = K[
@@ -3221,9 +3074,6 @@ end
 
 @testset "Modules randomized differential suite vs naive chain oracle" begin
     function rand_coeff(rng::Random.AbstractRNG, field)
-        if field isa CM.RealField
-            return CM.coerce(field, randn(rng))
-        end
         v = rand(rng, -3:3)
         v == 0 && (v = 1)
         return CM.coerce(field, v)
@@ -3239,9 +3089,6 @@ end
     end
 
     function mat_eq_field(field, A, B)
-        if field isa CM.RealField
-            return isapprox(Matrix{Float64}(A), Matrix{Float64}(B); rtol=1e-8, atol=1e-9)
-        end
         return A == B
     end
 
@@ -3268,7 +3115,7 @@ end
                         edge[(u, u + 1)] = A
                     end
 
-                    M = MD.PModule{K}(P, dims, edge; field=field)
+                    M = MD.PModule{K}(P, dims, edge)
                     FF._clear_chain_parent_cache!(cc)
                     for d in CM._task_local_values(M.map_compose)
                         empty!(d)
@@ -3304,13 +3151,6 @@ end
 
 @testset "Modules randomized branching-poset oracles across fields" begin
     function rand_nonzero_coeff(rng::Random.AbstractRNG, field)
-        if field isa CM.RealField
-            v = 0.0
-            while v == 0.0
-                v = randn(rng)
-            end
-            return CM.coerce(field, v)
-        end
         v = zero(CM.coeff_type(field))
         while iszero(v)
             v = CM.coerce(field, rand(rng, -5:5))
@@ -3353,9 +3193,7 @@ end
     trials = 4
     d = 3
 
-    mat_eq_field(field, A, B) = field isa CM.RealField ?
-        isapprox(Matrix{Float64}(A), Matrix{Float64}(B); rtol=1e-8, atol=1e-9) :
-        (A == B)
+    mat_eq_field(field, A, B) = (A == B)
 
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
@@ -3372,7 +3210,7 @@ end
                 end
                 edge[(u, v)] = A
             end
-            M = MD.PModule{K}(P, dims, edge; field=field)
+            M = MD.PModule{K}(P, dims, edge)
             cc = MD._get_cover_cache(P)
             FF._clear_chain_parent_cache!(cc)
             for dct in CM._task_local_values(M.map_compose)
@@ -3416,7 +3254,7 @@ end
     for (u, v) in FF.cover_edges(P)
         edge[(u, v)] = reshape([c(rand(rng, 1:9))], 1, 1)
     end
-    M = MD.PModule{K}(P, dims, edge; field=field)
+    M = MD.PModule{K}(P, dims, edge)
     cc = MD._get_cover_cache(P)
     FF._clear_chain_parent_cache!(cc)
     for dct in CM._task_local_values(M.map_compose)
@@ -3472,7 +3310,7 @@ end
                 c(0) c(3) c(0) c(0);
                 c(0) c(0) c(5) c(0);
                 c(0) c(0) c(0) c(7)]
-        M = MD.PModule{K}(P, dims, Dict((1, 2) => E12, (2, 3) => E23); field=field)
+        M = MD.PModule{K}(P, dims, Dict((1, 2) => E12, (2, 3) => E23))
         @test M.edge_maps[1, 2] isa CM.BackendMatrix{K}
         @test M.edge_maps[2, 3] isa CM.BackendMatrix{K}
 
@@ -3510,7 +3348,7 @@ end
     for u in 1:11
         edge[(u, u + 1)] = K[c(1) c(u % 3 + 1); c(0) c(1)]
     end
-    M = MD.PModule{K}(P, dims, edge; field=field)
+    M = MD.PModule{K}(P, dims, edge)
     cc = MD._get_cover_cache(P)
     FF._clear_chain_parent_cache!(cc)
     for dct in CM._task_local_values(M.map_compose)
@@ -3583,7 +3421,7 @@ end
     edge_maps[(1,2)] = reshape([c(1)], 1, 1)
     edge_maps[(2,3)] = reshape([c(2)], 1, 1)
 
-    M = MD.PModule{K}(Q, dims, edge_maps; field=field)
+    M = MD.PModule{K}(Q, dims, edge_maps)
 
     @test M.edge_maps[1, 2] == reshape([c(1)], 1, 1)
     @test M.edge_maps[2, 3] == reshape([c(2)], 1, 1)
@@ -3756,14 +3594,12 @@ end
         P = chain_poset(n)
         A = K[1 1; 0 1]
         M = MD.PModule{K}(P, fill(2, n),
-            Dict((i,i+1) => copy(A) for i in 1:n-1); field=field)
+            Dict((i,i+1) => copy(A) for i in 1:n-1))
         cc = MD._get_cover_cache(P)
         pairs = [(u,v) for u in 1:4 for v in u:n]
         batch = MD.prepare_map_leq_batch(pairs)
         expected = [K[1 CM.coerce(field,v-u); 0 1] for (u,v) in pairs]
-        same(xs, ys) = all(field isa CM.RealField ? isapprox(x,y; atol=1e-10, rtol=1e-10) : x == y
-            for (x,y) in zip(xs,ys))
-        @test same(MD.map_leq_many(M,batch; cache=cc), expected)
+        @test MD.map_leq_many(M,batch; cache=cc) == expected
         function concurrent_maps()
             local memo = MD._map_leq_memo_dict(M)
             local scratch = MD._map_leq_scratch(M)
@@ -3771,7 +3607,7 @@ end
             yield()
             actual = MD.map_leq_many(M,batch; cache=cc)
             yield()
-            return same(actual,expected) && memo === MD._map_leq_memo_dict(M) &&
+            return actual == expected && memo === MD._map_leq_memo_dict(M) &&
                 scratch === MD._map_leq_scratch(M) && parents === FF._chain_parent_dict(cc)
         end
         jobs = [Threads.@spawn concurrent_maps() for _ in 1:6]
@@ -3791,7 +3627,7 @@ end
         @test isempty(CM._task_local_values(M.map_compose))
         @test isempty(CM._task_local_values(cc.chain_parent))
         @test MD._map_leq_scratch(M) === before
-        @test same(MD.map_leq_many(M,batch; cache=cc), expected)
+        @test MD.map_leq_many(M,batch; cache=cc) == expected
     end
 end
 
@@ -3814,26 +3650,25 @@ function FF.leq(P::_A62CallbackPoset, u::Int, v::Int)
 end
 
 @testset "A62 batch map values, nested leases and epoch isolation" begin
-    fields = (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(5),CM.RealField(Float64;atol=1e-12,rtol=1e-10))
+    fields = (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(5))
     for field in fields
         K = CM.coeff_type(field)
-        same(A,B) = field isa CM.RealField ? isapprox(A,B;atol=1e-11,rtol=1e-10) : A==B
         for n in (8,67)
             P = chain_poset(n)
             edge = K[1 1;0 1]
-            M = MD.PModule{K}(P,fill(2,n),Dict((i,i+1)=>copy(edge) for i in 1:n-1);field=field)
+            M = MD.PModule{K}(P,fill(2,n),Dict((i,i+1)=>copy(edge) for i in 1:n-1))
             cc = MD._get_cover_cache(P)
             pairs = [(u,v) for u in 1:4 for v in u:n]
             # Include all executor kinds and repeated labels in the plan.
             pairs = vcat(pairs,pairs)
             expected = [K[1 CM.coerce(field,v-u);0 1] for (u,v) in pairs]
             batch = MD.prepare_map_leq_batch(pairs)
-            @test all(same(A,B) for (A,B) in zip((@inferred MD.map_leq_many(M,batch;cache=cc)),expected))
+            @test all(A == B for (A,B) in zip((@inferred MD.map_leq_many(M,batch;cache=cc)),expected))
             for _ in 1:2
                 for queries in (pairs,batch)
                     out = MD.map_leq_many(M,queries;cache=cc)
-                    @test all(same(out[i],expected[i]) for i in eachindex(pairs))
-                    @test all(same(MD.map_leq(M,u,v;cache=cc),expected[i]) for (i,(u,v)) in enumerate(pairs))
+                    @test all(out[i] == expected[i] for i in eachindex(pairs))
+                    @test all(MD.map_leq(M,u,v;cache=cc) == expected[i] for (i,(u,v)) in enumerate(pairs))
                 end
                 MD._clear_map_leq_memo!(M)
                 MD._clear_map_leq_many_plan_cache!(M)
@@ -3851,22 +3686,22 @@ end
                 I,J,V = Int[],Int[],K[]
                 MD._append_map_leq_many_scaled_triplets!(I,J,V,M,batch,ids,ids,offsets,offsets,scales;cache=cc)
                 assembled = sparse(I,J,V,2m,2m)
-                @test same(assembled*reduce(vcat,vectors),expected_action)
+                @test assembled*reduce(vcat,vectors) == expected_action
                 for i in ids
-                    @test same(Matrix(assembled[2i-1:2i,2i-1:2i]),scales[i]*expected[i])
+                    @test Matrix(assembled[2i-1:2i,2i-1:2i]) == scales[i]*expected[i]
                 end
                 out = zeros(K,2m)
                 MD._accum_map_leq_many_scaled_matvecs!(out,M,batch,ids,ids,offsets,vectors,scales;cache=cc)
-                @test same(out,expected_action)
+                @test out == expected_action
                 fill!(out,zero(K))
                 MD._accum_map_leq_many_scaled_sourcevec!(out,M,batch,ids,ids,offsets,offsets,reduce(vcat,vectors),scales;cache=cc)
-                @test same(out,expected_action)
+                @test out == expected_action
             end
             jobs = map(1:6) do i
                 operation = () -> begin
                     out = MD.map_leq_many(M,batch;cache=cc)
                     yield()
-                    all(same(out[j],expected[j]) for j in eachindex(pairs))
+                    all(out[j] == expected[j] for j in eachindex(pairs))
                 end
                 Threads.nthreads(:interactive)>0 && iseven(i) ?
                     Threads.@spawn(:interactive,operation()) : Threads.@spawn(operation())
@@ -3878,7 +3713,7 @@ end
 
         P = _A62CallbackPoset(chain_poset(8),FF.PosetCache(),nothing,0)
         edges = Dict((i,i+1)=>(isodd(i) ? K[1 i;0 1] : K[1 0;i 1]) for i in 1:7)
-        M = MD.PModule{K}(P,fill(2,8),edges;field=field)
+        M = MD.PModule{K}(P,fill(2,8),edges)
         cc = MD._get_cover_cache(P)
         oracle(u,v) = foldl((A,i)->edges[(i,i+1)]*A,u:v-1;init=CM.eye(field,2))
         pairs = repeat([(1,8),(2,7),(3,8),(1,1),(4,6)],32)
@@ -3895,7 +3730,7 @@ end
                 @test MD._map_leq_scratch(M).in_use
                 @test MD._map_leq_many_plan_arena(M).in_use
                 nested = MD.map_leq_many(M,nested_pairs;cache=cc)
-                @test all(same(nested[i],nested_expected[i]) for i in eachindex(nested))
+                @test all(nested[i] == nested_expected[i] for i in eachindex(nested))
                 if clears
                     MD._clear_map_leq_memo!(M)
                     MD._clear_map_leq_many_plan_cache!(M)
@@ -3907,7 +3742,7 @@ end
             queries = prepared ? MD.prepare_map_leq_batch(pairs) : pairs
             actual = MD.map_leq_many(M,queries;cache=cc)
             @test calls[] == 1
-            @test all(same(actual[i],expected[i]) for i in eachindex(actual))
+            @test all(actual[i] == expected[i] for i in eachindex(actual))
             @test !MD._map_leq_scratch(M).in_use
             @test !MD._map_leq_many_plan_arena(M).in_use
             if clears
@@ -3916,7 +3751,7 @@ end
                 @test isempty(CM._task_local_values(M.map_many_batch_plan))
                 @test isempty(CM._task_local_values(cc.chain_parent))
             end
-            @test all(same(A,B) for (A,B) in zip(MD.map_leq_many(M,queries;cache=cc),expected))
+            @test all(A == B for (A,B) in zip(MD.map_leq_many(M,queries;cache=cc),expected))
         end
         # A scalar long-chain callback may fire after an accumulator has been
         # written. Its nested batch must not borrow that accumulator.
@@ -3928,10 +3763,10 @@ end
             scalar_nested[] = true
             @test MD._map_leq_scratch(M).in_use
             nested = MD.map_leq_many(M,nested_pairs;cache=cc)
-            @test all(same(nested[i],nested_expected[i]) for i in eachindex(nested))
+            @test all(nested[i] == nested_expected[i] for i in eachindex(nested))
         end
         P.countdown = 8
-        @test same(MD.map_leq(M,1,8;cache=cc),oracle(1,8))
+        @test MD.map_leq(M,1,8;cache=cc) == oracle(1,8)
         @test scalar_nested[]
         @test !MD._map_leq_scratch(M).in_use
         # An interrupted fill returns both leases even before a plan exists.
@@ -3941,21 +3776,20 @@ end
         @test_throws ErrorException MD.map_leq_many(M,MD.prepare_map_leq_batch(pairs);cache=cc)
         @test !MD._map_leq_scratch(M).in_use
         @test !MD._map_leq_many_plan_arena(M).in_use
-        @test all(same(A,B) for (A,B) in zip(MD.map_leq_many(M,pairs;cache=cc),expected))
+        @test all(A == B for (A,B) in zip(MD.map_leq_many(M,pairs;cache=cc),expected))
     end
 end
 
 @testset "A62 small-query gate preserves exact maps and contracts" begin
     old_gate = MD._MAP_LEQ_BATCH_VALUES_MIN_LEN[]
     try
-        for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(5),CM.RealField(Float64;atol=1e-12,rtol=1e-10))
+        for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(5))
             K = CM.coeff_type(field)
             P = chain_poset(8)
             edge = K[1 1;0 1]
-            M = MD.PModule{K}(P,fill(2,8),Dict((i,i+1)=>copy(edge) for i in 1:7);field=field)
+            M = MD.PModule{K}(P,fill(2,8),Dict((i,i+1)=>copy(edge) for i in 1:7))
             cc = MD._get_cover_cache(P)
             pairs = [(1,8),(1,1),(2,5),(3,8),(4,7)]
-            same(A,B) = field isa CM.RealField ? isapprox(A,B;atol=1e-11,rtol=1e-10) : A==B
             for count in (0,1,4,5), gate in (1,5)
                 MD._MAP_LEQ_BATCH_VALUES_MIN_LEN[] = gate
                 subset = pairs[1:count]
@@ -3967,7 +3801,7 @@ end
                     for _ in 1:2
                         actual = MD.map_leq_many(M,queries;cache=cc)
                         @test length(actual)==count
-                        @test all(same(A,B) for (A,B) in zip(actual,expected))
+                        @test all(A == B for (A,B) in zip(actual,expected))
                     end
                 end
             end
@@ -3992,7 +3826,7 @@ end
         K = CM.coeff_type(field)
         P = chain_poset(3)
         H = FF.FringeModule{K}(P, [FF.principal_upset(P, 2)],
-            [FF.principal_downset(P, 2)], reshape(K[1], 1, 1); field=field)
+            [FF.principal_downset(P, 2)], reshape(K[1], 1, 1))
         # The interval is supported only at vertex 2. At vertex 1 the active
         # target survives without a source; at vertex 3 the reverse holds.
         cases = (
@@ -4029,7 +3863,7 @@ end
         # Both active lists can be empty, even though the presentation itself
         # has a row and a column. Its only permitted coefficient is zero here.
         gap = FF.FringeModule{K}(P, [FF.principal_upset(P, 3)],
-            [FF.principal_downset(P, 1)], zeros(K, 1, 1); field=field)
+            [FF.principal_downset(P, 1)], zeros(K, 1, 1))
         middle = IR.presentation_stalk(gap; vertex=2, basis=true)
         @test isempty(IR.active_rows(middle)) && isempty(IR.active_columns(middle))
         @test size(IR.presentation_matrix(middle)) == (0, 0)
@@ -4059,12 +3893,11 @@ end
 @testset "A83 two summands have nonzero adjacent maps and zero composite" begin
     for field in FIELDS_FULL
         K = CM.coeff_type(field)
-        same(A, B) = field isa CM.RealField ? isapprox(A, B; atol=1e-9, rtol=1e-9) : A == B
         P = chain_poset(3)
         H = FF.FringeModule{K}(P,
             [FF.principal_upset(P, 1), FF.principal_upset(P, 2)],
             [FF.principal_downset(P, 2), FF.principal_downset(P, 3)],
-            K[1 0; 0 1]; field=field)
+            K[1 0; 0 1])
         # The two interval summands are [1,2] and [2,3]. Their ambient target
         # spaces have dimensions 2,2,1, while their images have dimensions 1,2,1.
         expected = (
@@ -4088,14 +3921,14 @@ end
         @test IR.ambient_projection(direct) == K[0 1]
         @test any(!iszero, IR.induced_map(first))
         @test any(!iszero, IR.induced_map(second))
-        @test same(IR.induced_map(direct), zeros(K, 1, 1))
-        @test same(IR.induced_map(second) * IR.induced_map(first), IR.induced_map(direct))
+        @test IR.induced_map(direct) == zeros(K, 1, 1)
+        @test IR.induced_map(second) * IR.induced_map(first) == IR.induced_map(direct)
         # The ambient projection followed by the source embedding equals the
         # target embedding followed by the induced map. This is the mathematical
         # square the explorer must explain; basis coordinates may vary.
         for f in (first, second, direct)
             Bu, Bv = IR.image_basis(IR.source_stalk(f)), IR.image_basis(IR.target_stalk(f))
-            @test same(Bv * IR.induced_map(f), IR.ambient_projection(f) * Bu)
+            @test Bv * IR.induced_map(f) == IR.ambient_projection(f) * Bu
             @test IR.check_presentation_map(f).valid
         end
         # Compatibility with the existing PModule coordinates is additional
@@ -4104,7 +3937,7 @@ end
         for f in (first, second, direct)
             u = IR.presentation_vertex(IR.source_stalk(f))
             v = IR.presentation_vertex(IR.target_stalk(f))
-            @test same(IR.induced_map(f), MD.structure_map(M; source=u, target=v))
+            @test IR.induced_map(f) == MD.structure_map(M; source=u, target=v)
         end
     end
 end
@@ -4112,7 +3945,6 @@ end
 @testset "A83 square and overlapping-square active coefficients" begin
     for field in FIELDS_FULL
         K = CM.coeff_type(field)
-        same(A, B) = field isa CM.RealField ? isapprox(A, B; atol=1e-9, rtol=1e-9) : A == B
         opts = TOA.EncodingOptions(; backend=:pl_backend, poset_kind=:signature, field=field)
         square = TamerOp.encode([TOA.BoxUpset([0.0, 0.0])],
             [TOA.BoxDownset([2.0, 2.0])], reshape(K[1], 1, 1), opts)
@@ -4148,7 +3980,7 @@ end
             u, v = EC.locate(pi, collect(x)), EC.locate(pi, collect(y))
             f = IR.presentation_map(H; source=u, target=v)
             expected_map = fill(K(scalar), shape...)
-            @test same(IR.induced_map(f), expected_map)
+            @test IR.induced_map(f) == expected_map
             @test IR.check_presentation_map(f).valid
         end
 
@@ -4192,13 +4024,13 @@ end
                IR.presentation_summary(IR.target_stalk(left)).dimension,
                IR.presentation_summary(IR.target_stalk(right)).dimension) == (1, 2, 1)
         @test any(!iszero, IR.induced_map(left)) && any(!iszero, IR.induced_map(right))
-        @test same(IR.induced_map(total), zeros(K, 1, 1))
-        @test same(IR.induced_map(right) * IR.induced_map(left), IR.induced_map(total))
+        @test IR.induced_map(total) == zeros(K, 1, 1)
+        @test IR.induced_map(right) * IR.induced_map(left) == IR.induced_map(total)
         M = TamerOp.encoding_module(overlap)
         for (f, source, target) in ((left, u, v), (right, v, w), (total, u, w))
-            @test same(IR.induced_map(f), MD.structure_map(M; source, target))
-            @test same(IR.image_basis(IR.target_stalk(f)) * IR.induced_map(f),
-                       IR.ambient_projection(f) * IR.image_basis(IR.source_stalk(f)))
+            @test IR.induced_map(f) == MD.structure_map(M; source, target)
+            @test IR.image_basis(IR.target_stalk(f)) * IR.induced_map(f) ==
+                      IR.ambient_projection(f) * IR.image_basis(IR.source_stalk(f))
         end
     end
 end
@@ -4217,10 +4049,9 @@ end
     P = FF.FinitePoset(relation)
     for field in FIELDS_FULL
         K = CM.coeff_type(field)
-        same(A, B) = field isa CM.RealField ? isapprox(A, B; atol=1e-9, rtol=1e-9) : A == B
         H = FF.FringeModule{K}(P, [FF.principal_upset(P, 4)],
             [FF.principal_downset(P, 2), FF.principal_downset(P, 1)],
-            reshape(K[1, 1], 2, 1); field=field)
+            reshape(K[1, 1], 2, 1))
         for q in (4, 2)
             s = IR.presentation_stalk(H; vertex=q, basis=true)
             B = IR.image_basis(s)
@@ -4229,7 +4060,7 @@ end
             @test IR.presentation_matrix(s) == reshape(K[1, 1], 2, 1)
             @test size(B) == (2, 1)
             @test !iszero(B[1, 1])
-            @test same(B[1:1, :], B[2:2, :]) # Exactly the diagonal image line.
+            @test B[1:1, :] == B[2:2, :] # Exactly the diagonal image line.
         end
         maps = Dict((u, v) => IR.presentation_map(H; source=u, target=v)
             for (u, v) in ((4, 2), (4, 3), (2, 1), (3, 1), (4, 1)))
@@ -4241,13 +4072,13 @@ end
         for f in values(maps)
             @test size(IR.induced_map(f)) == (1, 1)
             @test !iszero(only(IR.induced_map(f)))
-            @test same(IR.image_basis(IR.target_stalk(f)) * IR.induced_map(f),
-                       IR.ambient_projection(f) * IR.image_basis(IR.source_stalk(f)))
+            @test IR.image_basis(IR.target_stalk(f)) * IR.induced_map(f) ==
+                      IR.ambient_projection(f) * IR.image_basis(IR.source_stalk(f))
             @test IR.check_presentation_map(f).valid
         end
         direct = IR.induced_map(maps[(4, 1)])
-        @test same(IR.induced_map(maps[(2, 1)]) * IR.induced_map(maps[(4, 2)]), direct)
-        @test same(IR.induced_map(maps[(3, 1)]) * IR.induced_map(maps[(4, 3)]), direct)
+        @test IR.induced_map(maps[(2, 1)]) * IR.induced_map(maps[(4, 2)]) == direct
+        @test IR.induced_map(maps[(3, 1)]) * IR.induced_map(maps[(4, 3)]) == direct
         @test_throws ArgumentError IR.presentation_map(H; source=2, target=3)
         @test_throws ArgumentError IR.presentation_map(H; source=1, target=4)
     end
@@ -4259,7 +4090,7 @@ end
         K = CM.coeff_type(field)
         U, D = FF.principal_upset(P, 1), FF.principal_downset(P, 1)
         A = K[1 1; 1 -1]
-        H = FF.FringeModule{K}(P, [U, U], [D, D], A; field=field)
+        H = FF.FringeModule{K}(P, [U, U], [D, D], A)
         # det(A)=-2 gives rank one exactly in characteristic 2, rank two in
         # every other tested field. No rank implementation supplies this oracle.
         expected_dimension = field isa CM.PrimeField && field.p == 2 ? 1 : 2
@@ -4282,25 +4113,20 @@ end
             @test IR.check_presentation_stalk(s).valid
         end
         # The same inspection contract works when the coefficients are sparse.
-        sparse_H = FF.FringeModule{K}(P, [U, U], [D, D], sparse(A); field=field)
+        sparse_H = FF.FringeModule{K}(P, [U, U], [D, D], sparse(A))
         @test IR.presentation_summary(IR.presentation_stalk(sparse_H; vertex=1)).dimension == expected_dimension
     end
     U, D = FF.principal_upset(P, 1), FF.principal_downset(P, 1)
-    rational = FF.FringeModule{QQ}(P, [U], [D], reshape(QQ[1//3], 1, 1); field=CM.QQField())
+    rational = FF.FringeModule{QQ}(P, [U], [D], reshape(QQ[1//3], 1, 1))
     s = IR.presentation_stalk(rational; vertex=1, basis=true)
     @test IR.presentation_matrix(s) == reshape(QQ[1//3], 1, 1)
     @test eltype(IR.image_basis(s)) == QQ
     @test IR.presentation_summary(s).dimension == 1
-    for (atol, expected_dimension) in ((1e-6, 1), (1e-10, 2))
-        field = CM.RealField(Float64; rtol=0.0, atol)
-        H = FF.FringeModule{Float64}(P, [U, U], [D, D], [1.0 0.0; 0.0 1e-8]; field=field)
-        cheap = IR.presentation_stalk(H; vertex=1)
-        based = IR.presentation_stalk(H; vertex=1, basis=true)
-        @test IR.presentation_summary(cheap).dimension == expected_dimension
-        @test IR.presentation_summary(based).dimension == expected_dimension
-        @test size(IR.image_basis(based)) == (2, expected_dimension)
-        @test FF.field(based) == field
-        @test IR.check_presentation_stalk(based).valid
+    H = FF.FringeModule{QQ}(P, [U, U], [D, D], QQ[1 0; 0 1//(2^40)])
+    for basis in (false, true)
+        stalk = IR.presentation_stalk(H; vertex=1, basis)
+        @test IR.presentation_summary(stalk).dimension == 2
+        @test IR.check_presentation_stalk(stalk).valid
     end
 end
 
@@ -4308,7 +4134,7 @@ end
     field = CM.QQField()
     P = chain_poset(2)
     U, D = FF.principal_upset(P, 1), FF.principal_downset(P, 2)
-    H = FF.FringeModule{QQ}(P, [U, U], [D, D], QQ[1 0; 0 1]; field=field)
+    H = FF.FringeModule{QQ}(P, [U, U], [D, D], QQ[1 0; 0 1])
     expected_coefficients = QQ[1 0; 0 1]
     # Preserve the existing no-keyword presentation coefficient accessor.
     @test IR.presentation_map(H) == expected_coefficients
@@ -4322,7 +4148,7 @@ end
     @test_throws ArgumentError IR.presentation_map(H; source=2, target=1)
     no_vertices = chain_poset(0)
     empty_H = FF.FringeModule{QQ}(no_vertices, FF.Upset{typeof(no_vertices)}[],
-        FF.Downset{typeof(no_vertices)}[], zeros(QQ, 0, 0); field=field)
+        FF.Downset{typeof(no_vertices)}[], zeros(QQ, 0, 0))
     @test_throws ArgumentError IR.presentation_stalk(empty_H; vertex=1)
     @test_throws ArgumentError IR.presentation_map(empty_H; source=1, target=1)
 
@@ -4408,7 +4234,7 @@ end
     Hcopy = FF.FringeModule{QQ}(Pcopy,
         [FF.Upset(Pcopy, copy(U.mask)) for U in FF.birth_upsets(H)],
         [FF.Downset(Pcopy, copy(D.mask)) for D in FF.death_downsets(H)],
-        copy(FF.fringe_coefficients(H)); field=CM.QQField())
+        copy(FF.fringe_coefficients(H)))
     Mcopy = IR.pmodule_from_fringe(Hcopy)
     wrong_base = RES.EncodingResult(Pcopy, Mcopy, nothing; H=H, opts=opts)
     @test Pcopy !== P
@@ -4436,49 +4262,17 @@ end
     @test_throws ArgumentError TOA.presentation_stalk(changed; vertex=inside)
 end
 
-@testset "A83 numerical image truncation and absolute map tolerance" begin
-    P = chain_poset(1)
-    U, D = FF.principal_upset(P, 1), FF.principal_downset(P, 1)
-    field = CM.RealField(Float64; rtol=1e-8, atol=0.0)
-    H = FF.FringeModule{Float64}(P, [U, U], [D, D],
-        [1.0 0.0; 0.0 1e-10]; field=field)
-    s = IR.presentation_stalk(H; vertex=1, basis=true)
-    @test IR.presentation_summary(s).dimension == 1
-    @test size(IR.image_basis(s)) == (2, 1)
-    # The second column lies below the whole input's numerical rank scale.
-    # Its nonzero residual need not satisfy a relative per-RHS solve bound.
-    @test IR.check_presentation_stalk(s).valid
-    @test IR.check_presentation_map(IR.presentation_map(H; source=1, target=1)).valid
-    IR.image_basis(s)[:, 1] .= [0.0, 1.0]
-    @test !IR.check_presentation_stalk(s).valid
-    @test_throws ArgumentError IR.check_presentation_stalk(s; throw=true)
-
-    # Absolute-only tolerance must not inspect an unused overflowing Frobenius
-    # norm. Every matrix entry, column norm and identity product is finite.
-    absolute = CM.RealField(Float64; rtol=0.0, atol=1e-12)
-    A = zeros(4, 4)
-    for i in 1:4
-        A[i, i] = 1e308
-    end
-    huge = FF.FringeModule{Float64}(P, fill(U, 4), fill(D, 4), A; field=absolute)
-    identity = IR.presentation_map(huge; source=1, target=1)
-    @test IR.induced_map(identity) == Matrix{Float64}(I, 4, 4)
-    @test IR.check_presentation_map(identity).valid
-end
-
 @testset "A83 map snapshots retain one presentation" begin
     P = chain_poset(2)
     U, D = FF.principal_upset(P, 1), FF.principal_downset(P, 2)
-    for field in (CM.QQField(), CM.RealField(Float64))
+    for field in (CM.QQField(), CM.F3())
         K = CM.coeff_type(field)
-        H = FF.FringeModule{K}(P, [U, U], [D, D], K[1 0; 0 1]; field=field)
+        H = FF.FringeModule{K}(P, [U, U], [D, D], K[1 0; 0 1])
         m = IR.presentation_map(H; source=1, target=2)
         target = IR.target_stalk(m)
         # Both matrices still have full image, and the unchanged bases/maps
         # still commute. But these blocks cannot come from a shared phi.
-        # Even a floating mismatch below solve tolerance is a different stored
-        # original coefficient, rather than image-basis rounding error.
-        IR.presentation_matrix(target)[1, 1] = field isa CM.RealField ? K(1 + 1e-10) : K(2)
+        IR.presentation_matrix(target)[1, 1] = K(2)
         @test IR.check_presentation_stalk(target).valid
         report = IR.check_presentation_map(m)
         @test !report.valid
@@ -4492,7 +4286,7 @@ end
     P3 = chain_poset(3)
     H3 = FF.FringeModule{QQ}(P3,
         [FF.principal_upset(P3, 1), FF.principal_upset(P3, 3)],
-        [FF.principal_downset(P3, 3)], QQ[1 0]; field=CM.QQField())
+        [FF.principal_downset(P3, 3)], QQ[1 0])
     m = IR.presentation_map(H3; source=1, target=2)
     IR.active_columns(IR.target_stalk(m))[1] = 2
     @test IR.check_presentation_stalk(IR.target_stalk(m)).valid
@@ -4505,8 +4299,8 @@ end
     P1 = chain_poset(1)
     U1, D1 = FF.principal_upset(P1, 1), FF.principal_downset(P1, 1)
     Uempty = FF.Upset(P1, falses(1))
-    Hsource = FF.FringeModule{QQ}(P1, [U1, Uempty], [D1], QQ[1 0]; field=CM.QQField())
-    Htarget = FF.FringeModule{QQ}(P1, [U1, U1], [D1], QQ[1 0]; field=CM.QQField())
+    Hsource = FF.FringeModule{QQ}(P1, [U1, Uempty], [D1], QQ[1 0])
+    Htarget = FF.FringeModule{QQ}(P1, [U1, U1], [D1], QQ[1 0])
     s = IR.presentation_stalk(Hsource; vertex=1, basis=true)
     t = IR.presentation_stalk(Htarget; vertex=1, basis=true)
     @test IR.check_presentation_stalk(s).valid && IR.check_presentation_stalk(t).valid

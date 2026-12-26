@@ -52,7 +52,7 @@ end
 
 @testset "A101 finite translation and certificate rejection" begin
     V=TamerOp.Visualization;Q=FF.GridPoset(([1,2],))
-    M=MD.PModule{QQ}(Q,[1,1],Dict((1,2)=>ones(QQ,1,1));field=CM.QQField())
+    M=MD.PModule{QQ}(Q,[1,1],Dict((1,2)=>ones(QQ,1,1)))
     c=IL.find_interleaving(M,M,[2,2]).certificate
     s=V.inspection_session(c)
     @test V.inspection_snapshot(s).metadata.provenance.epsilon===nothing

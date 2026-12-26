@@ -53,7 +53,7 @@ function _fenc_matrices(io,F,P,strict)
         words = _fringe_words(_fenc_record(io),"matrix")
         maps[(a,b)] = _fringe_matrix_body(io,F,dims[b],dims[a],words)
     end
-    return _matrix_diagram(F, P, dims, maps; strict)
+    return _matrix_diagram(P, dims, maps; strict)
 end
 
 _fenc_field(F) = F isa QQField ? "field Q" : "field Fp $(F.p)"

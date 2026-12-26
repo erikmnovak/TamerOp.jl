@@ -36,7 +36,7 @@ using LinearAlgebra
 using SparseArrays
 import Base.Threads
 
-using ..CoreModules: _append_scaled_triplets!, AbstractCoeffField, RealField, coeff_type
+using ..CoreModules: _CoefficientObject, _append_scaled_triplets!, AbstractCoeffField, coeff_type
 import ..CoreModules: change_field
 using ..Options: ResolutionOptions
 using ..FieldLinAlg
@@ -53,8 +53,8 @@ import ..Modules: pointwise_dual, _pointwise_dual, _dual_morphism
 import ..IndicatorResolutions
 import ..AbelianCategories
 import ..ChainComplexes
-import ..Results: provenance, _result_payload_poset, _coefficient_field
-using ..AbelianCategories: kernel_with_inclusion, image_with_inclusion, _cokernel_module
+import ..Results: provenance, _result_payload_poset
+using ..AbelianCategories: kernel_with_inclusion, image_with_inclusion, cokernel_with_projection
 
 
 import ..ChainComplexes:
@@ -64,8 +64,7 @@ import ..ChainComplexes:
 using ..ChainComplexes:
     CochainComplex, DoubleComplex, CochainMap,
     total_complex, cohomology_data, spectral_sequence,
-    cohomology_coordinates, cohomology_representative,
-    solve_particular
+    cohomology_coordinates, cohomology_representative
 
 using ..DerivedFunctors:
     HomSpace, Hom,
@@ -543,7 +542,7 @@ end
     cod::PModule{K},
     ::Nothing,
 ) where {K}
-    return (g.dom === dom && g.cod === cod) ? g : PMorphism{K}(dom, cod, g.comps)
+    return (g.dom === dom && g.cod === cod) ? g : PMorphism(dom, cod, g.comps)
 end
 
 function _rebase_pmodule_morphism_cached(
@@ -560,7 +559,7 @@ function _rebase_pmodule_morphism_cached(
         end
         cached = get(shard, key, nothing)
         cached === nothing || return cached::PMorphism{K}
-        rebased = PMorphism{K}(dom, cod, g.comps)
+        rebased = PMorphism(dom, cod, g.comps)
         shard[key] = rebased
         return rebased
     end
@@ -621,7 +620,7 @@ This type is *not* part of the public API and is not exported. It exists so that
 method signatures that refer to `DirectSumModuleMap` are well-typed, and so that
 internal callers can pass a small, allocation-free container.
 """
-struct DirectSumModuleMap{K}
+struct DirectSumModuleMap{K} <: _CoefficientObject{K}
     comps::Vector{Matrix{K}}
 end
 
@@ -629,7 +628,7 @@ end
 # Module cochain complexes + maps
 # ============================================================
 
-struct ModuleCochainComplex{K}
+struct ModuleCochainComplex{K} <: _CoefficientObject{K}
     tmin::Int
     tmax::Int
     terms::Vector{PModule{K}}      # length = tmax-tmin+1
@@ -657,7 +656,6 @@ end
 
 poset(C::ModuleCochainComplex) = C.terms[1].Q
 _result_payload_poset(C::ModuleCochainComplex) = isempty(C.terms) ? nothing : first(C.terms).Q
-_coefficient_field(C::ModuleCochainComplex) = isempty(C.terms) ? nothing : first(C.terms).field
 
 """
     change_field(C::ModuleCochainComplex, field)
@@ -665,20 +663,16 @@ _coefficient_field(C::ModuleCochainComplex) = isempty(C.terms) ? nothing : first
 Reinterpret the stored module and differential matrices over `field`. Validate
 path independence of every term, naturality of every differential, and `d*d=0`
 in the target field. This does not identify the old and new homology groups.
-`RealField` uses its supplied tolerances; the `d*d=0` residual is scaled by
-the differential factors as in the checked complex constructor.
 """
 function change_field(C::ModuleCochainComplex, field::AbstractCoeffField)
     isempty(C.terms) && throw(ArgumentError("change_field: complex terms must be nonempty."))
     length(C.terms) == C.tmax - C.tmin + 1 && length(C.diffs) == length(C.terms) - 1 ||
         throw(ArgumentError("change_field: inconsistent complex degree range or differential count."))
-    source_field = first(C.terms).field
     Q = first(C.terms).Q
-    all(M -> M.Q === Q && M.field == source_field, C.terms) ||
-        throw(ArgumentError("change_field: complex terms must share one poset and coefficient field."))
+    all(M -> M.Q === Q, C.terms) ||
+        throw(ArgumentError("change_field: complex terms must share one poset."))
     for (i, d) in enumerate(C.diffs)
-        _pmodule_equal(d.dom, C.terms[i]) && _pmodule_equal(d.cod, C.terms[i + 1]) &&
-            d.dom.field == source_field && d.cod.field == source_field ||
+        _pmodule_equal(d.dom, C.terms[i]) && _pmodule_equal(d.cod, C.terms[i + 1]) ||
             throw(ArgumentError("change_field: differential endpoints disagree with complex terms."))
     end
     K = coeff_type(field)
@@ -686,17 +680,14 @@ function change_field(C::ModuleCochainComplex, field::AbstractCoeffField)
     diffs = PMorphism{K}[_coerce_morphism_on_modules(d, terms[i], terms[i + 1])
                         for (i, d) in enumerate(C.diffs)]
     for i in 1:(length(diffs) - 1), u in 1:nvertices(Q)
-        _coefficient_product_zero(field, diffs[i + 1].comps[u], diffs[i].comps[u]) ||
+        _coefficient_product_zero(diffs[i + 1].comps[u], diffs[i].comps[u]) ||
             throw(ArgumentError("change_field: coefficient reinterpretation breaks d*d=0 in degree $(C.tmin + i - 1), vertex $u."))
     end
-    # Relations were checked above with the target field's own tolerance policy.
     return ModuleCochainComplex(terms, diffs; tmin=C.tmin, check=false)
 end
 
 # Max cohomological degree stored in a module cochain complex.
 maxdeg_of_complex(C::ModuleCochainComplex) = C.tmax
-
-@inline _field_of_complex(C::ModuleCochainComplex) = C.terms[1].field
 
 @inline function _eye(::Type{K}, n::Int) where {K}
     M = zeros(K, n, n)
@@ -746,11 +737,6 @@ If `check=true`, we validate:
   * all terms live over the same poset;
   * each differential has the correct domain/codomain;
   * d^(t+1) circ d^t = 0 in every degree (fiberwise, vertex-by-vertex).
-
-Exact fields use exact identities. For `RealField`, each product `A*B` has
-the entrywise scale `size(A,2)*maximum(abs,A)*maximum(abs,B)`; a zero product
-has maximum-entry residual at most `field.atol + field.rtol*scale`.
-Nonfinite factors or products are rejected.
 """
 function ModuleCochainComplex(
     terms::AbstractVector{<:PModule{K}},
@@ -763,12 +749,10 @@ function ModuleCochainComplex(
 
     if check
         Q = terms[1].Q
-        field = terms[1].field
         for (i, T) in enumerate(terms)
             if T.Q !== Q
                 error("ModuleCochainComplex: term $i lives over a different poset")
             end
-            T.field == field || error("ModuleCochainComplex: term $i uses a different coefficient field")
         end
 
         # Check each differential's endpoints.
@@ -787,7 +771,7 @@ function ModuleCochainComplex(
             d1 = diffs[i]
             d2 = diffs[i+1]
             for u in 1:Qn
-                if !_coefficient_product_zero(field, d2.comps[u], d1.comps[u])
+                if !_coefficient_product_zero(d2.comps[u], d1.comps[u])
                     error("ModuleCochainComplex: d^(t+1)*d^t != 0 at degree $t, vertex $u")
                 end
             end
@@ -817,7 +801,7 @@ end
 
 
 _term(C::ModuleCochainComplex{K}, t::Int) where {K} =
-    (t < C.tmin || t > C.tmax) ? zero_pmodule(poset(C); field=_field_of_complex(C)) : C.terms[t - C.tmin + 1]
+    (t < C.tmin || t > C.tmax) ? zero_pmodule(poset(C); field=C.field) : C.terms[t - C.tmin + 1]
 
 _diff(C::ModuleCochainComplex{K}, t::Int) where {K} =
     (t < C.tmin || t >= C.tmax) ? zero_morphism(_term(C,t), _term(C,t+1)) : C.diffs[t - C.tmin + 1]
@@ -828,7 +812,7 @@ _diff(C::ModuleCochainComplex{K}, t::Int) where {K} =
 
 function provenance(C::ModuleCochainComplex)
     return (category=:finite_poset_representations, base_poset=poset(C),
-            field=_field_of_complex(C), degree=degree_range(C),
+            field=C.field, degree=degree_range(C),
             degree_convention=:cohomological, model=:module_complex,
             orientation=:forward, ambient_identification=:not_asserted)
 end
@@ -837,7 +821,7 @@ end
     return (
         kind=:module_cochain_complex,
         provenance=provenance(C),
-        field=_field_of_complex(C),
+        field=C.field,
         nvertices=nvertices(poset(C)),
         degree_range=degree_range(C),
         term_dimensions=Tuple(sum(M.dims) for M in C.terms),
@@ -946,7 +930,7 @@ Outside the provided range `[tmin, tmax]`, the map is taken to be zero.
 If `check=true`, we verify the chain-map equation in *all relevant degrees*,
 including the boundary degrees where one side uses the implicit zero map.
 """
-struct ModuleCochainMap{K}
+struct ModuleCochainMap{K} <: _CoefficientObject{K}
     C::ModuleCochainComplex{K}
     D::ModuleCochainComplex{K}
     tmin::Int
@@ -970,7 +954,7 @@ provenance(f::ModuleCochainMap) = merge(provenance(f.C),
     return (
         kind=:module_cochain_map,
         provenance=provenance(f),
-        field=_field_of_complex(f.C),
+        field=f.field,
         degree_range=degree_range(f),
         source_degree_range=degree_range(f.C),
         target_degree_range=degree_range(f.D),
@@ -1010,9 +994,6 @@ function ModuleCochainMap(
         if poset(C) !== poset(D)
             error("ModuleCochainMap: domain and codomain complexes live over different posets")
         end
-        field = _field_of_complex(C)
-        _field_of_complex(D) == field ||
-            error("ModuleCochainMap: domain and codomain complexes use different coefficient fields")
 
         # Degreewise domain/codomain checks (structural, not pointer-only).
         for t in tmin:tmax
@@ -1035,7 +1016,7 @@ function ModuleCochainMap(
                                   comps[t + 1 - tmin + 1]
 
             for u in 1:nvertices(Q)
-                if !_coefficient_products_equal(field, dD.comps[u], ft.comps[u],
+                if !_coefficient_products_equal(dD.comps[u], ft.comps[u],
                                            ftp.comps[u], dC.comps[u])
                     error("ModuleCochainMap: chain map equation fails at degree $t, vertex $u")
                 end
@@ -1090,7 +1071,7 @@ Outside `[tmin,tmax]`, h^t is interpreted as 0.
 
 If `check=true`, validation is performed fiberwise.
 """
-struct ModuleCochainHomotopy{K}
+struct ModuleCochainHomotopy{K} <: _CoefficientObject{K}
     f::ModuleCochainMap{K}
     g::ModuleCochainMap{K}
     tmin::Int
@@ -1114,7 +1095,7 @@ provenance(H::ModuleCochainHomotopy) = merge(provenance(H.f.C),
     return (
         kind=:module_cochain_homotopy,
         provenance=provenance(H),
-        field=_field_of_complex(H.f.C),
+        field=H.field,
         degree_range=degree_range(H),
         source_map_range=degree_range(H.f),
         target_map_range=degree_range(H.g),
@@ -1250,7 +1231,7 @@ function shift(C::ModuleCochainComplex{K}, k::Int) where {K}
     end
     diffs = C.diffs
     if isodd(k)
-        diffs = [PMorphism{K}(d.dom, d.cod, [-M for M in d.comps]) for d in diffs]
+        diffs = [PMorphism(d.dom, d.cod, [-M for M in d.comps]) for d in diffs]
     end
     return ModuleCochainComplex{K}(C.tmin - k, C.tmax - k, C.terms, diffs)
 end
@@ -1321,7 +1302,7 @@ function mapping_cone(f::ModuleCochainMap{K}) where {K}
             if d>0 && b>0; M[c+1:c+d, a+1:a+b] .= -dC.comps[u]; end
             comps[u] = M
         end
-        push!(diffs, PMorphism{K}(dom,cod,comps))
+        push!(diffs, PMorphism(dom,cod,comps))
     end
 
     return ModuleCochainComplex{K}(tmin,tmax,terms,diffs)
@@ -1335,7 +1316,7 @@ The module cochain triangle `C -> D -> Cone(f) -> C[1]`, where
 its objects and maps with [`triangle_objects`](@ref) and [`triangle_maps`](@ref),
 and validate canonical cone packaging with [`check_module_triangle`](@ref).
 """
-struct ModuleDistinguishedTriangle{K}
+struct ModuleDistinguishedTriangle{K} <: _CoefficientObject{K}
     C::ModuleCochainComplex{K}
     D::ModuleCochainComplex{K}
     Cone::ModuleCochainComplex{K}
@@ -1355,7 +1336,7 @@ provenance(T::ModuleDistinguishedTriangle) = merge(provenance(T.C),
     return (
         kind=:module_distinguished_triangle,
         provenance=provenance(T),
-        field=_field_of_complex(T.C),
+        field=T.field,
         source_degree_range=degree_range(T.C),
         target_degree_range=degree_range(T.D),
         cone_degree_range=degree_range(T.Cone),
@@ -1419,8 +1400,8 @@ function mapping_cone_triangle(f::ModuleCochainMap{K}) where {K}
             comps_i[u] = inj
             comps_p[u] = proj
         end
-        push!(i_comps, PMorphism{K}(Dt,S,comps_i))
-        push!(p_comps, PMorphism{K}(S,Ct1,comps_p))
+        push!(i_comps, PMorphism(Dt,S,comps_i))
+        push!(p_comps, PMorphism(S,Ct1,comps_p))
     end
     i = ModuleCochainMap(D,Cone,i_comps; tmin=tmin, tmax=tmax)
     p = ModuleCochainMap(Cone,shift(C,1),p_comps; tmin=tmin, tmax=tmax)
@@ -1461,77 +1442,50 @@ function cohomology_module_data(C::ModuleCochainComplex{K}, t::Int) where {K}
     # j: B -> Z such that iZ circ j = iB
     Q = poset(C)
     jcomps = Vector{Matrix{K}}(undef, nvertices(Q))
-    field = M.field
     for u in 1:nvertices(Q)
         if B.dims[u] == 0
             jcomps[u] = zeros(K, Z.dims[u], 0)
         elseif Z.dims[u] == 0
             jcomps[u] = zeros(K, 0, B.dims[u])
         else
-            jcomps[u] = FieldLinAlg.solve_fullcolumn(field, iZ.comps[u], iB.comps[u]; check_rhs=false)
+            jcomps[u] = FieldLinAlg.solve_fullcolumn(iZ.comps[u], iB.comps[u]; check_rhs=false)
         end
     end
-    j = PMorphism{K}(B,Z,jcomps)
+    j = PMorphism(B,Z,jcomps)
 
-    H, q = _cokernel_module(j)
+    H, q = cokernel_with_projection(j)
 
     return (Z=Z, iZ=iZ, B=B, iB=iB, j=j, H=H, q=q)
 end
 
-# An exact cycle basis often contains an identity minor at its free rows.
-# Those rows read off coordinates without elimination or an inverse. Numerical
-# bases retain the general solver and its field-specific tolerance semantics.
-function _cohomology_cycle_rows(field, Z)
-    field isa RealField && return nothing
-    m, n = size(Z)
-    row_columns = zeros(Int, m)
-    @inbounds for j in 1:n, i in 1:m
-        value = Z[i,j]
-        iszero(value) && continue
-        row_columns[i] = row_columns[i] == 0 && isone(value) ? j : -1
-    end
-    rows = zeros(Int, n)
-    @inbounds for i in 1:m
-        j = row_columns[i]
-        j > 0 && rows[j] == 0 && (rows[j] = i)
-    end
-    return all(!iszero, rows) ? rows : nothing
-end
-
-function _cohomology_cycle_coordinates(field, Z, rows, Y; check_rhs::Bool=false)
-    (rows === nothing || check_rhs) && return FieldLinAlg.solve_fullcolumn(field, Z, Y; check_rhs)
+function _cohomology_cycle_coordinates(Z, rows, Y; check_rhs::Bool=false)
+    (rows === nothing || check_rhs) && return FieldLinAlg.solve_fullcolumn(Z, Y; check_rhs)
     return Matrix(Y[rows,:])
 end
 
-function _cohomology_stalk(field, A, B, n::Int)
-    K = coeff_type(field)
+function _cohomology_stalk(A::AbstractMatrix{K}, B::AbstractMatrix{K}, n::Int) where {K}
     n == 0 && return (Z=zeros(K,0,0), q=zeros(K,0,0), lift=zeros(K,0,0), rows=Int[])
-    Z = AbelianCategories._is_partial_permutation(field,B) ?
-        AbelianCategories._kernel_basis_partial_permutation(K,B) : FieldLinAlg.nullspace(field,B)
-    cycle_rows = _cohomology_cycle_rows(field, Z)
+    cycles = AbelianCategories._kernel_stalk(B)
+    Z, cycle_rows = cycles.basis, cycles.rows
     J = if cycle_rows === nothing
-        boundaries = FieldLinAlg.colspace(field, A)
-        _cohomology_cycle_coordinates(field, Z, cycle_rows, boundaries; check_rhs=field isa RealField)
+        boundaries = FieldLinAlg.colspace(A)
+        _cohomology_cycle_coordinates(Z, cycle_rows, boundaries)
     else
         # The quotient only needs generators for the boundary image. Reading
         # their exact coordinates preserves sparse incidences and avoids a
         # separate column-space elimination; dependent generators are valid.
         A[cycle_rows,:]
     end
-    q = AbelianCategories._is_partial_permutation(field,J) ?
-        AbelianCategories._cokernel_q_partial_permutation(K,J) :
-        Matrix{K}(transpose(FieldLinAlg.nullspace(field,
-            J isa SparseMatrixCSC ? copy(transpose(J)) : transpose(J))))
-    rows = field isa RealField ? AbelianCategories._selector_rows_from_basis(field,transpose(q)) :
-           _cohomology_cycle_rows(field,transpose(q))
-    lift = rows === nothing ? FieldLinAlg._matmul(Z,AbelianCategories._right_inverse_full_row(field,q)) : Z[:,rows]
+    quotient = AbelianCategories._cokernel_stalk(J)
+    q, rows = copy(transpose(quotient.basis)), quotient.rows
+    lift = rows === nothing ? FieldLinAlg._matmul(Z,FieldLinAlg.right_inverse(q)) : Z[:,rows]
     return (Z=Z, q=q, lift=lift, rows=cycle_rows)
 end
 
 function _cohomology_module_frames(C::ModuleCochainComplex{K}, t::Int) where {K}
     M = _term(C,t)
     A, B = _diff(C,t-1), _diff(C,t)
-    frames = [_cohomology_stalk(M.field, A.comps[v], B.comps[v], M.dims[v])
+    frames = [_cohomology_stalk(A.comps[v], B.comps[v], M.dims[v])
               for v in 1:nvertices(M.Q)]
     dims = [size(F.q,1) for F in frames]
     maps = Dict{Tuple{Int,Int},Matrix{K}}()
@@ -1539,12 +1493,12 @@ function _cohomology_module_frames(C::ModuleCochainComplex{K}, t::Int) where {K}
         maps[u,v] = if dims[u] == 0 || dims[v] == 0
             zeros(K,dims[v],dims[u])
         else
-            coordinates = _cohomology_cycle_coordinates(M.field, frames[v].Z, frames[v].rows,
+            coordinates = _cohomology_cycle_coordinates(frames[v].Z, frames[v].rows,
                 FieldLinAlg._matmul(M.edge_maps[u,v],frames[u].lift))
             FieldLinAlg._matmul(frames[v].q, coordinates)
         end
     end
-    return PModule{K}(M.Q, dims, maps; field=M.field), frames
+    return PModule{K}(M.Q, dims, maps), frames
 end
 
 """
@@ -1573,10 +1527,9 @@ function _induced_cohomology_map(C::ModuleCochainComplex{K}, D::ModuleCochainCom
                                  ft::PMorphism{K}, t::Int) where {K}
     H, Cframes = _cohomology_module_frames(C,t)
     J, Dframes = _cohomology_module_frames(D,t)
-    comps = [FieldLinAlg._matmul(Dframes[v].q,_cohomology_cycle_coordinates(H.field,
-             Dframes[v].Z,Dframes[v].rows,FieldLinAlg._matmul(ft.comps[v],Cframes[v].lift)))
+    comps = [FieldLinAlg._matmul(Dframes[v].q,_cohomology_cycle_coordinates(Dframes[v].Z,Dframes[v].rows,FieldLinAlg._matmul(ft.comps[v],Cframes[v].lift)))
              for v in 1:nvertices(H.Q)]
-    return PMorphism{K}(H, J, comps)
+    return PMorphism(H, J, comps)
 end
 
 """
@@ -1612,7 +1565,7 @@ Return the natural evaluation isomorphism
 `H^(-t)(pointwise_dual(C)) -> pointwise_dual(H^t(C))` as a `PMorphism`.
 It pairs cocycles with cycles, so its matrix accounts for the independently
 chosen cohomology bases. The hypothesis is finite-dimensional stalks over a
-field; for `RealField` invertibility is subject to the configured tolerances.
+field.
 This statement concerns the finite poset and uses no global graded duality.
 """
 function cohomology_duality(C::ModuleCochainComplex{K}, t::Int;
@@ -1621,19 +1574,18 @@ function cohomology_duality(C::ModuleCochainComplex{K}, t::Int;
     H, frames = _cohomology_module_frames(C,t)
     J, dualframes = _cohomology_module_frames(D,-t)
     DH = _pointwise_dual(H,opposite)
-    return PMorphism{K}(J,DH,[FieldLinAlg._matmul(transpose(frames[v].lift),dualframes[v].lift)
+    return PMorphism(J,DH,[FieldLinAlg._matmul(transpose(frames[v].lift),dualframes[v].lift)
                              for v in 1:nvertices(opposite)])
 end
 
 # quasi-isomorphism check
 function is_isomorphism(f::PMorphism{K}) where {K}
     Q = f.dom.Q
-    field = f.dom.field
     for u in 1:nvertices(Q)
         if f.dom.dims[u] != f.cod.dims[u]
             return false
         end
-        if FieldLinAlg.rank(field, f.comps[u]) != f.dom.dims[u]
+        if FieldLinAlg.rank(f.comps[u]) != f.dom.dims[u]
             return false
         end
     end
@@ -1667,7 +1619,7 @@ end
 # RHom and derived tensor (bicomplex + total complex)
 # ============================================================
 
-struct RHomComplex{K}
+struct RHomComplex{K} <: _CoefficientObject{K}
     C::ModuleCochainComplex{K}
     N::PModule{K}
     resN
@@ -1706,7 +1658,7 @@ end
     return (
         kind=:rhom_complex,
         provenance=provenance(R),
-        field=R.N.field,
+        field=R.field,
         source_degree_range=degree_range(R.C),
         target_total_dim=sum(R.N.dims),
         block_shape=size(R.homs),
@@ -1785,7 +1737,7 @@ function RHomComplex(
     else
         foreach(build_differentials, eachindex(dims))
     end
-    DC = DoubleComplex{K}(amin, amax, 0, maxlen, dims, dv, dh; field=N.field)
+    DC = DoubleComplex{K}(amin, amax, 0, maxlen, dims, dv, dh)
     return RHomComplex{K}(C, N, resN, homs, DC, total_complex(DC))
 end
 
@@ -2138,7 +2090,7 @@ function _pmorphism_from_downset_coeff(
     for i in 1:nvertices(E.Q)
         comps[i] = C[act_cod[i], act_dom[i]]
     end
-    return PMorphism{K}(E, Ep, comps)
+    return PMorphism(E, Ep, comps)
 end
 
 # NOTE: The authoritative implementation is DerivedFunctors.lift_injective_chainmap.
@@ -2161,7 +2113,7 @@ This is implemented by canonically lifting `g` to a chain map between the
 injective resolutions used inside `Rsrc` and `Rtgt`, then postcomposing on
 each `Hom(C^p, E^b)` block. The result is assembled as a sparse block matrix.
 
-The lift is deterministic (via solve_particular), so repeated calls are stable.
+The chosen pivot order determines the lift.
 """
 function rhom_map_second(
     g::PMorphism{K},
@@ -2258,7 +2210,7 @@ end
 
 
 
-struct HyperExtSpace{K}
+struct HyperExtSpace{K} <: _CoefficientObject{K}
     R::RHomComplex{K}
     cohom::Vector{ChainComplexes.CohomologyData{K}}
     degrees::UnitRange{Int}
@@ -2363,7 +2315,7 @@ end
         kind=:hyperext_space,
         provenance=provenance(H),
         resolution_complete=H.resolution_complete,
-        field=target_module(H).field,
+        field=H.field,
         source_degree_range=degree_range(source_module(H)),
         degree_range=degree_range(H),
         nonzero_degrees=Tuple(nonzero_degrees(H)),
@@ -2481,7 +2433,7 @@ end
 
 # ------------------------------------------------------------
 
-struct DerivedTensorComplex{K}
+struct DerivedTensorComplex{K} <: _CoefficientObject{K}
     Rop::PModule{K}
     C::ModuleCochainComplex{K}
     resR
@@ -2518,7 +2470,7 @@ end
     return (
         kind=:derived_tensor_complex,
         provenance=provenance(T),
-        field=T.Rop.field,
+        field=T.field,
         source_total_dim=sum(T.Rop.dims),
         target_degree_range=degree_range(T.C),
         total_degree_range=T.tot.tmin:T.tot.tmax,
@@ -2677,7 +2629,7 @@ function DerivedTensorComplex(
         end
     end
 
-    DC = DoubleComplex{K}(amin, amax, bmin, bmax, dims, dv, dh; field=Rop.field)
+    DC = DoubleComplex{K}(amin, amax, bmin, bmax, dims, dv, dh)
     tot = total_complex(DC)
 
     return DerivedTensorComplex{K}(Rop, C, resR, DC, tot)
@@ -2891,7 +2843,7 @@ prefer [`derived_tensor_summary`](@ref) on the container form.
 DerivedTensor(Rop::PModule{K}, C::ModuleCochainComplex{K}; kwargs...) where {K} =
     DerivedTensorComplex(Rop, C; kwargs...).tot
 
-struct HyperTorSpace{K}
+struct HyperTorSpace{K} <: _CoefficientObject{K}
     T::DerivedTensorComplex{K}
     cohom::Vector{ChainComplexes.CohomologyData{K}}
     degrees::UnitRange{Int}
@@ -3015,7 +2967,7 @@ end
         kind=:hypertor_space,
         provenance=provenance(H),
         resolution_complete=H.resolution_complete,
-        field=source_module(H).field,
+        field=H.field,
         source_total_dim=sum(source_module(H).dims),
         target_degree_range=degree_range(target_module(H)),
         degree_range=degree_range(H),
@@ -3134,15 +3086,13 @@ Validate a hand-built [`ModuleCochainComplex`](@ref).
 The report checks poset/field consistency across terms, differential
 domain/codomain compatibility, and the identity `d^(t+1) * d^t = 0`. Use
 `throw=true` when invalid complexes should raise immediately instead of
-returning a report. `RealField` uses the constructor's factor-based tolerance.
+returning a report.
 """
 function check_module_complex(C::ModuleCochainComplex{K}; throw::Bool=false) where {K}
     issues = String[]
     Q = poset(C)
-    field = _field_of_complex(C)
     for (i, M) in enumerate(C.terms)
         M.Q === Q || push!(issues, "term $(i) lives over a different poset.")
-        M.field == field || push!(issues, "term $(i) uses a different coefficient field.")
     end
     for (i, d) in enumerate(C.diffs)
         _pmodule_equal(d.dom, C.terms[i]) || push!(issues, "differential at degree $(C.tmin + i - 1) has wrong domain.")
@@ -3153,7 +3103,7 @@ function check_module_complex(C::ModuleCochainComplex{K}; throw::Bool=false) whe
         left = C.diffs[i]
         right = C.diffs[i + 1]
         for u in 1:nvertices(Q)
-            if !_coefficient_product_zero(field, right.comps[u], left.comps[u])
+            if !_coefficient_product_zero(right.comps[u], left.comps[u])
                 d_squared_zero = false
                 push!(issues, "d^(t+1) * d^t is nonzero at degree $(C.tmin + i - 1), vertex $u.")
                 break
@@ -3177,17 +3127,12 @@ end
 Validate a hand-built [`ModuleCochainMap`](@ref).
 
 The report checks domain/codomain compatibility of the degreewise components and
-the chain-map identity `d_D * f = f * d_C`. Exact fields use equality. For
-`RealField`, the maximum-entry residual must be at most `field.atol` plus
-`field.rtol` times the larger of the two factor-based product scales documented
-for [`ModuleCochainComplex`](@ref). Nonfinite factors or products fail.
+the chain-map identity `d_D * f = f * d_C`.
 """
 function check_module_complex_map(f::ModuleCochainMap{K}; throw::Bool=false) where {K}
     issues = String[]
     Q = poset(f.C)
-    field = _field_of_complex(f.C)
     poset(f.D) === Q || push!(issues, "domain and codomain complexes live over different posets.")
-    _field_of_complex(f.D) == field || push!(issues, "domain and codomain complexes use different coefficient fields.")
     for t in f.tmin:f.tmax
         ft = _map(f, t)
         _pmodule_equal(ft.dom, _term(f.C, t)) || push!(issues, "component f^$t has wrong domain.")
@@ -3203,7 +3148,7 @@ function check_module_complex_map(f::ModuleCochainMap{K}; throw::Bool=false) whe
             ft = _map(f, t)
             ftp = _map(f, t + 1)
             for u in 1:nvertices(Q)
-                if !_coefficient_products_equal(field, dD.comps[u], ft.comps[u],
+                if !_coefficient_products_equal(dD.comps[u], ft.comps[u],
                                                ftp.comps[u], dC.comps[u])
                     chain_map = false
                     push!(issues, "chain-map identity fails at degree $t, vertex $u.")
@@ -3265,7 +3210,6 @@ function _triangle_morphism_matches(f::PMorphism, dom::PModule, cod::PModule)
     for u in 1:n
         size(f.comps[u]) == (cod.dims[u], dom.dims[u]) || return false
     end
-    # Use the owner validator's numerical contract for real morphisms.
     return check_morphism(f).valid
 end
 
@@ -3276,9 +3220,9 @@ function _triangle_map_valid(f::ModuleCochainMap)
         nterms = Int128(C.tmax) - Int128(C.tmin) + 1
         nterms > 0 && length(C.terms) == nterms || return false
         length(C.diffs) == nterms - 1 || return false
-        Q, field = poset(C), _field_of_complex(C)
+        Q = poset(C)
         for M in C.terms
-            M.Q === Q && M.field == field || return false
+            M.Q === Q || return false
             length(M.dims) == nvertices(Q) && all(>=(0), M.dims) || return false
         end
         for i in eachindex(C.diffs)
@@ -3287,7 +3231,6 @@ function _triangle_map_valid(f::ModuleCochainMap)
         check_module_complex(C).valid || return false
     end
     poset(source(f)) === poset(target(f)) || return false
-    _field_of_complex(source(f)) == _field_of_complex(target(f)) || return false
     ncomponents = Int128(f.tmax) - Int128(f.tmin) + 1
     ncomponents >= 0 && length(f.comps) == ncomponents || return false
     f.tmin > typemin(Int) && f.tmax < typemax(Int) || return false

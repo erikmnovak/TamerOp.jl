@@ -1,7 +1,7 @@
 module FlangeZn
 
 using LinearAlgebra
-using ..CoreModules: QQ, AbstractCoeffField, coeff_type, field_from_eltype, QQField, coerce,
+using ..CoreModules: _CoefficientObject, _check_field, QQ, AbstractCoeffField, coeff_type, QQField, coerce,
                      _TaskLocalCache, _task_local!, _foreach_workchunk
 using ..CoreModules.CoeffFields: zeros
 import ..FieldLinAlg
@@ -453,21 +453,19 @@ The matrix `phi` is interpreted fiberwise: at a point `g in Z^n`, the active
 injectives/active flats determine a submatrix, and the fiberwise "dimension" is
 the rank of that submatrix.
 """
-struct Flange{K, F<:AbstractCoeffField, N}
-    field::F
+struct Flange{K,N} <: _CoefficientObject{K}
     n::Int
     flats::Vector{IndFlat{N}}
     injectives::Vector{IndInj{N}}
     phi::Matrix{K}
 
-    function Flange{K,F,N}(
-        field::F,
+    function Flange{K,N}(
         n::Int,
         flats::Vector{IndFlat{N}},
         injectives::Vector{IndInj{N}},
-        phi::AbstractMatrix{K},
-    ) where {K, F<:AbstractCoeffField, N}
-        coeff_type(field) == K || error("Flange: coeff_type(field) != K")
+        phi::AbstractMatrix,
+    ) where {K, N}
+        _check_field(K)
         n == N || error("Flange: n=$n does not match flat/injective dimension $N")
         Phi = Matrix{K}(phi)
         if size(Phi, 1) != length(injectives) || size(Phi, 2) != length(flats)
@@ -481,52 +479,34 @@ struct Flange{K, F<:AbstractCoeffField, N}
         kernel = _compile_flange_kernel(n, flats, injectives)
         _enforce_monomial_condition!(Phi, kernel)
 
-        return new{K,F,N}(field, n, flats, injectives, Phi)
+        return new{K,N}(n, flats, injectives, Phi)
     end
 end
 
-# Outer constructors for convenience.
-function Flange{K}(n::Int, flats::Vector{IndFlat{N}}, injectives::Vector{IndInj{N}}, phi::AbstractMatrix;
-                   field::AbstractCoeffField=field_from_eltype(K)) where {K,N}
-    return Flange{K, typeof(field), N}(field, n, flats, injectives, Matrix{K}(phi))
+# A vector gives the entries in column order. The inner constructor owns
+# the single conversion to a dense matrix and validates both input forms.
+function Flange{K}(n::Int, flats::Vector{IndFlat{N}}, injectives::Vector{IndInj{N}},
+                   phi::AbstractVecOrMat) where {K,N}
+    A = phi isa AbstractVector ? reshape(phi, length(injectives), length(flats)) : phi
+    return Flange{K,N}(n, flats, injectives, A)
 end
 
-function Flange{K}(n::Int, flats::Vector{IndFlat{N}}, injectives::Vector{IndInj{N}}, phi::AbstractVector;
-                   field::AbstractCoeffField=field_from_eltype(K)) where {K,N}
-    Phi = reshape(collect(phi), length(injectives), length(flats))
-    return Flange{K, typeof(field), N}(field, n, flats, injectives, Phi)
-end
-
-function Flange(n::Int, flats::Vector{IndFlat{N}}, injectives::Vector{IndInj{N}}, phi::AbstractMatrix{K};
-                field::AbstractCoeffField=field_from_eltype(K)) where {K,N}
-    return Flange{K, typeof(field), N}(field, n, flats, injectives, phi)
-end
-
+Flange(n::Int, flats, injectives, phi::AbstractVecOrMat{K}) where {K} =
+    Flange{K}(n, flats, injectives, phi)
 
 """
     change_field(FG, field)
 
 Return a flange obtained by coercing `FG.phi` into the target coefficient field.
 """
-function change_field(FG::Flange{K,F,N}, field::AbstractCoeffField) where {K,F,N}
+function change_field(FG::Flange{K,N}, field::AbstractCoeffField) where {K,N}
     K2 = coeff_type(field)
     Phi = Matrix{K2}(undef, size(FG.phi, 1), size(FG.phi, 2))
     @inbounds for j in 1:size(Phi, 2), i in 1:size(Phi, 1)
         Phi[i, j] = coerce(field, FG.phi[i, j])
     end
-    return Flange{K2, typeof(field), N}(field, FG.n, FG.flats, FG.injectives, Phi)
+    return Flange{K2, N}(FG.n, FG.flats, FG.injectives, Phi)
 end
-
-"""
-    field(FG::Flange) -> AbstractCoeffField
-    field(cache::FlangeDimCache) -> AbstractCoeffField
-
-Return the coefficient field used by a flange or by a flange-dimension cache.
-
-Use this semantic accessor instead of direct field inspection in notebook and
-workflow code.
-"""
-@inline field(FG::Flange) = FG.field
 
 """
     flats(FG::Flange) -> Vector{IndFlat}
@@ -728,7 +708,6 @@ end
 Validate a hand-built flange presentation.
 
 This helper checks:
-- the coefficient field matches the matrix element type,
 - the matrix size matches `(#injectives, #flats)`,
 - every flat and injective has ambient dimension `ambient_dim(FG)`,
 - every nonzero matrix entry satisfies the flange monomial support condition.
@@ -738,8 +717,6 @@ a readable notebook or REPL summary.
 """
 function check_flange(FG::Flange; throw::Bool=false)
     issues = String[]
-    coeff_type(FG.field) == eltype(FG.phi) || push!(issues,
-        "coeff_type(field) does not match coefficient matrix element type.")
     matrix_size(FG) == (ninjectives(FG), nflats(FG)) || push!(issues,
         "coefficient matrix has size $(matrix_size(FG)), expected ($(ninjectives(FG)), $(nflats(FG))).")
     @inbounds for (j, F) in enumerate(FG.flats)
@@ -1034,8 +1011,7 @@ struct _FlangeDimCacheEntry
     value::Int
 end
 
-mutable struct FlangeDimCache{K,F<:AbstractCoeffField,N}
-    field::F
+mutable struct FlangeDimCache{K,N} <: _CoefficientObject{K}
     flats_ref::Vector{IndFlat{N}}
     injectives_ref::Vector{IndInj{N}}
     phi_ref::Matrix{K}
@@ -1177,7 +1153,7 @@ function _compile_flange_kernel(n::Int,
                                    coord_word, coord_mask)
 end
 
-_compile_flange_kernel(FG::Flange{K,F,N}) where {K,F,N} =
+_compile_flange_kernel(FG::Flange{K,N}) where {K,N} =
     _compile_flange_kernel(FG.n, FG.flats, FG.injectives)
 
 @inline function _kernel_generators_intersect(k::FlangeCompiledKernel{N},
@@ -1205,7 +1181,7 @@ function _enforce_monomial_condition!(Phi::Matrix{K},
     return Phi
 end
 
-function FlangeDimCache(FG::Flange{K,F,N}; max_entries::Int=0) where {K,F<:AbstractCoeffField,N}
+function FlangeDimCache(FG::Flange{K,N}; max_entries::Int=0) where {K,N}
     max_entries >= 0 || error("FlangeDimCache: max_entries must be >= 0")
     kernel = _compile_flange_kernel(FG)
     rows = Int[]
@@ -1216,13 +1192,12 @@ function FlangeDimCache(FG::Flange{K,F,N}; max_entries::Int=0) where {K,F<:Abstr
     col_words = Vector{UInt64}(undef, cld(kernel.nflat, 64))
     fill!(row_words, zero(UInt64))
     fill!(col_words, zero(UInt64))
-    return FlangeDimCache{K,F,N}(FG.field, FG.flats, FG.injectives, FG.phi, kernel,
+    return FlangeDimCache{K,N}(FG.flats, FG.injectives, FG.phi, kernel,
                                  rows, cols, row_words, col_words,
                                  Dict{UInt64, Vector{_FlangeDimCacheEntry}}(),
                                  max_entries, 0, 0, 0)
 end
 
-@inline field(cache::FlangeDimCache) = cache.field
 
 function Base.empty!(cache::FlangeDimCache)
     empty!(cache.table)
@@ -1232,8 +1207,8 @@ function Base.empty!(cache::FlangeDimCache)
     return cache
 end
 
-@inline function _check_cache_compat(cache::FlangeDimCache{K,F,N},
-                                     FG::Flange{K,F,N}) where {K,F,N}
+@inline function _check_cache_compat(cache::FlangeDimCache{K,N},
+                                     FG::Flange{K,N}) where {K,N}
     (cache.flats_ref === FG.flats &&
      cache.injectives_ref === FG.injectives &&
      cache.phi_ref === FG.phi) || error("FlangeDimCache: cache is not compatible with this Flange")
@@ -1417,9 +1392,9 @@ end
     return value
 end
 
-@inline function _dim_at_cached!(cache::FlangeDimCache{K,F,N},
-                                 FG::Flange{K,F,N},
-                                 g::Union{AbstractVector{<:Integer},NTuple{N,<:Integer}})::Int where {K,F,N}
+@inline function _dim_at_cached!(cache::FlangeDimCache{K,N},
+                                 FG::Flange{K,N},
+                                 g::Union{AbstractVector{<:Integer},NTuple{N,<:Integer}})::Int where {K,N}
     _check_cache_compat(cache, FG)
     k = cache.kernel
     nr = _fill_active_injectives_words_kernel!(cache.row_words, k, g)
@@ -1433,7 +1408,7 @@ end
     cached >= 0 && return cached
 
     cache.misses += 1
-    rk = FieldLinAlg.rank_restricted_words(FG.field, FG.phi,
+    rk = FieldLinAlg.rank_restricted_words(FG.phi,
                                            cache.row_words, cache.col_words,
                                            nr, nc;
                                            nrows=cache.kernel.ninj,
@@ -1480,12 +1455,12 @@ end
     return out
 end
 
-@inline function _dim_from_active_words!(cache::FlangeDimCache{K,F,N},
-                                         FG::Flange{K,F,N},
+@inline function _dim_from_active_words!(cache::FlangeDimCache{K,N},
+                                         FG::Flange{K,N},
                                          row_words::Vector{UInt64},
                                          col_words::Vector{UInt64},
                                          row_count::Int,
-                                         col_count::Int)::Int where {K,F,N}
+                                         col_count::Int)::Int where {K,N}
     if row_count == 0 || col_count == 0 || !_any_active(row_words) || !_any_active(col_words)
         return 0
     end
@@ -1494,7 +1469,7 @@ end
     cached >= 0 && return cached
 
     cache.misses += 1
-    rk = FieldLinAlg.rank_restricted_words(FG.field, FG.phi,
+    rk = FieldLinAlg.rank_restricted_words(FG.phi,
                                            row_words, col_words,
                                            row_count, col_count;
                                            nrows=cache.kernel.ninj,
@@ -1765,7 +1740,7 @@ function degree_matrix(FG::Flange{K}, g::NTuple{N,Int}) where {K,N}
     return degree_matrix!(rows, cols, FG, g)
 end
 
-@inline function _dim_at_auto(FG::Flange, g::Union{Vector{Int},NTuple})
+@inline function _dim_at_auto(FG::Flange{K}, g::Union{Vector{Int},NTuple}) where {K}
     _, rows, cols = degree_matrix!(FG, g)
     nr = length(rows)
     nc = length(cols)
@@ -1774,12 +1749,12 @@ end
     end
 
     # QQ has a small-workload crossover where explicit tiny submatrices are faster.
-    if FG.field isa QQField &&
+    if K === QQ &&
        nr * nc <= FieldLinAlg.zn_qq_dimat_submatrix_work_threshold()
-        return FieldLinAlg.rank(FG.field, FG.phi[rows, cols])
+        return FieldLinAlg.rank(FG.phi[rows, cols])
     end
 
-    return FieldLinAlg.rank_restricted(FG.field, FG.phi, rows, cols)
+    return FieldLinAlg.rank_restricted(FG.phi, rows, cols)
 end
 
 @inline function _dim_at_rankfun!(FG::Flange,
@@ -2011,14 +1986,14 @@ end
 end
 
 function _eval_unique_line_sweep!(vals::Vector{Int},
-                                  FG::Flange{K,F,N},
-                                  cache::FlangeDimCache{K,F,N},
+                                  FG::Flange{K,N},
+                                  cache::FlangeDimCache{K,N},
                                   scratch::_BoxSweepScratch,
                                   line_uids::AbstractVector{Int},
                                   xmin::Int,
                                   xmax::Int,
                                   rest::NTuple{M,Int};
-                                  axis::Int=1) where {K,F,N,M}
+                                  axis::Int=1) where {K,N,M}
     k = cache.kernel
     xlen = length(line_uids)
 
@@ -2060,13 +2035,13 @@ function _eval_unique_line_sweep!(vals::Vector{Int},
 end
 
 function _eval_unique_box_sweep!(vals::Vector{Int},
-                                 FG::Flange{K,F,N},
+                                 FG::Flange{K,N},
                                  unique_points::Vector{T},
                                  unique_index::Dict{T,Int},
                                  axes::NTuple{N,UnitRange{Int}};
-                                 cache::Union{Nothing,FlangeDimCache{K,F,N}}=nothing,
+                                 cache::Union{Nothing,FlangeDimCache{K,N}}=nothing,
                                  threaded::Bool=false,
-                                 axis::Int=1) where {K,F,N,T<:NTuple{N,<:Integer}}
+                                 axis::Int=1) where {K,N,T<:NTuple{N,<:Integer}}
     cache0 = cache === nothing ? FlangeDimCache(FG) : cache
     _check_cache_compat(cache0, FG)
     fill!(vals, 0)
@@ -2128,10 +2103,10 @@ function _dense_slab_groups(unique_points::Vector{T}; axis::Int=1) where {N,T<:N
 end
 
 function _eval_unique_slab_sweep!(vals::Vector{Int},
-                                  FG::Flange{K,F,N},
+                                  FG::Flange{K,N},
                                   slabs::Vector;
-                                  cache::Union{Nothing,FlangeDimCache{K,F,N}}=nothing,
-                                  threaded::Bool=false) where {K,F,N}
+                                  cache::Union{Nothing,FlangeDimCache{K,N}}=nothing,
+                                  threaded::Bool=false) where {K,N}
     cache0 = cache === nothing ? FlangeDimCache(FG) : cache
     _check_cache_compat(cache0, FG)
     fill!(vals, 0)
@@ -2460,7 +2435,7 @@ cheap per-query helper: use it once when you want a smaller but equivalent
 presentation, and prefer [`is_minimized`](@ref) when you only want to inspect
 whether duplicate proportional generators remain.
 """
-function minimize(FG::Flange{K,FT,N}; rankfun = rank) where {K,FT,N}
+function minimize(FG::Flange{K,N}; rankfun = rank) where {K,N}
     flats = FG.flats
     injectives = FG.injectives
     Phi = FG.phi
@@ -2525,7 +2500,7 @@ Return `true` if `FG` has no proportional duplicate rows or columns among
 generators with identical underlying sets, i.e. if [`minimize(FG)`](@ref)
 would leave the presentation unchanged.
 """
-function is_minimized(FG::Flange{K,FT,N}) where {K,FT,N}
+function is_minimized(FG::Flange{K,N}) where {K,N}
     flats = FG.flats
     injectives = FG.injectives
     Phi = FG.phi
@@ -2669,7 +2644,7 @@ _contains(D::AxisDownset{T}, x::NTuple{N,T}) where {N,T} =
     all(D.free[i] || (x[i] <= D.b[i]) for i in 1:N)
 
 """
-    cross_validate(fr::Flange; margin=1, rankfun=(A)->FieldLinAlg.rank(fr.field, A))
+    cross_validate(fr::Flange; margin=1, rankfun=(A)->FieldLinAlg.rank(A))
 
 1. Build the convex-projection box [a,b] (heuristic 'bounding_box').
 2. Evaluate 'dim M_g' for all integer 'g in [a,b]' via the flange.
@@ -2682,7 +2657,7 @@ each point. Use it when debugging a hand-built flange or checking an
 implementation change, not inside a workflow hot path.
 """
 function cross_validate(fr::Flange; margin=1,
-                        rankfun = A -> FieldLinAlg.rank(fr.field, A))
+                        rankfun = A -> FieldLinAlg.rank(A))
     a, b = bounding_box(fr; margin)
     ranges = ntuple(i -> a[i]:b[i], fr.n)
 

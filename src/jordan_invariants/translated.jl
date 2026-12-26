@@ -154,7 +154,7 @@ function jordan_filtered_rank(f::JordanFiltration;source,target,power=nothing,bu
     transports=_slice_transports(f,a,b,budget)
     ranks=zeros(Int,n+1)
     if p===nothing || p==0
-        ranks[1]=sum(FieldLinAlg.rank_dim(field(f),A) for A in transports;init=0)
+        ranks[1]=sum(FieldLinAlg.rank(A) for A in transports;init=0)
     end
     if p===nothing || 0<p<n
         blocks=_translated_blocks(f,a)
@@ -165,7 +165,7 @@ function jordan_filtered_rank(f::JordanFiltration;source,target,power=nothing,bu
                 exponent=last-first+1
                 if p===nothing || exponent==p
                     _bound(big(size(transports[last+1],1))*size(product,2),budget.max_entries,"transported product entries")
-                    ranks[exponent+1]+=FieldLinAlg.rank_dim(field(f),transports[last+1]*product)
+                    ranks[exponent+1]+=FieldLinAlg.rank(transports[last+1]*product)
                 end
                 p===nothing || exponent<p || break
             end
@@ -210,7 +210,7 @@ function _image_data(f,x,p,b)
         for first in 1:n-p
             product=blocks[first]
             for last in first+1:first+p-1;product=blocks[last]*product;end
-            bases[first+p]=Matrix{K}(FieldLinAlg.colspace(field(f),product))
+            bases[first+p]=Matrix{K}(FieldLinAlg.colspace(product))
         end
     end
     (;data,bases)
@@ -228,7 +228,7 @@ function _image_map(f,a,b,transports,budget)
     maps=Matrix{K}[]
     for i in eachindex(ds)
         Y=transports[i]*a.bases[i]
-        X=FieldLinAlg.solve_fullcolumn(field(f),b.bases[i],Y;cache=false)
+        X=FieldLinAlg.solve_fullcolumn(b.bases[i],Y;cache=false)
         push!(maps,Matrix{K}(X))
     end
     _diagonal(maps,K)
@@ -302,7 +302,7 @@ function jordan_module(f::JordanFiltration;power,witness=false,budget::JordanBud
     for (u,v) in cover_edges(Q)
         maps[u,v]=_image_map(f,data[u],data[v],_slice_transports(f,data[u].data,data[v].data,budget),budget)
     end
-    M=PModule{K}(Q,dims,maps;field=field(f))
+    M=PModule{K}(Q,dims,maps)
     ambient=RectilinearModule(M,cuts;domain=f.source.domain,budget=_ambient_budget(budget),
         origin=(;kind=:jordan_image,power=p,slices=jordan_slices(f),source=provenance(f.source)))
     if witness

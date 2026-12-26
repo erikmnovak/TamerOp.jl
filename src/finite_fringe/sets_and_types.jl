@@ -247,10 +247,6 @@ mutable struct _FringeSparsePlan{K}
     s_nzptr::Union{Nothing,Vector{Int}}
     t_nzptr_max::Int
     s_nzptr_max::Int
-    hcat_buf::SparseMatrixCSC{K,Int}
-    hcat_buf_rev::SparseMatrixCSC{K,Int}
-    nnzT::Int
-    nnzS::Int
     union_red::FieldLinAlg._SparseREF{K}
     t_red::FieldLinAlg._SparseREF{K}
     s_red::FieldLinAlg._SparseREF{K}

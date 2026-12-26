@@ -35,7 +35,7 @@ function _contraction_boxes(steps,sizes)
     return boxes
 end
 
-function _quotient_model(field, domain, parameters, source, axes, q, classifier;
+function _quotient_model(domain, parameters, source, axes, q, classifier;
                          contractions=nothing, max_cells=_DEFAULT_MAX_CELLS)
     _check_cell_budget(max_cells)
     classifier in (:cuts,:joins,:collapse) || _encoding_error("expected :cuts, :joins or :collapse")
@@ -46,12 +46,12 @@ function _quotient_model(field, domain, parameters, source, axes, q, classifier;
     target = classifier === :cuts ? :cells : :image
     parts = _build_classifier(domain, parameters, source, target, nothing, classifier;
                               axes, contractions=boxes)
-    return _assemble_model(field, parts, q, max_cells)
+    return _assemble_model(parts, q, max_cells)
 end
 
 # A quotient may be classified by cells, joins or contractions. This is
 # the only point where the classifier needs the diagram to form its target.
-function _assemble_model(field, parts, data, max_cells)
+function _assemble_model(parts, data, max_cells)
     index = nothing
     if data isa _QuotientPresentation
         parts.target in (:cells, :image) && length(parts.axes) == 2 ||
@@ -63,28 +63,28 @@ function _assemble_model(field, parts, data, max_cells)
         end
         if parts.validated
             index = _quotient_index(data, parts.classifier, parts.contractions,
-                                    sizes, field, max_cells)
+                                    sizes, max_cells)
         end
     elseif parts.target === :image
         _encoding_error("target image requires a quotient diagram")
     end
-    return _presentation(field, data; parts..., index)
+    return _presentation(data; parts..., index)
 end
 
-function _quotient_index(q,classifier,boxes,sizes,field,max_cells)
-    classifier === :collapse && return _collapse_index(q,boxes,sizes,field,max_cells)
+function _quotient_index(q,classifier,boxes,sizes,max_cells)
+    classifier === :collapse && return _collapse_index(q,boxes,sizes,max_cells)
     classifier === :joins && return _join_index(q)
     return nothing
 end
 
 function _from_scc(S,classifier; kwargs...)
     axes, q = _scc_presentation(S,classifier)
-    return _quotient_model(S.field,:real,["x","y"],fill(_GradeAxis(),2),axes,q,classifier;kwargs...)
+    return _quotient_model(:real,["x","y"],fill(_GradeAxis(),2),axes,q,classifier;kwargs...)
 end
 
-function _window_quotient(pi::GridEncodingMap{2},F,q,limit)
+function _window_quotient(pi::GridEncodingMap{2},q,limit)
     axes = [_CutAxis(c[2:end],falses(length(c)-1),zero(QQ),length(c)) for c in pi.coords]
     source = collect(EncodingCore._grade_axes(pi))
-    model = _quotient_model(F,:product,["x1","x2"],source,axes,q,:cuts)
+    model = _quotient_model(:product,["x1","x2"],source,axes,q,:cuts)
     return _CompactDiagram(model,pi,pi.P,limit,nothing,ReentrantLock())
 end

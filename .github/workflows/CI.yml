@@ -51,7 +51,7 @@ jobs:
         run: julia --startup-file=no --project=. test/runtests.jl --file=test_contracts.jl --file=test_test_runner.jl
       - name: Field-aware linear algebra
         if: matrix.suite == 'core'
-        run: julia --startup-file=no --project=. test/runtests.jl --file=test_field_linalg.jl --fields=QQ,F2,F3,F5,Real64
+        run: julia --startup-file=no --project=. test/runtests.jl --file=test_field_linalg.jl --fields=QQ,F2,F3,F5
       - name: Minimal optional boundaries and ordinary persistence
         if: matrix.suite == 'core'
         env:
@@ -60,10 +60,10 @@ jobs:
         run: julia --startup-file=no --project=. test/runtests.jl --file=test_ordinary_persistence.jl --file=test_extensions.jl --file=test_visualization.jl --file=test_featurizers.jl --prefix=A16 --prefix=A21
       - name: Ingestion owner
         if: matrix.suite == 'ingestion'
-        run: julia --startup-file=no --project=. test/runtests.jl --file=test_data_pipeline.jl --file=test_spatial_alpha.jl --fields=QQ,F2,F3,F5,Real64
+        run: julia --startup-file=no --project=. test/runtests.jl --file=test_data_pipeline.jl --file=test_spatial_alpha.jl --fields=QQ,F2,F3,F5
       - name: Kan cache ownership across fields
         if: matrix.suite == 'core'
-        run: julia --startup-file=no --project=. test/runtests.jl --file=test_encoding.jl --prefix='A16 Kan maps respect module-owned caches on equal posets' --fields=QQ,F2,F3,F5,Real64
+        run: julia --startup-file=no --project=. test/runtests.jl --file=test_encoding.jl --prefix='A16 Kan maps respect module-owned caches on equal posets' --fields=QQ,F2,F3,F5
       - name: Uptight compression and region order
         if: matrix.suite == 'core'
         run: >-
@@ -71,10 +71,10 @@ jobs:
           --file=test_encoding.jl --file=test_poset_interface.jl
           --prefix='Uptight' --prefix='Workflow coarsen' --prefix='RegionsPoset'
           --prefix='uptight encoding supports' --prefix='Encoding UX surface'
-          --fields=QQ,F2,F3,F5,Real64
+          --fields=QQ,F2,F3,F5
       - name: Invariants owner
         if: matrix.suite == 'invariants'
-        run: julia --startup-file=no --project=. test/runtests.jl --file=test_invariants.jl --fields=QQ,F2,F3,F5,Real64
+        run: julia --startup-file=no --project=. test/runtests.jl --file=test_invariants.jl --fields=QQ,F2,F3,F5
       - name: Integral cohomological coordinates
         if: matrix.suite == 'core'
         run: julia --startup-file=no --project=. test/runtests.jl --file=test_cohomological_coordinates.jl
@@ -86,7 +86,7 @@ jobs:
         run: julia --startup-file=no --project=. test/runtests.jl --file=test_stability.jl --file=test_persistence_contours.jl
       - name: Behavioral option contracts across owners
         if: matrix.suite == 'core'
-        run: julia --startup-file=no --project=. test/runtests.jl --file=test_zn_backend.jl --file=test_pl_backend.jl --file=test_derived_functors.jl --file=test_poset_interface.jl --prefix=A14 --fields=QQ,F2,F3,F5,Real64
+        run: julia --startup-file=no --project=. test/runtests.jl --file=test_zn_backend.jl --file=test_pl_backend.jl --file=test_derived_functors.jl --file=test_poset_interface.jl --prefix=A14 --fields=QQ,F2,F3,F5
       - name: Public onboarding contracts
         if: matrix.suite == 'core'
         run: julia --startup-file=no --project=. test/runtests.jl --file=test_examples.jl --prefix="Package onboarding"

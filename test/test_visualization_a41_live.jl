@@ -286,7 +286,7 @@ end
         hp = PL0.HPoly(2,zeros(K,0,2),K[],nothing,falses(0),zero(K))
         pi = PL0.PLEncodingMap(2,[BitVector()],[BitVector()],[hp],[(0,0)])
         P = FF0.ProductOfChainsPoset((1,))
-        module0 = MD0.PModule{K}(P,[1],Dict{Tuple{Int,Int},Matrix{K}}();field=F)
+        module0 = MD0.PModule{K}(P,[1],Dict{Tuple{Int,Int},Matrix{K}}())
         full = R0.EncodingResult(P,module0,EC0.compile_encoding(P,pi))
         infinite = V.inspection_session(full;box=([-1,-1],[1,1]),
             slice=(basepoint=(0,0),direction=(0,1)))
@@ -315,7 +315,7 @@ end
         # not represent a lower tail; it cannot silently treat missing data as 0.
         P = FF0.ProductOfChainsPoset((2,2))
         module0 = MD0.PModule{K}(P,ones(Int,4),
-            Dict(edge=>reshape(K[1],1,1) for edge in FF0.cover_edges(P));field=F)
+            Dict(edge=>reshape(K[1],1,1) for edge in FF0.cover_edges(P)))
         grid = EC0.GridEncodingMap(P,([0,2],[0,2]))
         partial = R0.EncodingResult(P,module0,EC0.compile_encoding(P,grid))
         bounded = V.inspection_session(partial;box=([1//2,1//2],[3//2,3//2]),slice=line)

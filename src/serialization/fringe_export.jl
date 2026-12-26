@@ -93,14 +93,13 @@ function _fringe_lattice_list!(defs, summands, n, prefix, op)
 end
 
 function write_fringe(dest::Union{IO,AbstractString}, f::Flange; storage::Symbol=:auto)
-    F = _fringe_export_field(f.field)
     f.n > 0 || _fringe_unsupported("lattice grades require at least one coordinate")
     params = String["x$i" for i in 1:f.n]
     defs = Pair{String,String}[]
     cols = _fringe_lattice_list!(defs, f.flats, f.n, "F", "flat")
     rows = _fringe_lattice_list!(defs, f.injectives, f.n, "E", "injective")
     A, form = _fringe_export_matrix(f.phi, storage)
-    doc = FringeDocument(F, :lattice, params, nothing, :Flange, defs, _FringeFamily[], cols, rows, A)
+    doc = FringeDocument(:lattice, params, nothing, :Flange, defs, _FringeFamily[], cols, rows, A)
     return write_fringe(dest, doc; storage=form)
 end
 
@@ -203,13 +202,12 @@ function write_fringe(dest::Union{IO,AbstractString}, H::FringeModule; storage::
 end
 
 function _finite_fringe_document(H, storage)
-    F = _fringe_export_field(H.field)
     order, edges, chain = _fringe_export_order(H.P)
     defs = Pair{String,String}[]
     families = _FringeFamily[]
     cols = _fringe_finite_list!(defs, families, H.U, H.P, edges, chain, true)
     rows = _fringe_finite_list!(defs, families, H.D, H.P, edges, chain, false)
     A, form = _fringe_export_matrix(H.phi, storage)
-    doc = FringeDocument(F, :finite, String[], order, :Finite, defs, families, cols, rows, A)
+    doc = FringeDocument(:finite, String[], order, :Finite, defs, families, cols, rows, A)
     return doc, form
 end

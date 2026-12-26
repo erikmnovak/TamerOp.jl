@@ -4,7 +4,7 @@ function _matching_rectangles_session()
     coords=QQ[0,1,3,4];P=F.ProductOfChainsPoset((4,4));pi=E.GridEncodingMap(P,(coords,coords))
     modules=map([((0,1),(3,4)),((1,0),(4,4)),((1,1),(3,3))]) do (lo,hi)
         dims=Int[lo[1]<=x<hi[1] && lo[2]<=y<hi[2] for y in coords for x in coords]
-        D.PModule{QQ}(P,dims,Dict((a,b)=>ones(QQ,dims[b],dims[a]) for (a,b) in F.cover_edges(P));field=TamerOp.CoreModules.QQField())
+        D.PModule{QQ}(P,dims,Dict((a,b)=>ones(QQ,dims[b],dims[a]) for (a,b) in F.cover_edges(P)))
     end
     a=TamerOp.Results.EncodingResult(P,D.direct_sum(modules[1],modules[2]),pi)
     b=TamerOp.Results.EncodingResult(P,modules[3],pi)

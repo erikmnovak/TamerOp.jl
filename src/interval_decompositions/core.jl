@@ -95,12 +95,12 @@ function _top_socle(M::PModule{K}, budget) where {K}
         if !isempty(incoming)
             _bound(big(M.dims[v]) * sum(A -> big(size(A,2)), incoming),
                    budget.max_matrix_entries, "top matrix")
-            top[v] -= FieldLinAlg.rank(M.field, reduce(hcat, incoming))
+            top[v] -= FieldLinAlg.rank(reduce(hcat, incoming))
         end
         if !isempty(outgoing)
             _bound(big(M.dims[v]) * sum(A -> big(size(A,1)), outgoing),
                    budget.max_matrix_entries, "socle matrix")
-            socle[v] -= FieldLinAlg.rank(M.field, reduce(vcat, outgoing))
+            socle[v] -= FieldLinAlg.rank(reduce(vcat, outgoing))
         end
     end
     return top, socle
@@ -164,7 +164,7 @@ function _interval_module(M::PModule{K}, labels, multiplicity=1) where {K}
         maps[(u,v)] = dims[u] > 0 && dims[v] > 0 ?
             Matrix{K}(eye(M.field, multiplicity)) : zeros(K, dims[v], dims[u])
     end
-    return PModule{K}(M.Q, dims, maps; field=M.field)
+    return PModule{K}(M.Q, dims, maps)
 end
 
 function _pairing(M::PModule{K}, labels, budget) where {K}
@@ -203,16 +203,14 @@ function interval_multiplicity(M::PModule; vertices,
     top, socle = _top_socle(M, budget)
     _upper_bound(M, labels, order, top, socle) == 0 && return 0
     C, _, _ = _pairing(M, labels, budget)
-    return FieldLinAlg.rank(M.field, C)
+    return FieldLinAlg.rank(C)
 end
 
 function _split(M::PModule{K}, labels, C, incoming, outgoing) where {K}
-    _, pivot_cols = FieldLinAlg.rref(M.field, C)
-    cols = collect(pivot_cols)
-    _, pivot_rows = FieldLinAlg.rref(M.field, Matrix(transpose(C[:,cols])))
-    rows = collect(pivot_rows)
+    cols = FieldLinAlg.pivot_columns(C)
+    rows = FieldLinAlg.pivot_columns(transpose(C[:,cols]))
     r = length(cols)
-    Dinv = FieldLinAlg.solve_fullcolumn(M.field, C[rows,cols], eye(M.field,r))
+    Dinv = FieldLinAlg.solve_fullcolumn(C[rows,cols], eye(M.field,r))
     S = _interval_module(M, labels, r)
     inc = Matrix{K}[S.dims[v] == 0 ? zeros(K,M.dims[v],0) :
                    reduce(hcat, [incoming[j].comps[v] for j in cols]) for v in eachindex(M.dims)]
@@ -221,7 +219,7 @@ function _split(M::PModule{K}, labels, C, incoming, outgoing) where {K}
     i, p = PMorphism{K}(S,M,inc), PMorphism{K}(M,S,proj)
     R, j = kernel_with_inclusion(p)
     q = PMorphism{K}(M,R,Matrix{K}[
-        FieldLinAlg.solve_fullcolumn(M.field, j.comps[v],
+        FieldLinAlg.solve_fullcolumn(j.comps[v],
             eye(M.field,M.dims[v])-inc[v]*proj[v]) for v in eachindex(M.dims)])
     return (; summand=S, inclusion=i, projection=p, residual=R,
               residual_inclusion=j, residual_projection=q)
@@ -273,7 +271,7 @@ function interval_decomposition(M::PModule{K}; family=:all, witnesses::Bool=fals
         _upper_bound(M,labels,order,top,socle) == 0 && continue
         tested += 1
         C, incoming, outgoing = _pairing(witnesses ? residual : M, labels, budget)
-        r = FieldLinAlg.rank(M.field,C)
+        r = FieldLinAlg.rank(C)
         r == 0 && continue
         push!(supports,copy(labels)); push!(multiplicities,r)
         remainder[labels] .-= r

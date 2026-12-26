@@ -135,7 +135,7 @@ function graphcode(M::PModule;vertices=nothing,x=nothing,y=nothing,budget::Graph
             born=findall(s->s[1]==i,rows[j]);isempty(born) && continue
             active=_active(rows[j],i);target=_active(rows[j+1],i)
             columns=[findfirst(==(k),active) for k in born]
-            C[target,born]=FieldLinAlg.solve_fullcolumn(F,bases[j+1][i],map_leq(source,i+(j-1)*m,i+j*m)*bases[j][i][:,columns])
+            C[target,born]=FieldLinAlg.solve_fullcolumn(bases[j+1][i],map_leq(source,i+(j-1)*m,i+j*m)*bases[j][i][:,columns])
         end
         push!(maps,C)
     end

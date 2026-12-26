@@ -64,8 +64,7 @@ import ..ChainComplexes:
 using ..ChainComplexes:
     CochainComplex, DoubleComplex, CochainMap,
     total_complex, cohomology_data, spectral_sequence,
-    cohomology_coordinates, cohomology_representative,
-    solve_particular
+    cohomology_coordinates, cohomology_representative
 
 using ..DerivedFunctors:
     HomSpace, Hom,
@@ -1453,14 +1452,13 @@ function cohomology_module_data(C::ModuleCochainComplex{K}, t::Int) where {K}
     # j: B -> Z such that iZ circ j = iB
     Q = poset(C)
     jcomps = Vector{Matrix{K}}(undef, nvertices(Q))
-    field = M.field
     for u in 1:nvertices(Q)
         if B.dims[u] == 0
             jcomps[u] = zeros(K, Z.dims[u], 0)
         elseif Z.dims[u] == 0
             jcomps[u] = zeros(K, 0, B.dims[u])
         else
-            jcomps[u] = FieldLinAlg.solve_fullcolumn(field, iZ.comps[u], iB.comps[u]; check_rhs=false)
+            jcomps[u] = FieldLinAlg.solve_fullcolumn(iZ.comps[u], iB.comps[u]; check_rhs=false)
         end
     end
     j = PMorphism{K}(B,Z,jcomps)
@@ -1488,20 +1486,19 @@ function _cohomology_cycle_rows(Z)
     return all(!iszero, rows) ? rows : nothing
 end
 
-function _cohomology_cycle_coordinates(field, Z, rows, Y; check_rhs::Bool=false)
-    (rows === nothing || check_rhs) && return FieldLinAlg.solve_fullcolumn(field, Z, Y; check_rhs)
+function _cohomology_cycle_coordinates(Z, rows, Y; check_rhs::Bool=false)
+    (rows === nothing || check_rhs) && return FieldLinAlg.solve_fullcolumn(Z, Y; check_rhs)
     return Matrix(Y[rows,:])
 end
 
-function _cohomology_stalk(field, A, B, n::Int)
-    K = coeff_type(field)
+function _cohomology_stalk(A::AbstractMatrix{K}, B::AbstractMatrix{K}, n::Int) where {K}
     n == 0 && return (Z=zeros(K,0,0), q=zeros(K,0,0), lift=zeros(K,0,0), rows=Int[])
     Z = AbelianCategories._is_partial_permutation(B) ?
-        AbelianCategories._kernel_basis_partial_permutation(K,B) : FieldLinAlg.nullspace(field,B)
+        AbelianCategories._kernel_basis_partial_permutation(K,B) : FieldLinAlg.nullspace(B)
     cycle_rows = _cohomology_cycle_rows(Z)
     J = if cycle_rows === nothing
-        boundaries = FieldLinAlg.colspace(field, A)
-        _cohomology_cycle_coordinates(field, Z, cycle_rows, boundaries)
+        boundaries = FieldLinAlg.colspace(A)
+        _cohomology_cycle_coordinates(Z, cycle_rows, boundaries)
     else
         # The quotient only needs generators for the boundary image. Reading
         # their exact coordinates preserves sparse incidences and avoids a
@@ -1510,17 +1507,17 @@ function _cohomology_stalk(field, A, B, n::Int)
     end
     q = AbelianCategories._is_partial_permutation(J) ?
         AbelianCategories._cokernel_q_partial_permutation(K,J) :
-        Matrix{K}(transpose(FieldLinAlg.nullspace(field,
+        Matrix{K}(transpose(FieldLinAlg.nullspace(
             J isa SparseMatrixCSC ? copy(transpose(J)) : transpose(J))))
     rows = _cohomology_cycle_rows(transpose(q))
-    lift = rows === nothing ? FieldLinAlg._matmul(Z,AbelianCategories._right_inverse_full_row(field,q)) : Z[:,rows]
+    lift = rows === nothing ? FieldLinAlg._matmul(Z,FieldLinAlg.right_inverse(q)) : Z[:,rows]
     return (Z=Z, q=q, lift=lift, rows=cycle_rows)
 end
 
 function _cohomology_module_frames(C::ModuleCochainComplex{K}, t::Int) where {K}
     M = _term(C,t)
     A, B = _diff(C,t-1), _diff(C,t)
-    frames = [_cohomology_stalk(M.field, A.comps[v], B.comps[v], M.dims[v])
+    frames = [_cohomology_stalk(A.comps[v], B.comps[v], M.dims[v])
               for v in 1:nvertices(M.Q)]
     dims = [size(F.q,1) for F in frames]
     maps = Dict{Tuple{Int,Int},Matrix{K}}()
@@ -1528,12 +1525,12 @@ function _cohomology_module_frames(C::ModuleCochainComplex{K}, t::Int) where {K}
         maps[u,v] = if dims[u] == 0 || dims[v] == 0
             zeros(K,dims[v],dims[u])
         else
-            coordinates = _cohomology_cycle_coordinates(M.field, frames[v].Z, frames[v].rows,
+            coordinates = _cohomology_cycle_coordinates(frames[v].Z, frames[v].rows,
                 FieldLinAlg._matmul(M.edge_maps[u,v],frames[u].lift))
             FieldLinAlg._matmul(frames[v].q, coordinates)
         end
     end
-    return PModule{K}(M.Q, dims, maps; field=M.field), frames
+    return PModule{K}(M.Q, dims, maps), frames
 end
 
 """
@@ -1562,8 +1559,7 @@ function _induced_cohomology_map(C::ModuleCochainComplex{K}, D::ModuleCochainCom
                                  ft::PMorphism{K}, t::Int) where {K}
     H, Cframes = _cohomology_module_frames(C,t)
     J, Dframes = _cohomology_module_frames(D,t)
-    comps = [FieldLinAlg._matmul(Dframes[v].q,_cohomology_cycle_coordinates(H.field,
-             Dframes[v].Z,Dframes[v].rows,FieldLinAlg._matmul(ft.comps[v],Cframes[v].lift)))
+    comps = [FieldLinAlg._matmul(Dframes[v].q,_cohomology_cycle_coordinates(Dframes[v].Z,Dframes[v].rows,FieldLinAlg._matmul(ft.comps[v],Cframes[v].lift)))
              for v in 1:nvertices(H.Q)]
     return PMorphism{K}(H, J, comps)
 end
@@ -1617,12 +1613,11 @@ end
 # quasi-isomorphism check
 function is_isomorphism(f::PMorphism{K}) where {K}
     Q = f.dom.Q
-    field = f.dom.field
     for u in 1:nvertices(Q)
         if f.dom.dims[u] != f.cod.dims[u]
             return false
         end
-        if FieldLinAlg.rank(field, f.comps[u]) != f.dom.dims[u]
+        if FieldLinAlg.rank(f.comps[u]) != f.dom.dims[u]
             return false
         end
     end
@@ -2150,7 +2145,7 @@ This is implemented by canonically lifting `g` to a chain map between the
 injective resolutions used inside `Rsrc` and `Rtgt`, then postcomposing on
 each `Hom(C^p, E^b)` block. The result is assembled as a sparse block matrix.
 
-The lift is deterministic (via solve_particular), so repeated calls are stable.
+The chosen pivot order determines the lift.
 """
 function rhom_map_second(
     g::PMorphism{K},

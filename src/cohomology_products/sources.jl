@@ -20,7 +20,7 @@ function _simplicial_diagram(P,complexes,F,budget)
             end
             source=Dict(s=>j for (j,s) in enumerate(A.cochains.cells[d+1]))
             rows=[source[s] for s in B.cochains.cells[d+1]]
-            push!(ms,_quotient_coordinates(F,B.cochains,A.cochains.representatives[d+1][rows,:],d))
+            push!(ms,_quotient_coordinates(B.cochains,A.cochains.representatives[d+1][rows,:],d))
         end
         maps[v,u]=ms
     end

@@ -150,7 +150,7 @@ function _check_graphcode(g::Graphcode{K},budget) where {K}
             length(g.bases[j])==m || throw(ArgumentError("one basis per column is required"))
             for i in 1:m
                 B=g.bases[j][i];q=i+(j-1)*m;d=N.dims[q]
-                size(B)==(d,d) && FieldLinAlg.rank(field(g),B)==d || throw(ArgumentError("barcode basis is not invertible"))
+                size(B)==(d,d) && FieldLinAlg.rank(B)==d || throw(ArgumentError("barcode basis is not invertible"))
             end
         end
         for (u,v) in cover_edges(N.Q)

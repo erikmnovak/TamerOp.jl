@@ -40,7 +40,7 @@ function _rhomboid_affine_dimension(X::Matrix{QQ})
     n, d = size(X)
     n == 1 && return 0
     differences = QQ[X[i, j] - X[1, j] for i in 2:n, j in 1:d]
-    return FieldLinAlg.rank(QQField(), differences)
+    return FieldLinAlg.rank(differences)
 end
 
 function _rhomboid_indices(mask::Integer, n::Int)

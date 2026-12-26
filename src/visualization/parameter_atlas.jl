@@ -125,14 +125,15 @@ function _atlas_inclusion(a,b,K)
     sparse([rows[i] for i in a.ids],collect(eachindex(a.ids)),fill(one(K),length(a.ids)),length(b.ids),length(a.ids))
 end
 
-function _atlas_cokernel(field,A,r)
+function _atlas_cokernel(A,r)
     K=eltype(A);n=size(A,1)
     r==n && return zeros(K,n,0)
-    identity=zeros(K,n,n)
-    for i in 1:n;identity[i,i]=one(K);end
-    # A single elimination extends the image with coordinate vectors in order.
-    _,pivots=FieldLinAlg.rref(field,hcat(A,identity))
-    identity[:,[j-size(A,2) for j in pivots if j>size(A,2)]]
+    cols=FieldLinAlg.complement_indices(A)
+    result=zeros(K,n,length(cols))
+    for (j,i) in enumerate(cols)
+        result[i,j]=one(K)
+    end
+    return result
 end
 
 function _atlas_source_chain(x,p,field,degree,ids,coefficients,kind)
@@ -148,9 +149,8 @@ function _atlas_witnesses(x,p,q,field,degree,src,tgt,inclusion,kernel,cokernel)
     killed=NamedTuple[];born=DataIngestion.SourceChain[]
     for c in eachcol(kernel)
         z=vec(ChainComplexes.basis(src.H)*c);image=inclusion*z
-        filling=ChainComplexes.solve_particular(field,tgt.next,reshape(image,:,1))
-        filling===nothing && error("An atlas kernel class has no target filling.")
-        tgt.next*filling==reshape(image,:,1) || error("Atlas filling equation failed.")
+        filling=FieldLinAlg.solve_particular(tgt.next,image)
+        tgt.next*filling==image || error("Atlas filling equation failed.")
         cycle=_atlas_source_chain(x,p,field,degree,src.ids,z,:cycle)
         chain=_atlas_source_chain(x,q,field,degree+1,tgt.next_ids,vec(filling),:chain)
         push!(killed,(;cycle,filling=chain))
@@ -269,9 +269,9 @@ function parameter_atlas(x::Union{DataIngestion.FilteredComplex,EncodingResult,M
         else
             copy(Modules.structure_map(M;source=labels[i],target=labels[j]))
         end
-        r=defined ? FieldLinAlg.rank(field,A) : nothing
-        kernel=defined && witnesses ? FieldLinAlg.nullspace(field,A) : nothing
-        cokernel=defined && witnesses ? _atlas_cokernel(field,A,r) : nothing
+        r=defined ? FieldLinAlg.rank(A) : nothing
+        kernel=defined && witnesses ? FieldLinAlg.nullspace(A) : nothing
+        cokernel=defined && witnesses ? _atlas_cokernel(A,r) : nothing
         chains=source && defined && witnesses ? _atlas_witnesses(x,points[i],points[j],field,degree,models[i],models[j],
             _atlas_inclusion(models[i],models[j],K),kernel,cokernel) : (;killed=NamedTuple[],born=DataIngestion.SourceChain[])
         transitions[(i,j)]=(;source=i,target=j,relation=unavailable ? :outside : relation,defined,matrix=A,rank=r,

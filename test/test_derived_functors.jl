@@ -485,7 +485,7 @@ end
                     write_payload(keyr, finite_payload)
                     @test induce(Hr, Hr, fr) == QQ[2;;]
                     rational_entry = entry(Hr)
-                    @test use_plan ? rational_entry.plan isa functor._ParticularSolvePlan{QQ} :
+                    @test use_plan ? rational_entry.plan isa FL.ParticularSolvePlan{QQ} :
                         rational_entry isa functor._HomSolveWorkspaceEntry{QQ}
                     @test entry(Hr) === rational_entry
                     @test induce(H3, H3, f3) == CM.coerce(finite, 2) .* CM.eye(finite, 1)
@@ -3657,7 +3657,7 @@ end
         # Inconsistent system: F = 0, G != 0 should throw.
         F0 = CM.zeros(field, 3, 3)
         f0 = MD.PMorphism(X, E, [F0])
-        @test_throws ErrorException DF._solve_downset_postcompose_coeff(f0, g, dom_bases, cod_bases, act_dom, act_cod)
+        @test_throws FL.InconsistentSystem DF._solve_downset_postcompose_coeff(f0, g, dom_bases, cod_bases, act_dom, act_cod)
     end
 end
 
@@ -4287,19 +4287,19 @@ end
         B = A * expected
         beforeA, beforeB = copy(A), copy(B)
         for a in (A, sparse(A), view(A, :, :)), b in (B, sparse(B), view(B, :, :))
-            actual = DF.Utils.solve_particular(field, a, b)
+            actual = FL.solve_particular(field, a, b)
             @test actual == expected
             @test a * actual == b
-            @test DF.Utils.solve_particular(field, a, zeros(K, 4, 0)) == zeros(K, 5, 0)
+            @test FL.solve_particular(field, a, zeros(K, 4, 0)) == zeros(K, 5, 0)
         end
         for i in (3, 4)
             bad = copy(B); bad[i, end] += one(K)
-            @test_throws ErrorException DF.Utils.solve_particular(field, A, bad)
+            @test_throws FL.InconsistentSystem FL.solve_particular(field, A, bad)
         end
-        @test DF.Utils.solve_particular(field, zeros(K, 0, 3), zeros(K, 0, 2)) == zeros(K, 3, 2)
-        @test DF.Utils.solve_particular(field, zeros(K, 2, 0), zeros(K, 2, 3)) == zeros(K, 0, 3)
-        @test_throws ErrorException DF.Utils.solve_particular(field, zeros(K, 2, 0), ones(K, 2, 1))
-        @test_throws AssertionError DF.Utils.solve_particular(field, A, zeros(K, 3, 1))
+        @test FL.solve_particular(field, zeros(K, 0, 3), zeros(K, 0, 2)) == zeros(K, 3, 2)
+        @test FL.solve_particular(field, zeros(K, 2, 0), zeros(K, 2, 3)) == zeros(K, 0, 3)
+        @test_throws FL.InconsistentSystem FL.solve_particular(field, zeros(K, 2, 0), ones(K, 2, 1))
+        @test_throws DimensionMismatch FL.solve_particular(field, A, zeros(K, 3, 1))
         @test A == beforeA && B == beforeB
     end
 end

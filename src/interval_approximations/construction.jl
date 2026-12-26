@@ -93,7 +93,7 @@ function _validate_source(M,budget)
         for v in (iseven(x) ? u+1 : 0,iseven(y) ? u+sx : 0)
             v==0 && continue
             M.finite.dims[u]==M.finite.dims[v] &&
-                FieldLinAlg.rank_dim(M.finite.field,map_leq(M.finite,u,v))==M.finite.dims[u] ||
+                FieldLinAlg.rank_dim(map_leq(M.finite,u,v))==M.finite.dims[u] ||
                 throw(ArgumentError("Endpoint-corner approximation requires right-continuous axes; a singleton stratum differs from its right neighbor."))
         end
     end

@@ -200,7 +200,7 @@ function _verify_squares(A,B,pairs,edges,bases,mode)
         C = bases[i]
         C isa AbstractMatrix && size(C)==(n,n) || _encoding_error("invalid basis matrix at vertex $i")
         X = _basis_matrix(F,C)
-        _matrix_rank(F,X) == n || _encoding_error("singular basis matrix at vertex $i")
+        _matrix_rank(X) == n || _encoding_error("singular basis matrix at vertex $i")
         push!(changes,X)
     end
     for (i,j) in edges
@@ -212,7 +212,7 @@ function _verify_squares(A,B,pairs,edges,bases,mode)
         ok = bases === nothing ? _same_map(L,R) :
             _same_map(_multiply_maps(changes[j],L),_multiply_maps(R,changes[i]))
         if !ok
-            if mode === :pullback && _matrix_rank(F,L) != _matrix_rank(F,R)
+            if mode === :pullback && _matrix_rank(L) != _matrix_rank(R)
                 throw(_ComparisonObstruction("different ranks on realized pairs ($a,$b) <= ($c,$d)"))
             end
             _encoding_error("basis changes do not commute on $i <= $j")

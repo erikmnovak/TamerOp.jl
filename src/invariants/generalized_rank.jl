@@ -194,12 +194,12 @@ function _gr_diagram(M::_QueryDiagram, labels, edges, budget; witnesses=false)
         return rank_map(M, labels[a], labels[b])
     end
     C, R, offsets = _gr_presentations(M, labels, edges, dims, nr, nc, d)
-    L = Matrix(FieldLinAlg.nullspace(_coefficient_field(M), C))
-    Q = Matrix(transpose(FieldLinAlg.nullspace(_coefficient_field(M), transpose(R))))
+    L = Matrix(FieldLinAlg.nullspace(C))
+    Q = Matrix(transpose(FieldLinAlg.nullspace(transpose(R))))
     # Use one anchor. A sum over vertices can vanish in finite characteristic.
     anchor = offsets[1]+1:offsets[2]
     comparison = Q[:,anchor] * L[anchor,:]
-    rank = FieldLinAlg.rank_dim(_coefficient_field(M), comparison)
+    rank = FieldLinAlg.rank_dim(comparison)
     witnesses || return rank
     return GeneralizedRankResult(_query_poset(M), _coefficient_field(M), copy(labels), dims, rank, L, Q, comparison)
 end

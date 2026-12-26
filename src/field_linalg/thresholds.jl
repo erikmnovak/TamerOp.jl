@@ -2,11 +2,10 @@
 # field_linalg/thresholds.jl
 #
 # Scope:
-#   Threshold state, backend-trait plumbing, tiny-kernel heuristics, threshold
+#   Threshold state, tiny-kernel heuristics, threshold
 #   persistence helpers, and shared configuration for TamerOp.FieldLinAlg.
 # Owns:
 #   - global threshold refs and schema versioning,
-#   - backend trait definitions shared by all kernels,
 #   - threshold load/save/apply helpers.
 # Does not own:
 #   - backend choice logic (`backend_routing.jl`),
@@ -99,19 +98,6 @@ const _LINALG_THRESHOLDS_INITIALIZED = Ref(false)
 @inline function _set_zn_qq_dimat_submatrix_work_threshold!(x::Integer)
     ZN_QQ_DIMAT_SUBMATRIX_WORK_THRESHOLD[] = max(1, Int(x))
     return nothing
-end
-
-abstract type MatrixBackendTrait end
-struct JuliaMatrixBackend <: MatrixBackendTrait end
-struct NemoMatrixBackend <: MatrixBackendTrait end
-
-const _JULIA_BACKEND_TRAIT = JuliaMatrixBackend()
-const _NEMO_BACKEND_TRAIT = NemoMatrixBackend()
-
-@inline function _matrix_backend_trait(field::AbstractCoeffField, A;
-                                      op::Symbol=:rank, backend::Symbol=:auto)
-    be = _choose_linalg_backend(field, A; op=op, backend=backend)
-    return be == :nemo ? _NEMO_BACKEND_TRAIT : _JULIA_BACKEND_TRAIT
 end
 
 const _QQ_TO_NEMO_CONVERSIONS = Base.Threads.Atomic{Int}(0)

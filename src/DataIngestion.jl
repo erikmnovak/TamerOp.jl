@@ -313,27 +313,27 @@ end
     return rank
 end
 
-function FieldLinAlg.rank(field::AbstractCoeffField,
+function FieldLinAlg._rank(::AbstractCoeffField,
                           A::_StructuralInclusionMap;
                           backend::Symbol=:auto)
     return _rank_structural_inclusion(A)
 end
 
-function FieldLinAlg.rank_dim(field::AbstractCoeffField,
+function FieldLinAlg._rank_dim(::AbstractCoeffField,
                               A::_StructuralInclusionMap;
                               backend::Symbol=:auto,
                               kwargs...)
     return _rank_structural_inclusion(A)
 end
 
-function FieldLinAlg.rank_restricted(field::AbstractCoeffField,
+function FieldLinAlg._rank_restricted(::AbstractCoeffField,
                                      A::_StructuralInclusionMap,
                                      rows::AbstractVector{Int},
                                      cols::AbstractVector{Int};
                                      backend::Symbol=:auto,
                                      kwargs...)
     if !_STRUCTURAL_MAP_FAST_KERNELS[]
-        return FieldLinAlg.rank_restricted(field, Matrix(A), rows, cols; backend=backend, kwargs...)
+        return FieldLinAlg.rank_restricted(Matrix(A), rows, cols; backend=backend, kwargs...)
     end
     nrows, ncols = size(A)
     row_active = falses(nrows)
@@ -355,11 +355,11 @@ function FieldLinAlg.rank_restricted(field::AbstractCoeffField,
     return rank
 end
 
-function FieldLinAlg.colspace(field::AbstractCoeffField,
+function FieldLinAlg._colspace(::AbstractCoeffField,
                               A::_StructuralInclusionMap{K};
                               backend::Symbol=:auto) where {K}
     if !_STRUCTURAL_MAP_FAST_KERNELS[]
-        return FieldLinAlg.colspace(field, Matrix(A); backend=backend)
+        return FieldLinAlg.colspace(Matrix(A); backend=backend)
     end
     seen = falses(A.nrows)
     rows = Int[]
@@ -373,11 +373,11 @@ function FieldLinAlg.colspace(field::AbstractCoeffField,
     return _StructuralInclusionMap{K}(A.nrows, length(rows), rows)
 end
 
-function FieldLinAlg.nullspace(field::AbstractCoeffField,
+function FieldLinAlg._nullspace(::AbstractCoeffField,
                                A::_StructuralInclusionMap{K};
                                backend::Symbol=:auto) where {K}
     if !_STRUCTURAL_MAP_FAST_KERNELS[]
-        return FieldLinAlg.nullspace(field, Matrix(A); backend=backend)
+        return FieldLinAlg.nullspace(Matrix(A); backend=backend)
     end
     nrows, ncols = size(A)
     first_col_for_row = zeros(Int, nrows)
@@ -409,7 +409,7 @@ function FieldLinAlg.nullspace(field::AbstractCoeffField,
     return sparse(I, J, V, ncols, nb)
 end
 
-function FieldLinAlg.solve_fullcolumn(field::AbstractCoeffField,
+function FieldLinAlg._solve_fullcolumn(::AbstractCoeffField,
                                       B::_StructuralInclusionMap{K},
                                       Y::AbstractVecOrMat{K};
                                       check_rhs::Bool=true,
@@ -417,7 +417,7 @@ function FieldLinAlg.solve_fullcolumn(field::AbstractCoeffField,
                                       cache::Bool=true,
                                       factor=nothing) where {K}
     if !_STRUCTURAL_MAP_FAST_KERNELS[]
-        return FieldLinAlg.solve_fullcolumn(field, Matrix(B), Y;
+        return FieldLinAlg.solve_fullcolumn(Matrix(B), Y;
                                             check_rhs=check_rhs, backend=backend, cache=cache, factor=factor)
     end
     nrows, ncols = size(B)
@@ -4439,7 +4439,7 @@ function _pmodule_from_active_lists(P::AbstractPoset,
         end
     end
     store = CoverEdgeMapStore{K,_StructuralInclusionMap{K}}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-    return PModule{K}(P, dims, store; field=field)
+    return PModule{K}(P, dims, store)
 end
 
 function _normalize_cochain_boundaries(grades_by_dim::Vector,
@@ -5308,7 +5308,7 @@ function _cohomology_module_h0_unionfind_from_lazy(
         end
     end
     store = CoverEdgeMapStore{K,_StructuralInclusionMap{K}}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-    return PModule{K}(L.P, dims, store; field=L.field)
+    return PModule{K}(L.P, dims, store)
 end
 
 function _cohomology_dims_h0_unionfind_from_lazy(
@@ -5490,7 +5490,7 @@ function _h0_module_chain_sweep(P::AbstractPoset,
         end
     end
     store = CoverEdgeMapStore{K,_StructuralInclusionMap{K}}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-    return PModule{K}(P, dims, store; field=field)
+    return PModule{K}(P, dims, store)
 end
 
 # Exact coordinates remain exact through straight-line restriction. Infinity is
@@ -6093,14 +6093,14 @@ function _rank_dims_from_lazy_diff_monotone_chain_baseline(L::LazyModuleCochainC
         end
 
         r = if _COHOMOLOGY_DIMS_USE_DIRECT_RESTRICTED_RANK[] && Bf !== nothing
-            FieldLinAlg.rank_restricted(L.field, Bf, active_rows[p], active_cols[p]; check=false)
+            FieldLinAlg.rank_restricted(Bf, active_rows[p], active_cols[p]; check=false)
         else
             comp = if use_lookup
                 _restricted_boundary_component(B, active_rows[p], active_cols[p], L.field, lookup)
             else
                 _restricted_boundary_component(B, active_rows[p], active_cols[p], L.field)
             end
-            FieldLinAlg.rank_dim(L.field, comp)
+            FieldLinAlg.rank_dim(comp)
         end
         ranks[p] = r
         prev_rank = r
@@ -6183,7 +6183,7 @@ function _rank_dims_from_lazy_diff_direct(L::LazyModuleCochainComplex, k::Int)
         if isempty(rows) || isempty(cols)
             ranks[i] = 0
         else
-            ranks[i] = FieldLinAlg.rank_restricted(L.field, B, rows, cols; check=false)
+            ranks[i] = FieldLinAlg.rank_restricted(B, rows, cols; check=false)
         end
     end
     return ranks
@@ -6224,7 +6224,7 @@ function _cohomology_dims_from_lazy(L::LazyModuleCochainComplex, t::Int)
             if ranks_direct === nothing
                 comps_t = _lazy_diff_components(L, idx; threaded=true)
                 @inbounds for i in 1:nP
-                    rank_dt[i] = FieldLinAlg.rank_dim(L.field, comps_t[i])
+                    rank_dt[i] = FieldLinAlg.rank_dim(comps_t[i])
                 end
             else
                 rank_dt .= ranks_direct
@@ -6245,7 +6245,7 @@ function _cohomology_dims_from_lazy(L::LazyModuleCochainComplex, t::Int)
             if ranks_direct === nothing
                 comps_prev = _lazy_diff_components(L, idx - 1; threaded=true)
                 @inbounds for i in 1:nP
-                    rank_dprev[i] = FieldLinAlg.rank_dim(L.field, comps_prev[i])
+                    rank_dprev[i] = FieldLinAlg.rank_dim(comps_prev[i])
                 end
             else
                 rank_dprev .= ranks_direct

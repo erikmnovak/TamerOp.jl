@@ -27,12 +27,12 @@ function _grid(M,origin,budget)
     (;shape,origin=o,orientation,ids)
 end
 function _count_terms(M,g)
-    m,n=g.shape;ids=g.ids;F=M.field
+    m,n=g.shape;ids=g.ids
     rx=ry=rxy=0
     for j in 1:n,i in 1:m
-        i<m && (rx+=FieldLinAlg.rank(F,map_leq(M,ids[i,j],ids[i+1,j])))
-        j<n && (ry+=FieldLinAlg.rank(F,map_leq(M,ids[i,j],ids[i,j+1])))
-        i<m && j<n && (rxy+=FieldLinAlg.rank(F,map_leq(M,ids[i,j],ids[i+1,j+1])))
+        i<m && (rx+=FieldLinAlg.rank(map_leq(M,ids[i,j],ids[i+1,j])))
+        j<n && (ry+=FieldLinAlg.rank(map_leq(M,ids[i,j],ids[i,j+1])))
+        i<m && j<n && (rxy+=FieldLinAlg.rank(map_leq(M,ids[i,j],ids[i+1,j+1])))
     end
     (;dimension=sum(M.dims),x_rank=rx,y_rank=ry,xy_rank=rxy)
 end
@@ -65,7 +65,7 @@ function _diagonal(M::PModule{K},g) where {K}
 end
 
 function _betti(M::PModule{K}) where {K}
-    a,b=M.Q.sizes;F=M.field;data=zeros(Int,a,b,3)
+    a,b=M.Q.sizes;data=zeros(Int,a,b,3)
     dim(i,j)=i<1 || j<1 ? 0 : M.dims[i+(j-1)*a]
     function edge(i,j,k,l)
         i<1 || j<1 || k<1 || l<1 ? zeros(K,dim(k,l),dim(i,j)) : Matrix(map_leq(M,i+(j-1)*a,k+(l-1)*a))
@@ -73,8 +73,8 @@ function _betti(M::PModule{K}) where {K}
     for j in 1:b,i in 1:a
         d0=hcat(edge(i-1,j,i,j),edge(i,j-1,i,j))
         d1=vcat(edge(i-1,j-1,i-1,j),-edge(i-1,j-1,i,j-1))
-        data[i,j,1]=dim(i,j)-FieldLinAlg.rank(F,d0)
-        data[i,j,3]=dim(i-1,j-1)-FieldLinAlg.rank(F,d1)
+        data[i,j,1]=dim(i,j)-FieldLinAlg.rank(d0)
+        data[i,j,3]=dim(i-1,j-1)-FieldLinAlg.rank(d1)
         data[i,j,2]=data[i,j,1]+data[i,j,3]-dim(i,j)+dim(i-1,j)+dim(i,j-1)-dim(i-1,j-1)
     end
     data
@@ -144,14 +144,14 @@ function check_end_curves(r::EndCurveResult;throw::Bool=false,budget::EndCurveBu
             w=r.witnesses;check_morphism(w.diagonal;throw=true)
             check_morphism(w.birth_projection;throw=true);check_morphism(w.death_inclusion;throw=true)
             w.birth_projection.dom===w.diagonal.cod && w.death_inclusion.cod===w.diagonal.dom || error("diagonal sequence domains disagree")
-            B=w.birth_projection.cod;D=w.death_inclusion.dom;F=r.field
+            B=w.birth_projection.cod;D=w.death_inclusion.dom
             IntervalDecompositions.source_module(w.birth_decomposition)===B &&
                 IntervalDecompositions.source_module(w.death_decomposition)===D || error("decomposition sources disagree with the diagonal sequence")
             for q in eachindex(B.dims)
                 f=w.diagonal.comps[q];inc=w.death_inclusion.comps[q];prj=w.birth_projection.comps[q]
                 all(iszero,f*inc) && all(iszero,prj*f) || error("diagonal sequence does not compose to zero")
-                FieldLinAlg.rank(F,inc)==D.dims[q]==size(f,2)-FieldLinAlg.rank(F,f) || error("incorrect diagonal kernel")
-                FieldLinAlg.rank(F,prj)==B.dims[q]==size(f,1)-FieldLinAlg.rank(F,f) || error("incorrect diagonal cokernel")
+                FieldLinAlg.rank(inc)==D.dims[q]==size(f,2)-FieldLinAlg.rank(f) || error("incorrect diagonal kernel")
+                FieldLinAlg.rank(prj)==B.dims[q]==size(f,1)-FieldLinAlg.rank(f) || error("incorrect diagonal cokernel")
             end
             for (d,kind,cs) in ((w.birth_decomposition,:birth,r.births),(w.death_decomposition,:death,r.deaths))
                 IntervalDecompositions.check_interval_decomposition(d;budget=budget.decomposition,throw=true)

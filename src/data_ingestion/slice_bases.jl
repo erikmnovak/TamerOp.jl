@@ -49,16 +49,16 @@ function _slice_source_basis(b::SourceHomologyBasis,label,point,dimension,field,
     next=d+2>length(counts) ? Int[] : [i for i in 1:counts[d+2] if _source_active(x,off[d+2]+i,p)]
     big(counts[d+1])*length(next)<=budget || throw(ArgumentError("Source boundaries exceed the slice algebra entry budget."))
     B=_source_boundary(x,d+1,K)[:,next]
-    rb=FieldLinAlg.rank(field,B)
-    h=length(active)-FieldLinAlg.rank(field,_source_boundary(x,d,K)[:,active])-rb
-    dimension==h && FieldLinAlg.rank(field,hcat(B,Z))==rb+h ||
+    rb=FieldLinAlg.rank(B)
+    h=length(active)-FieldLinAlg.rank(_source_boundary(x,d,K)[:,active])-rb
+    dimension==h && FieldLinAlg.rank(hcat(B,Z))==rb+h ||
         throw(ArgumentError("Supplied source cycles are not a complete independent homology basis at $p."))
     (;point=p,label,basis=Z,boundaries=B,next)
 end
 
-function _slice_source_map(field,a,b,A)
+function _slice_source_map(a,b,A)
     difference=a.basis-b.basis*A
-    FieldLinAlg.rank(field,hcat(b.boundaries,difference))==FieldLinAlg.rank(field,b.boundaries) ||
+    FieldLinAlg.rank(hcat(b.boundaries,difference))==FieldLinAlg.rank(b.boundaries) ||
         throw(ArgumentError("Encoded structure map disagrees with the supplied source bases modulo boundaries."))
     nothing
 end
@@ -72,12 +72,10 @@ function _slice_source_cycle(b::SourceHomologyBasis,data,coordinates,field)
 end
 
 function _slice_source_filling(b::SourceHomologyBasis,data,difference,field)
-    B=data.boundaries;_,pivots=FieldLinAlg.rref(field,B)
-    columns=Int[p for p in pivots]
-    coordinates=vec(FieldLinAlg.solve_fullcolumn(field,B[:,columns],reshape(difference,:,1)))
+    coordinates=FieldLinAlg.solve_particular(data.boundaries,difference)
     counts=_source_counts(b.source);d=b.degree+1;K=coeff_type(field)
     d<length(counts) || return nothing
-    v=zeros(K,counts[d+1]);v[data.next[columns]]=coordinates
+    v=zeros(K,counts[d+1]);v[data.next]=coordinates
     _source_boundary(b.source,d,K)*v==difference || error("Source filling failed its boundary equation.")
     c=SourceChain(b.source,v,d,data.point,field,:chain,(;choice=:verified_boundary_filling))
     check_source_chain(c;throw=true)

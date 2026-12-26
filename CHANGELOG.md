@@ -11,6 +11,16 @@ cannot be opened in this version. Rebuild them from the original data
 with the intended exact coefficients. Real filtration values and grading
 coordinates remain supported.
 
+`FiniteFringe.FringeModule(P, U, D, phi)` now infers the field from
+`eltype(phi)`. The same rule applies to the differentials of a
+`ChainComplexes.CochainComplex` and the edge maps of a `Modules.PModule`.
+A typed collection can determine the field even when it is empty.
+An explicit field must agree with the stored coefficients.
+
+`FiniteFringe.one_by_one_fringe` now keeps the field of a prime field
+element. An ordinary integer still gives a rational presentation by
+default. Pass `field` to choose how to interpret the scalar.
+
 ### From a `.fringe` presentation to a `.fenc` encoding
 
 TamerOp now reads, checks and writes [Fringe presentations](FRINGE.md)

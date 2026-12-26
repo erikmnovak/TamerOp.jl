@@ -133,8 +133,20 @@ end
     phi = spzeros(K, 1, 1)
     phi[1,1] = c(1)
     M = FF.FringeModule{K}(P, [U2], [D2], phi; field=field)
-    @test_throws UndefKeywordError FF.FringeModule{K}(P, [U2], [D2], phi)
-    @test_throws MethodError FF.FringeModule(P, [U2], [D2], phi; field=field)
+    for H in (FF.FringeModule(P, [U2], [D2], phi),
+              FF.FringeModule{K}(P, [U2], [D2], phi),
+              FF.FringeModule(P, [U2], [D2], phi; field),
+              FF.FringeModule(P, [U2], [D2], Matrix(phi)),
+              FF.one_by_one_fringe(P, U2, D2, one(K)),
+              FF.one_by_one_fringe(P, U2.mask, D2.mask, one(K)))
+        @test H.field == field
+        @test H.phi == M.phi
+    end
+    @test FF.one_by_one_fringe(P, U2, D2, 1).field == CM.QQField()
+    @test FF.FringeModule(P, [U2], [D2], phi).phi === phi
+    @test FF.FringeModule(P, [U2], typeof(D2)[], spzeros(K, 0, 1)).field == field
+    wrong = field == CM.F2() ? CM.F3() : CM.F2()
+    @test_throws ArgumentError FF.FringeModule(P, [U2], [D2], phi; field=wrong)
     @test_throws MethodError FF.FringeModule(P, [U2], [D2], phi; store_sparse=true, field=field)
 
     @test FF.fiber_dimension(M, 1) == 0
@@ -1247,8 +1259,6 @@ end
     @test length(sparse_plan.s_rows.row_nnz) == size(sparse_plan.S, 1)
     @test sparse_plan.t_rows.max_row_nnz >= 0
     @test sparse_plan.s_rows.max_row_nnz >= 0
-    @test size(sparse_plan.hcat_buf, 2) == size(sparse_plan.T, 2) + size(sparse_plan.S, 2)
-    @test size(sparse_plan.hcat_buf_rev, 2) == size(sparse_plan.T, 2) + size(sparse_plan.S, 2)
     if sparse_plan.t_nzptr !== nothing
         for i in 1:min(8, length(sparse_plan.t_nzptr))
             p = sparse_plan.t_nzptr[i]
@@ -1265,43 +1275,26 @@ end
             @test M.phi.nzval[p] == M.phi[sparse_plan.s_sM[i], sparse_plan.s_iM[i]]
         end
     end
-    r_union_ws = FF._rank_hcat_signed_sparse_workspace!(field, sparse_plan.hcat_buf,
-                                                         sparse_plan.T, sparse_plan.S,
-                                                         sparse_plan.nnzT)
-    r_union_ref = FF.FieldLinAlg.rank(field, hcat(sparse_plan.T, sparse_plan.S))
-    @test r_union_ws == r_union_ref
-    r_union_pref, rT_pref = FF._rank_hcat_signed_sparse_workspace_with_prefix_rank!(
-        field, sparse_plan.hcat_buf, sparse_plan.T, sparse_plan.S, sparse_plan.nnzT, size(sparse_plan.T, 2)
-    )
-    @test r_union_pref == r_union_ref
-    if rT_pref >= 0
-        @test rT_pref == FF.FieldLinAlg.rank(field, sparse_plan.T)
-    end
+    # Compare the streaming reductions in both directions with independent
+    # dense reductions of the two blocks and their concatenation.
+    T, S = Matrix(sparse_plan.T), Matrix(sparse_plan.S)
+    r_union_ref = FF.FieldLinAlg.rank(hcat(T, -S))
+    rT_ref = FF.FieldLinAlg.rank(T)
+    rS_ref = FF.FieldLinAlg.rank(S)
     r_union_onepass, rT_onepass, rS_onepass = FF._rank_hcat_signed_sparse_rowplans_with_side_rank!(
         sparse_plan.union_red, sparse_plan.s_red, sparse_plan.union_row, sparse_plan.side_row,
         sparse_plan.T, sparse_plan.t_rows, sparse_plan.S, sparse_plan.s_rows, size(sparse_plan.T, 2)
     )
     @test r_union_onepass == r_union_ref
-    @test rT_onepass == FF.FieldLinAlg.rank(field, sparse_plan.T)
-    @test rS_onepass == FF.FieldLinAlg.rank(field, sparse_plan.S)
-    r_union_ws_rev = FF._rank_hcat_signed_sparse_workspace!(field, sparse_plan.hcat_buf_rev,
-                                                             sparse_plan.S, sparse_plan.T,
-                                                             sparse_plan.nnzS)
-    @test r_union_ws_rev == r_union_ref
-    r_union_pref_rev, rS_pref = FF._rank_hcat_signed_sparse_workspace_with_prefix_rank!(
-        field, sparse_plan.hcat_buf_rev, sparse_plan.S, sparse_plan.T, sparse_plan.nnzS, size(sparse_plan.S, 2)
-    )
-    @test r_union_pref_rev == r_union_ref
-    if rS_pref >= 0
-        @test rS_pref == FF.FieldLinAlg.rank(field, sparse_plan.S)
-    end
+    @test rT_onepass == rT_ref
+    @test rS_onepass == rS_ref
     r_union_onepass_rev, rS_onepass_rev, rT_onepass_rev = FF._rank_hcat_signed_sparse_rowplans_with_side_rank!(
         sparse_plan.union_red, sparse_plan.t_red, sparse_plan.union_row, sparse_plan.side_row,
         sparse_plan.S, sparse_plan.s_rows, sparse_plan.T, sparse_plan.t_rows, size(sparse_plan.S, 2)
     )
     @test r_union_onepass_rev == r_union_ref
-    @test rS_onepass_rev == FF.FieldLinAlg.rank(field, sparse_plan.S)
-    @test rT_onepass_rev == FF.FieldLinAlg.rank(field, sparse_plan.T)
+    @test rS_onepass_rev == rS_ref
+    @test rT_onepass_rev == rT_ref
     if !isempty(sparse_plan.w_data)
         w0 = sparse_plan.w_data[1]
         @test length(w0.u_ptr) >= 2
@@ -1313,11 +1306,11 @@ end
     if size(sparse_plan.S, 2) <= size(sparse_plan.T, 2)
         @test sparse_plan.cached_S_valid
         @test !sparse_plan.cached_T_valid
-        @test sparse_plan.cached_rS == FF.FieldLinAlg.rank(field, sparse_plan.S)
+        @test sparse_plan.cached_rS == rS_ref
     else
         @test sparse_plan.cached_T_valid
         @test !sparse_plan.cached_S_valid
-        @test sparse_plan.cached_rT == FF.FieldLinAlg.rank(field, sparse_plan.T)
+        @test sparse_plan.cached_rT == rT_ref
     end
 
     h_dense_idx = FF._hom_dimension_with_path(M, N, :dense_idx_internal)

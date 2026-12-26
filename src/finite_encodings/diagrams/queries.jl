@@ -25,7 +25,7 @@ function _fringe_basis(F,data,a)
     if !any(rows) || isempty(cols)
         return (;active,free=Int[],projection=zeros(coeff_type(F),0,length(cols)))
     end
-    R,pivots = FieldLinAlg.rref(F,Matrix(A[findall(rows),cols]))
+    R,pivots = FieldLinAlg.rref(Matrix(A[findall(rows),cols]))
     free = cols[collect(Int,pivots)]
     return (;active,free,projection=view(R,1:length(free),:))
 end
@@ -142,14 +142,14 @@ function _target_rank(d,a,b)
         u,v = _label_cell(d,a),_label_cell(d,b)
         _cell_leq(u,v) && return _quotient_rank(d.data,u,v)
     end
-    return _matrix_rank(d.field,_label_map(d,a,b))
+    return _matrix_rank(_label_map(d,a,b))
 end
 Modules.structure_map(d::_Presentation,x,y) = _encoding_call(() -> _label_map(d,_label_pair(d,x,y)...))
 
-function _matrix_rank(F,M)
+function _matrix_rank(M)
     M isa _FringeMatrix && return M.form===:constant ? Int(!iszero(only(M.values)) && all(>(0),size(M))) :
         M.form===:identity ? size(M,1) : count(!iszero,M.values)
-    return isempty(M) ? 0 : FieldLinAlg.rank(F,M)
+    return isempty(M) ? 0 : FieldLinAlg.rank(M)
 end
 
 function _vertex_rank(M::_CompactDiagram, a::Int, b::Int)

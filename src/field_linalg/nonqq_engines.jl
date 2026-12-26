@@ -161,24 +161,16 @@ function _rref_f3(A::AbstractMatrix{FpElem{3}}; pivots::Bool=true)
 end
 
 function _rref_f3(A::SparseMatrixCSC{FpElem{3},Int}; pivots::Bool=true)
-    m, n = size(A)
-    R = _SparseRREF{FpElem{3}}(n)
-    rows = _sparse_rows(A)
-    for i in 1:m
-        _sparse_rref_push_homogeneous!(R, rows[i])
-    end
-
-    # materialize dense RREF with pivot rows first, zero rows below
-    rank = _rref_rank(R)
-    Md = zeros(FpElem{3}, m, n)
-    for i in 1:rank
-        prow = R.pivot_rows[i]
-        @inbounds for t in eachindex(prow.idx)
-            Md[i, prow.idx[t]] = prow.val[t]
+    R = _sparse_elimination(A)
+    reduced = zeros(eltype(A), size(A))
+    cols = sort(R.pivot_cols)
+    for (i, p) in enumerate(cols)
+        row = R.pivot_rows[R.pivot_pos[p]]
+        @inbounds for t in eachindex(row.idx)
+            reduced[i, row.idx[t]] = row.val[t]
         end
     end
-    pivs = copy(R.pivot_cols)
-    return pivots ? (Md, Tuple(pivs)) : Md
+    return pivots ? (reduced, Tuple(cols)) : reduced
 end
 
 function _rank_f3(A::AbstractMatrix{FpElem{3}})
@@ -187,146 +179,21 @@ function _rank_f3(A::AbstractMatrix{FpElem{3}})
 end
 
 function _rank_f3(A::SparseMatrixCSC{FpElem{3},Int})
-    _, pivs = _rref_f3(A; pivots=true)
-    return length(pivs)
+    return _rref_rank(_sparse_elimination(A))
 end
 
-_rank_f3(A::Transpose{FpElem{3},<:SparseMatrixCSC{FpElem{3},Int}}) = _rank_f3(sparse(A))
-_rank_f3(A::Adjoint{FpElem{3},<:SparseMatrixCSC{FpElem{3},Int}})  = _rank_f3(sparse(A))
+_rank_f3(A::Transpose{FpElem{3},<:SparseMatrixCSC{FpElem{3},Int}}) = _rank_f3(parent(A))
+_rank_f3(A::Adjoint{FpElem{3},<:SparseMatrixCSC{FpElem{3},Int}})  = _rank_f3(parent(A))
 
 function _nullspace_f3(A::AbstractMatrix{FpElem{3}})
-    R, pivs = _rref_f3(A; pivots=true)
-    m, n = size(R)
-
-    free = Int[]
-    piv_i = 1
-    npiv = length(pivs)
-    @inbounds for j in 1:n
-        if piv_i <= npiv && pivs[piv_i] == j
-            piv_i += 1
-        else
-            push!(free, j)
-        end
-    end
-
-    nfree = length(free)
-    Z = zeros(FpElem{3}, n, nfree)
-    nfree == 0 && return Z
-
-    @inbounds for (k, jf) in enumerate(free)
-        Z[jf, k] = FpElem{3}(1)
-        for (i, jp) in enumerate(pivs)
-            v = R[i, jf].val
-            if v != 0
-                Z[jp, k] = FpElem{3}(_f3_neg(UInt8(v)))
-            end
-        end
-    end
-    return Z
+    R, pivots = _rref_f3(A)
+    return _kernel_from_rref(R, pivots)
 end
 
-function _nullspace_f3(A::SparseMatrixCSC{FpElem{3},Int})
-    m, n = size(A)
-    R = _SparseRREF{FpElem{3}}(n)
-    rows = _sparse_rows(A)
-    for i in 1:m
-        _sparse_rref_push_homogeneous!(R, rows[i])
-    end
-    return _nullspace_from_pivots(R, n)
-end
+_nullspace_f3(A::SparseMatrixCSC{FpElem{3},Int}) = _sparse_kernel(A)
 
 _nullspace_f3(A::Transpose{FpElem{3},<:SparseMatrixCSC{FpElem{3},Int}}) = _nullspace_f3(sparse(A))
 _nullspace_f3(A::Adjoint{FpElem{3},<:SparseMatrixCSC{FpElem{3},Int}})  = _nullspace_f3(sparse(A))
-
-function _solve_fullcolumn_f3(B::AbstractMatrix{FpElem{3}},
-                              Y::AbstractVecOrMat{FpElem{3}};
-                              check_rhs::Bool=true,
-                              cache::Bool=true,
-                              factor::Union{Nothing,F3FullColumnFactor}=nothing)
-    want_vec = false
-    Ymat = Y
-    if Y isa AbstractVector
-        want_vec = true
-        Ymat = reshape(Y, :, 1)
-    end
-
-    m, n = size(B)
-    size(Ymat, 1) == m || throw(DimensionMismatch("B and Y must have same row count"))
-
-    fact = factor
-    if fact === nothing && cache && Base.ismutabletype(typeof(B))
-        fact = get(_F3_FULLCOLUMN_FACTOR_CACHE, B, nothing)
-    end
-
-    if fact === nothing
-        pivs = _pivot_cols_f3(transpose(B))
-        if length(pivs) != n
-            error("solve_fullcolumn_f3: expected full column rank, got rank $(length(pivs)) < $n")
-        end
-        Bsub = Matrix{FpElem{3}}(B[pivs, :])
-        invB = _f3_inverse(Bsub)
-        fact = F3FullColumnFactor(pivs, invB)
-        if cache && Base.ismutabletype(typeof(B))
-            _F3_FULLCOLUMN_FACTOR_CACHE[B] = fact
-        end
-    end
-
-    rhs = size(Ymat, 2)
-    X = fact.invB * Ymat[fact.rows, :]
-
-    if check_rhs
-        if B * X != Ymat
-            error("solve_fullcolumn_f3: RHS check failed")
-        end
-    end
-
-    return want_vec ? vec(X) : X
-end
-
-function _solve_fullcolumn_f3(B::SparseMatrixCSC{FpElem{3},Int},
-                              Y::AbstractVecOrMat{FpElem{3}};
-                              check_rhs::Bool=true,
-                              cache::Bool=true,
-                              factor::Union{Nothing,F3FullColumnFactor}=nothing)
-    want_vec = false
-    Ymat = Y
-    if Y isa AbstractVector
-        want_vec = true
-        Ymat = reshape(Y, :, 1)
-    end
-
-    m, n = size(B)
-    size(Ymat, 1) == m || throw(DimensionMismatch("B and Y must have same row count"))
-
-    fact = factor
-    if fact === nothing && cache && Base.ismutabletype(typeof(B))
-        fact = get(_F3_FULLCOLUMN_FACTOR_CACHE, B, nothing)
-    end
-
-    if fact === nothing
-        Bt = sparse(transpose(B))
-        pivs = _pivot_cols_f3(Bt)
-        if length(pivs) != n
-            error("solve_fullcolumn_f3: expected full column rank, got rank $(length(pivs)) < $n")
-        end
-        Bsub = Matrix{FpElem{3}}(B[pivs, :])
-        invB = _f3_inverse(Bsub)
-        fact = F3FullColumnFactor(pivs, invB)
-        if cache && Base.ismutabletype(typeof(B))
-            _F3_FULLCOLUMN_FACTOR_CACHE[B] = fact
-        end
-    end
-
-    X = fact.invB * Ymat[fact.rows, :]
-
-    if check_rhs
-        if B * X != Ymat
-            error("solve_fullcolumn_f3: RHS check failed")
-        end
-    end
-
-    return want_vec ? vec(X) : X
-end
 
 function _rank_restricted_f3(A::SparseMatrixCSC{FpElem{3},Int},
                              rows::AbstractVector{Int},
@@ -372,13 +239,7 @@ function _pivot_cols_f3(A::AbstractMatrix{FpElem{3}})
 end
 
 function _pivot_cols_f3(A::SparseMatrixCSC{FpElem{3},Int})
-    m, n = size(A)
-    R = _SparseRREF{FpElem{3}}(n)
-    rows = _sparse_rows(A)
-    for i in 1:m
-        _sparse_rref_push_homogeneous!(R, rows[i])
-    end
-    return copy(R.pivot_cols)
+    return sort!(_sparse_elimination(A).pivot_cols)
 end
 
 function _f3_inverse(B::Matrix{FpElem{3}})
@@ -492,70 +353,17 @@ function _rank_fp(A::AbstractMatrix{FpElem{p}}) where {p}
     return length(pivs)
 end
 
-function _rank_fp(A::SparseMatrixCSC{FpElem{p},Int}) where {p}
-    m, n = size(A)
-    if m == 0 || n == 0
-        return 0
-    end
-    rows = _sparse_rows(A)
-    R = _SparseRREF{FpElem{p}}(n)
-    maxrank = min(m, n)
-    @inbounds for i in 1:m
-        _sparse_rref_push_homogeneous!(R, rows[i])
-        if _rref_rank(R) == maxrank
-            break
-        end
-    end
-    return _rref_rank(R)
-end
+_rank_fp(A::SparseMatrixCSC{FpElem{p},Int}) where {p} = _rref_rank(_sparse_elimination(A))
 
 _rank_fp(A::Transpose{FpElem{p},<:SparseMatrixCSC{FpElem{p},Int}}) where {p} = _rank_fp(parent(A))
 _rank_fp(A::Adjoint{FpElem{p},<:SparseMatrixCSC{FpElem{p},Int}}) where {p} = _rank_fp(parent(A))
 
 function _nullspace_fp(A::AbstractMatrix{FpElem{p}}) where {p}
-    R, pivs = _rref_fp(A; pivots=true)
-    m, n = size(R)
-
-    free = Int[]
-    piv_i = 1
-    npiv = length(pivs)
-    @inbounds for j in 1:n
-        if piv_i <= npiv && pivs[piv_i] == j
-            piv_i += 1
-        else
-            push!(free, j)
-        end
-    end
-
-    nfree = length(free)
-    Z = zeros(FpElem{p}, n, nfree)
-    nfree == 0 && return Z
-
-    @inbounds for (k, jf) in enumerate(free)
-        Z[jf, k] = FpElem{p}(1)
-        for (i, jp) in enumerate(pivs)
-            v = R[i, jf]
-            if v.val != 0
-                Z[jp, k] = -v
-            end
-        end
-    end
-    return Z
+    R, pivots = _rref_fp(A)
+    return _kernel_from_rref(R, pivots)
 end
 
-function _nullspace_fp(A::SparseMatrixCSC{FpElem{p},Int}) where {p}
-    m, n = size(A)
-    rows = _sparse_rows(A)
-    R = _SparseRREF{FpElem{p}}(n)
-    maxrank = min(m, n)
-    @inbounds for i in 1:m
-        _sparse_rref_push_homogeneous!(R, rows[i])
-        if _rref_rank(R) == maxrank
-            break
-        end
-    end
-    return _nullspace_from_pivots(R, n)
-end
+_nullspace_fp(A::SparseMatrixCSC{FpElem{p},Int}) where {p} = _sparse_kernel(A)
 
 function _nullspace_fp_from_transposed_parent(A::SparseMatrixCSC{FpElem{p},Int}) where {p}
     # For transpose(A), rows are exactly the original sparse columns of A.
@@ -619,91 +427,27 @@ end
 function _solve_fullcolumn_fp(B::AbstractMatrix{FpElem{p}},
                               Y::AbstractVecOrMat{FpElem{p}};
                               check_rhs::Bool=true) where {p}
-    want_vec = false
-    Ymat = Y
-    if Y isa AbstractVector
-        want_vec = true
-        Ymat = reshape(Y, :, 1)
-    end
-
-    m, n = size(B)
-    size(Ymat, 1) == m || throw(DimensionMismatch("B and Y must have same row count"))
-
-    Aug = hcat(B, Ymat)
-    R, pivs = _rref_fp(Aug; pivots=true)
-    rank_B = count(col -> col <= n, pivs)
-    if rank_B != n
-        error("solve_fullcolumn_fp: expected full column rank, got rank $rank_B < $n")
-    end
-    # A pivot in an appended RHS column certifies inconsistency. In particular,
-    # it cannot replace a missing B pivot or index a row of the n-row solution.
-    length(pivs) == n || error("solve_fullcolumn_fp: RHS is not in column space of B")
-
-    rhs = size(Ymat, 2)
-    X = zeros(FpElem{p}, n, rhs)
-    @inbounds for (row, pcol) in enumerate(pivs)
-        X[pcol, :] = R[row, n+1:n+rhs]
-    end
-
-    if check_rhs
-        if B * X != Ymat
-            error("solve_fullcolumn_fp: RHS check failed")
-        end
-    end
-
-    return want_vec ? vec(X) : X
+    size(Y, 1) == size(B, 1) || throw(DimensionMismatch("B and Y must have same row count"))
+    Ymat = _as_columns(Y)
+    n = size(B, 2)
+    R, pivots = _rref_fp(hcat(B, Ymat))
+    rank_B = count(<=(n), pivots)
+    rank_B == n || error("solve_fullcolumn_fp: expected full column rank, got rank $rank_B < $n")
+    length(pivots) == n || error("solve_fullcolumn_fp: RHS is not in column space of B")
+    # Full rank forces the pivot columns to be exactly 1:n.
+    X = R[1:n, n+1:end]
+    check_rhs && B * X != Ymat && error("solve_fullcolumn_fp: RHS check failed")
+    return _restore_shape(X, Y)
 end
 
 function _solve_fullcolumn_fp(B::SparseMatrixCSC{FpElem{p},Int},
                               Y::AbstractVecOrMat{FpElem{p}};
                               check_rhs::Bool=true) where {p}
-    want_vec = false
-    Ymat = Y
-    if Y isa AbstractVector
-        want_vec = true
-        Ymat = reshape(Y, :, 1)
-    end
-
-    m, n = size(B)
-    size(Ymat, 1) == m || throw(DimensionMismatch("B and Y must have same row count"))
-
-    rhs = size(Ymat, 2)
-    RA = _SparseRREFAugmented{FpElem{p}}(n, rhs)
-    rows = _sparse_rows(B)
-
-    @inbounds for i in 1:m
-        row_rhs = Vector{FpElem{p}}(undef, rhs)
-        for j in 1:rhs
-            row_rhs[j] = Ymat[i, j]
-        end
-        status = _sparse_rref_push_augmented!(RA, rows[i], row_rhs)
-        if status === :inconsistent
-            error("solve_fullcolumn_fp: RHS is not in column space of B")
-        end
-    end
-
-    pivs = RA.rref.pivot_cols
-    if length(pivs) != n
-        error("solve_fullcolumn_fp: expected full column rank, got rank $(length(pivs)) < $n")
-    end
-    @inbounds for pcol in pivs
-        if pcol > n
-            error("solve_fullcolumn_fp: RHS is not in column space of B")
-        end
-    end
-
-    X = zeros(FpElem{p}, n, rhs)
-    @inbounds for (row, pcol) in enumerate(pivs)
-        X[pcol, :] .= RA.pivot_rhs[row]
-    end
-
-    if check_rhs
-        if B * X != Ymat
-            error("solve_fullcolumn_fp: RHS check failed")
-        end
-    end
-
-    return want_vec ? vec(X) : X
+    size(Y, 1) == size(B, 1) || throw(DimensionMismatch("B and Y must have same row count"))
+    Ymat = _as_columns(Y)
+    X = _solve_sparse_rows!(_sparse_rows(B), size(B, 2), Ymat; fullcolumn=true)
+    check_rhs && B * X != Ymat && error("solve_fullcolumn_fp: RHS check failed")
+    return _restore_shape(X, Y)
 end
 
 @inline function _f2_setbit!(row::Vector{UInt64}, col::Int)
@@ -852,19 +596,7 @@ function _rref_f2(A::AbstractMatrix{FpElem{2}}; pivots::Bool=true)
     return pivots ? (R, Tuple(pivs)) : R
 end
 
-function _rref_f2(A::SparseMatrixCSC{FpElem{2},Int}; pivots::Bool=true)
-    rows, n = _pack_f2(A)
-    pivs = _gauss_jordan_f2!(rows, n)
-    R = _unpack_f2(rows, size(A, 1), n)
-    return pivots ? (R, Tuple(pivs)) : R
-end
-
 function _pivot_cols_f2(A::AbstractMatrix{FpElem{2}})
-    rows, n = _pack_f2(A)
-    return _gauss_jordan_f2!(rows, n)
-end
-
-function _pivot_cols_f2(A::SparseMatrixCSC{FpElem{2},Int})
     rows, n = _pack_f2(A)
     return _gauss_jordan_f2!(rows, n)
 end
@@ -874,27 +606,9 @@ function _nullspace_f2(A::AbstractMatrix{FpElem{2}})
     rows, _ = _pack_f2(A)
     pivs = _gauss_jordan_f2!(rows, n)
 
-    free = Int[]
-    piv_i = 1
-    npiv = length(pivs)
-    @inbounds for j in 1:n
-        if piv_i <= npiv && pivs[piv_i] == j
-            piv_i += 1
-        else
-            push!(free, j)
-        end
-    end
-
-    nfree = length(free)
-    Z = Matrix{FpElem{2}}(undef, n, nfree)
-    z = FpElem{2}(0)
-    o = FpElem{2}(1)
-    @inbounds for j in 1:n
-        for k in 1:nfree
-            Z[j, k] = z
-        end
-    end
-    nfree == 0 && return Z
+    free = _free_columns_from_pivots(n, pivs)
+    Z = zeros(FpElem{2}, n, length(free))
+    o = one(FpElem{2})
 
     # Free variable basis vectors.
     @inbounds for (k, jf) in enumerate(free)
@@ -902,48 +616,6 @@ function _nullspace_f2(A::AbstractMatrix{FpElem{2}})
     end
 
     # For each pivot row, set pivot coordinate from free coordinates.
-    @inbounds for (row, pcol) in enumerate(pivs)
-        prow = rows[row]
-        for (k, jf) in enumerate(free)
-            if _f2_getbit(prow, jf) == 1
-                Z[pcol, k] = o
-            end
-        end
-    end
-    return Z
-end
-
-function _nullspace_f2(A::SparseMatrixCSC{FpElem{2},Int})
-    m, n = size(A)
-    rows, _ = _pack_f2(A)
-    pivs = _gauss_jordan_f2!(rows, n)
-
-    free = Int[]
-    piv_i = 1
-    npiv = length(pivs)
-    @inbounds for j in 1:n
-        if piv_i <= npiv && pivs[piv_i] == j
-            piv_i += 1
-        else
-            push!(free, j)
-        end
-    end
-
-    nfree = length(free)
-    Z = Matrix{FpElem{2}}(undef, n, nfree)
-    z = FpElem{2}(0)
-    o = FpElem{2}(1)
-    @inbounds for j in 1:n
-        for k in 1:nfree
-            Z[j, k] = z
-        end
-    end
-    nfree == 0 && return Z
-
-    @inbounds for (k, jf) in enumerate(free)
-        Z[jf, k] = o
-    end
-
     @inbounds for (row, pcol) in enumerate(pivs)
         prow = rows[row]
         for (k, jf) in enumerate(free)
@@ -999,14 +671,14 @@ end
 
 # Apply the selected inverse minor to all RHS columns. One packed scratch
 # vector suffices for the whole call; each output entry is assigned once.
-function _apply_fullcolumn_factor_f2(fact::F2FullColumnFactor, Y::AbstractMatrix{FpElem{2}})
+function _apply_fullcolumn_factor_f2(fact::F2FullColumnFactor, Y::AbstractMatrix{FpElem{2}}, rows=fact.rows)
     n, rhs = fact.n, size(Y, 2)
     X = Matrix{FpElem{2}}(undef, n, rhs)
     v = zeros(UInt64, _f2_blocks(n))
     @inbounds for j in 1:rhs
         fill!(v, UInt64(0))
         for i in 1:n
-            iszero(Y[fact.rows[i], j]) || _f2_setbit!(v, i)
+            iszero(Y[rows[i], j]) || _f2_setbit!(v, i)
         end
         for i in 1:n
             acc = UInt64(0)
@@ -1019,108 +691,45 @@ function _apply_fullcolumn_factor_f2(fact::F2FullColumnFactor, Y::AbstractMatrix
     return X
 end
 
-function _solve_fullcolumn_f2(B::AbstractMatrix{FpElem{2}},
-                              Y::AbstractVecOrMat{FpElem{2}};
-                              check_rhs::Bool=true,
-                              cache::Bool=true,
-                              factor::Union{Nothing,F2FullColumnFactor}=nothing)
-    want_vec = false
-    Ymat = Y
-    if Y isa AbstractVector
-        want_vec = true
-        Ymat = reshape(Y, :, 1)
-    end
-
-    m, n = size(B)
-    size(Ymat, 1) == m || throw(DimensionMismatch("B and Y must have same row count"))
-    rhs = size(Ymat, 2)
-
-    # Try cached factor first (if allowed).
-    fact = factor
-    if fact === nothing && cache && Base.ismutabletype(typeof(B))
-        fact = get(_F2_FULLCOLUMN_FACTOR_CACHE, B, nothing)
-    end
-
-    if fact === nothing
-        # Build factor: choose pivot rows from B^T and invert the minor.
-        pivs = _pivot_cols_f2(transpose(B))
-        if length(pivs) != n
-            error("solve_fullcolumn_f2: expected full column rank, got rank $(length(pivs)) < $n")
-        end
-        Bsub = Matrix{FpElem{2}}(B[pivs, :])
-        invB = _f2_inverse_packed(Bsub)
-        fact = F2FullColumnFactor(pivs, invB, n)
-        if cache && Base.ismutabletype(typeof(B))
-            _F2_FULLCOLUMN_FACTOR_CACHE[B] = fact
-        end
-    end
-
-    X = _apply_fullcolumn_factor_f2(fact, Ymat)
-
-    if check_rhs
-        # Verify B * X == Y (over F2).
-        for i in 1:m
-            for j in 1:rhs
-                acc = 0
-                @inbounds for k in 1:n
-                    acc = xor(acc, (B[i, k].val & X[k, j].val))
-                end
-                acc == Ymat[i, j].val || error("solve_fullcolumn_f2: RHS check failed")
-            end
-        end
-    end
-
-    return want_vec ? vec(X) : X
+# The F2 and F3 kernels use the same pivot minor and cache policy.
+# Only inversion, multiplication and verification depend on the scalar.
+function _small_prime_factor(B::AbstractMatrix{K}) where {K}
+    rows = pivot_columns(B isa SparseMatrixCSC ? sparse(transpose(B)) : transpose(B))
+    length(rows) == size(B, 2) || error("solve_fullcolumn: expected full column rank")
+    return _minor_factor(rows, Matrix{K}(B[rows, :]))
 end
 
-function _solve_fullcolumn_f2(B::SparseMatrixCSC{FpElem{2},Int},
-                              Y::AbstractVecOrMat{FpElem{2}};
-                              check_rhs::Bool=true,
-                              cache::Bool=true,
-                              factor::Union{Nothing,F2FullColumnFactor}=nothing)
-    want_vec = false
-    Ymat = Y
-    if Y isa AbstractVector
-        want_vec = true
-        Ymat = reshape(Y, :, 1)
-    end
+_minor_factor(rows, M::Matrix{FpElem{2}}) = F2FullColumnFactor(rows, _f2_inverse_packed(M), length(rows))
+_minor_factor(rows, M::Matrix{FpElem{3}}) = F3FullColumnFactor(rows, _f3_inverse(M))
+_factor_cache(::Type{FpElem{2}}) = _F2_FULLCOLUMN_FACTOR_CACHE
+_factor_cache(::Type{FpElem{3}}) = _F3_FULLCOLUMN_FACTOR_CACHE
 
-    m, n = size(B)
-    size(Ymat, 1) == m || throw(DimensionMismatch("B and Y must have same row count"))
-    rhs = size(Ymat, 2)
-
-    fact = factor
-    if fact === nothing && cache && Base.ismutabletype(typeof(B))
-        fact = get(_F2_FULLCOLUMN_FACTOR_CACHE, B, nothing)
-    end
-
-    if fact === nothing
-        Bt = sparse(transpose(B))
-        pivs = _pivot_cols_f2(Bt)
-        if length(pivs) != n
-            error("solve_fullcolumn_f2: expected full column rank, got rank $(length(pivs)) < $n")
-        end
-        Bsub = Matrix{FpElem{2}}(B[pivs, :])
-        invB = _f2_inverse_packed(Bsub)
-        fact = F2FullColumnFactor(pivs, invB, n)
-        if cache && Base.ismutabletype(typeof(B))
-            _F2_FULLCOLUMN_FACTOR_CACHE[B] = fact
+function _small_prime_factor(B, cache::Bool)
+    if cache && _can_weak_cache_key(B)
+        return get!(_factor_cache(eltype(B)), B) do
+            _small_prime_factor(B)
         end
     end
+    return _small_prime_factor(B)
+end
 
-    X = _apply_fullcolumn_factor_f2(fact, Ymat)
-
-    if check_rhs
-        for i in 1:m
-            for j in 1:rhs
-                acc = 0
-                @inbounds for k in 1:n
-                    acc = xor(acc, (B[i, k].val & X[k, j].val))
-                end
-                acc == Ymat[i, j].val || error("solve_fullcolumn_f2: RHS check failed")
-            end
+function _verify_small_prime(B::AbstractMatrix{FpElem{2}}, X, Y)
+    @inbounds for j in axes(Y, 2), i in axes(B, 1)
+        acc = 0
+        for k in axes(B, 2)
+            acc = xor(acc, B[i, k].val & X[k, j].val)
         end
+        acc == Y[i, j].val || return false
     end
+    return true
+end
+_verify_small_prime(B::AbstractMatrix{FpElem{3}}, X, Y) = B * X == Y
 
-    return want_vec ? vec(X) : X
+function _solve_small_prime(B, Y; check_rhs::Bool=true, cache::Bool=true, factor=nothing)
+    size(Y, 1) == size(B, 1) || throw(DimensionMismatch("B and Y must have same row count"))
+    fact = factor === nothing ? _small_prime_factor(B, cache) : factor
+    rhs = _as_columns(Y)
+    X = apply_inverse_minor(fact, rhs, fact.rows)
+    check_rhs && !_verify_small_prime(B, X, rhs) && error("solve_fullcolumn: RHS check failed")
+    return _restore_shape(X, Y)
 end

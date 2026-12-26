@@ -209,7 +209,7 @@ function _resolution_verify(data)
         first_term.dims[q] == dims[1] || throw(ArgumentError("Degree-zero summand dimensions disagree with the (co)augmentation."))
         A = copy(Modules.component(aug,q))
         size(A) == (up ? (M.dims[q],dims[1]) : (dims[1],M.dims[q])) || throw(ArgumentError("(Co)augmentation shape disagrees with degree zero."))
-        ranks = [FieldLinAlg.rank(field,D) for D in vcat([A],ds)]
+        ranks = [FieldLinAlg.rank(D) for D in vcat([A],ds)]
         ranks[1] == M.dims[q] || throw(ArgumentError("(Co)augmentation is not exact at the resolved module at vertex $q."))
         for k in eachindex(ds)
             previous = k==1 ? A : ds[k-1]
@@ -225,11 +225,11 @@ function _resolution_verify(data)
             g = data.gens[k][active[k]]
             if up
                 old = findall(v -> v != q,g)
-                minimal &= FieldLinAlg.rank(field,D)-FieldLinAlg.rank(field,D[:,old]) == count(==(q),g)
+                minimal &= FieldLinAlg.rank(D)-FieldLinAlg.rank(D[:,old]) == count(==(q),g)
             else
                 socle = findall(==(q),g)
                 E = CoreModules.eye(field,length(g))[:,socle]
-                minimal &= FieldLinAlg.rank(field,hcat(D,E)) == FieldLinAlg.rank(field,D)
+                minimal &= FieldLinAlg.rank(hcat(D,E)) == FieldLinAlg.rank(D)
             end
             if data.terms !== nothing
                 term = data.terms[k]
@@ -332,10 +332,10 @@ function _resolution_basis_change(data,A,dom,cod,change)
     _resolution_check_coefficients(data,S,dom,dom)
     _resolution_check_coefficients(data,T,cod,cod)
     field=data.field
-    FieldLinAlg.rank(field,S)==length(dom) && FieldLinAlg.rank(field,T)==length(cod) ||
+    FieldLinAlg.rank(S)==length(dom) && FieldLinAlg.rank(T)==length(cod) ||
         throw(ArgumentError("Graded basis changes must be invertible over the coefficient field."))
-    Sinv=FieldLinAlg.solve_fullcolumn(field,S,CoreModules.eye(field,length(dom)))
-    Tinv=FieldLinAlg.solve_fullcolumn(field,T,CoreModules.eye(field,length(cod)))
+    Sinv=FieldLinAlg.solve_fullcolumn(S,CoreModules.eye(field,length(dom)))
+    Tinv=FieldLinAlg.solve_fullcolumn(T,CoreModules.eye(field,length(cod)))
     _resolution_check_coefficients(data,Sinv,dom,dom)
     _resolution_check_coefficients(data,Tinv,cod,cod)
     B=Tinv*A*S
@@ -404,7 +404,7 @@ function _resolution_view(res,kind;degree=0,summand=nothing,vertex=nothing,grade
             rows=_resolution_active(data.P,cod,vertex,data.up);cols=_resolution_active(data.P,dom,vertex,data.up)
             stalk=Matrix(coefficient[rows,cols])
             if data.presentation
-                represented_dimension=(data.up ? length(rows) : length(cols))-FieldLinAlg.rank(data.field,stalk)
+                represented_dimension=(data.up ? length(rows) : length(cols))-FieldLinAlg.rank(stalk)
                 push!(panels,_inspection_text_panel("Represented space at vertex $vertex",
                     ["$(data.up ? "Cokernel" : "Kernel") dimension: $represented_dimension",
                      "Computed from the active presentation map, not its image."]))

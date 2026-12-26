@@ -154,7 +154,7 @@ function jordan_filtered_rank(f::JordanFiltration;source,target,power=nothing,bu
     transports=_slice_transports(f,a,b,budget)
     ranks=zeros(Int,n+1)
     if p===nothing || p==0
-        ranks[1]=sum(FieldLinAlg.rank_dim(field(f),A) for A in transports;init=0)
+        ranks[1]=sum(FieldLinAlg.rank_dim(A) for A in transports;init=0)
     end
     if p===nothing || 0<p<n
         blocks=_translated_blocks(f,a)
@@ -165,7 +165,7 @@ function jordan_filtered_rank(f::JordanFiltration;source,target,power=nothing,bu
                 exponent=last-first+1
                 if p===nothing || exponent==p
                     _bound(big(size(transports[last+1],1))*size(product,2),budget.max_entries,"transported product entries")
-                    ranks[exponent+1]+=FieldLinAlg.rank_dim(field(f),transports[last+1]*product)
+                    ranks[exponent+1]+=FieldLinAlg.rank_dim(transports[last+1]*product)
                 end
                 p===nothing || exponent<p || break
             end
@@ -210,7 +210,7 @@ function _image_data(f,x,p,b)
         for first in 1:n-p
             product=blocks[first]
             for last in first+1:first+p-1;product=blocks[last]*product;end
-            bases[first+p]=Matrix{K}(FieldLinAlg.colspace(field(f),product))
+            bases[first+p]=Matrix{K}(FieldLinAlg.colspace(product))
         end
     end
     (;data,bases)
@@ -228,7 +228,7 @@ function _image_map(f,a,b,transports,budget)
     maps=Matrix{K}[]
     for i in eachindex(ds)
         Y=transports[i]*a.bases[i]
-        X=FieldLinAlg.solve_fullcolumn(field(f),b.bases[i],Y;cache=false)
+        X=FieldLinAlg.solve_fullcolumn(b.bases[i],Y;cache=false)
         push!(maps,Matrix{K}(X))
     end
     _diagonal(maps,K)

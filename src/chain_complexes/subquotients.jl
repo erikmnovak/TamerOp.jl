@@ -1,19 +1,5 @@
 # A subquotient retains the inclusion B <= Z and a single choice of
 # coordinates. A change of degree can share the entire object.
-# Nonpivot columns select the representatives. Rational projection also
-# uses the relations expressing the pivot classes in this complement.
-struct _QuotientPivots{K}
-    columns::Vector{Int}
-    pivots::Vector{Int}
-    relations::Union{Nothing,Matrix{K}}
-end
-
-struct _BasisCompletion{K}
-    full::Matrix{K}
-    complement::Matrix{K}
-    columns::Vector{Int}
-end
-
 struct _QuotientProjection{K}
     rows::Vector{Int}
     proj::Matrix{K}
@@ -34,12 +20,12 @@ end
 mutable struct _QuotientBasis{K}
     lock::ReentrantLock
     boundary::Union{Nothing,Matrix{K}}
-    selection::Union{Nothing,_QuotientPivots{K}}
-    completion::Union{Nothing,_BasisCompletion{K}}
+    selection::Union{Nothing,FieldLinAlg.BasisSelection{K}}
+    completion::Union{Nothing,FieldLinAlg.BasisCompletion{K}}
     representatives::Union{Nothing,Matrix{K}}
     projection::Union{Nothing,_QuotientProjection{K}}
     checked::Union{Nothing,_CheckedQuotientCoordPlan{K}}
-    factor::Base.RefValue{Union{Nothing,FieldLinAlg.FullColumnFactor{K}}}
+    factor::FieldLinAlg.FactorSlot{K}
 end
 
 """
@@ -63,7 +49,7 @@ end
 @inline function Base.getproperty(S::SubquotientData, name::Symbol)
     Z = getfield(S, :numerator)
     B = getfield(S, :denominator)
-    name === :field && return Z.field
+    name === :field && return field_from_eltype(eltype(Z.basis))
     name === :ambient_dim && return size(Z.basis, 1)
     name === :dimZ && return size(Z.basis, 2)
     name === :dimB && return size(B.basis, 2)
@@ -94,15 +80,16 @@ function _subquotient(Z::_Subspace{K}, B::Matrix{K}, coords) where {K}
     size(Z.basis, 1) == size(B, 1) || throw(DimensionMismatch("different ambient dimensions"))
     size(B, 2) <= size(Z.basis, 2) || error("denominator dimension exceeds numerator dimension")
     choice = _QuotientBasis{K}(ReentrantLock(), coords, nothing, nothing, nothing,
-                               nothing, nothing, _fullcolumn_factor_ref(K))
-    return SubquotientData(Z, _subspace(Z.field, B), choice)
+                               nothing, nothing, FieldLinAlg.factor_slot(K))
+    return SubquotientData(Z, _subspace(B), choice)
 end
 
 # In a complex the two bases are already independent. Preserve them exactly.
 function _cycle_quotient(cycles::AbstractMatrix{K}, boundaries::AbstractMatrix{K};
                          field=field_from_eltype(K), cycle_differential=nothing,
                          lazy_reps::Bool=true) where {K}
-    Z = _subspace(field, cycles)
+    _check_field(K, field)
+    Z = _subspace(cycles)
     B = _concrete_mat(boundaries)
     size(Z.basis, 1) == size(B, 1) || throw(DimensionMismatch("different chain dimensions"))
     coords = if size(B, 2) == 0
@@ -124,7 +111,7 @@ function _subquotient_from_coordinates(Z::_Subspace{K}, generators::AbstractMatr
     size(generators, 1) == size(Z.basis, 2) ||
         throw(DimensionMismatch("wrong number of numerator coordinates"))
     coords = isempty(generators) ? zeros(K, size(Z.basis, 2), 0) :
-             FieldLinAlg.colspace(Z.field, _concrete_mat(generators))
+             FieldLinAlg.colspace(_concrete_mat(generators))
     return _subquotient(Z, Z.basis * coords, coords)
 end
 
@@ -139,10 +126,11 @@ function subquotient_data(Zbasis::AbstractMatrix{K}, Bgens::AbstractMatrix{K};
                           field::AbstractCoeffField=field_from_eltype(K)) where {K}
     size(Bgens, 1) == size(Zbasis, 1) || error(
         "subquotient_data: expected numerator and denominator generators in the same ambient dimension")
-    Z = _subspace(field, Zbasis)
+    _check_field(K, field)
+    Z = _subspace(Zbasis)
     # Solving for generators also checks the rank of Z. The empty list
     # needs its own check, since it never enters a solver.
-    if size(Bgens, 2) == 0 && FieldLinAlg.rank(field, Z.basis) != size(Zbasis, 2)
+    if size(Bgens, 2) == 0 && FieldLinAlg.rank(Z.basis) != size(Zbasis, 2)
         throw(ArgumentError("subquotient_data: the numerator basis must have independent columns"))
     end
     return _subquotient_from_generators(Z, Bgens)
@@ -161,7 +149,7 @@ function _subquotient_from_generators(Z::_Subspace{K}, Bgens::AbstractMatrix{K})
     return _subquotient_from_coordinates(Z, coords)
 end
 
-function _zero_subquotient(::Type{K}, n::Int; field=field_from_eltype(K)) where {K}
-    Z = _subspace(field, zeros(K, n, 0))
+function _zero_subquotient(::Type{K}, n::Int) where {K}
+    Z = _subspace(zeros(K, n, 0))
     return _subquotient(Z, Z.basis, zeros(K, 0, 0))
 end

@@ -190,7 +190,7 @@ function additive_matching(f::PMorphism{K};chain=nothing,values=nothing,
         active_source=findall(s->s[1]<=t<=s[2],source)
         active_target=findall(s->s[1]<=t<=s[2],target)
         cols=Int[searchsortedfirst(active_source,j) for j in born]
-        coeff=FieldLinAlg.solve_fullcolumn(g.dom.field,B[t],g.comps[t]*A[t][:,cols])
+        coeff=FieldLinAlg.solve_fullcolumn(B[t],g.comps[t]*A[t][:,cols])
         F[active_target,born]=coeff
     end
     R,pivots=_reduce_matching(F,source,target)

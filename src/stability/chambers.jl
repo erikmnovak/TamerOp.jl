@@ -58,7 +58,7 @@ function _quotient_poly(data,masses,a,b)
     ntuple(j->sum((masses[v][j]*(data.dimensions[b][v]-data.dimensions[a][v]) for v in eachindex(masses));init=zero(QQ))/k,4)
 end
 # A complete candidate table gives affine inverse-slope comparisons in 2D.
-function _chamber_subdivision(data,masses,cell,poly,F,budget,w)
+function _chamber_subdivision(data,masses,cell,poly,budget,w)
     result=HNChamber[]
     zero_id=findfirst(U->size(U,2)==0,data.spaces);d=size(first(data.maps),2)
     function subdivide(current,polygon,inequalities,flag)
@@ -70,7 +70,7 @@ function _chamber_subdivision(data,masses,cell,poly,F,budget,w)
         for j in eachindex(data.spaces)
             _tick!(w,budget)
             size(data.spaces[j],2)>size(data.spaces[current],2) &&
-                _contains(F,data.spaces[j],data.spaces[current]) || continue
+                _contains(data.spaces[j],data.spaces[current]) || continue
             p=_quotient_poly(data,masses,current,j)
             equal=findfirst(==(p),ps)
             if equal===nothing
@@ -110,10 +110,10 @@ function _discover_chambers(g,cell,masses,poly,b,w)
     d==0 && pop!(spaces)
     _bound(w.subspaces+length(spaces),b.max_subspaces,"chamber anchor subspaces")
     w.subspaces+=length(spaces)
-    data=_AnchorData(maps,spaces,[[size(U,2)==0 ? 0 : _rank(F,A) for A in maps] for U in spaces])
+    data=_AnchorData(maps,spaces,[[size(U,2)==0 ? 0 : FL.rank_dim(A) for A in maps] for U in spaces])
     seen=Set{NTuple{2,QQ}}()
     while true
-        chambers=_chamber_subdivision(data,masses,cell,poly,F,b,w)
+        chambers=_chamber_subdivision(data,masses,cell,poly,b,w)
         added=false
         for chamber in chambers,p in chamber.polygon
             p in seen && continue
@@ -122,7 +122,7 @@ function _discover_chambers(g,cell,masses,poly,b,w)
             all(>=(0),weights) || error("negative mass at a closed cell corner")
             oracle,_=_general_anchor_data(M,cell,weights,b,w;maps)
             for (U,dims) in zip(oracle.spaces,oracle.dimensions)
-                any(V->size(U,2)==size(V,2) && _contains(F,V,U),data.spaces) && continue
+                any(V->size(U,2)==size(V,2) && _contains(V,U),data.spaces) && continue
                 _bound(w.subspaces+1,b.max_subspaces,"discovered anchor subspaces")
                 retained=sum(big(length(V)) for V in data.spaces;init=big(0))+length(U)+
                     big(length(data.spaces)+1)*length(M.dims)+2*length(seen)
@@ -153,7 +153,7 @@ function skyscraper_chambers(g::SkyscraperGrid{2};cells=collect(1:length(g.finit
         poly=NTuple{2,QQ}[(x0,y0),(x1,y0),(x1,y1),(x0,y1)]
         chambers,data=if _small_anchor(F,g.finite.dims[cell])
             data=_anchor_data(g.finite,cell,budget,w)
-            _chamber_subdivision(data,masses,cell,poly,F,budget,w),data
+            _chamber_subdivision(data,masses,cell,poly,budget,w),data
         else
             _discover_chambers(g,cell,masses,poly,budget,w)
         end

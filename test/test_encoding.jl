@@ -965,7 +965,7 @@ end
 
 if field isa CM.QQField
 @testset "Sparse naturality systems (no dense QQ matrices)" begin
-    @testset "ChainComplexes.solve_particular works on SparseMatrixCSC{QQ}" begin
+    @testset "FieldLinAlg.solve_particular works on SparseMatrixCSC{QQ}" begin
         # A is 3x3, consistent system with 2 RHS columns.
         A = sparse([1, 2, 2, 3],
                    [1, 1, 3, 2],
@@ -976,17 +976,17 @@ if field isa CM.QQField
                0 1;
                1 1]
 
-        Xs = CC.solve_particular(A, B)
+        Xs = FL.solve_particular(A, B)
         @test A * Xs == B
 
         # Dense version should also solve.
-        Xd = CC.solve_particular(CM.QQField(), Matrix(A), B)
+        Xd = FL.solve_particular(CM.QQField(), Matrix(A), B)
         @test A * Xd == B
 
         # Inconsistent system: 0*x = 1.
         A0 = sparse(Int[], Int[], K[], 1, 1)
         B0 = reshape(K[1], 1, 1)
-        @test CC.solve_particular(A0, B0) === nothing
+        @test_throws FL.InconsistentSystem FL.solve_particular(A0, B0)
     end
 
     @testset "DerivedFunctors.Hom produces correct basis (sanity cases)" begin
@@ -2092,7 +2092,7 @@ with_fields(FIELDS_FULL) do field
         # section. The old arbitrary-left-inverse construction missed this.
         for relations in (reshape(K[1, -1], 1, 2),
                           K[1 -1 0; 1 0 -1], zeros(K, 0, 2), Matrix{K}(I, 2, 2))
-            W, L = CO._left_kan_quotient_summary(field, sparse(relations))
+            W, L = CO._left_kan_quotient_summary(sparse(relations))
             @test L * transpose(relations) == zeros(K, size(L, 1), size(relations, 1))
             @test L * W == Matrix{K}(I, size(L, 1), size(L, 1))
         end
@@ -2442,11 +2442,11 @@ end
         for raw in ([1 1 0;0 1 1;1 2 1], [2 0;0 0], zeros(Int,0,3),
                     zeros(Int,3,0), Matrix{Int}(I,3,3), moderate, boundary...)
             A = sparse(Matrix{K}(CM.coerce.(Ref(field),raw)))
-            S,L = owner._nullspace_selector_summary(field,A)
+            S,L = owner._nullspace_selector_summary(A)
             @test A*S == zeros(K,size(A,1),size(S,2))
             @test L*S == Matrix{K}(I,size(S,2),size(S,2))
             @test size(S,2)==size(A,2)-FL.rank(field,A)
-            W,Qmap = owner._left_kan_quotient_summary(field,A)
+            W,Qmap = owner._left_kan_quotient_summary(A)
             @test Qmap*transpose(A) == zeros(K,size(Qmap,1),size(A,1))
             @test Qmap*W == Matrix{K}(I,size(Qmap,1),size(Qmap,1))
         end

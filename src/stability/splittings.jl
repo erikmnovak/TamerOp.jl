@@ -56,7 +56,7 @@ function _factor_maps(M::PModule{K},terms,inclusions) where K
     factors=PModule{K}[];projections=PMorphism{K}[]
     previous=[zeros(K,d,0) for d in M.dims]
     for (T,j) in zip(terms,inclusions)
-        B=[Matrix{K}(FL.solve_fullcolumn(M.field,j.comps[v],previous[v])) for v in eachindex(M.dims)]
+        B=[Matrix{K}(FL.solve_fullcolumn(j.comps[v],previous[v])) for v in eachindex(M.dims)]
         S,i=_subobject(T,B);D,q=AC.quotient_with_projection(i)
         push!(factors,D);push!(projections,q);previous=j.comps
     end

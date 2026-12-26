@@ -65,7 +65,7 @@ function propagate(M::PModule{K}; source, vectors) where {K}
             push!(queue, v)
         end
     end
-    dims = Union{Nothing,Int}[A === nothing ? nothing : FieldLinAlg.rank(M.field, A) for A in images]
+    dims = Union{Nothing,Int}[A === nothing ? nothing : FieldLinAlg.rank(A) for A in images]
     return VectorPropagation(M, p, B, images, dims,
         (; encoding=nothing, basis_convention=:ambient_stalk_coordinates))
 end
@@ -144,7 +144,7 @@ function check_propagation(r::VectorPropagation; throw::Bool=false)
                 continue
             end
             A !== nothing && size(A) == (M.dims[q],k) || error("Invalid image shape at $q.")
-            d == FieldLinAlg.rank(M.field,A) || error("Incorrect image dimension at $q.")
+            d == FieldLinAlg.rank(A) || error("Incorrect image dimension at $q.")
         end
         r.images[p] == r.vectors || error("Source columns disagree.")
         for (u,v) in cover_edges(M.Q)

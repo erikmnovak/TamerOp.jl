@@ -720,7 +720,7 @@ module ExtTorSpaces
             end
         end
 
-        C = ChainComplexes.CochainComplex{K}(0, L, dimsC, dC; field=N.field)
+        C = ChainComplexes.CochainComplex(0, L, dimsC, dC)
         return C, offs
     end
 
@@ -1057,7 +1057,7 @@ module ExtTorSpaces
             dst_view = reshape(@view(rhs[dst_rng, :]), dst_dim, mi * ncols)
             FieldLinAlg._matmul!(dst_view, g.comps[i], src_view)
         end
-        return FieldLinAlg.solve_fullcolumn(Hdom.dom.field, Hdom.basis_matrix, rhs)
+        return FieldLinAlg.solve_fullcolumn(Hdom.basis_matrix, rhs)
     end
 
     """
@@ -1123,7 +1123,7 @@ module ExtTorSpaces
             _injective_hom_differentials!(dC, homs, resN.d_mor, dims, indices)
         end
 
-        C = ChainComplexes.CochainComplex{K}(0, L, dims, dC; field=M.field)
+        C = ChainComplexes.CochainComplex(0, L, dims, dC)
         cohom = ChainComplexes.cohomology_data(C; degrees=0:maxdeg)
 
         return ExtSpaceInjective(M, resN, homs, C, cohom)
@@ -1358,9 +1358,8 @@ module ExtTorSpaces
         mp = ChainComplexes.induced_map_on_cohomology(Eproj.cohom[t + 1], cohomT, Fproj)
         mi = ChainComplexes.induced_map_on_cohomology(Einj.cohom[t + 1], cohomT, Finj)
 
-        field = Eproj.M.field
-        P2I = FieldLinAlg.solve_fullcolumn(field, mi, mp)
-        I2P = FieldLinAlg.solve_fullcolumn(field, mp, mi)
+        P2I = FieldLinAlg.solve_fullcolumn(mi, mp)
+        I2P = FieldLinAlg.solve_fullcolumn(mp, mi)
 
         if check
             dp = dim(Eproj, t)
@@ -1433,9 +1432,8 @@ module ExtTorSpaces
             # Solve for explicit basis transport:
             #   mi * (proj->inj) = mp
             # so proj->inj = FieldLinAlg.solve_fullcolumn(mi, mp)
-            field = Eproj.M.field
-            P2I[t+1] = FieldLinAlg.solve_fullcolumn(field, mi, mp)
-            I2P[t+1] = FieldLinAlg.solve_fullcolumn(field, mp, mi)
+            P2I[t+1] = FieldLinAlg.solve_fullcolumn(mi, mp)
+            I2P[t+1] = FieldLinAlg.solve_fullcolumn(mp, mi)
 
             if check
                 dp = dim(Eproj, t)
@@ -2052,7 +2050,7 @@ module ExtTorSpaces
         end
 
         # The extra chain group supplies boundaries in the final requested degree.
-        homol = ChainComplexes.homology_data(view(bd, 1:maxdeg+1); threads, field=L.field)
+        homol = ChainComplexes.homology_data(view(bd, 1:maxdeg+1); threads)
 
         return TorSpace{K}(res, L, bd, dims, offs, homol)
     end
@@ -2090,7 +2088,7 @@ module ExtTorSpaces
             _tor_boundary_chunk!(bd, Rop, resL, offs, dims, indices)
         end
 
-        homol = ChainComplexes.homology_data(view(bd, 1:maxdeg+1); threads, field=Rop.field)
+        homol = ChainComplexes.homology_data(view(bd, 1:maxdeg+1); threads)
 
         return TorSpaceSecond{K}(resL, Rop, bd, dims, offs, homol)
     end

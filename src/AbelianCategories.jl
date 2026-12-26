@@ -808,7 +808,7 @@ function _kernel_with_inclusion_cached(
             B = if _is_partial_permutation(fi)
                 _kernel_basis_partial_permutation(K, fi)
             else
-                FieldLinAlg.nullspace(f.dom.field, fi)
+                FieldLinAlg.nullspace(fi)
             end
         end
         if ic !== nothing
@@ -868,18 +868,18 @@ function _kernel_with_inclusion_cached(
                     Im[rows_v, :]
                 elseif indegree[v] <= 1
                     # One-off edge solve: skip global solve-factor cache overhead.
-                    FieldLinAlg.solve_fullcolumn(field, basisK[v], Im; check_rhs=false, cache=false)
+                    FieldLinAlg.solve_fullcolumn(basisK[v], Im; check_rhs=false, cache=false)
                 elseif is_qq
                     # High-indegree QQ vertices benefit from reusing a local factor.
                     fac = qq_basis_factors[v]
                     if fac === nothing
-                        fac = FieldLinAlg._factor_fullcolumnQQ(basisK[v])
+                        fac = FieldLinAlg.native_factor(basisK[v])
                         qq_basis_factors[v] = fac
                     end
-                    FieldLinAlg.solve_fullcolumn(field, basisK[v], Im;
+                    FieldLinAlg.solve_fullcolumn(basisK[v], Im;
                                                  check_rhs=false, cache=false, factor=fac)
                 else
-                    FieldLinAlg.solve_fullcolumn(field, basisK[v], Im; check_rhs=false)
+                    FieldLinAlg.solve_fullcolumn(basisK[v], Im; check_rhs=false)
                 end
             end
             X = _to_store_map(OutMatT, Xraw)
@@ -891,7 +891,7 @@ function _kernel_with_inclusion_cached(
     end
 
     storeK = CoverEdgeMapStore{K,OutMatT}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-    Kmod = PModule{K}(M.Q, K_dims, storeK; field=M.field)
+    Kmod = PModule{K}(M.Q, K_dims, storeK)
 
     iota = PMorphism{K}(Kmod, M, [basisK[i] for i in 1:n])
     return Kmod, iota
@@ -963,7 +963,7 @@ function _image_with_inclusion_cached(f::PMorphism{K}, cc::CoverCache) where {K}
     selector_is_std = falses(n)
     empty_selector = Int[]
     for i in 1:n
-        B = FieldLinAlg.colspace(f.dom.field, f.comps[i])
+        B = FieldLinAlg.colspace(f.comps[i])
         bases[i] = B
         dims[i]  = size(B, 2)
         rows = _selector_rows_from_basis(B)
@@ -1062,16 +1062,16 @@ function _image_with_inclusion_cached(f::PMorphism{K}, cc::CoverCache) where {K}
         if is_qq && length(pv) > 1
             fac = qq_basis_factors[v]
             if fac === nothing
-                fac = FieldLinAlg._factor_fullcolumnQQ(Bv)
+                fac = FieldLinAlg.native_factor(Bv)
                 qq_basis_factors[v] = fac
             end
         end
         Xall = if fac === nothing
-            FieldLinAlg.solve_fullcolumn(field, Bv, rhs_all;
+            FieldLinAlg.solve_fullcolumn(Bv, rhs_all;
                                          check_rhs=!_FAST_SOLVE_NO_CHECK[],
                                          cache=false)
         else
-            FieldLinAlg.solve_fullcolumn(field, Bv, rhs_all;
+            FieldLinAlg.solve_fullcolumn(Bv, rhs_all;
                                          check_rhs=!_FAST_SOLVE_NO_CHECK[],
                                          cache=false, factor=fac)
         end
@@ -1093,7 +1093,7 @@ function _image_with_inclusion_cached(f::PMorphism{K}, cc::CoverCache) where {K}
     end
 
     storeIm = CoverEdgeMapStore{K,OutMatT}(preds, succs, maps_from_pred, maps_to_succ, storeN.nedges)
-    Im = PModule{K}(Q, dims, storeIm; field=N.field)
+    Im = PModule{K}(Q, dims, storeIm)
 
     iota = PMorphism(Im, N, [bases[i] for i in 1:n])
     return Im, iota
@@ -1186,7 +1186,7 @@ function _cokernel_module_cached(
             if _is_partial_permutation(ii)
                 qi = _cokernel_q_partial_permutation(K, ii)
             else
-                Ni = FieldLinAlg.nullspace(field, transpose(ii))     # dim E_i x (dim E_i - rank)
+                Ni = FieldLinAlg.nullspace(transpose(ii))     # dim E_i x (dim E_i - rank)
                 qi = transpose(Ni)
             end
         end
@@ -1411,7 +1411,7 @@ function _cokernel_module_cached(
 
         use_batch = (length(su) >= COKERNEL_BATCH_MIN_FANOUT) &&
                     (total_cols >= COKERNEL_BATCH_MIN_TOTAL_RHS_COLS)
-        qq_factor = (field_is_qq && length(su) > 1) ? FieldLinAlg._factor_fullcolumnQQ(q_u_t_mat) : nothing
+        qq_factor = (field_is_qq && length(su) > 1) ? FieldLinAlg.native_factor(q_u_t_mat) : nothing
         if !use_batch
             max_cv = 0
             for v in su
@@ -1439,11 +1439,11 @@ function _cokernel_module_cached(
                         FieldLinAlg._matmul!(rhs, transpose(maps_u[j]), qtrans[v])
                     end
                     X = if qq_factor === nothing
-                        FieldLinAlg.solve_fullcolumn(field, q_u_t_mat, rhs;
+                        FieldLinAlg.solve_fullcolumn(q_u_t_mat, rhs;
                                                      check_rhs=!_FAST_SOLVE_NO_CHECK[],
                                                      cache=false)
                     else
-                        FieldLinAlg.solve_fullcolumn(field, q_u_t_mat, rhs;
+                        FieldLinAlg.solve_fullcolumn(q_u_t_mat, rhs;
                                                      check_rhs=!_FAST_SOLVE_NO_CHECK[],
                                                      cache=false, factor=qq_factor)
                     end
@@ -1483,11 +1483,11 @@ function _cokernel_module_cached(
         end
 
         Xall = if qq_factor === nothing
-            FieldLinAlg.solve_fullcolumn(field, q_u_t_mat, rhs_all;
+            FieldLinAlg.solve_fullcolumn(q_u_t_mat, rhs_all;
                                          check_rhs=!_FAST_SOLVE_NO_CHECK[],
                                          cache=false)
         else
-            FieldLinAlg.solve_fullcolumn(field, q_u_t_mat, rhs_all;
+            FieldLinAlg.solve_fullcolumn(q_u_t_mat, rhs_all;
                                          check_rhs=!_FAST_SOLVE_NO_CHECK[],
                                          cache=false, factor=qq_factor)
         end
@@ -1511,7 +1511,7 @@ function _cokernel_module_cached(
     end
 
     storeC = CoverEdgeMapStore{K,OutMatT}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-    Cmod = PModule{K}(Q, Cdims, storeC; field=field)
+    Cmod = PModule{K}(Q, Cdims, storeC)
     q = PMorphism(E, Cmod, qcomps)
     return Cmod, q
 end
@@ -1945,7 +1945,7 @@ function _is_monomorphism(f::PMorphism{K}) where {K}
     Q = f.dom.Q
     @assert f.cod.Q === Q
     for i in 1:nvertices(Q)
-        if FieldLinAlg.rank(f.dom.field, f.comps[i]) != f.dom.dims[i]
+        if FieldLinAlg.rank(f.comps[i]) != f.dom.dims[i]
             return false
         end
     end
@@ -1961,7 +1961,7 @@ function _is_epimorphism(f::PMorphism{K}) where {K}
     Q = f.dom.Q
     @assert f.cod.Q === Q
     for i in 1:nvertices(Q)
-        if FieldLinAlg.rank(f.dom.field, f.comps[i]) != f.cod.dims[i]
+        if FieldLinAlg.rank(f.comps[i]) != f.cod.dims[i]
             return false
         end
     end
@@ -2230,36 +2230,6 @@ end
 # -----------------------------------------------------------------------------
 # Pushouts and pullbacks
 # -----------------------------------------------------------------------------
-
-"""
-    _right_inverse_full_row(field, Q) -> Matrix
-
-Compute a right inverse of a full-row-rank matrix `Q`.
-
-If `Q` has size `r x m`, the returned matrix `R` has size `m x r` and satisfies
-`Q * R = I_r`.
-
-This is an internal helper used in cokernel transport and snake-lemma
-construction. It assumes `Q` has full row rank and throws an error otherwise.
-"""
-function _right_inverse_full_row(field::AbstractCoeffField, Q::AbstractMatrix{K}) where {K}
-    r, m = size(Q)
-    if r == 0
-        return zeros(K, m, 0)
-    end
-    Qm = Q isa Matrix{K} ? Q : Matrix(Q)
-    _, pivots = FieldLinAlg.rref(field, Qm)
-    piv = collect(pivots)
-    Qp = Qm[:, piv]
-    length(piv) == r || error("_right_inverse_full_row: expected full row rank, got rank $(length(piv)) < $r")
-    invQp = FieldLinAlg.solve_fullcolumn(field, Qp, eye(field, r))
-
-    R = zeros(K, m, r)
-    @inbounds for i in 1:r
-        R[piv[i], :] = invQp[i, :]
-    end
-    return R
-end
 
 """
     _pushout_phi_component(K, fu, gu) -> Matrix{K}
@@ -2583,7 +2553,7 @@ function _pushout_cokernel_module(
         qi = if _is_partial_permutation(phi_i)
             _cokernel_q_partial_permutation(K, phi_i)
         else
-            transpose(FieldLinAlg.nullspace(field, transpose(phi_i)))
+            transpose(FieldLinAlg.nullspace(transpose(phi_i)))
         end
         qcomps[i] = qi
         Cdims[i] = size(qi, 1)
@@ -2671,7 +2641,7 @@ function _pushout_cokernel_module(
 
         use_batch = (length(su) >= COKERNEL_BATCH_MIN_FANOUT) &&
                     (total_cols >= COKERNEL_BATCH_MIN_TOTAL_RHS_COLS)
-        qq_factor = (field_is_qq && length(su) > 1) ? FieldLinAlg._factor_fullcolumnQQ(q_u_t_mat) : nothing
+        qq_factor = (field_is_qq && length(su) > 1) ? FieldLinAlg.native_factor(q_u_t_mat) : nothing
 
         if !use_batch
             max_cv = 0
@@ -2701,11 +2671,11 @@ function _pushout_cokernel_module(
                                           B.dims[v])
                     end
                     X = if qq_factor === nothing
-                        FieldLinAlg.solve_fullcolumn(field, q_u_t_mat, rhs;
+                        FieldLinAlg.solve_fullcolumn(q_u_t_mat, rhs;
                                                      check_rhs=!_FAST_SOLVE_NO_CHECK[],
                                                      cache=false)
                     else
-                        FieldLinAlg.solve_fullcolumn(field, q_u_t_mat, rhs;
+                        FieldLinAlg.solve_fullcolumn(q_u_t_mat, rhs;
                                                      check_rhs=!_FAST_SOLVE_NO_CHECK[],
                                                      cache=false, factor=qq_factor)
                     end
@@ -2745,11 +2715,11 @@ function _pushout_cokernel_module(
             end
         end
         Xall = if qq_factor === nothing
-            FieldLinAlg.solve_fullcolumn(field, q_u_t_mat, rhs_all;
+            FieldLinAlg.solve_fullcolumn(q_u_t_mat, rhs_all;
                                          check_rhs=!_FAST_SOLVE_NO_CHECK[],
                                          cache=false)
         else
-            FieldLinAlg.solve_fullcolumn(field, q_u_t_mat, rhs_all;
+            FieldLinAlg.solve_fullcolumn(q_u_t_mat, rhs_all;
                                          check_rhs=!_FAST_SOLVE_NO_CHECK[],
                                          cache=false, factor=qq_factor)
         end
@@ -2769,7 +2739,7 @@ function _pushout_cokernel_module(
     end
 
     storeC = CoverEdgeMapStore{K,OutMatT}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-    Cmod = PModule{K}(Q, Cdims, storeC; field=field)
+    Cmod = PModule{K}(Q, Cdims, storeC)
     q = PMorphism(S, Cmod, qcomps)
     phi = PMorphism{K}(A, S, phi_comps)
     return S, Cmod, q, phi
@@ -2809,7 +2779,7 @@ function _pullback_kernel_with_inclusion(
         Bi = if _is_partial_permutation(psi_i)
             _kernel_basis_partial_permutation(K, psi_i)
         else
-            FieldLinAlg.nullspace(field, psi_i)
+            FieldLinAlg.nullspace(psi_i)
         end
         basisK[i] = Bi
         K_dims[i] = size(Bi, 2)
@@ -2887,20 +2857,20 @@ function _pullback_kernel_with_inclusion(
                 Xraw = if selector_is_std[v]
                     rhs[selector_rows[v], :]
                 elseif indegree[v] <= 1
-                    FieldLinAlg.solve_fullcolumn(field, basisK[v], rhs;
+                    FieldLinAlg.solve_fullcolumn(basisK[v], rhs;
                                                  check_rhs=false,
                                                  cache=false)
                 elseif field_is_qq
                     fac = qq_basis_factors[v]
                     if fac === nothing
-                        fac = FieldLinAlg._factor_fullcolumnQQ(basisK[v])
+                        fac = FieldLinAlg.native_factor(basisK[v])
                         qq_basis_factors[v] = fac
                     end
-                    FieldLinAlg.solve_fullcolumn(field, basisK[v], rhs;
+                    FieldLinAlg.solve_fullcolumn(basisK[v], rhs;
                                                  check_rhs=false,
                                                  cache=false, factor=fac)
                 else
-                    FieldLinAlg.solve_fullcolumn(field, basisK[v], rhs;
+                    FieldLinAlg.solve_fullcolumn(basisK[v], rhs;
                                                  check_rhs=false)
                 end
                 _to_store_map(OutMatT, Xraw)
@@ -2911,7 +2881,7 @@ function _pullback_kernel_with_inclusion(
     end
 
     storeK = CoverEdgeMapStore{K,OutMatT}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-    Kmod = PModule{K}(Q, K_dims, storeK; field=field)
+    Kmod = PModule{K}(Q, K_dims, storeK)
     iota = PMorphism{K}(Kmod, S, basisK)
     psi = PMorphism{K}(S, D, psi_comps)
     return S, Kmod, iota, psi
@@ -3400,15 +3370,15 @@ function is_exact(ses::ShortExactSequence{K}; cache::Union{Symbol,CoverCache}=:a
     for u in 1:nvertices(Q)
         Au = incK.comps[u]
         Bu = incIm.comps[u]
-        rA = FieldLinAlg.rank(B.field, Au)
-        rB = FieldLinAlg.rank(B.field, Bu)
+        rA = FieldLinAlg.rank(Au)
+        rB = FieldLinAlg.rank(Bu)
         if rA != rB
             ses.checked = true
             ses.exact = false
             return false
         end
         # span(Au,Bu) must have same dimension if they are equal.
-        rAB = FieldLinAlg.rank(B.field, hcat(Au, Bu))
+        rAB = FieldLinAlg.rank(hcat(Au, Bu))
         if rAB != rA
             ses.checked = true
             ses.exact = false
@@ -3458,7 +3428,7 @@ function _induced_map_to_kernel(g::PMorphism{K},
     comps = Vector{Matrix{K}}(undef, nvertices(Q))
     for u in 1:nvertices(Q)
         rhs = g.comps[u] * kA.comps[u]  # B_u x dim kerA_u
-        comps[u] = FieldLinAlg.solve_fullcolumn(g.dom.field, kB.comps[u], rhs)  # dim kerB_u x dim kerA_u
+        comps[u] = FieldLinAlg.solve_fullcolumn(kB.comps[u], rhs)  # dim kerB_u x dim kerA_u
     end
     return PMorphism{K}(Kdom, Kcod, comps)
 end
@@ -3487,7 +3457,7 @@ function _induced_map_from_cokernel(h::PMorphism{K},
     comps = Vector{Matrix{K}}(undef, nvertices(Q))
     for u in 1:nvertices(Q)
         Qsrc = qA.comps[u]
-        rinv = _right_inverse_full_row(h.dom.field, Qsrc)
+        rinv = FieldLinAlg.right_inverse(Qsrc)
         rhs = qB.comps[u] * h.comps[u]  # cokerB_u x A_u
         comps[u] = rhs * rinv           # cokerB_u x cokerA_u
     end
@@ -3796,14 +3766,14 @@ function snake_lemma(top::ShortExactSequence{K},
 
         # Lift basis elements in C_u to B_u via p : B -> C (top row).
         # Since p_u is surjective in a short exact sequence, we can use a right inverse.
-        rinv_p = _right_inverse_full_row(top.p.dom.field, top.p.comps[u])  # B_u x C_u
+        rinv_p = FieldLinAlg.right_inverse(top.p.comps[u])  # B_u x C_u
         B_lift = rinv_p * Kc  # B_u x kdim
 
         # Apply fB to get elements in B'_u.
         Bp = fB.comps[u] * B_lift  # B'_u x kdim
 
         # Since Kc is in ker(fC), commutativity implies Bp is in ker(p') = im(i').
-        Ap = FieldLinAlg.solve_fullcolumn(bottom.i.dom.field, bottom.i.comps[u], Bp)  # A'_u x kdim
+        Ap = FieldLinAlg.solve_fullcolumn(bottom.i.comps[u], Bp)  # A'_u x kdim
 
         # Project to coker(fA): qA : A' -> CokA
         delta_comps[u] = qA.comps[u] * Ap  # CokA_u x kdim
@@ -4031,7 +4001,7 @@ function _direct_sum_many_with_maps(mods::AbstractVector{<:PModule{K}}) where {K
         end
 
         store = CoverEdgeMapStore{K,Matrix{K}}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-        S = PModule{K}(Q, Sdims, store; field=mods[1].field)
+        S = PModule{K}(Q, Sdims, store)
     else
         # Fallback: keyed access (still O(|E|), but slower).
         edge_maps = Dict{Tuple{Int,Int}, Matrix{K}}()
@@ -4053,7 +4023,7 @@ function _direct_sum_many_with_maps(mods::AbstractVector{<:PModule{K}}) where {K
             end
             edge_maps[(u, v)] = Auv
         end
-        S = PModule{K}(Q, Sdims, edge_maps; field=mods[1].field)
+        S = PModule{K}(Q, Sdims, edge_maps)
     end
 
     # Injections and projections (fill diagonal entries directly).

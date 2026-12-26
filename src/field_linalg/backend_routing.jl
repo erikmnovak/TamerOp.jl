@@ -13,7 +13,7 @@
 #   - actual elimination/solve kernels,
 #   - public API wrappers.
 # Depends on:
-#   - `thresholds.jl` for all routing thresholds and backend traits,
+#   - `thresholds.jl` for routing thresholds,
 #   - later engine files for the kernels selected here.
 # -----------------------------------------------------------------------------
 
@@ -411,8 +411,8 @@ function _nemo_nullspace(F::PrimeField, A::AbstractMatrix{FpElem{p}}) where {p}
     return _nemo_nullspace_fp_mat(F, M)
 end
 
-@inline _nemo_matrix(::NemoMatrixBackend, ::QQField, A::AbstractMatrix{QQ}) = _to_fmpq_mat(A)
-@inline function _nemo_matrix(::NemoMatrixBackend, F::PrimeField, A::AbstractMatrix{FpElem{p}}) where {p}
+@inline _nemo_matrix(::QQField, A::AbstractMatrix{QQ}) = _to_fmpq_mat(A)
+@inline function _nemo_matrix(F::PrimeField, A::AbstractMatrix{FpElem{p}}) where {p}
     p > 3 || error("Nemo backend matrix conversion is only defined for p > 3")
     F.p == p || error("Field mismatch for Nemo backend matrix conversion")
     return _to_nemo_fp_mat(A)

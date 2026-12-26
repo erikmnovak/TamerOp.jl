@@ -41,14 +41,14 @@ end
         # complements, so the chosen coordinates are independent modulo Img.
         s = one(K)
         Img = reshape(K[s, 0], 2, 1)
-        @test IR._choose_projective_generators(field, Img, 2) == [2]
+        @test FL.complement_indices(Img) == [2]
         Img4 = K[s 0; 0 s; s s; 0 0]
-        chosen = IR._choose_projective_generators(field, Img4, 4)
+        chosen = FL.complement_indices(Img4)
         @test chosen == [1, 4]
         @test FL.rank(field, hcat(Img4, CM.eye(field, 4)[:, chosen])) == 4
-        @test IR._choose_projective_generators(field, zeros(K, 3, 0), 3) == [1, 2, 3]
-        @test isempty(IR._choose_projective_generators(field, CM.eye(field, 3), 3))
-        @test isempty(IR._choose_projective_generators(field, zeros(K, 0, 0), 0))
+        @test FL.complement_indices(zeros(K, 3, 0)) == [1, 2, 3]
+        @test isempty(FL.complement_indices(CM.eye(field, 3)))
+        @test isempty(FL.complement_indices(zeros(K, 0, 0)))
 
         # M = P1 + P2 on the two-vertex chain, with a scaled basis at vertex 2.
         # Its cover has the same dimensions and an invertible augmentation.
@@ -67,13 +67,13 @@ end
         @test ker.dims == [0, 0]
 
         S = K[s 0; 0 s; s s]
-        @test IR._left_inverse_full_column(field, S) * S == CM.eye(field, 2)
+        @test FL.left_inverse(S) * S == CM.eye(field, 2)
     end
 
     field = CM.QQField()
     Img = reshape(QQ[1//10^12, 0], 2, 1)
     @test FL.rank(field, Img) == 1
-    chosen = IR._choose_projective_generators(field, Img, 2)
+    chosen = FL.complement_indices(Img)
     @test chosen == [2]
     @test FL.rank(field, hcat(Img, CM.eye(field, 2)[:, chosen])) == 2
     @test Img == reshape(QQ[1//10^12, 0], 2, 1)
@@ -164,7 +164,7 @@ end
     S = reshape(K[c(1), c(1), c(1)], 3, 1)
     @test transpose(S) * S == reshape(K[c(0)], 1, 1)
 
-    L = IR._left_inverse_full_column(field, S)
+    L = FL.left_inverse(S)
     @test L * S == CM.eye(field, 1)
 end
 

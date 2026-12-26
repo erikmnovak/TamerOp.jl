@@ -246,7 +246,7 @@ function check_h0_presentation(p::H0Presentation;throw::Bool=false)
                 i=p.syzygies.rowval[k]
                 leq(P,p.relations[i],p.second[j]) && p.relations[i]!=p.second[j] || error("nonminimal or ungraded syzygy")
             end
-            FieldLinAlg.rank(p.field,p.syzygies)==length(p.second) || error("dependent syzygies")
+            FieldLinAlg.rank(p.syzygies)==length(p.second) || error("dependent syzygies")
         end
     catch err
         err isa InterruptException && rethrow()

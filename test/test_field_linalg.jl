@@ -138,6 +138,126 @@ end
     @test_throws ArgumentError FL.solve_fullcolumn(CM.F2(), I3, I3)
 end
 
+@testset "Exact linear algebra checks coefficients before shortcuts and routing" begin
+    f5, f7 = CM.Fp(5), CM.Fp(7)
+    K5, K7 = CM.coeff_type(f5), CM.coeff_type(f7)
+    # The determinant is five. Reinterpreting these matrices changes rank.
+    A5, A7 = K5[2 1; 1 3], K7[2 1; 1 3]
+    @test FL.rank(A5) == FL.rank_dim(A5) == 1
+    @test FL.rank(A7) == FL.rank_dim(sparse(A7)) == 2
+    @test_throws ArgumentError FL.rank(zeros(Float64, 0, 2))
+    @test_throws ArgumentError FL.left_inverse(zeros(Float64, 2, 0))
+    @test_throws ArgumentError FL.right_inverse(zeros(Float64, 0, 2))
+    @test_throws ArgumentError FL.basis_selection(zeros(Float64, 0, 0))
+    @test_throws ArgumentError FL.kernel_with_retraction(spzeros(Float64, 0, 2))
+    @test_throws ArgumentError FL.try_solve_particular(A5, A7)
+    @test_throws ArgumentError FL.rank(A5; backend=:unknown)
+    @test_throws ArgumentError FL.rank(A5; backend=:f2_bit)
+    @test_throws ArgumentError FL.solve_particular(A5, A5; backend=:modular)
+    structural = TamerOp.DataIngestion._StructuralInclusionMap{K7}(2, 2, [1, 2])
+    @test FL.rank(structural) == 2
+    @test FL.solve_fullcolumn(structural, A7) == A7
+    for A in (A7, sparse(A7), view(A7, :, :), CM.BackendMatrix(A7; backend=:nemo),
+              zeros(K7, 0, 2), structural)
+        for op in (FL.rank, FL.rank_dim, FL.rref, FL.nullspace, FL.colspace, FL.pivot_columns,
+                   FL.elimination_summary, FL.particular_solve_plan, FL.factor_fullcolumn, FL.analyze_matrix)
+            @test_throws ArgumentError op(f5, A)
+        end
+        @test_throws ArgumentError FL.rank(f5, A; backend=:nemo)
+        @test_throws ArgumentError FL.rank_restricted(f5, A, Int[], Int[])
+        @test_throws ArgumentError FL.nullspace_restricted(f5, A, Int[], Int[])
+        for op in (FL.rank_restricted_words, FL.colspace_restricted_words)
+            @test_throws ArgumentError op(f5, A, UInt64[], UInt64[], 0, 0)
+        end
+        for op in (FL.solve_fullcolumn, FL.solve_particular)
+            @test_throws ArgumentError op(f5, A, A)
+            @test_throws ArgumentError op(A, zeros(K5, size(A, 1), 0))
+        end
+        @test_throws ArgumentError FL.solve_fullcolumn_restricted(f5, A, Int[], Int[], A)
+        @test_throws ArgumentError FL.solve_fullcolumn_restricted_words(f5, A, A, UInt64[], UInt64[], 0, 0)
+    end
+    @test_throws ArgumentError FL.solve_particular(FL.particular_solve_plan(A5), A7)
+    @test_throws ArgumentError FL.solve_fullcolumn(A7, A5, FL.factor_slot(K7))
+    fac5 = FL.factor_fullcolumn(CM.eye(f5, 2))
+    @test_throws ArgumentError FL.solve_fullcolumn(A7, A7; factor=fac5)
+    @test_throws ArgumentError FL.solve_fullcolumn(A7, A7; analysis=FL.analyze_matrix(
+        CM.eye(f5, 2); fullcolumn_factor=true))
+end
+
+@testset "Exact linear algebra shares pivots and solve conventions" begin
+    for field in FIELDS_FULL
+        K = CM.coeff_type(field)
+        # Pivot rows arrive out of order. Columns 2 and 4 are free.
+        A = K[0 0 1 1; 1 1 0 1; 1 1 1 2; 0 0 0 0]
+        expected = K[1 -1; 0 0; -1 0; 0 0]
+        B = A * expected
+        bad = copy(B)
+        bad[end, end] = one(K)
+        for input in (A, sparse(A), view(A, :, :))
+            original = copy(input)
+            summary = FL.elimination_summary(input)
+            R, pivots = FL.rref(input)
+            @test R == FL.rref(A; pivots=false)
+            @test collect(pivots) == FL.pivot_columns(input) == [1, 3]
+            @test FL.rank(summary) == FL.rank(input) == 2
+            @test FL.colspace(summary) == FL.colspace(input) == A[:, [1, 3]]
+            @test FL.nullspace(summary) == FL.nullspace(input)
+            @test iszero(input * FL.nullspace(summary))
+            plan = FL.particular_solve_plan(input)
+            for solver in (input, plan)
+                @test FL.solve_particular(solver, B) == expected
+                @test FL.solve_particular(solver, B[:, 1]) == expected[:, 1]
+                @test FL.try_solve_particular(solver, B[:, 1]) == expected[:, 1]
+                @test FL.try_solve_particular(solver, bad) === nothing
+                @test_throws DimensionMismatch FL.try_solve_particular(solver, zeros(K, 3))
+                @test_throws FL.InconsistentSystem FL.solve_particular(solver, bad)
+                @test_throws DimensionMismatch FL.solve_particular(solver, zeros(K, 3))
+            end
+            @test input == original
+            basis = input[:, [1, 3]]
+            @test FL.left_inverse(basis) * basis == CM.eye(field, 2)
+            @test transpose(basis) * FL.right_inverse(transpose(basis)) == CM.eye(field, 2)
+            @test_throws ErrorException FL.left_inverse(input)
+            @test_throws ErrorException FL.right_inverse(input)
+            @test FL.solve_fullcolumn(basis, B) == expected[[1, 3], :]
+            fac = FL.factor_fullcolumn(basis; cache=false)
+            analysis = FL.analyze_matrix(basis; fullcolumn_factor=true)
+            @test FL.rank(fac) == FL.rank(analysis) == 2
+            @test_throws DimensionMismatch FL.solve_fullcolumn(basis[1:1, :], B[1:1, :]; factor=fac)
+            @test_throws DimensionMismatch FL.solve_fullcolumn(basis[:, 1:1], B; analysis)
+            @test FL.colspace(analysis) == basis
+            @test FL.elimination_summary(FL.fullcolumn_factor(analysis)) === FL.elimination_summary(analysis)
+            @test FL.solve_fullcolumn(basis, B; factor=fac) == expected[[1, 3], :]
+            @test FL.solve_fullcolumn(basis, B; analysis) == expected[[1, 3], :]
+            @test FL.rank_restricted(input, [1, 2], [1, 3]) == 2
+            @test FL.nullspace_restricted(input, [1, 2], [1, 3]) == zeros(K, 2, 0)
+            @test FL.solve_fullcolumn_restricted(input, [1, 2], [1, 3], B) == expected[[1, 3], :]
+            @test FL.solve_fullcolumn(basis, B[:, 1]) == expected[[1, 3], 1]
+        end
+        for (m, n) in ((0, 0), (0, 3), (3, 0))
+            A0 = zeros(K, m, n)
+            for solver in (A0, sparse(A0), FL.particular_solve_plan(A0))
+                @test FL.solve_particular(solver, zeros(K, m)) == zeros(K, n)
+                @test FL.solve_particular(solver, zeros(K, m, 0)) == zeros(K, n, 0)
+                @test FL.solve_particular(solver, zeros(K, m, 2)) == zeros(K, n, 2)
+            end
+        end
+        N, L = FL.kernel_with_retraction(sparse(A))
+        @test N == FL.nullspace(A)
+        @test L * N == CM.eye(field, 2)
+        @test size(FL.left_inverse(zeros(K, 3, 0))) == (0, 3)
+        @test size(FL.right_inverse(zeros(K, 0, 3))) == (3, 0)
+        rng = MersenneTwister(728)
+        for n in 1:6, r in 0:n
+            C = K.(rand(rng, -2:2, n, r))
+            _, pivots = FL.rref(hcat(C, CM.eye(field, n)))
+            @test FL.complement_indices(C) == FL.complement_indices(sparse(C)) ==
+                  [p - r for p in pivots if p > r]
+            @test FL.rank(FL.extend_to_basis(C)) == n
+        end
+    end
+end
+
 @testset "A79 backend matrices check public indexing" begin
     matrix = CM.BackendMatrix([11 13; 12 14])
     @test matrix[2, 1] == 12
@@ -1558,7 +1678,7 @@ end
         @test FL.colspace(Ss) == FL.colspace(F, As; backend=:julia_sparse)
         @test FL._kernel_image_summary(Ss) == FL._kernel_image_summary(F, As; backend=:julia_sparse)
 
-        @test_throws ErrorException FL.elimination_summary(CM.F3(), Ad)
+        @test_throws ArgumentError FL.elimination_summary(CM.F3(), Ad)
     end
 
     @testset "Nemo conversion counters" begin
@@ -1747,14 +1867,14 @@ end
         for _ in 1:25
             rows = sort!(unique(rand(rng, 1:m, rand(rng, 1:15))))
             cols = sort!(unique(rand(rng, 1:n, rand(rng, 1:18))))
-            r1 = FL._rankQQ_restricted(A2, rows, cols)
+            r1 = FL.rank_restricted(A2, rows, cols)
             r2 = FL._rankQQ(A2[rows, cols])
             @test r1 == r2
         end
 
-        @test FL._rankQQ_restricted(A2, Int[], collect(1:n)) == 0
-        @test FL._rankQQ_restricted(A2, collect(1:m), Int[]) == 0
-        @test FL._rankQQ_restricted(A2, 1:m, 1:n) == FL._rankQQ(A2)
+        @test FL.rank_restricted(A2, Int[], collect(1:n)) == 0
+        @test FL.rank_restricted(A2, collect(1:m), Int[]) == 0
+        @test FL.rank_restricted(A2, 1:m, 1:n) == FL._rankQQ(A2)
     end
 
     @testset "QQ rank_restricted dense" begin
@@ -1764,7 +1884,7 @@ end
                1 0 1 1]
         rows = [1, 3, 4]
         cols = [2, 3, 4]
-        r1 = FL._rankQQ_restricted(sparse(A), rows, cols)
+        r1 = FL.rank_restricted(sparse(A), rows, cols)
         r2 = FL._rankQQ(A[rows, cols])
         @test r1 == r2
     end
@@ -3313,14 +3433,14 @@ end
         savedB, savedY = copy(B), copy(Y)
         for storage in (B, sparse(B), view(B, :, :))
             FL._clear_f2_fullcolumn_cache!()
-            @test FL._solve_fullcolumn_f2(storage, Y; cache=false) == X
-            @test FL._solve_fullcolumn_f2(storage, Y; cache=true) == X
-            @test FL._solve_fullcolumn_f2(storage, Y; cache=true) == X
+            @test FL._solve_small_prime(storage, Y; cache=false) == X
+            @test FL._solve_small_prime(storage, Y; cache=true) == X
+            @test FL._solve_small_prime(storage, Y; cache=true) == X
             if rhs > 0
-                @test FL._solve_fullcolumn_f2(storage, Y[:, 1]; cache=false) == X[:, 1]
+                @test FL._solve_small_prime(storage, Y[:, 1]; cache=false) == X[:, 1]
                 bad = copy(Y); bad[end, end] = one(K)
-                @test_throws ErrorException FL._solve_fullcolumn_f2(storage, bad; cache=false)
-                @test FL._solve_fullcolumn_f2(storage, bad; cache=false, check_rhs=false) == X
+                @test_throws ErrorException FL._solve_small_prime(storage, bad; cache=false)
+                @test FL._solve_small_prime(storage, bad; cache=false, check_rhs=false) == X
             end
         end
         @test B == savedB && Y == savedY

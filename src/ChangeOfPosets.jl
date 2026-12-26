@@ -68,7 +68,7 @@ using ..FieldLinAlg
 import ..FieldLinAlg: _SparseRREF, SparseRow, _SparseRowAccumulator,
                       _reset_sparse_row_accumulator!, _push_sparse_row_entry!,
                       _materialize_sparse_row!, _sparse_rref_push_homogeneous!,
-                      _nullspace_from_pivots, _sparse_rows
+                      _nullspace_from_pivots
 
 const _CHANGE_OF_POSETS_USE_PRODUCT_PROJECTION_FASTPATH = Ref(true)
 const _CHANGE_OF_POSETS_USE_FUSED_PRODUCT_TRANSLATION = Ref(true)
@@ -101,7 +101,7 @@ import ..IndicatorResolutions
 using ..Modules: _QueryDiagram, _ImplicitDiagram, _query_poset, _restricted_diagram,
                  PModule, PMorphism, CoverEdgeMapStore, MapLeqQueryBatch, id_morphism,
                  map_leq, map_leq_many, _prepare_map_leq_batch_owned, _get_cover_cache
-import ..AbelianCategories: pullback, _right_inverse_full_row
+import ..AbelianCategories: pullback
 
 import ..DerivedFunctors
 using ..DerivedFunctors: projective_resolution, injective_resolution,
@@ -1077,8 +1077,8 @@ function _build_product_projection_pair_dense(
     store1 = CoverEdgeMapStore{K,MatT1}(preds, succs, maps_from_pred1, maps_to_succ1, nedges)
     store2 = CoverEdgeMapStore{K,MatT2}(preds, succs, maps_from_pred2, maps_to_succ2, nedges)
     return (
-        PModule{K}(Pprod, dims1, store1; field=M1.field),
-        PModule{K}(Pprod, dims2, store2; field=M2.field),
+        PModule{K}(Pprod, dims1, store1),
+        PModule{K}(Pprod, dims2, store2),
     )
 end
 
@@ -1143,8 +1143,8 @@ function _build_product_projection_pair_structured(
     store1 = CoverEdgeMapStore{K,MatT1}(preds, succs, maps_from_pred1, maps_to_succ1, nedges)
     store2 = CoverEdgeMapStore{K,MatT2}(preds, succs, maps_from_pred2, maps_to_succ2, nedges)
     return (
-        PModule{K}(Pprod, dims1, store1; field=M1.field),
-        PModule{K}(Pprod, dims2, store2; field=M2.field),
+        PModule{K}(Pprod, dims1, store1),
+        PModule{K}(Pprod, dims2, store2),
     )
 end
 
@@ -1199,7 +1199,7 @@ function _pullback_product_projection_dense(
     end
     nedges = sum(length, succs; init=0)
     store = CoverEdgeMapStore{K,MatT}(preds, succs, maps_from_pred, maps_to_succ, nedges)
-    return PModule{K}(Pprod, dims_out, store; field=M.field)
+    return PModule{K}(Pprod, dims_out, store)
 end
 
 function _pullback_to_product_pr1(
@@ -1294,7 +1294,7 @@ function _pullback_product_projection_structured(
     end
     nedges = sum(length, succs; init=0)
     store = CoverEdgeMapStore{K,MatT}(preds, succs, maps_from_pred, maps_to_succ, nedges)
-    return PModule{K}(Q, dims_out, store; field=M.field)
+    return PModule{K}(Q, dims_out, store)
 end
 
 """
@@ -1416,7 +1416,7 @@ end
 # The order and vertex numbering have already been compared.
 function _rebase_translation(M::PModule{K}, P) where {K}
     M.Q === P && return M
-    return PModule{K}(P, M.dims, M.edge_maps; field=M.field)
+    return PModule{K}(P, M.dims, M.edge_maps)
 end
 
 function _has_product_kernel(P, P1, P2)
@@ -1626,13 +1626,13 @@ function _densify_module_if_needed(M::PModule{K}) where {K}
         return M
     end
     Pd = FinitePoset(leq_matrix(P); check=false)
-    return PModule{K}(Pd, M.dims, M.edge_maps; field=M.field)
+    return PModule{K}(Pd, M.dims, M.edge_maps)
 end
 
 function _coerce_hom_modules_to_same_poset(M::PModule{K}, N::PModule{K}) where {K}
     M.Q === N.Q && return M, N
     poset_equal(M.Q, N.Q) || error("hom_common_refinement: translated modules landed on non-equal posets.")
-    return M, PModule{K}(M.Q, N.dims, N.edge_maps; field=N.field)
+    return M, PModule{K}(M.Q, N.dims, N.edge_maps)
 end
 
 function _ensure_common_refinement_translation!(H::CommonRefinementHomSpace{K}) where {K}
@@ -2066,7 +2066,7 @@ function hom_common_refinement(
     end
     if nvertices(P1) == nvertices(P2) && poset_equal(P1, P2)
         M1d = _densify_module_if_needed(M1)
-        M2b = PModule{K}(M1d.Q, M2.dims, M2.edge_maps; field=M2.field)
+        M2b = PModule{K}(M1d.Q, M2.dims, M2.edge_maps)
         return Hom(M1d, M2b)
     end
     method == :product || error("hom_common_refinement: only method=:product is implemented.")
@@ -2109,7 +2109,7 @@ function hom_dim_common_refinement(
     end
     if nvertices(P1) == nvertices(P2) && poset_equal(P1, P2)
         M1d = _densify_module_if_needed(M1)
-        M2b = PModule{K}(M1d.Q, M2.dims, M2.edge_maps; field=M2.field)
+        M2b = PModule{K}(M1d.Q, M2.dims, M2.edge_maps)
         return DerivedFunctors.dim(Hom(M1d, M2b))
     end
     method == :product || error("hom_dim_common_refinement: only method=:product is implemented.")
@@ -2195,7 +2195,7 @@ end
         end
     end
 
-    return PModule{K}(Q, dims_out, edge_maps_out; field=M.field)
+    return PModule{K}(Q, dims_out, edge_maps_out)
 end
 
 """
@@ -2443,110 +2443,13 @@ end
     return CoverEdgeMapStore{K,SparseMatrixCSC{K,Int}}(preds, succs, maps_from_pred, maps_to_succ, sum(length, succs; init=0))
 end
 
-# Left inverse for a full-column-rank matrix using exact field linear algebra.
-function _left_inverse_full_column(field::AbstractCoeffField, A::AbstractMatrix{K}) where {K}
-    A0 = Matrix(A)
-    m,n = size(A0)
-    if n == 0
-        return zeros(K, 0, m)
-    end
-
-    Aug = hcat(A0, Matrix{K}(I, m, m))
-    R, pivs_all = FieldLinAlg.rref(field, Aug)
-    pivs = Int[]
-    for p in pivs_all
-        p <= n && push!(pivs, p)
-    end
-    length(pivs) == n || error("left_inverse_full_column: expected full column rank, got rank $(length(pivs)) < $n")
-
-    L = zeros(K, n, m)
-    @inbounds for (row, pcol) in enumerate(pivs)
-        L[pcol, :] = R[row, n+1:end]
-    end
-    return L
-end
-
-@inline function _selector_left_inverse(::Type{K}, free_cols::Vector{Int}, nvars::Int) where {K}
-    L = zeros(K, length(free_cols), nvars)
-    @inbounds for (k, j) in enumerate(free_cols)
-        L[k, j] = one(K)
-    end
-    return L
-end
-
-function _nullspace_selector_summary(field::AbstractCoeffField, C::SparseMatrixCSC{K,Int}) where {K}
-    nvars = size(C, 2)
-    if nvars == 0
-        return zeros(K, 0, 0), zeros(K, 0, 0)
-    end
-    if !_CHANGE_OF_POSETS_USE_RIGHT_KAN_SELECTOR_FASTPATH[] ||
-       nvars < _CHANGE_OF_POSETS_RIGHT_KAN_SELECTOR_MIN_VARIABLES[]
-        Kp = FieldLinAlg.nullspace(field, C)
-        return Kp, _left_inverse_full_column(field, Kp)
-    end
-
-    rows = _sparse_rows(C)
-    R = _SparseRREF{K}(nvars)
-    @inbounds for row in rows
-        isempty(row.idx) && continue
-        _sparse_rref_push_homogeneous!(R, row)
-        length(R.pivot_cols) == nvars && break
-    end
-
-    if length(R.pivot_cols) == nvars
-        return zeros(K, nvars, 0), zeros(K, 0, nvars)
-    end
-
-    Kp = _nullspace_from_pivots(R, nvars)
-    free_cols = Int[]
-    sizehint!(free_cols, nvars - length(R.pivot_cols))
-    @inbounds for j in 1:nvars
-        R.pivot_pos[j] == 0 && push!(free_cols, j)
-    end
-    return Kp, _selector_left_inverse(K, free_cols, nvars)
-end
-
-function _nullspace_selector_summary(field::QQField, C::SparseMatrixCSC{QQ,Int})
-    nvars = size(C, 2)
-    if nvars == 0
-        return zeros(QQ, 0, 0), zeros(QQ, 0, 0)
-    end
-    if _CHANGE_OF_POSETS_USE_RIGHT_KAN_QQ_SUMMARY_SELECTOR[]
-        S = FieldLinAlg.elimination_summary(field, C)
-        R = S.rref
-        Kp = FieldLinAlg.nullspace(S)
-        free_cols = Int[]
-        sizehint!(free_cols, nvars - length(R.pivot_cols))
-        @inbounds for j in 1:nvars
-            R.pivot_pos[j] == 0 && push!(free_cols, j)
-        end
-        return Kp, _selector_left_inverse(QQ, free_cols, nvars)
-    end
-    if !_CHANGE_OF_POSETS_USE_RIGHT_KAN_SELECTOR_FASTPATH[] ||
-       nvars < _CHANGE_OF_POSETS_RIGHT_KAN_SELECTOR_MIN_VARIABLES[]
-        Kp = FieldLinAlg.nullspace(field, C)
-        return Kp, _left_inverse_full_column(field, Kp)
-    end
-
-    rows = _sparse_rows(C)
-    R = _SparseRREF{QQ}(nvars)
-    @inbounds for row in rows
-        isempty(row.idx) && continue
-        _sparse_rref_push_homogeneous!(R, row)
-        length(R.pivot_cols) == nvars && break
-    end
-
-    if length(R.pivot_cols) == nvars
-        return zeros(QQ, nvars, 0), zeros(QQ, 0, nvars)
-    end
-
-    Kp = _nullspace_from_pivots(R, nvars)
-    free_cols = Int[]
-    sizehint!(free_cols, nvars - length(R.pivot_cols))
-    @inbounds for j in 1:nvars
-        R.pivot_pos[j] == 0 && push!(free_cols, j)
-    end
-    return Kp, _selector_left_inverse(QQ, free_cols, nvars)
+function _nullspace_selector_summary(C::SparseMatrixCSC{K,Int}) where {K}
+    use_selector = (K === QQ && _CHANGE_OF_POSETS_USE_RIGHT_KAN_QQ_SUMMARY_SELECTOR[]) ||
+        (_CHANGE_OF_POSETS_USE_RIGHT_KAN_SELECTOR_FASTPATH[] &&
+         size(C, 2) >= _CHANGE_OF_POSETS_RIGHT_KAN_SELECTOR_MIN_VARIABLES[])
+    use_selector && return FieldLinAlg.kernel_with_retraction(C)
+    N = FieldLinAlg.nullspace(C)
+    return N, FieldLinAlg.left_inverse(N)
 end
 
 function _left_kan_relation_transpose(
@@ -2616,29 +2519,17 @@ function _left_kan_relation_transpose(
     return sparse(Irows, Jcols, Vvals, nrows, Sp)
 end
 
-function _left_kan_quotient_summary(field::AbstractCoeffField, RelT::AbstractMatrix{K}) where {K}
-    # Columns of N annihilate the relation rows. Thus transpose(N) is the
-    # quotient map S -> S/relations; N itself is NOT a quotient section.
-    # A relation space can intersect its annihilator (even over an exact field),
-    # so choosing N as the section and an arbitrary left inverse is incorrect.
-    N = FieldLinAlg.nullspace(field, RelT)
-    return Matrix(transpose(_left_inverse_full_column(field, N))), Matrix(transpose(N))
-end
-
-function _left_kan_quotient_summary(field::QQField, RelT::SparseMatrixCSC{QQ,Int})
-    if _CHANGE_OF_POSETS_USE_LEFT_KAN_QQ_SUMMARY_QUOTIENT[]
-        S = FieldLinAlg.elimination_summary(field, RelT)
-        N = FieldLinAlg.nullspace(S)
-        R = S.rref
-        free_cols = Int[]
-        sizehint!(free_cols, size(RelT, 2) - length(R.pivot_cols))
-        @inbounds for j in 1:size(RelT, 2)
-            R.pivot_pos[j] == 0 && push!(free_cols, j)
-        end
-        return Matrix(transpose(_selector_left_inverse(QQ, free_cols, size(RelT, 2)))), Matrix(transpose(N))
+function _left_kan_quotient_summary(RelT::AbstractMatrix)
+    # N annihilates the relations. Its transpose is the quotient map.
+    # Transposing a retraction of N supplies a section even if the
+    # relation space intersects its annihilator.
+    if RelT isa SparseMatrixCSC{QQ,Int} && _CHANGE_OF_POSETS_USE_LEFT_KAN_QQ_SUMMARY_QUOTIENT[]
+        N, L = FieldLinAlg.kernel_with_retraction(RelT)
+    else
+        N = FieldLinAlg.nullspace(RelT)
+        L = FieldLinAlg.left_inverse(N)
     end
-    N = FieldLinAlg.nullspace(field, RelT)
-    return Matrix(transpose(_left_inverse_full_column(field, N))), Matrix(transpose(N))
+    return Matrix(transpose(L)), Matrix(transpose(N))
 end
 
 @inline function _right_kan_row_offsets(fiber::_KanFiberPlan, d::Vector{Int})
@@ -2876,7 +2767,6 @@ function _left_kan_data(pi::EncodingMap, M::PModule{K};
     Q = pi.Q
     P = pi.P
     d = M.dims
-    field = M.field
 
     # Use store-aligned cover-edge traversal to avoid keyed edge lookups in hot loops.
     store = M.edge_maps
@@ -2963,7 +2853,7 @@ function _left_kan_data(pi::EncodingMap, M::PModule{K};
         end
 
         RelT = _left_kan_relation_transpose(K, fiber, offp, d, maps_to_succ)
-        Wp, Lp = _left_kan_quotient_summary(field, RelT)
+        Wp, Lp = _left_kan_quotient_summary(RelT)
         Vp = size(Wp, 2)
 
         W[p] = Wp
@@ -3018,7 +2908,7 @@ function _left_kan_data(pi::EncodingMap, M::PModule{K};
     end
 
     store_out = _cover_store_from_succ_maps(K, plan.predsP, plan.succsP, plan.pred_slotsP, maps_to_succP)
-    Mout = PModule{K}(P, dimV, store_out; field=M.field)
+    Mout = PModule{K}(P, dimV, store_out)
     data = LeftKanData(offsets, dimS, W, L, dimV)
     return _translation_cache_set!(cache, cache_key, (Mout, data))
 end
@@ -3518,7 +3408,6 @@ function _right_kan_data(pi::EncodingMap, M::PModule{K};
     Q = pi.Q
     P = pi.P
     d = M.dims
-    field = M.field
 
     # Use store-aligned cover-edge traversal to avoid keyed edge lookups in hot loops.
     store = M.edge_maps
@@ -3607,7 +3496,7 @@ function _right_kan_data(pi::EncodingMap, M::PModule{K};
         end
 
         C = _right_kan_constraint_matrix(K, fiber, offp, d, maps_to_succ)
-        Kp, Lp = _nullspace_selector_summary(field, C)
+        Kp, Lp = _nullspace_selector_summary(C)
         Vp = size(Kp, 2)
 
         Ksec[p] = Kp
@@ -3651,7 +3540,7 @@ function _right_kan_data(pi::EncodingMap, M::PModule{K};
     end
 
     store_out = _cover_store_from_succ_maps(K, plan.predsP, plan.succsP, plan.pred_slotsP, maps_to_succP)
-    Mout = PModule{K}(P, dimV, store_out; field=M.field)
+    Mout = PModule{K}(P, dimV, store_out)
     data = RightKanData(offsets, dimS, Ksec, L, dimV)
     return _translation_cache_set!(cache, cache_key, (Mout, data))
 end

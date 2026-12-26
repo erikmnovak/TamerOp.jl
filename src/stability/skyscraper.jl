@@ -45,7 +45,7 @@ function _anchor_candidates(F,d,maps,b,w)
     K=coeff_type(F);spaces=Matrix{K}[zeros(K,d,0),eye(F,d)]
     if d==2
         for A in maps
-            B=Matrix{K}(FL.nullspace(F,A))
+            B=Matrix{K}(FL.nullspace(A))
             size(B,2)==1 || continue
             p=findfirst(!iszero,B[:,1]);B ./= B[p,1]
             any(C->C==B,spaces) || push!(spaces,B)
@@ -73,7 +73,7 @@ function _anchor_data(M::PModule{K},anchor,b,w) where K
     _bound(big(length(spaces))*n,b.max_entries,"candidate dimension table")
     dims=Vector{Int}[]
     for U in spaces
-        push!(dims,[_rank(M.field,A*U) for A in maps])
+        push!(dims,[FL.rank_dim(A*U) for A in maps])
     end
     _AnchorData(maps,spaces,dims)
 end
@@ -89,14 +89,14 @@ end
 function _anchor_query_data(M::PModule{K},a,weights,b,w) where K
     if _small_anchor(M.field,M.dims[a])
         data=_anchor_data(M,a,b,w)
-        return data,_anchor_flag(M.field,data,weights,a,b,w),:anchor_subspaces
+        return data,_anchor_flag(data,weights,a,b,w),:anchor_subspaces
     end
     data,inverse_slopes=_general_anchor_data(M,a,weights,b,w)
     all(>(0),inverse_slopes) || throw(ArgumentError("a nonzero generated quotient has zero geometric mass; choose a positive measure or an anchor with positive-volume persistence"))
     data,(collect(2:length(data.spaces)),inv.(inverse_slopes)),:certified_matrix_space
 end
 function _general_anchor_data(M::PModule{K},a,weights,b,w;maps=_anchor_maps(M,a,b)) where K
-    B=[_basis(M.field,A) for A in maps]
+    B=[_basis(A) for A in maps]
     G,_=_subobject(M,B)
     # Inverse slopes also make sense at closed cell corners, where some
     # geometric masses vanish. No division by a zero geometric mass occurs.
@@ -119,7 +119,7 @@ function _general_anchor_data(M::PModule{K},a,weights,b,w;maps=_anchor_maps(M,a,
         current=G.dims-C.dims+T.dims
         retained+=big(G.dims[a])*current[a]+length(current)
         _bound(retained,b.max_entries,"anchor filtration entries")
-        U=Matrix{K}(FL.nullspace(M.field,transpose(FL.nullspace(M.field,transpose(inclusions[a])))*projection))
+        U=Matrix{K}(FL.nullspace(transpose(FL.nullspace(transpose(inclusions[a])))*projection))
         push!(bases,U);push!(dims,current)
         projection=q.comps[a]*projection;C=D
     end
@@ -129,7 +129,7 @@ function _general_anchor_data(M::PModule{K},a,weights,b,w;maps=_anchor_maps(M,a,
     data,inverse_slopes
 end
 
-function _anchor_flag(F,data,weights,anchor,b,w)
+function _anchor_flag(data,weights,anchor,b,w)
     dims=data.dimensions;spaces=data.spaces
     current=findfirst(A->size(A,2)==0,spaces)
     slopes=QQ[];chosen=Int[];d=size(first(data.maps),2)
@@ -137,7 +137,7 @@ function _anchor_flag(F,data,weights,anchor,b,w)
         best=0;bs=zero(QQ);bestd=0
         for j in eachindex(spaces)
             _tick!(w,b);k=size(spaces[j],2)-size(spaces[current],2)
-            k>0 && _contains(F,spaces[j],spaces[current]) || continue
+            k>0 && _contains(spaces[j],spaces[current]) || continue
             mass=sum((weights[v]*(dims[j][v]-dims[current][v]) for v in eachindex(weights));init=zero(QQ))
             mass>0 || throw(ArgumentError("a nonzero generated quotient has zero geometric mass; choose a positive measure or an anchor with positive-volume persistence"))
             s=k/mass
@@ -152,7 +152,7 @@ function _anchor_flag(F,data,weights,anchor,b,w)
 end
 
 function _anchor_result(M::PModule{K},anchor,weights,data,b,w,context,witnesses;
-        flag=_anchor_flag(M.field,data,weights,anchor,b,w)) where K
+        flag=_anchor_flag(data,weights,anchor,b,w)) where K
     ids,slopes=flag
     bases=copy.(data.spaces[ids]);dims=copy.(data.dimensions[ids])
     retained=sum(big(length(U)) for U in bases;init=big(0));lastdims=zeros(Int,length(M.dims))
@@ -164,9 +164,9 @@ function _anchor_result(M::PModule{K},anchor,weights,data,b,w,context,witnesses;
     if witnesses
         previous=[zeros(K,d,0) for d in M.dims]
         for U in bases
-            B=[_basis(M.field,A*U) for A in data.maps]
+            B=[_basis(A*U) for A in data.maps]
             N,j=_subobject(M,B)
-            C=[Matrix{K}(FL.solve_fullcolumn(M.field,B[v],previous[v])) for v in eachindex(B)]
+            C=[Matrix{K}(FL.solve_fullcolumn(B[v],previous[v])) for v in eachindex(B)]
             S,i=_subobject(N,C);D,q=AC.quotient_with_projection(i)
             push!(terms,N);push!(inclusions,j);push!(factors,D);push!(factor_projections,q)
             previous=B
@@ -265,9 +265,9 @@ function check_skyscraper(r::SkyscraperResult;semistability::Bool=false,
         previous=zeros(K,M.dims[a],0);lastdims=zeros(Int,n)
         for i in eachindex(r.slopes)
             U=r.source_bases[i]
-            size(U,1)==M.dims[a] && _rank(M.field,U)==size(U,2) || error("invalid anchor basis")
-            size(U,2)>size(previous,2) && _contains(M.field,U,previous) || error("anchor flag is not strictly nested")
-            dims=[leq(M.Q,a,v) ? _rank(M.field,map_leq(M,a,v)*U) : 0 for v in 1:n]
+            size(U,1)==M.dims[a] && FL.rank_dim(U)==size(U,2) || error("invalid anchor basis")
+            size(U,2)>size(previous,2) && _contains(U,previous) || error("anchor flag is not strictly nested")
+            dims=[leq(M.Q,a,v) ? FL.rank_dim(map_leq(M,a,v)*U) : 0 for v in 1:n]
             dims==r.term_dimensions[i] || error("incorrect generated dimensions")
             slope=(size(U,2)-size(previous,2))/sum(r.weights.*(dims-lastdims))
             slope==r.slopes[i] || error("incorrect slope")
@@ -278,16 +278,16 @@ function check_skyscraper(r::SkyscraperResult;semistability::Bool=false,
                 check_morphism(j;throw=true)
                 for v in 1:n
                     image=leq(M.Q,a,v) ? map_leq(M,a,v)*U : zeros(K,M.dims[v],0)
-                    _rank(M.field,j.comps[v])==dims[v] && _contains(M.field,j.comps[v],image) || error("incorrect generated inclusion")
+                    FL.rank_dim(j.comps[v])==dims[v] && _contains(j.comps[v],image) || error("incorrect generated inclusion")
                 end
                 factor=r.witnesses.factors[i];q=r.witnesses.factor_projections[i]
                 factor.dims==dims-lastdims && q.dom===j.dom && q.cod===factor || error("factor projection endpoints disagree")
                 check_morphism(q;throw=true)
-                all(_rank(M.field,q.comps[v])==factor.dims[v] for v in 1:n) || error("factor projection is not epic")
+                all(FL.rank_dim(q.comps[v])==factor.dims[v] for v in 1:n) || error("factor projection is not epic")
                 if i>1
                     prev=r.witnesses.inclusions[i-1]
                     for v in 1:n
-                        coordinates=FL.solve_fullcolumn(M.field,j.comps[v],prev.comps[v])
+                        coordinates=FL.solve_fullcolumn(j.comps[v],prev.comps[v])
                         iszero(q.comps[v]*coordinates) || error("factor projection does not annihilate the previous term")
                     end
                 end
@@ -299,7 +299,7 @@ function check_skyscraper(r::SkyscraperResult;semistability::Bool=false,
             w=_Work(0,0);data,(ids,slopes),_=_anchor_query_data(M,a,r.weights,budget,w)
             slopes==r.slopes && data.dimensions[ids]==r.term_dimensions || error("filtration is not HN")
             for (U,i) in zip(r.source_bases,ids)
-                _contains(M.field,U,data.spaces[i]) || error("incorrect HN anchor subspace")
+                _contains(U,data.spaces[i]) || error("incorrect HN anchor subspace")
             end
             checked=true
         end

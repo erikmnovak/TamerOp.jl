@@ -376,9 +376,9 @@ function propagation_source_chain(r::AbelianCategories.VectorPropagation;
     next=d+2>length(counts) ? Int[] : [i for i in 1:counts[d+2] if _source_active(x,off[d+2]+i,b.parameter)]
     B=_source_boundary(x,d+1,K)[:,next]
     Z=hcat((c.coefficients for c in basis)...)
-    rb=FieldLinAlg.rank(field,B)
-    h=length(active)-FieldLinAlg.rank(field,_source_boundary(x,d,K)[:,active])-rb
-    length(basis)==h && FieldLinAlg.rank(field,hcat(B,Z))==rb+h ||
+    rb=FieldLinAlg.rank(B)
+    h=length(active)-FieldLinAlg.rank(_source_boundary(x,d,K)[:,active])-rb
+    length(basis)==h && FieldLinAlg.rank(hcat(B,Z))==rb+h ||
         throw(ArgumentError("The supplied cycles are not a complete independent homology basis."))
     out=SourceChain(x,collect(Z*A[:,column]),d,b.parameter,field,:cycle,
         (;choice=:selected_propagated_column,source_vertex=r.source,target_vertex=Int(target),
@@ -466,10 +466,10 @@ function optimize_representative(c::SourceChain;weights=nothing,max_candidates=1
     exact=Rational{BigInt}.(w)
     B=_source_boundary(x,d+1,K)
     active=d+2>length(counts) ? Int[] : [i for i in 1:counts[d+2] if _source_active(x,off[d+2]+i,c.parameter)]
-    A=B[:,active];_,pivot_tuple=FieldLinAlg.rref(c.field,A)
-    pivots=collect(pivot_tuple)
+    A=B[:,active]
+    pivots=FieldLinAlg.pivot_columns(A)
     basis=A[:,pivots];r=length(pivots)
-    FieldLinAlg.rank(c.field,hcat(basis,c.coefficients))==r &&
+    FieldLinAlg.rank(hcat(basis,c.coefficients))==r &&
         throw(ArgumentError("The input represents the zero homology class at this parameter."))
     candidates=big(c.field.p)^r
     candidates<=max_candidates || throw(ArgumentError("Exact optimization needs $candidates candidates, exceeding max_candidates=$max_candidates."))

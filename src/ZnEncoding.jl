@@ -1000,7 +1000,7 @@ function pmodule_on_box(FG::Flange{K};
         if nrows_state == 0 || ncols_state == 0
             return zeros(K, nrows_state, 0), Int[]
         end
-        Bg, basis_cols = FieldLinAlg.colspace_restricted_words(field, Phi, row_words_state, col_words_state,
+        Bg, basis_cols = FieldLinAlg.colspace_restricted_words(Phi, row_words_state, col_words_state,
                                                                nrows_state, ncols_state;
                                                                nrows=r, ncols=c, backend=:auto,
                                                                pivots=true)
@@ -1016,7 +1016,7 @@ function pmodule_on_box(FG::Flange{K};
         if d == 0 || ncols_state == 0
             return zeros(K, d, ncols_state)
         end
-        return FieldLinAlg.solve_fullcolumn_restricted_words(field, Bg, Phi,
+        return FieldLinAlg.solve_fullcolumn_restricted_words(Bg, Phi,
                                                              row_words_state, col_words_state,
                                                              nrows_state, ncols_state;
                                                              nrows=r, ncols=c,
@@ -1106,11 +1106,11 @@ function pmodule_on_box(FG::Flange{K};
             j = added_pos[k]
             @views rhs[:, k] .= entry_tgt.B[:, j]
         end
-        Y = FieldLinAlg.solve_fullcolumn(field, entry_src.B, rhs; check_rhs=false)
+        Y = FieldLinAlg.solve_fullcolumn(entry_src.B, rhs; check_rhs=false)
         @inbounds for k in eachindex(added_pos)
             @views C[:, added_pos[k]] .= Y[:, k]
         end
-        return FieldLinAlg.solve_fullcolumn(field, C, eye(field, du); check_rhs=false)
+        return FieldLinAlg.solve_fullcolumn(C, eye(field, du); check_rhs=false)
     end
 
     @inbounds for _ in 1:ncoords
@@ -1397,9 +1397,9 @@ function pmodule_on_box(FG::Flange{K};
         local Bv = B[v]
         if should_sparse_solve(Bv, Im)
             sparse_solve[mi] = true
-            transitions[s] = FieldLinAlg.solve_fullcolumn(field, sparse(Bv), sparse(Im))
+            transitions[s] = FieldLinAlg.solve_fullcolumn(sparse(Bv), sparse(Im))
         else
-            transitions[s] = FieldLinAlg.solve_fullcolumn(field, Bv, Im)
+            transitions[s] = FieldLinAlg.solve_fullcolumn(Bv, Im)
         end
         return nothing
     end
@@ -1448,7 +1448,7 @@ function pmodule_on_box(FG::Flange{K};
         cache.basis_change_transition_fastpaths += basis_change_fastpaths_ref[]
     end
 
-    return PModule{K}(Q, Vector{Int}(dims), edge_maps; field=field)
+    return PModule{K}(Q, Vector{Int}(dims), edge_maps)
 end
 
 # =============================================================================
@@ -2918,16 +2918,14 @@ end
                                                       inj_masks::Vector{BitVector}) where {K}
     Uhat, Dhat = _images_on_P_from_masks(P, flat_masks, inj_masks, plan.flat_idxs, plan.inj_idxs)
     Phi = _monomialize_phi_with_zero_pairs(FG.phi, plan.zero_pairs)
-    return FringeModule{K}(P, Uhat, Dhat, Phi; field=FG.field)
+    return FringeModule(P, Uhat, Dhat, Phi)
 end
 
 @inline function _gather_rows_subset(rows_u::Vector{Int},
                                      rows_v::Vector{Int},
-                                     Bu::AbstractMatrix{K},
-                                     field::AbstractCoeffField) where {K}
+                                     Bu::AbstractMatrix{K}) where {K}
     du = size(Bu, 2)
-    out = Matrix{K}(undef, length(rows_v), du)
-    fill!(out, zero(K))
+    out = zeros(K, length(rows_v), du)
     iu = 1
     iv = 1
     nu = length(rows_u)
@@ -2988,7 +2986,6 @@ function _pmodule_from_pushforward_plan(P::AbstractPoset,
                                         plan::ZnPushforwardPlan,
                                         flat_masks::Vector{BitVector},
                                         inj_masks::Vector{BitVector}) where {K}
-    field = FG.field
     n = nvertices(P)
     cols_at, rows_at = _rowcol_activity_from_plan(flat_masks, inj_masks, plan, n)
 
@@ -3003,7 +3000,7 @@ function _pmodule_from_pushforward_plan(P::AbstractPoset,
             continue
         end
         phi_q = @view FG.phi[rows, cols]
-        Bq = FieldLinAlg.colspace(field, phi_q)
+        Bq = FieldLinAlg.colspace(phi_q)
         B[q] = Bq
         dims[q] = size(Bq, 2)
     end
@@ -3019,11 +3016,11 @@ function _pmodule_from_pushforward_plan(P::AbstractPoset,
             edge_maps[(u, v)] = Z
             continue
         end
-        Im = _gather_rows_subset(rows_at[u], rows_at[v], B[u], field)
-        X = FieldLinAlg.solve_fullcolumn(field, B[v], Im)
+        Im = _gather_rows_subset(rows_at[u], rows_at[v], B[u])
+        X = FieldLinAlg.solve_fullcolumn(B[v], Im)
         edge_maps[(u, v)] = X
     end
-    return PModule{K}(P, dims, edge_maps; field=field)
+    return PModule{K}(P, dims, edge_maps)
 end
 
 @inline function _monomialize_phi_with_zero_pairs(phi::AbstractMatrix{K},
@@ -3358,7 +3355,7 @@ function _pushforward_flange_to_fringe(P::AbstractPoset, pi::ZnEncodingMap, FG::
         end
 
         Phi = _monomialize_phi(FG.phi, Uhat, Dhat)
-        return FringeModule{K}(P, Uhat, Dhat, Phi; field=FG.field)
+        return FringeModule(P, Uhat, Dhat, Phi)
     end
 end
 

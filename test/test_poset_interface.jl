@@ -1867,6 +1867,23 @@ end
     @test all(isfinite, (near, AR(big(2)^2000), AR(QQ(1,big(2)^2000))))
 end
 
+@testset "PModule coefficient inference without edges" begin
+    P = chain_poset(1)
+    untyped = Dict{Tuple{Int,Int},Any}()
+    @test_throws ArgumentError MD.PModule(P, [2], untyped)
+    for F in FIELDS_FULL
+        K = CM.coeff_type(F)
+        edges = Dict{Tuple{Int,Int},Matrix{K}}()
+        M = MD.PModule(P, [2], edges)
+        @test M.field == F
+        @test MD.PModule(P, [2], M.edge_maps).field == F
+        @test MD.PModule(P, [2], untyped; field=F).field == F
+        wrong = F == CM.F2() ? CM.F3() : CM.F2()
+        @test_throws ArgumentError MD.PModule(P, [2], edges; field=wrong)
+        @test_throws ArgumentError MD.PModule(P, [2], M.edge_maps; field=wrong)
+    end
+end
+
 @testset "A14 ModuleOptions govern construction and every query path" begin
     for field in FIELDS_FULL
         @testset "ModuleOptions over $(field)" begin

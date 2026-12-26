@@ -54,7 +54,7 @@ end
 
 function _snapshot(M::PModule{K}) where K
     maps = Dict{Tuple{Int,Int},Matrix{K}}((u,v) => Matrix{K}(A) for ((u,v),A) in M.edge_maps)
-    return PModule{K}(M.Q, copy(M.dims), maps; field=M.field)
+    return PModule{K}(M.Q, copy(M.dims), maps)
 end
 
 function _exact_matrix(field,A)

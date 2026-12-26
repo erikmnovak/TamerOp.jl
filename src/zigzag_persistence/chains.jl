@@ -102,7 +102,7 @@ function _chain_persistence(complexes,maps,directions,degree,times,reps,budget,s
     end
     homology_entries=sum((6big(_dim(C,degree))^2 for C in cs);init=big(0))
     _bound(entries+homology_entries,budget.max_matrix_entries,"chain and homology entries")
-    hs=[ChainComplexes.homology_data(_boundary(C,degree+1),_boundary(C,degree),degree;field=F) for C in cs]
+    hs=[ChainComplexes.homology_data(_boundary(C,degree+1),_boundary(C,degree),degree) for C in cs]
     induced=Matrix{K}[]
     for e in eachindex(ms)
         s,t=dirs[e]===:forward ? (e,e+1) : (e+1,e)
@@ -136,12 +136,7 @@ function zigzag_chain_witness(r::ZigzagResult{K};interval::Integer,edge::Integer
     A=d<length(src.maps[edge]) ? src.maps[edge][d+1] : zeros(K,_dim(C,d),length(x.coefficients))
     difference=A*x.coefficients-y
     D=_boundary(C,d+1)
-    # Obtain an actual filling from pivot columns, not just a zero quotient test.
-    _,pivots=FieldLinAlg.rref(field(r),D)
-    columns=Int[p for p in pivots]
-    image=D[:,columns]
-    coordinates=vec(FieldLinAlg.solve_fullcolumn(field(r),image,reshape(difference,:,1)))
-    filling=zeros(K,size(D,2)); filling[columns]=coordinates
+    filling=FieldLinAlg.solve_particular(D,difference)
     D*filling==difference || error("zigzag chain witness failed its boundary equation")
     labels=d+1<length(C.labels) ? copy(C.labels[d+2]) : Int[]
     (source=s,target=t,degree=d,difference=difference,filling=filling,filling_labels=labels)

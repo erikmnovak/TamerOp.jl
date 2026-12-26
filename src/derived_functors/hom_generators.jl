@@ -35,7 +35,7 @@ end
 # Coordinate inclusions occur frequently in encodings and projective modules.
 # Stop once these columns span the stalk; later incoming maps cannot change
 # the ordered pivot basis. General columns retain the field-aware RREF route.
-function _hom_pivot_inverse(field, A::Matrix{K}, incoming::Int) where {K}
+function _hom_pivot_inverse(A::Matrix{K}, incoming::Int) where {K}
     d = size(A, 1)
     seen = falses(d)
     pivots, rows = Int[], Int[]
@@ -45,7 +45,7 @@ function _hom_pivot_inverse(field, A::Matrix{K}, incoming::Int) where {K}
         for i in 1:d
             iszero(A[i,j]) && continue
             if row != 0
-                R, piv = FieldLinAlg.rref(field, A)
+                R, piv = FieldLinAlg.rref(A)
                 return Matrix(R[:, incoming+1:incoming+d]), piv
             end
             row = i
@@ -85,7 +85,7 @@ function _hom_generator_plan(M::PModule{K}, N::PModule{K}) where {K}
             A[j, cols+j] = one(K)
             push!(labels, (0, j))
         end
-        inverse, pivots = _hom_pivot_inverse(M.field, A, cols)
+        inverse, pivots = _hom_pivot_inverse(A, cols)
         selected[v] = [labels[i] for i in pivots]
         inverses[v] = inverse
         offsets[v+1] = offsets[v] + count(p -> p[1] == 0, selected[v]) * N.dims[v]

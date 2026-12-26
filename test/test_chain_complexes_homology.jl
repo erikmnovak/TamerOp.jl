@@ -44,6 +44,20 @@ function compose_morphism(g::MD.PMorphism{K}, f::MD.PMorphism{K}) where {K}
     return MD.PMorphism(f.dom, g.cod, comps)
 end
 
+@testset "Complex coefficient inference without differentials" begin
+    d = SparseMatrixCSC{Kc,Int}[]
+    dd = fill(spzeros(Kc, 0, 2), 1, 1)
+    C = CC.CochainComplex(0, 0, [2], d)
+    D = CC.DoubleComplex(0, 0, 0, 0, fill(2, 1, 1), dd, dd)
+    for X in (C, D, CC.subquotient_data(zeros(Kc, 2, 0), zeros(Kc, 2, 0)))
+        @test hasproperty(X, :field)
+        @test X.field == field
+    end
+    wrong = field == CM.F2() ? CM.F3() : CM.F2()
+    @test_throws ArgumentError CC.CochainComplex(0, 0, [2], d; field=wrong)
+    @test_throws ArgumentError CC.DoubleComplex(0, 0, 0, 0, fill(2, 1, 1), dd, dd; field=wrong)
+end
+
 @testset "Homological algebra edge cases on finite posets" begin
     # One-point poset: incidence algebra is just the base field.
     P1 = chain_poset(1)
@@ -243,7 +257,7 @@ end
         c(0)  c(0)  c(0);
         c(1)  c(0)  c(1)
     ]
-    B = CC.extend_to_basis(C)
+    B = FL.extend_to_basis(C)
     @test size(B) == (5, 5)
     @test FL.rank(field, B) == 5
     @test FL.rank(field, B[:, 1:FL.rank(field, C)]) == FL.rank(field, C)
@@ -252,14 +266,14 @@ end
 @testset "A58 pivot-only basis completion and right inverse oracles" begin
     s = one(Kc)
     C = Kc[s 0; 0 s; s s; 0 0]
-    for complete in (CC.extend_to_basis, CC.extend_to_basis_from_basis)
+    for complete in (FL.extend_to_basis, FL.extend_to_basis_from_basis)
         B = complete(C)
         @test size(B) == (4, 4)
         @test FL.rank(field, B) == 4
         @test FL.rank(field, hcat(B[:, 1:2], C)) == 2
         @test B * FL.solve_fullcolumn(field, B, C) == C
     end
-    @test CC.extend_to_basis_from_basis(C)[:, 1:2] == C
+    @test FL.extend_to_basis_from_basis(C)[:, 1:2] == C
 
     Q = Kc[s 0 1; 0 1 0]
     abelian = TamerOp.AbelianCategories
@@ -268,21 +282,21 @@ end
         @test !abelian._is_partial_permutation(storage(Kc[1 0; 1 0]))
     end
     for A in (Q, sparse(Q))
-        R = abelian._right_inverse_full_row(field, A)
+        R = FL.right_inverse(A)
         @test size(R) == (3, 2)
         @test A * R == CM.eye(field, 2)
     end
-    @test size(abelian._right_inverse_full_row(field, zeros(Kc, 0, 3))) == (3, 0)
-    @test_throws ErrorException abelian._right_inverse_full_row(field, Kc[1 0; 0 0])
+    @test size(FL.right_inverse(zeros(Kc, 0, 3))) == (3, 0)
+    @test_throws ErrorException FL.right_inverse(Kc[1 0; 0 0])
 
     # Augmented solve rows must be normalized.
     A = Kc[s 0; s s; 0 0]
     X = Kc[1 -1; -1 1]
     Y = A * X
-    @test CC.solve_particular(field, A, Y) == X
+    @test FL.solve_particular(field, A, Y) == X
     bad = copy(Y)
     bad[3, 2] = one(Kc)
-    @test_throws ErrorException CC.solve_particular(field, A, bad)
+    @test_throws FL.InconsistentSystem FL.solve_particular(field, A, bad)
 end
 
 @testset "ChainComplexes: fused diff summary and lazy cohomology representatives" begin
@@ -303,7 +317,7 @@ end
     @test sum_sparse.img == Matrix{Kc}(FL.colspace(field, A_sparse))
 
     Azero = spzeros(Kc, 3, 4)
-    szero = CC._diff_summary(field, Azero)
+    szero = CC._diff_summary(Azero)
     @test szero.rank == 0
     @test szero.ker == Matrix{Kc}(I, 4, 4)
     @test szero.img == zeros(Kc, 3, 0)
@@ -3049,8 +3063,8 @@ end
     ])
 
     SQ = CC.subquotient_data(Z, B)
-    Bcoords = CC._solve_fullcolumn_cached(field, Z, B)
-    SQcoords = CC._subquotient_from_coordinates(CC._subspace(field, Z), Bcoords)
+    Bcoords = FL.solve_fullcolumn(Z, B)
+    SQcoords = CC._subquotient_from_coordinates(CC._subspace(Z), Bcoords)
 
     @test SQ.dimZ == SQcoords.dimZ
     @test SQ.dimB == SQcoords.dimB
@@ -4378,11 +4392,11 @@ end
 @testset "A75 restricted quotient coordinates validate all ambient components" begin
     field = CM.QQField()
     empty = CC._subquotient_from_coordinates(
-        CC._supported_subspace(field, 2, 1:0, zeros(QQ, 0, 0)), zeros(QQ, 0, 0))
+        CC._supported_subspace(2, 1:0, zeros(QQ, 0, 0)), zeros(QQ, 0, 0))
     @test CC.coordinates(empty, zeros(QQ, 2, 1)) == zeros(QQ, 0, 1)
     @test_throws ErrorException CC.coordinates(empty, reshape(QQ[1, 0], 2, 1))
     restricted = CC._subquotient_from_coordinates(
-        CC._supported_subspace(field, 2, 2:2, ones(QQ, 1, 1)), zeros(QQ, 1, 0))
+        CC._supported_subspace(2, 2:2, ones(QQ, 1, 1)), zeros(QQ, 1, 0))
     @test CC.coordinates(restricted, QQ[0, 2]) == fill(QQ(2), 1, 1)
     @test_throws ErrorException CC.coordinates(restricted, QQ[1//(2^40), 2])
 end
@@ -4403,7 +4417,7 @@ end
         F = G * Fstandard * Ginv
         @test d1 * F == d1
         @test F * d0 == d0
-        eager = CC.CohomologyData(1, CC._differential_quotient(field, d0, d1; lazy_reps=false))
+        eager = CC.CohomologyData(1, CC._differential_quotient(d0, d1; lazy_reps=false))
         for H in (CC.cohomology_data(C, 1), CC.cohomology_data(C)[2],
                   only(CC.cohomology_data(C; degrees=1:1)))
             @test CC.dimensions(H) == (ambient=4, cycles=3, boundaries=1, cohomology=2)
@@ -4485,18 +4499,18 @@ end
         B = Z[:, [2, 4]]
         expected = Z[:, [1, 3]]
         Zcopy, Bcopy = copy(Z), copy(B)
-        completion = CC._basis_completion(Cx, CC._quotient_pivots(field, Cx).columns)
+        completion = FL.basis_completion(Cx, FL.basis_selection(Cx).columns)
         basis_full, complement, indices = completion.full, completion.complement, completion.columns
         @test indices == [1, 3]
         @test complement == I4[:, [1, 3]]
         @test basis_full == hcat(Cx, I4[:, [1, 3]])
-        @test CC.extend_to_basis_from_basis(Cx; field=field) == basis_full
+        @test FL.extend_to_basis_from_basis(Cx; field=field) == basis_full
 
         # Edge cases preserve dimensions, identity completion, and the empty
         # quotient; no artificial representative is introduced.
         for (numerator_dim, boundary_dim) in ((0, 0), (4, 0), (4, 4))
             C = Matrix{K}(I, numerator_dim, numerator_dim)[:, 1:boundary_dim]
-            completion = CC._basis_completion(C, CC._quotient_pivots(field, C).columns)
+            completion = FL.basis_completion(C, FL.basis_selection(C).columns)
             full, Q, selected = completion.full, completion.complement, completion.columns
             @test full == Matrix{K}(I, numerator_dim, numerator_dim)
             @test selected == collect(boundary_dim+1:numerator_dim)
@@ -5364,16 +5378,16 @@ end
         X=matrix([2 3;5 7]);Y=Z*X
         rows=MCM._cohomology_cycle_rows(Z)
         @test Z[rows,:]==Matrix{K}(I,2,2)
-        @test MCM._cohomology_cycle_coordinates(field,Z,rows,Y) == X
-        @test MCM._cohomology_cycle_coordinates(field,Z,rows,Y;check_rhs=true) == X
+        @test MCM._cohomology_cycle_coordinates(Z,rows,Y) == X
+        @test MCM._cohomology_cycle_coordinates(Z,rows,Y;check_rhs=true) == X
         # Selecting the correct rows alone would accept this non-cycle.
         bad=copy(Y);bad[1,1]+=one(K)
-        @test_throws Exception MCM._cohomology_cycle_coordinates(field,Z,rows,bad;check_rhs=true)
+        @test_throws Exception MCM._cohomology_cycle_coordinates(Z,rows,bad;check_rhs=true)
     end
     Z=QQ[2 3;3 5;4 7];X=reshape(QQ[2,-1],2,1)
     @test MCM._cohomology_cycle_rows(Z)===nothing
-    @test MCM._cohomology_cycle_coordinates(CM.QQField(),Z,nothing,Z*X)==X
+    @test MCM._cohomology_cycle_coordinates(Z,nothing,Z*X)==X
     emptyZ=zeros(QQ,3,0)
     @test MCM._cohomology_cycle_rows(emptyZ)==Int[]
-    @test MCM._cohomology_cycle_coordinates(CM.QQField(),emptyZ,Int[],zeros(QQ,3,2))==zeros(QQ,0,2)
+    @test MCM._cohomology_cycle_coordinates(emptyZ,Int[],zeros(QQ,3,2))==zeros(QQ,0,2)
 end

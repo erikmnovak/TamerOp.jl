@@ -3,10 +3,10 @@
 function _split_primary(M::PModule{K}, comps, factors) where {K}
     inclusions = Vector{Matrix{K}}[]
     for (q,e) in factors
-        push!(inclusions,Matrix{K}[FieldLinAlg.nullspace(M.field,
+        push!(inclusions,Matrix{K}[FieldLinAlg.nullspace(
             _polynomial_matrix(M.field,q^e,X)) for X in comps])
     end
-    inverse = Matrix{K}[FieldLinAlg.solve_fullcolumn(M.field,
+    inverse = Matrix{K}[FieldLinAlg.solve_fullcolumn(
         reduce(hcat,[inc[v] for inc in inclusions]),eye(M.field,M.dims[v]))
         for v in eachindex(M.dims)]
     offsets = zeros(Int,length(M.dims))

@@ -34,9 +34,8 @@ module Functoriality
     import ...ChainComplexes: sequence_dimensions, sequence_maps, sequence_entry
     using ...AbelianCategories: ShortExactSequence
 
-    import ..Utils
     import ..Utils: compose
-    import ..Utils: _ParticularSolvePlan, _particular_solve_plan, _solve_particular
+    using ...FieldLinAlg: ParticularSolvePlan, particular_solve_plan, solve_particular, InconsistentSystem
     import ..ExtTorSpaces: ExtSpaceProjective, ExtSpaceInjective, ExtSpace,
         TorSpace, TorSpaceSecond, Ext, Tor, ExtInjective, HomSpace, Hom,
         _comparison_P2I, _comparison_I2P, _required_resolution_length,
@@ -101,7 +100,7 @@ module Functoriality
     end
 
     struct _HomSolvePlanEntry{K}
-        plan::_ParticularSolvePlan{K}
+        plan::ParticularSolvePlan{K}
     end
 
     const _HOM_SOLVE_WORKSPACE_CACHE = Dict{UInt,Any}()
@@ -207,12 +206,12 @@ module Functoriality
     @inline function _hom_solve_plan_entry(H::HomSpace{K}) where {K}
         if !_FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[]
             return _HomSolvePlanEntry{K}(
-                _particular_solve_plan(H.dom.field, H.basis_matrix),
+                particular_solve_plan(H.basis_matrix),
             )
         end
         return _hom_solve_cache_entry(_HOM_BASIS_SOLVE_PLAN_CACHE, _HOM_BASIS_SOLVE_PLAN_LOCK, H) do
             _HomSolvePlanEntry{K}(
-                _particular_solve_plan(H.dom.field, H.basis_matrix),
+                particular_solve_plan(H.basis_matrix),
             )
         end::_HomSolvePlanEntry{K}
     end
@@ -248,10 +247,10 @@ module Functoriality
         return max(1, nrows) * max(1, ncols) >= _FUNCTORIALITY_HOM_WORKSPACE_MIN_SIZE[]
     end
 
-    @inline function _cached_particular_solve_plan(field::AbstractCoeffField,
-                                                   A::AbstractMatrix{K},
+    @inline function _cached_particular_solve_plan(A::AbstractMatrix{K},
                                                    source::AbstractMatrix,
                                                    support::Union{Nothing,AbstractVector{<:Integer}}) where {K}
+        field = field_from_eltype(K)
         support_hash = support === nothing ? UInt(0) : _support_hash(support)
         key = _SupportSolvePlanKey(UInt(objectid(source)), support_hash, size(A, 1), size(A, 2))
         owners = (source,)
@@ -259,17 +258,11 @@ module Functoriality
             entry.contract.field === field && entry.contract.support == support
         entry = _cached_functor_entry(valid, _SUPPORT_SOLVE_PLAN_CACHE, _SUPPORT_SOLVE_PLAN_LOCK, key) do
             contract = (field=field, support=support === nothing ? nothing : collect(Int, support))
-            _identity_cache_entry(owners, contract, _particular_solve_plan(field, A))
+            _identity_cache_entry(owners, contract, particular_solve_plan(A))
         end
-        return entry.value::_ParticularSolvePlan{K}
+        return entry.value::ParticularSolvePlan{K}
     end
 
-    @inline function _projective_q0_step_inconsistent(err)
-        err isa ErrorException || return false
-        msg = sprint(showerror, err)
-        return occursin("solve_particular: inconsistent system", msg) ||
-               occursin("_lift_q0_parts_to_chainmap_coeff: inconsistent constraints", msg)
-    end
 
     @inline function _dense_from_sparse_rows_local(::Type{K},
                                                    rows::Vector{SparseRow{K}},
@@ -398,8 +391,8 @@ module Functoriality
         end
 
         A = _dense_from_sparse_rows_local(K, rows, nunk)
-        plan = _particular_solve_plan(resM.M.field, A)
-        X = _solve_particular(plan, reshape(rhs, :, 1))[:, 1]
+        plan = particular_solve_plan(A)
+        X = solve_particular(plan, rhs)
 
         I0 = Int[]
         J0 = Int[]
@@ -450,7 +443,7 @@ module Functoriality
             if isempty(allowed)
                 @inbounds for col in cols
                     any(!iszero, @view RHS[:, col]) &&
-                        error("_lift_q0_parts_to_chainmap_coeff: inconsistent constraints at (k=$k, dom_summand=$col).")
+                        throw(InconsistentSystem("inconsistent constraints at (k=$k, dom_summand=$col)"))
                 end
                 continue
             end
@@ -458,20 +451,15 @@ module Functoriality
             A = @view DkM[:, allowed]
             nrhs = length(cols)
             if _use_support_solve_plan(size(A, 1), size(A, 2), nrhs)
-                plan = _cached_particular_solve_plan(
-                    resM.M.field,
-                    A,
-                    resM.d_mat[k],
-                    allowed,
-                )
-                X = _solve_particular(plan, Matrix(@view RHS[:, cols]))
+                plan = _cached_particular_solve_plan(A, resM.d_mat[k], allowed)
+                X = solve_particular(plan, Matrix(@view RHS[:, cols]))
                 @inbounds for (jj, col) in enumerate(cols), (pos, j) in enumerate(allowed)
                     c = X[pos, jj]
                     iszero(c) || (push!(Ik, j); push!(Jk, col); push!(Vk, c))
                 end
             else
                 @inbounds for col in cols
-                    x = Utils.solve_particular(resM.M.field, A, reshape(@view(RHS[:, col]), :, 1))
+                    x = solve_particular(A, reshape(@view(RHS[:, col]), :, 1))
                     for (pos, j) in enumerate(allowed)
                         c = x[pos, 1]
                         iszero(c) || (push!(Ik, j); push!(Jk, col); push!(Vk, c))
@@ -1082,13 +1070,8 @@ module Functoriality
                     rhs = alpha_parts[col]
                     isempty(rhs) || copyto!(@view(B[:, jj]), rhs)
                 end
-                plan = _cached_particular_solve_plan(
-                    resM.M.field,
-                    A_u,
-                    resM.aug.comps[u],
-                    nothing,
-                )
-                X = _solve_particular(plan, B)
+                plan = _cached_particular_solve_plan(A_u, resM.aug.comps[u], nothing)
+                X = solve_particular(plan, B)
                 @inbounds for (jj, col) in enumerate(cols), (pos, j) in enumerate(act)
                     c = X[pos, jj]
                     iszero(c) || (push!(I0, j); push!(J0, col); push!(V0, c))
@@ -1097,7 +1080,7 @@ module Functoriality
                 @inbounds for col in cols
                     rhs = alpha_parts[col]
                     isempty(rhs) && continue
-                    x = Utils.solve_particular(resM.M.field, A_u, reshape(rhs, :, 1))
+                    x = solve_particular(A_u, reshape(rhs, :, 1))
                     for (pos, j) in enumerate(act)
                         c = x[pos, 1]
                         iszero(c) || (push!(I0, j); push!(J0, col); push!(V0, c))
@@ -1114,7 +1097,7 @@ module Functoriality
                 try
                     F[2] = _projective_chain_step_coeff(resL, resM, F[1], active_M, 1)
                 catch err
-                    if _projective_q0_step_inconsistent(err)
+                    if err isa InconsistentSystem
                         F[1], F[2] = _solve_projective_q0_q1_joint_coeff(resL, resM, alpha_parts, active_M)
                     else
                         rethrow()
@@ -1280,8 +1263,7 @@ module Functoriality
     # Uses the projective model, so Hom(P_a,-) is exact.
     # ----------------------------
 
-    function _connecting_hom_solve_reduce(field::AbstractCoeffField,
-                                          left_map::AbstractMatrix{K},
+    function _connecting_hom_solve_reduce(left_map::AbstractMatrix{K},
                                           boundary_map::AbstractMatrix{K},
                                           right_map::AbstractMatrix{K},
                                           source_hrep::AbstractMatrix{K},
@@ -1297,11 +1279,11 @@ module Functoriality
         end
         if _use_support_solve_plan(size(left_map, 1), size(left_map, 2), size(source_hrep, 2)) ||
            _use_support_solve_plan(size(right_map, 1), size(right_map, 2), size(source_hrep, 2))
-            left_plan = _particular_solve_plan(field, left_map)
-            right_plan = _particular_solve_plan(field, right_map)
-            Y = _solve_particular(left_plan, source_hrep)
+            left_plan = particular_solve_plan(left_map)
+            right_plan = particular_solve_plan(right_map)
+            Y = solve_particular(left_plan, source_hrep)
             DY = boundary_map * Y
-            X = _solve_particular(right_plan, DY)
+            X = solve_particular(right_plan, DY)
             @inbounds for j in 1:size(X, 2)
                 _assign_coords!(@view(out[:, j]), ChainComplexes.cohomology_coordinates(target_cohom, @view(X[:, j])))
             end
@@ -1309,9 +1291,9 @@ module Functoriality
         end
 
         @inbounds for j in 1:size(source_hrep, 2)
-            y = Utils.solve_particular(field, left_map, reshape(@view(source_hrep[:, j]), :, 1))[:, 1]
+            y = solve_particular(left_map, view(source_hrep, :, j))
             dy = boundary_map * y
-            x = Utils.solve_particular(field, right_map, reshape(dy, :, 1))[:, 1]
+            x = solve_particular(right_map, dy)
             _assign_coords!(@view(out[:, j]), ChainComplexes.cohomology_coordinates(target_cohom, x))
         end
         return out
@@ -1347,7 +1329,7 @@ module Functoriality
         dBt = EB.complex.d[t+1]      # CB^t -> CB^{t+1}
         # Basis of Ext^t(M,C) as cocycles (columns)
         HrepC = EC.cohom[t+1].Hrep
-        return _connecting_hom_solve_reduce(EA.M.field, Pt, dBt, Itp1, HrepC, EA.cohom[t+2])
+        return _connecting_hom_solve_reduce(Pt, dBt, Itp1, HrepC, EA.cohom[t+2])
     end
 
     struct ExtLongExactSequenceSecond{K}
@@ -1539,13 +1521,8 @@ module Functoriality
                     rhs = alpha_parts[col]
                     isempty(rhs) || copyto!(@view(B[:, jj]), rhs)
                 end
-                plan = _cached_particular_solve_plan(
-                    resM.M.field,
-                    A_u,
-                    resM.aug.comps[u],
-                    nothing,
-                )
-                X = _solve_particular(plan, B)
+                plan = _cached_particular_solve_plan(A_u, resM.aug.comps[u], nothing)
+                X = solve_particular(plan, B)
                 @inbounds for (jj, col) in enumerate(cols), (pos, j) in enumerate(act)
                     c = X[pos, jj]
                     if !iszero(c)
@@ -1558,7 +1535,7 @@ module Functoriality
                 @inbounds for col in cols
                     rhs = alpha_parts[col]
                     isempty(rhs) && continue
-                    x = Utils.solve_particular(resM.M.field, A_u, reshape(rhs, :, 1))
+                    x = solve_particular(A_u, reshape(rhs, :, 1))
                     for (pos, j) in enumerate(act)
                         c = x[pos, 1]
                         if !iszero(c)
@@ -1608,13 +1585,8 @@ module Functoriality
                 A = @view DkM[:, allowed]
                 nrhs = length(cols)
                 if _use_support_solve_plan(size(A, 1), size(A, 2), nrhs)
-                    plan = _cached_particular_solve_plan(
-                        resM.M.field,
-                        A,
-                        resM.d_mat[k],
-                        allowed,
-                    )
-                    X = _solve_particular(plan, Matrix(@view RHS[:, cols]))
+                    plan = _cached_particular_solve_plan(A, resM.d_mat[k], allowed)
+                    X = solve_particular(plan, Matrix(@view RHS[:, cols]))
                     @inbounds for (jj, col) in enumerate(cols), (pos, j) in enumerate(allowed)
                         c = X[pos, jj]
                         if !iszero(c)
@@ -1625,7 +1597,7 @@ module Functoriality
                     end
                 else
                     @inbounds for col in cols
-                        x = Utils.solve_particular(resM.M.field, A, reshape(@view(RHS[:, col]), :, 1))
+                        x = solve_particular(A, reshape(@view(RHS[:, col]), :, 1))
                         for (pos, j) in enumerate(allowed)
                             c = x[pos, 1]
                             if !iszero(c)
@@ -1768,9 +1740,9 @@ module Functoriality
             end
         end
         if plan_entry !== nothing
-            return _solve_particular(plan_entry.plan, rhs)
+            return solve_particular(plan_entry.plan, rhs)
         end
-        return FieldLinAlg.solve_fullcolumn(Hdom.dom.field, Hdom.basis_matrix, rhs)
+        return FieldLinAlg.solve_fullcolumn(Hdom.basis_matrix, rhs)
     end
 
     """
@@ -1832,9 +1804,9 @@ module Functoriality
         end
 
         if plan_entry !== nothing
-            return _solve_particular(plan_entry.plan, rhs)
+            return solve_particular(plan_entry.plan, rhs)
         end
-        return FieldLinAlg.solve_fullcolumn(Hdom.dom.field, Hdom.basis_matrix, rhs)
+        return FieldLinAlg.solve_fullcolumn(Hdom.basis_matrix, rhs)
     end
 
 
@@ -1880,7 +1852,7 @@ module Functoriality
         It   = _precompose_matrix(EA.homs[t+1], EB.homs[t+1], i; workspace=ws)
         Ptp1 = _precompose_matrix(EB.homs[t+2], EC.homs[t+2], p; workspace=ws)
 
-        return _connecting_hom_solve_reduce(EA.M.field, It, EB.complex.d[t+1], Ptp1, EA.cohom[t+1].Hrep, EC.cohom[t+2])
+        return _connecting_hom_solve_reduce(It, EB.complex.d[t+1], Ptp1, EA.cohom[t+1].Hrep, EC.cohom[t+2])
     end
 
     # =============================================================================
@@ -2388,7 +2360,7 @@ module Functoriality
 
     Implementation detail:
     We use the standard chain-level construction, choosing deterministic lifts via
-    `Utils.solve_particular`:
+    `FieldLinAlg.solve_particular`:
     - lift a homology representative z in C_s to y in B_s,
     - apply the boundary d_B to get d_B(y) in B_{s-1},
     - lift d_B(y) through i_{s-1} to x in A_{s-1},
@@ -2429,19 +2401,8 @@ module Functoriality
         for j in 1:src.dimH
             z = src.Hrep[:, j]  # cycle representative in C_s
 
-            liftB = Utils.solve_particular(TA.resRop.M.field, p_s, reshape(z, :, 1))
-            if liftB === nothing
-                error("_connecting_tor: failed to lift a Tor cycle from C_s to B_s at s=$s")
-            end
-            b = liftB[:, 1]
-
-            db = dB * b
-
-            liftA = Utils.solve_particular(TA.resRop.M.field, i_sm1, reshape(db, :, 1))
-            if liftA === nothing
-                error("_connecting_tor: failed to lift a boundary from B_{s-1} to A_{s-1} at s=$s")
-            end
-            a = liftA[:, 1]
+            b = solve_particular(p_s, z)
+            a = solve_particular(i_sm1, dB * b)
 
             coords = ChainComplexes.homology_coordinates(tgt, a)
             delta[:, j] = coords[:, 1]
@@ -2476,19 +2437,8 @@ module Functoriality
         for j in 1:src.dimH
             z = src.Hrep[:, j]
 
-            liftB = Utils.solve_particular(TA.resL.M.field, p_s, reshape(z, :, 1))
-            if liftB === nothing
-                error("_connecting_tor: failed to lift a Tor cycle from C_s to B_s at s=$s")
-            end
-            b = liftB[:, 1]
-
-            db = dB * b
-
-            liftA = Utils.solve_particular(TA.resL.M.field, i_sm1, reshape(db, :, 1))
-            if liftA === nothing
-                error("_connecting_tor: failed to lift a boundary from B_{s-1} to A_{s-1} at s=$s")
-            end
-            a = liftA[:, 1]
+            b = solve_particular(p_s, z)
+            a = solve_particular(i_sm1, dB * b)
 
             coords = ChainComplexes.homology_coordinates(tgt, a)
             delta[:, j] = coords[:, 1]

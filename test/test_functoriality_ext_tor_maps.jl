@@ -281,24 +281,24 @@ end
             @test H.basis_matrix * actual == kron(transpose(swap), identity) * H.basis_matrix
 
             A, B = copy(identity), copy(swap)
-            first_plan = F._cached_particular_solve_plan(field, A, A, nothing)
+            first_plan = F._cached_particular_solve_plan(A, A, nothing)
             key_a = F._SupportSolvePlanKey(UInt(objectid(A)), UInt(0), 2, 2)
             key_b = F._SupportSolvePlanKey(UInt(objectid(B)), UInt(0), 2, 2)
             F._SUPPORT_SOLVE_PLAN_CACHE[key_b] = F._SUPPORT_SOLVE_PLAN_CACHE[key_a]
-            second_plan = F._cached_particular_solve_plan(field, B, B, nothing)
+            second_plan = F._cached_particular_solve_plan(B, B, nothing)
             rhs = reshape(K[1,0], 2, 1)
-            @test F._solve_particular(first_plan, rhs) == rhs
-            @test F._solve_particular(second_plan, rhs) == reshape(K[0,1], 2, 1)
-            @test F._cached_particular_solve_plan(field, B, B, nothing) === second_plan
+            @test FL.solve_particular(first_plan, rhs) == rhs
+            @test FL.solve_particular(second_plan, rhs) == reshape(K[0,1], 2, 1)
+            @test F._cached_particular_solve_plan(B, B, nothing) === second_plan
             # A support-hash collision must compare the actual selected columns.
             wide = K[1 0 1; 0 1 1]
             left, right = [1,2], [2,3]
-            F._cached_particular_solve_plan(field, wide[:,left], wide, left)
+            F._cached_particular_solve_plan(wide[:,left], wide, left)
             key_left = F._SupportSolvePlanKey(UInt(objectid(wide)), F._support_hash(left), 2, 2)
             key_right = F._SupportSolvePlanKey(UInt(objectid(wide)), F._support_hash(right), 2, 2)
             F._SUPPORT_SOLVE_PLAN_CACHE[key_right] = F._SUPPORT_SOLVE_PLAN_CACHE[key_left]
-            right_plan = F._cached_particular_solve_plan(field, wide[:,right], wide, right)
-            @test F._solve_particular(right_plan, rhs) == reshape(K[-1,1], 2, 1)
+            right_plan = F._cached_particular_solve_plan(wide[:,right], wide, right)
+            @test FL.solve_particular(right_plan, rhs) == reshape(K[-1,1], 2, 1)
 
             bases, offsets = [1,1], [0,2,4]
             ca, cb = sparse(identity), sparse(swap)
@@ -336,14 +336,14 @@ end
             pre_gc = DF.precompose_matrix_cached(H, H, g; cache=cache)
             post_gc = DF.postcompose_matrix_cached(H, H, g; cache=cache)
             tensor_gc = tensor(cb)
-            support_gc = F._cached_particular_solve_plan(field, B, B, nothing)
+            support_gc = F._cached_particular_solve_plan(B, B, nothing)
             GC.@preserve M H g cb B bases offsets begin
                 GC.gc(true)
                 @test DF.precompose_matrix_cached(H, H, g; cache=cache) === pre_gc
                 @test DF.postcompose_matrix_cached(H, H, g; cache=cache) === post_gc
                 @test tensor(cb) === tensor_gc
                 @test F._tensor_coeff_plan(M, bases, bases, cb) === p1
-                @test F._cached_particular_solve_plan(field, B, B, nothing) === support_gc
+                @test F._cached_particular_solve_plan(B, B, nothing) === support_gc
             end
             module_entry = DF._identity_cache_entry((M,), nothing, nothing)
             other_poset = chain_poset(1)
@@ -909,24 +909,24 @@ end
         A = K[s 0; s s; 0 0]
         X = K[1 -1; -1 1]
         Y = A * X
-        plan = DF.Utils._particular_solve_plan(field, A)
-        for solve in (B -> DF.Utils.solve_particular(field, A, B),
-                      B -> DF.Utils._solve_particular(plan, B))
+        plan = FL.particular_solve_plan(field, A)
+        for solve in (B -> FL.solve_particular(field, A, B),
+                      B -> FL.solve_particular(plan, B))
             @test solve(Y) == X
             @test solve(zeros(K, 3, 2)) == zeros(K, 2, 2)
             @test size(solve(zeros(K, 3, 0))) == (2, 0)
             bad = copy(Y)
             bad[3, 2] = one(K)
-            @test_throws ErrorException solve(bad)
+            @test_throws FL.InconsistentSystem solve(bad)
         end
 
         # A free coefficient variable remains free even if a RHS has a larger
         # column norm. Both direct and cached-plan routes solve all RHS columns.
         U = K[s 1 0; 0 0 0]
         B = K[1 -1; 0 0]
-        Xdirect = DF.Utils.solve_particular(field, U, B)
-        Xplanned = DF.Functoriality._solve_particular(
-            DF.Functoriality._particular_solve_plan(field, U), B)
+        Xdirect = FL.solve_particular(field, U, B)
+        Xplanned = FL.solve_particular(
+            FL.particular_solve_plan(field, U), B)
         @test U * Xdirect == B
         @test Xplanned == Xdirect
         @test iszero(Xdirect[3, :])

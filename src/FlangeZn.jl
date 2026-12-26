@@ -1,7 +1,7 @@
 module FlangeZn
 
 using LinearAlgebra
-using ..CoreModules: QQ, AbstractCoeffField, coeff_type, field_from_eltype, QQField, coerce,
+using ..CoreModules: _check_field, QQ, AbstractCoeffField, coeff_type, field_from_eltype, QQField, coerce,
                      _TaskLocalCache, _task_local!, _foreach_workchunk
 using ..CoreModules.CoeffFields: zeros
 import ..FieldLinAlg
@@ -467,7 +467,7 @@ struct Flange{K, F<:AbstractCoeffField, N}
         injectives::Vector{IndInj{N}},
         phi::AbstractMatrix{K},
     ) where {K, F<:AbstractCoeffField, N}
-        coeff_type(field) == K || error("Flange: coeff_type(field) != K")
+        _check_field(K, field)
         n == N || error("Flange: n=$n does not match flat/injective dimension $N")
         Phi = Matrix{K}(phi)
         if size(Phi, 1) != length(injectives) || size(Phi, 2) != length(flats)
@@ -1433,7 +1433,7 @@ end
     cached >= 0 && return cached
 
     cache.misses += 1
-    rk = FieldLinAlg.rank_restricted_words(FG.field, FG.phi,
+    rk = FieldLinAlg.rank_restricted_words(FG.phi,
                                            cache.row_words, cache.col_words,
                                            nr, nc;
                                            nrows=cache.kernel.ninj,
@@ -1494,7 +1494,7 @@ end
     cached >= 0 && return cached
 
     cache.misses += 1
-    rk = FieldLinAlg.rank_restricted_words(FG.field, FG.phi,
+    rk = FieldLinAlg.rank_restricted_words(FG.phi,
                                            row_words, col_words,
                                            row_count, col_count;
                                            nrows=cache.kernel.ninj,
@@ -1776,10 +1776,10 @@ end
     # QQ has a small-workload crossover where explicit tiny submatrices are faster.
     if FG.field isa QQField &&
        nr * nc <= FieldLinAlg.zn_qq_dimat_submatrix_work_threshold()
-        return FieldLinAlg.rank(FG.field, FG.phi[rows, cols])
+        return FieldLinAlg.rank(FG.phi[rows, cols])
     end
 
-    return FieldLinAlg.rank_restricted(FG.field, FG.phi, rows, cols)
+    return FieldLinAlg.rank_restricted(FG.phi, rows, cols)
 end
 
 @inline function _dim_at_rankfun!(FG::Flange,
@@ -2669,7 +2669,7 @@ _contains(D::AxisDownset{T}, x::NTuple{N,T}) where {N,T} =
     all(D.free[i] || (x[i] <= D.b[i]) for i in 1:N)
 
 """
-    cross_validate(fr::Flange; margin=1, rankfun=(A)->FieldLinAlg.rank(fr.field, A))
+    cross_validate(fr::Flange; margin=1, rankfun=(A)->FieldLinAlg.rank(A))
 
 1. Build the convex-projection box [a,b] (heuristic 'bounding_box').
 2. Evaluate 'dim M_g' for all integer 'g in [a,b]' via the flange.
@@ -2682,7 +2682,7 @@ each point. Use it when debugging a hand-built flange or checking an
 implementation change, not inside a workflow hot path.
 """
 function cross_validate(fr::Flange; margin=1,
-                        rankfun = A -> FieldLinAlg.rank(fr.field, A))
+                        rankfun = A -> FieldLinAlg.rank(A))
     a, b = bounding_box(fr; margin)
     ranges = ntuple(i -> a[i]:b[i], fr.n)
 

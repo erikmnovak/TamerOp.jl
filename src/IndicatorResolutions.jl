@@ -1766,7 +1766,7 @@ function check_projective_cover(res::ProjectiveCoverResult; throw::Bool=false)
     morrep.valid || append!(issues, "cover map: " .* morrep.issues)
     pi0.dom === F0 || push!(issues, "cover map domain must equal the returned cover module.")
     @inbounds for q in 1:nvertices(F0.Q)
-        FieldLinAlg.rank(F0.field, pi0.comps[q]) == pi0.cod.dims[q] ||
+        FieldLinAlg.rank(pi0.comps[q]) == pi0.cod.dims[q] ||
             push!(issues, "component at vertex $q is not surjective onto the source stalk.")
     end
     length(generator_blocks(res.generators)) == nvertices(F0.Q) ||
@@ -1798,7 +1798,7 @@ function check_injective_hull(res::InjectiveHullResult; throw::Bool=false)
     morrep.valid || append!(issues, "hull map: " .* morrep.issues)
     iota.cod === E0 || push!(issues, "hull map codomain must equal the returned hull module.")
     @inbounds for q in 1:nvertices(E0.Q)
-        FieldLinAlg.rank(E0.field, iota.comps[q]) == iota.dom.dims[q] ||
+        FieldLinAlg.rank(iota.comps[q]) == iota.dom.dims[q] ||
             push!(issues, "component at vertex $q is not injective on the source stalk.")
     end
     length(generator_blocks(res.generators)) == nvertices(E0.Q) ||
@@ -2737,34 +2737,6 @@ end
     return _sparse_from_workspace!(ws, total_next, total_prev)
 end
 
-@inline function _choose_projective_generators(
-    field::AbstractCoeffField,
-    Img::AbstractMatrix{K},
-    d::Int,
-) where {K}
-    r = size(Img, 2)
-    beta = d - r
-    beta <= 0 && return Int[]
-
-    A = Matrix{K}(undef, d, r + d)
-    @views A[:, 1:r] .= Img
-    @views fill!(A[:, (r + 1):(r + d)], zero(K))
-    @inbounds for j in 1:d
-        A[j, r + j] = one(K)
-    end
-
-    _, pivs = FieldLinAlg.rref(field, A; pivots=true)
-    out = Int[]
-    sizehint!(out, beta)
-    @inbounds for p in pivs
-        if p > r
-            push!(out, p - r)
-            length(out) == beta && break
-        end
-    end
-    return out
-end
-
 function _map_leq_cached_indicator(
     M::PModule{K},
     u::Int,
@@ -2868,10 +2840,6 @@ end
     end
 end
 
-function _rank_restricted_field(field::AbstractCoeffField, A, rows, cols)
-    return FieldLinAlg.rank_restricted(field, A, rows, cols)
-end
-
 # ----------------------- from FringeModule to PModule ----------------------------
 
 @inline function _active_summands_per_vertex(summands, n::Int)
@@ -2892,113 +2860,14 @@ struct _FringeFiberImageDescriptor{K,F}
     factor::F
 end
 
-@inline function Base.convert(
-    ::Type{_FringeFiberImageDescriptor{K, F}},
-    d::_FringeFiberImageDescriptor{K, G},
-) where {K, F, G}
-    return _FringeFiberImageDescriptor{K, F}(d.rows, d.basis, d.rhs_rows, convert(F, d.factor))
-end
-
-@inline function _new_fringe_descriptor_vector(::QQField, ::Type{K}, n::Int) where {K}
-    T = _FringeFiberImageDescriptor{K,Union{Nothing,FieldLinAlg.FullColumnFactor{K}}}
-    return Vector{T}(undef, n)
-end
-
-@inline function _new_fringe_descriptor_vector(field::PrimeField, ::Type{K}, n::Int) where {K}
-    if field.p == 2
-        T = _FringeFiberImageDescriptor{K,Union{Nothing,FieldLinAlg.F2FullColumnFactor}}
-        return Vector{T}(undef, n)
-    elseif field.p == 3
-        T = _FringeFiberImageDescriptor{K,Union{Nothing,FieldLinAlg.F3FullColumnFactor}}
-        return Vector{T}(undef, n)
-    end
-    T = _FringeFiberImageDescriptor{K,Nothing}
-    return Vector{T}(undef, n)
-end
-
-@inline function _new_fringe_descriptor_vector(::AbstractCoeffField, ::Type{K}, n::Int) where {K}
-    T = _FringeFiberImageDescriptor{K,Nothing}
-    return Vector{T}(undef, n)
-end
-
-@inline function _build_fringe_fiber_descriptor(
-    field::QQField,
-    rows::Vector{Int},
-    phi_q,
-    ::Type{K},
-) where {K}
-    T = _FringeFiberImageDescriptor{K,Union{Nothing,FieldLinAlg.FullColumnFactor{K}}}
-    if isempty(rows)
-        basis = zeros(K, 0, 0)
-        return T(rows, basis, rows, nothing)
-    end
-    basis = FieldLinAlg.colspace(field, phi_q)
-    factor = if size(basis, 2) == 0 || !_indicator_use_target_factor_plan(length(rows), size(basis, 2))
-        nothing
-    else
-        FieldLinAlg._factor_fullcolumnQQ(basis)
-    end
-    rhs_rows = _indicator_target_rhs_rows(rows, factor)
-    return T(rows, basis, rhs_rows, factor)
-end
-
-@inline function _build_fringe_fiber_descriptor(
-    field::PrimeField,
-    rows::Vector{Int},
-    phi_q,
-    ::Type{K},
-) where {K}
-    if field.p == 2
-        T = _FringeFiberImageDescriptor{K,Union{Nothing,FieldLinAlg.F2FullColumnFactor}}
-        if isempty(rows)
-            basis = zeros(K, 0, 0)
-            return T(rows, basis, rows, nothing)
-        end
-        basis = FieldLinAlg.colspace(field, phi_q)
-        factor = if size(basis, 2) == 0 || !_indicator_use_target_factor_plan(length(rows), size(basis, 2))
-            nothing
-        else
-            _indicator_target_factor(field, basis)
-        end
-        rhs_rows = _indicator_target_rhs_rows(rows, factor)
-        return T(rows, basis, rhs_rows, factor)
-    elseif field.p == 3
-        T = _FringeFiberImageDescriptor{K,Union{Nothing,FieldLinAlg.F3FullColumnFactor}}
-        if isempty(rows)
-            basis = zeros(K, 0, 0)
-            return T(rows, basis, rows, nothing)
-        end
-        basis = FieldLinAlg.colspace(field, phi_q)
-        factor = if size(basis, 2) == 0 || !_indicator_use_target_factor_plan(length(rows), size(basis, 2))
-            nothing
-        else
-            _indicator_target_factor(field, basis)
-        end
-        rhs_rows = _indicator_target_rhs_rows(rows, factor)
-        return T(rows, basis, rhs_rows, factor)
-    end
-    T = _FringeFiberImageDescriptor{K,Nothing}
-    if isempty(rows)
-        basis = zeros(K, 0, 0)
-        return T(rows, basis, rows, nothing)
-    end
-    basis = FieldLinAlg.colspace(field, phi_q)
-    return T(rows, basis, rows, nothing)
-end
-
-@inline function _build_fringe_fiber_descriptor(
-    field::AbstractCoeffField,
-    rows::Vector{Int},
-    phi_q,
-    ::Type{K},
-) where {K}
-    T = _FringeFiberImageDescriptor{K,Nothing}
-    if isempty(rows)
-        basis = zeros(K, 0, 0)
-        return T(rows, basis, rows, nothing)
-    end
-    basis = FieldLinAlg.colspace(field, phi_q)
-    return T(rows, basis, rows, nothing)
+function _build_fringe_fiber_descriptor(rows, phi_q::AbstractMatrix{K}) where {K}
+    image = isempty(phi_q) ? zeros(K, length(rows), 0) : FieldLinAlg.colspace(phi_q)
+    basis = convert(Matrix{K}, image)
+    use_factor = size(basis, 2) > 0 && _indicator_use_target_factor_plan(length(rows), size(basis, 2))
+    factor = use_factor ? FieldLinAlg.native_factor(basis) : nothing
+    rhs_rows = factor === nothing ? rows : rows[factor.rows]
+    T = FieldLinAlg.native_factor_type(K)
+    return _FringeFiberImageDescriptor{K,Union{Nothing,T}}(rows, basis, rhs_rows, factor)
 end
 
 @inline function _project_rows_to_vertex!(
@@ -3082,174 +2951,19 @@ end
     return Im
 end
 
-@inline _indicator_target_factor(::AbstractCoeffField, ::AbstractMatrix) = nothing
-
-@inline function _indicator_target_factor(field::QQField, B::AbstractMatrix{K}) where {K}
-    return FieldLinAlg._factor_fullcolumnQQ(B)
-end
-
-@inline function _indicator_target_factor(field::PrimeField, B::AbstractMatrix{K}) where {K}
-    n = size(B, 2)
-    n == 0 && return nothing
-    if field.p == 2
-        pivs = FieldLinAlg._pivot_cols_f2(transpose(B))
-        length(pivs) == n ||
-            error("_indicator_target_factor: expected full column rank, got rank $(length(pivs)) < $n")
-        Bsub = Matrix{K}(B[pivs, :])
-        invB = FieldLinAlg._f2_inverse_packed(Bsub)
-        return FieldLinAlg.F2FullColumnFactor(pivs, invB, n)
-    elseif field.p == 3
-        pivs = FieldLinAlg._pivot_cols_f3(transpose(B))
-        length(pivs) == n ||
-            error("_indicator_target_factor: expected full column rank, got rank $(length(pivs)) < $n")
-        Bsub = Matrix{K}(B[pivs, :])
-        invB = FieldLinAlg._f3_inverse(Bsub)
-        return FieldLinAlg.F3FullColumnFactor(pivs, invB)
-    end
-    return nothing
-end
-
-@inline _indicator_target_rhs_rows(rows_v::Vector{Int}, ::Nothing) = rows_v
-
-@inline function _indicator_target_rhs_rows(rows_v::Vector{Int}, factor)
-    return rows_v[factor.rows]
-end
-
-@inline function _indicator_apply_target_factor(
-    ::QQField,
-    factor::FieldLinAlg.FullColumnFactor{K},
-    Bu::AbstractMatrix{K},
-    slots::Vector{Int},
-) where {K}
-    rhs = Matrix{K}(undef, length(slots), size(Bu, 2))
+# A projection plan with a factor already selects exactly the rows of
+# the inverse minor. Other plans retain all rows for a checked solve.
+function _indicator_cover_map_from_basis(Bu, Bv, slots, factor)
+    factor === nothing || return FieldLinAlg.apply_inverse_minor(factor, Bu, slots)
+    rhs = Matrix{eltype(Bu)}(undef, length(slots), size(Bu, 2))
     _project_rows_by_slots!(rhs, Bu, slots)
-    X = Matrix{K}(undef, size(factor.invB, 1), size(rhs, 2))
-    mul!(X, factor.invB, rhs)
-    return X
-end
-
-@inline function _indicator_apply_target_factor(
-    field::PrimeField,
-    factor::FieldLinAlg.F3FullColumnFactor,
-    Bu::AbstractMatrix{K},
-    slots::Vector{Int},
-) where {K}
-    field.p == 3 || error("_indicator_apply_target_factor: expected F3 factor")
-    rhs = Matrix{K}(undef, length(slots), size(Bu, 2))
-    _project_rows_by_slots!(rhs, Bu, slots)
-    X = Matrix{K}(undef, size(factor.invB, 1), size(rhs, 2))
-    mul!(X, factor.invB, rhs)
-    return X
-end
-
-@inline function _indicator_apply_target_factor(
-    field::PrimeField,
-    factor::FieldLinAlg.F2FullColumnFactor,
-    Bu::AbstractMatrix{K},
-    slots::Vector{Int},
-) where {K}
-    field.p == 2 || error("_indicator_apply_target_factor: expected F2 factor")
-    n = factor.n
-    rhs_cols = size(Bu, 2)
-    X = Matrix{K}(undef, n, rhs_cols)
-    z = zero(K)
-    o = one(K)
-    @inbounds for i in 1:n, j in 1:rhs_cols
-        X[i, j] = z
-    end
-    invB = factor.invB
-    nblocks = FieldLinAlg._f2_blocks(n)
-    @inbounds for j in 1:rhs_cols
-        packed = fill(UInt64(0), nblocks)
-        for i in 1:n
-            if Bu[slots[i], j].val != 0
-                FieldLinAlg._f2_setbit!(packed, i)
-            end
-        end
-        for i in 1:n
-            acc = UInt64(0)
-            row = invB[i]
-            for blk in eachindex(row)
-                acc = xor(acc, row[blk] & packed[blk])
-            end
-            acc = xor(acc, acc >>> 32)
-            acc = xor(acc, acc >>> 16)
-            acc = xor(acc, acc >>> 8)
-            acc = xor(acc, acc >>> 4)
-            acc = xor(acc, acc >>> 2)
-            acc = xor(acc, acc >>> 1)
-            X[i, j] = (acc & UInt64(1) != 0) ? o : z
-        end
-    end
-    return X
-end
-
-@inline function _indicator_cover_map_from_basis(
-    field::AbstractCoeffField,
-    Bu::AbstractMatrix{K},
-    Bv::AbstractMatrix{K},
-    slots::Vector{Int},
-    factor,
-) where {K}
-    if factor === nothing
-        rhs = Matrix{K}(undef, length(slots), size(Bu, 2))
-        _project_rows_by_slots!(rhs, Bu, slots)
-        return FieldLinAlg.solve_fullcolumn(field, Bv, rhs)
-    end
-    return _indicator_apply_target_factor(field, factor, Bu, slots)
-end
-
-@inline function _indicator_target_factors(
-    field::AbstractCoeffField,
-    B::Vector{Matrix{K}},
-    dims::Vector{Int},
-    active_D::Vector{Vector{Int}},
-) where {K}
-    return fill(nothing, length(B))
-end
-
-@inline function _indicator_target_factors(
-    field::QQField,
-    B::Vector{Matrix{K}},
-    dims::Vector{Int},
-    active_D::Vector{Vector{Int}},
-) where {K}
-    factors = Vector{Union{Nothing,FieldLinAlg.FullColumnFactor{K}}}(undef, length(B))
-    @inbounds for v in eachindex(B)
-        factors[v] = (dims[v] == 0 || !_indicator_use_target_factor_plan(length(active_D[v]), dims[v])) ?
-            nothing : FieldLinAlg._factor_fullcolumnQQ(B[v])
-    end
-    return factors
-end
-
-@inline function _indicator_target_factors(
-    field::PrimeField,
-    B::Vector{Matrix{K}},
-    dims::Vector{Int},
-    active_D::Vector{Vector{Int}},
-) where {K}
-    if field.p == 2
-        factors = Vector{Union{Nothing,FieldLinAlg.F2FullColumnFactor}}(undef, length(B))
-        @inbounds for v in eachindex(B)
-            factors[v] = (dims[v] == 0 || !_indicator_use_target_factor_plan(length(active_D[v]), dims[v])) ?
-                nothing : _indicator_target_factor(field, B[v])
-        end
-        return factors
-    elseif field.p == 3
-        factors = Vector{Union{Nothing,FieldLinAlg.F3FullColumnFactor}}(undef, length(B))
-        @inbounds for v in eachindex(B)
-            factors[v] = (dims[v] == 0 || !_indicator_use_target_factor_plan(length(active_D[v]), dims[v])) ?
-                nothing : _indicator_target_factor(field, B[v])
-        end
-        return factors
-    end
-    return fill(nothing, length(B))
+    return FieldLinAlg.solve_fullcolumn(Bv, rhs)
 end
 
 function _restricted_diagram(H::FiniteFringe.FringeModule{K}, P, labels) where {K}
     U = [FiniteFringe.Upset(P, BitVector(u.mask[labels])) for u in H.U]
     D = [FiniteFringe.Downset(P, BitVector(d.mask[labels])) for d in H.D]
-    restricted = FiniteFringe.FringeModule{K}(P, U, D, H.phi; field=H.field)
+    restricted = FiniteFringe.FringeModule(P, U, D, H.phi)
     return pmodule_from_fringe(restricted)
 end
 
@@ -3263,7 +2977,6 @@ E_u to E_v followed by projection to M_v.
 pmodule_from_fringe(H::FiniteFringe.FringeModule) = _fringe_image(H)
 
 function _fringe_image(H::FiniteFringe.FringeModule{K}; embeddings=nothing) where {K}
-    field = H.field
     Q = H.P
     n = nvertices(Q)
     build_cache!(Q; cover=true)
@@ -3274,18 +2987,13 @@ function _fringe_image(H::FiniteFringe.FringeModule{K}; embeddings=nothing) wher
     succs = [_succs(cc, u) for u in 1:n]
 
     # Basis/factor descriptor for each fiber image M_q = im(phi_q) inside E_q.
-    descs = _new_fringe_descriptor_vector(field, K, n)
+    T = FieldLinAlg.native_factor_type(K)
+    descs = Vector{_FringeFiberImageDescriptor{K,Union{Nothing,T}}}(undef, n)
     dims = zeros(Int, n)
     for q in 1:n
         cols = active_U[q]
         rows = active_D[q]
-        if isempty(cols) || isempty(rows)
-            descs[q] = _build_fringe_fiber_descriptor(field, rows, zeros(K, length(rows), 0), K)
-            dims[q] = 0
-            continue
-        end
-        phi_q = @view H.phi[rows, cols]
-        desc = _build_fringe_fiber_descriptor(field, rows, phi_q, K)
+        desc = _build_fringe_fiber_descriptor(rows, view(H.phi, rows, cols))
         descs[q] = desc
         dims[q] = size(desc.basis, 2)
     end
@@ -3334,12 +3042,12 @@ function _fringe_image(H::FiniteFringe.FringeModule{K}; embeddings=nothing) wher
                 X = if du == 0 || dv == 0
                     zeros(K, dv, du)
                 else
-                    _indicator_cover_map_from_basis(field, descs[u].basis, descs[v].basis, plans_u[j], descs[v].factor)
+                    _indicator_cover_map_from_basis(descs[u].basis, descs[v].basis, plans_u[j], descs[v].factor)
                 end
                 edge_maps[(u, v)] = X
             end
         end
-        return PModule{K}(Q, dims, edge_maps; field=field)
+        return PModule{K}(Q, dims, edge_maps)
     end
 
     maps_from_pred = [Vector{Matrix{K}}(undef, length(preds[v])) for v in 1:n]
@@ -3355,14 +3063,14 @@ function _fringe_image(H::FiniteFringe.FringeModule{K}; embeddings=nothing) wher
             X = if du == 0 || dv == 0
                 zeros(K, dv, du)
             else
-                _indicator_cover_map_from_basis(field, descs[u].basis, descs[v].basis, plans_u[j], descs[v].factor)
+                _indicator_cover_map_from_basis(descs[u].basis, descs[v].basis, plans_u[j], descs[v].factor)
             end
             maps_to_succ[u][j] = X
             maps_from_pred[v][_pred_slots_of_succ(cc, u)[j]] = X
         end
     end
     store = CoverEdgeMapStore{K,Matrix{K}}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-    return PModule{K}(Q, dims, store; field=field)
+    return PModule{K}(Q, dims, store)
 end
 
 include("indicator_resolutions/presentation_inspection.jl")
@@ -3370,7 +3078,6 @@ include("indicator_resolutions/presentation_inspection.jl")
 # -------------------------- projective cover (Def. 6.4.1) --------------------------
 
 @inline function _colspace_union_incremental(
-    field::AbstractCoeffField,
     nrows::Int,
     mats,
     ::Type{K},
@@ -3380,12 +3087,12 @@ include("indicator_resolutions/presentation_inspection.jl")
         ncols = size(A, 2)
         ncols == 0 && continue
         if size(basis, 2) == 0
-            basis = FieldLinAlg.colspace(field, A)
+            basis = FieldLinAlg.colspace(A)
         else
             merged = Matrix{K}(undef, nrows, size(basis, 2) + ncols)
             @views merged[:, 1:size(basis, 2)] .= basis
             @views merged[:, size(basis, 2)+1:end] .= A
-            basis = FieldLinAlg.colspace(field, merged)
+            basis = FieldLinAlg.colspace(merged)
         end
         size(basis, 2) == nrows && return basis
     end
@@ -3393,7 +3100,6 @@ include("indicator_resolutions/presentation_inspection.jl")
 end
 
 @inline function _colspace_union_dense(
-    field::AbstractCoeffField,
     nrows::Int,
     total_cols::Int,
     mats,
@@ -3409,7 +3115,7 @@ end
         offset += ncols
     end
     offset == total_cols || error("_colspace_union_dense: total_cols mismatch")
-    return FieldLinAlg.colspace(field, merged)
+    return FieldLinAlg.colspace(merged)
 end
 
 "Incoming image at v from immediate predecessors; basis matrix with K columns."
@@ -3432,14 +3138,14 @@ function _incoming_image_basis(M::PModule{K}, v::Int; cache::Union{Nothing,Cover
     end
 
     if length(pv) == 1
-        return FieldLinAlg.colspace(field, maps[1])
+        return FieldLinAlg.colspace(maps[1])
     end
 
     if !_indicator_use_incremental_union(field, dv, tot, length(pv))
-        return _colspace_union_dense(field, dv, tot, maps, K)
+        return _colspace_union_dense(dv, tot, maps, K)
     end
 
-    return _colspace_union_incremental(field, dv, maps, K)
+    return _colspace_union_incremental(dv, maps, K)
 end
 
 
@@ -3482,7 +3188,6 @@ function projective_cover(M::PModule{K};
                           materialize_gens::Bool=true,
                           output::Symbol=:full,
                           threads::Bool = (Threads.nthreads() > 1)) where {K}
-    field = M.field
     Q = M.Q; n = nvertices(Q)
     build_cache!(Q; cover=true, updown=true)
     cc = cache === nothing ? _get_cover_cache(Q) : cache
@@ -3501,13 +3206,13 @@ function projective_cover(M::PModule{K};
         Threads.@threads for v in 1:n
             local Img, chosen
             Img = _incoming_image_basis(M, v; cache=cc)
-            chosen = _choose_projective_generators(field, Img, M.dims[v])
+            chosen = FieldLinAlg.complement_indices(Img)
             chosen_at[v] = chosen
         end
     else
         for v in 1:n
             Img = _incoming_image_basis(M, v; cache=cc)
-            chosen = _choose_projective_generators(field, Img, M.dims[v])
+            chosen = FieldLinAlg.complement_indices(Img)
             chosen_at[v] = chosen
         end
     end
@@ -3565,7 +3270,7 @@ function projective_cover(M::PModule{K};
             end
         end
     end
-    F0 = PModule{K}(Q, F0_dims, F0_edges; field=field)
+    F0 = PModule{K}(Q, F0_dims, F0_edges)
 
 
     # pi0 : F0 -> M
@@ -3741,34 +3446,9 @@ function _socle_basis(M::PModule{K}, u::Int; cache::Union{Nothing,CoverCache}=no
     end
     S = _outgoing_span_basis(M, u; cache=cc)
     size(S, 1) == 0 && return eye(field, du)
-    return FieldLinAlg.nullspace(field, S)  # columns span the socle at u
+    return FieldLinAlg.nullspace(S)  # columns span the socle at u
 end
 
-
-# A canonical left-inverse for a full-column-rank matrix S: L*S = I.
-# Over finite fields we cannot use the Gram matrix formula because S'S can be
-# singular even when S has full column rank.
-function _left_inverse_full_column(field::AbstractCoeffField, S::AbstractMatrix{K}) where {K}
-    A = Matrix(S)
-    m, s = size(A)
-    if s == 0
-        return zeros(K, 0, m)
-    end
-    Aug = hcat(A, eye(field, m))
-    R, pivs_all = FieldLinAlg.rref(field, Aug)
-    pivs = Int[]
-    @inbounds for p in pivs_all
-        p <= s && push!(pivs, p)
-    end
-    length(pivs) == s ||
-        error("_left_inverse_full_column: expected full column rank, got rank $(length(pivs)) < $s")
-
-    L = zeros(K, s, m)
-    @inbounds for (row, pcol) in enumerate(pivs)
-        L[pcol, :] = R[row, s+1:end]
-    end
-    return L
-end
 
 @inline function _injective_active_plan(
     Q::AbstractPoset,
@@ -4150,7 +3830,6 @@ function _injective_hull(M::PModule{K};
                          recompute_mask::Union{Nothing,BitVector}=nothing,
                          materialize_gens::Bool=true,
                          threads::Bool = (Threads.nthreads() > 1)) where {K}
-    field = M.field
     Q = M.Q; n = nvertices(Q)
     build_cache!(Q; cover=true, updown=true)
     cc = cache === nothing ? _get_cover_cache(Q) : cache
@@ -4310,7 +3989,7 @@ function _injective_hull(M::PModule{K};
         end
     end
     store = CoverEdgeMapStore{K,SparseMatrixCSC{K,Int}}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-    E = PModule{K}(Q, Edims, store; field=field)
+    E = PModule{K}(Q, Edims, store)
 
     # iota : M -> E
     Linv = Vector{Matrix{K}}(undef, n)
@@ -4326,7 +4005,7 @@ function _injective_hull(M::PModule{K};
         if can_reuse
             Linv[u] = reuse_cache.linv[u]
         else
-            Lu = _left_inverse_full_column(field, Soc[u])
+            Lu = FieldLinAlg.left_inverse(Soc[u])
             Linv[u] = Lu
             if reuse_cache !== nothing
                 reuse_cache.linv[u] = Lu
@@ -4623,21 +4302,20 @@ function _outgoing_span_basis(M::PModule{K}, u::Int; cache::Union{Nothing,CoverC
     if length(su) == 1
         A = maps_u[1]
         return size(A, 1) == 0 ? zeros(K, 0, du) :
-               transpose(FieldLinAlg.colspace(field, transpose(A)))
+               transpose(FieldLinAlg.colspace(transpose(A)))
     end
     cols = (transpose(A) for A in maps_u)
     if !_indicator_use_incremental_union(field, du, tot, length(su), Val(:downset))
-        return transpose(_colspace_union_dense(field, du, tot, cols, K))
+        return transpose(_colspace_union_dense(du, tot, cols, K))
     end
-    return transpose(_colspace_union_incremental(field, du, cols, K))
+    return transpose(_colspace_union_incremental(du, cols, K))
 end
 
 
 "Essential socle dimension at u = dim(M_u) - rank(outgoing span) (dual of generators)."
 function _socle_count(M::PModule{K}, u::Int) where {K}
-    field = M.field
     S = _outgoing_span_basis(M, u)
-    M.dims[u] - FieldLinAlg.rank(field, S)
+    M.dims[u] - FieldLinAlg.rank(S)
 end
 
 """
@@ -5003,7 +4681,6 @@ Construct a canonical fringe presentation whose image recovers `M`.
 """
 function _fringe_presentation_scalar(M::PModule{K}; with_embedding::Bool=false) where {K}
     P = M.Q
-    field = M.field
     F0, pi0, gens_at_F0 = projective_cover(M)
     E0, iota0, gens_at_E0 = _injective_hull(M)
 
@@ -5049,7 +4726,7 @@ function _fringe_presentation_scalar(M::PModule{K}; with_embedding::Bool=false) 
         end
     end
 
-    H = FiniteFringe.FringeModule{K}(P, U, D, phi; field=field)
+    H = FiniteFringe.FringeModule(P, U, D, phi)
     return with_embedding ? (H,iota0.comps) : H
 end
 
@@ -5064,7 +4741,7 @@ function _coarsened_image(H::FiniteFringe.FringeModule{K},g,embedding) where {K}
         X,Y = images[j],embedding[i]
         size(X) == size(Y) || throw(DimensionMismatch("coarsening changed the image at $i"))
         push!(bases, size(X,2)==0 ? zeros(K,0,0) :
-              FieldLinAlg.solve_fullcolumn(H.field,X,Y;cache=false))
+              FieldLinAlg.solve_fullcolumn(X,Y;cache=false))
     end
     return M,(labels=copy(g),bases=bases)
 end
@@ -5892,7 +5569,6 @@ function verify_upset_resolution(F::AbstractVector{<:UpsetPresentation{K}},
                                 check_d2::Bool = true,
                                 check_exactness::Bool = true,
                                 check_connected::Bool = true) where {K}
-    field = (F[1].H === nothing) ? field_from_eltype(K) : F[1].H.field
 
     @assert length(dF) == length(F) - 1 "verify_upset_resolution: expected length(dF) == length(F)-1"
     P = F[1].P
@@ -5950,8 +5626,8 @@ function verify_upset_resolution(F::AbstractVector{<:UpsetPresentation{K}},
                 delta_prev = dF[k-1]  # U_k -> U_{k-1}
                 delta_next = dF[k]    # U_{k+1} -> U_k
 
-                r_prev = isempty(active_km1) ? 0 : _rank_restricted_field(field, delta_prev, active_k, active_km1)
-                r_next = isempty(active_kp1) ? 0 : _rank_restricted_field(field, delta_next, active_kp1, active_k)
+                r_prev = isempty(active_km1) ? 0 : FieldLinAlg.rank_restricted(delta_prev, active_k, active_km1)
+                r_next = isempty(active_kp1) ? 0 : FieldLinAlg.rank_restricted(delta_next, active_kp1, active_k)
 
                 if r_prev + r_next != dim_mid
                     error("Upset resolution: vertex q=$q fails exactness at degree k=$(k-1): rank(prev)=$r_prev, rank(next)=$r_next, dim=$dim_mid")
@@ -5983,7 +5659,6 @@ function verify_downset_resolution(E::AbstractVector{<:DownsetCopresentation{K}}
                                   check_d2::Bool = true,
                                   check_exactness::Bool = true,
                                   check_connected::Bool = true) where {K}
-    field = (E[1].H === nothing) ? field_from_eltype(K) : E[1].H.field
 
     @assert length(dE) == length(E) - 1 "verify_downset_resolution: expected length(dE) == length(E)-1"
     P = E[1].P
@@ -6040,8 +5715,8 @@ function verify_downset_resolution(E::AbstractVector{<:DownsetCopresentation{K}}
                 rho_prev = dE[k-1]  # D_{k-1} -> D_k
                 rho_next = dE[k]    # D_k -> D_{k+1}
 
-                r_prev = isempty(active_km1) ? 0 : _rank_restricted_field(field, rho_prev, active_k, active_km1)
-                r_next = isempty(active_kp1) ? 0 : _rank_restricted_field(field, rho_next, active_kp1, active_k)
+                r_prev = isempty(active_km1) ? 0 : FieldLinAlg.rank_restricted(rho_prev, active_k, active_km1)
+                r_next = isempty(active_kp1) ? 0 : FieldLinAlg.rank_restricted(rho_next, active_kp1, active_k)
 
                 if r_prev + r_next != dim_mid
                     error("Downset resolution: vertex q=$q fails exactness at degree k=$(k-1): rank(prev)=$r_prev, rank(next)=$r_next, dim=$dim_mid")

@@ -135,61 +135,7 @@ end
                         typeof(M.field), typeof(M.phi), typeof(N.phi)), UInt(0)))
 end
 
-function _hcat_signed_sparse(T::SparseMatrixCSC{K,Int},
-                             S::SparseMatrixCSC{K,Int}) where {K}
-    mT, nT = size(T)
-    mS, nS = size(S)
-    mT == mS || error("_hcat_signed_sparse: row mismatch $mT vs $mS")
-
-    nnzT = nnz(T)
-    nnzS = nnz(S)
-    colptr = Vector{Int}(undef, nT + nS + 1)
-    rowval = Vector{Int}(undef, nnzT + nnzS)
-    nzval = Vector{K}(undef, nnzT + nnzS)
-
-    p = 1
-    colptr[1] = 1
-    @inbounds for j in 1:nT
-        firstptr = T.colptr[j]
-        lastptr = T.colptr[j + 1] - 1
-        if firstptr <= lastptr
-            len = lastptr - firstptr + 1
-            copyto!(rowval, p, T.rowval, firstptr, len)
-            copyto!(nzval, p, T.nzval, firstptr, len)
-            p += len
-        end
-        colptr[j + 1] = p
-    end
-    @inbounds for j in 1:nS
-        firstptr = S.colptr[j]
-        lastptr = S.colptr[j + 1] - 1
-        if firstptr <= lastptr
-            len = lastptr - firstptr + 1
-            copyto!(rowval, p, S.rowval, firstptr, len)
-            for t in 0:(len - 1)
-                nzval[p + t] = -S.nzval[firstptr + t]
-            end
-            p += len
-        end
-        colptr[nT + j + 1] = p
-    end
-    return SparseMatrixCSC(mT, nT + nS, colptr, rowval, nzval)
-end
-
-@inline function _rank_hcat_signed(field::AbstractCoeffField,
-                                   T::SparseMatrixCSC,
-                                   S::SparseMatrixCSC)
-    return FieldLinAlg.rank(field, _hcat_signed_sparse(T, S))
-end
-
-@inline function _rank_hcat_signed(field::AbstractCoeffField,
-                                   T::AbstractMatrix,
-                                   S::AbstractMatrix)
-    return FieldLinAlg.rank(field, hcat(T, -S))
-end
-
-@inline function _rank_hcat_signed_workspace!(field::AbstractCoeffField,
-                                              out::AbstractMatrix{K},
+@inline function _rank_hcat_signed_workspace!(out::AbstractMatrix{K},
                                               T::AbstractMatrix{K},
                                               S::AbstractMatrix{K}) where {K}
     m, nT = size(T)
@@ -209,44 +155,7 @@ end
             out[i, jj] = -S[i, j]
         end
     end
-    return FieldLinAlg.rank(field, out)
-end
-
-function _build_sparse_hcat_workspace(T::SparseMatrixCSC{K,Int},
-                                      S::SparseMatrixCSC{K,Int}) where {K}
-    mT, nT = size(T)
-    mS, nS = size(S)
-    mT == mS || error("_build_sparse_hcat_workspace: row mismatch $mT vs $mS")
-
-    nnzT = nnz(T)
-    nnzS = nnz(S)
-    colptr = Vector{Int}(undef, nT + nS + 1)
-    rowval = Vector{Int}(undef, nnzT + nnzS)
-    nzval = Vector{K}(undef, nnzT + nnzS)
-
-    p = 1
-    colptr[1] = 1
-    @inbounds for j in 1:nT
-        firstptr = T.colptr[j]
-        lastptr = T.colptr[j + 1] - 1
-        len = lastptr - firstptr + 1
-        if len > 0
-            copyto!(rowval, p, T.rowval, firstptr, len)
-            p += len
-        end
-        colptr[j + 1] = p
-    end
-    @inbounds for j in 1:nS
-        firstptr = S.colptr[j]
-        lastptr = S.colptr[j + 1] - 1
-        len = lastptr - firstptr + 1
-        if len > 0
-            copyto!(rowval, p, S.rowval, firstptr, len)
-            p += len
-        end
-        colptr[nT + j + 1] = p
-    end
-    return SparseMatrixCSC(mT, nT + nS, colptr, rowval, nzval), nnzT
+    return FieldLinAlg.rank(out)
 end
 
 function _build_sparse_row_plan(A::SparseMatrixCSC{K,Int}) where {K}
@@ -346,58 +255,8 @@ end
     return row
 end
 
-@inline function _rank_hcat_signed_sparse_workspace!(field::AbstractCoeffField,
-                                                     out::SparseMatrixCSC{K,Int},
-                                                     T::SparseMatrixCSC{K,Int},
-                                                     S::SparseMatrixCSC{K,Int},
-                                                     nnzT::Int) where {K}
-    nnzT == nnz(T) || error("_rank_hcat_signed_sparse_workspace!: nnzT mismatch")
-    nnzS = nnz(S)
-    nz = out.nzval
-    @inbounds begin
-        copyto!(nz, 1, T.nzval, 1, nnzT)
-        for i in 1:nnzS
-            nz[nnzT + i] = -S.nzval[i]
-        end
-    end
-    return FieldLinAlg.rank(field, out)
-end
-
-@inline function _rank_hcat_signed_sparse_workspace_with_prefix_rank!(
-    field::AbstractCoeffField,
-    out::SparseMatrixCSC{K,Int},
-    L::SparseMatrixCSC{K,Int},
-    R::SparseMatrixCSC{K,Int},
-    nnzL::Int,
-    left_cols::Int,
-) where {K}
-    nnzL == nnz(L) || error("_rank_hcat_signed_sparse_workspace_with_prefix_rank!: nnzL mismatch")
-    nnzR = nnz(R)
-    nz = out.nzval
-    @inbounds begin
-        copyto!(nz, 1, L.nzval, 1, nnzL)
-        for i in 1:nnzR
-            nz[nnzL + i] = -R.nzval[i]
-        end
-    end
-
-    m, n = size(out)
-    if m == 0 || n == 0
-        return 0, 0
-    end
-    red = FieldLinAlg._SparseRREF{K}(n)
-    rows = FieldLinAlg._sparse_rows(out)
-    maxrank = min(m, n)
-    rleft = 0
-    @inbounds for i in 1:m
-        if FieldLinAlg._sparse_rref_push_homogeneous!(red, rows[i])
-            red.pivot_cols[end] <= left_cols && (rleft += 1)
-            length(red.pivot_cols) == maxrank && break
-        end
-    end
-    return length(red.pivot_cols), rleft
-end
-
+# Reduce the two blocks a row at a time. Pivots in the first block also
+# determine its rank, so only the second block needs a separate reduction.
 @inline function _rank_hcat_signed_sparse_rowplans_with_side_rank!(
     union_red::FieldLinAlg._SparseREF{K},
     side_red::FieldLinAlg._SparseREF{K},
@@ -467,19 +326,6 @@ end
         end
     end
     return 0
-end
-
-@inline function _hom_intersection_dim(field::AbstractCoeffField,
-                                       T::AbstractMatrix,
-                                       S::AbstractMatrix,
-                                       rT::Int,
-                                       rS::Int)
-    (rT == 0 || rS == 0) && return 0
-    BT = FieldLinAlg.colspace(field, T)
-    BS = FieldLinAlg.colspace(field, S)
-    (size(BT, 2) == 0 || size(BS, 2) == 0) && return 0
-    rUnion = FieldLinAlg.rank(field, hcat(BT, BS))
-    return rT + rS - rUnion
 end
 
 "Undirected adjacency of the Hasse cover graph."
@@ -1048,9 +894,9 @@ function _hom_dimension_dense_idx_path(M::FringeModule{K},
         S[plan.s_rows[i], plan.s_cols[i]] += v
     end
 
-    rT = FieldLinAlg.rank(M.field, T)
-    rS = FieldLinAlg.rank(M.field, S)
-    rBig = _rank_hcat_signed_workspace!(M.field, plan.bigbuf, T, S)
+    rT = FieldLinAlg.rank(T)
+    rS = FieldLinAlg.rank(S)
+    rBig = _rank_hcat_signed_workspace!(plan.bigbuf, T, S)
     dimKer_big = (plan.V1_dim + plan.V2_dim) - rBig
     dimKer_T = plan.V1_dim - rT
     dimKer_S = plan.V2_dim - rS
@@ -1179,8 +1025,6 @@ function _build_sparse_hom_plan(M::FringeModule{K},
     S = SparseMatrixCSC(W_dim, length(V2), s_colptr, s_rowval, s_nzval)
     s_rows = _build_sparse_row_plan(S)
 
-    hcat_buf, nnzT = _build_sparse_hcat_workspace(T, S)
-    hcat_buf_rev, nnzS = _build_sparse_hcat_workspace(S, T)
     union_row = FieldLinAlg.SparseRow{K}()
     side_row = FieldLinAlg.SparseRow{K}()
     return _FringeSparsePlan{K}(W_dim, V1, V2, w_index, w_data, nUM, nDN,
@@ -1188,8 +1032,6 @@ function _build_sparse_hom_plan(M::FringeModule{K},
                                 t_rows, s_rows,
                                 t_nzptr, s_nzptr,
                                 t_nzptr_max, s_nzptr_max,
-                                hcat_buf, hcat_buf_rev,
-                                nnzT, nnzS,
                                 FieldLinAlg._SparseREF{K}(size(T, 2) + size(S, 2)),
                                 FieldLinAlg._SparseREF{K}(size(T, 2)),
                                 FieldLinAlg._SparseREF{K}(size(S, 2)),

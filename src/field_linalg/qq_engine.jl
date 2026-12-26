@@ -7,7 +7,7 @@
 # Owns:
 #   - QQ rank/rref/nullspace/solve kernels,
 #   - Nemo/modular QQ accelerators and crossover helpers,
-#   - QQ-specific restricted-word and full-column factor paths.
+#   - QQ full-column factor paths.
 # Does not own:
 #   - public API wrappers,
 #   - backend-choice policy,
@@ -96,36 +96,10 @@ end
 _rank_backend(A::AbstractMatrix{QQ}) = length(last(_rrefQQ(A; pivots=true)))
 
 _rankQQ(A::AbstractMatrix{QQ}) = _rank_backend(_to_backend_matrix(A))
-_rankQQ(A::AbstractMatrix{Float64}) = _rankQQ(Matrix{QQ}(A))
 
 function _nullspace_backend(A::AbstractMatrix{QQ})
-    R, pivs = _rrefQQ(A; pivots=true)
-    m, n = size(R)
-
-    # pivs is increasing; compute free cols without allocating a Set.
-    free = Int[]
-    piv_i = 1
-    npiv = length(pivs)
-    @inbounds for j in 1:n
-        if piv_i <= npiv && pivs[piv_i] == j
-            piv_i += 1
-        else
-            push!(free, j)
-        end
-    end
-
-    isempty(free) && return zeros(QQ, n, 0)
-
-    B = zeros(QQ, n, length(free))
-    @inbounds for (k, jf) in enumerate(free)
-        B[jf, k] = 1
-        for (i, jp) in enumerate(pivs)
-            # B is already zero here. Negating a rational zero allocates BigInts.
-            r = R[i, jf]
-            iszero(r) || (B[jp, k] = -r)
-        end
-    end
-    return B
+    R, pivots = _rrefQQ(A)
+    return _kernel_from_rref(R, pivots)
 end
 
 _nullspaceQQ(A::AbstractMatrix{QQ}) = _nullspace_backend(_to_backend_matrix(A))
@@ -252,22 +226,8 @@ end
 
 # Sparse pivot columns via sparse RREF streaming
 function _pivot_columnsQQ(A::SparseMatrixCSC{QQ,Int})
-    m, n = size(A)
-    if m == 0 || n == 0
-        return Int[]
-    end
-    R = _SparseRREF{QQ}(n)
-    rows = _sparse_rows(A)
-    maxrank = min(m, n)
-    for i in 1:m
-        _sparse_rref_push_homogeneous!(R, rows[i])
-        if length(R.pivot_cols) == maxrank
-            break
-        end
-    end
-    return Tuple(sort!(copy(R.pivot_cols)))
+    return Tuple(sort!(_sparse_elimination(A).pivot_cols))
 end
-
 
 # Avoid densification for transpose/adjoint sparse wrappers
 _pivot_columnsQQ(A::Transpose{QQ,<:SparseMatrixCSC{QQ,Int}}) = _pivot_columnsQQ(sparse(A))
@@ -817,26 +777,7 @@ end
 # light has an outsized impact on overall library performance.
 # ---------------------------------------------------------------------------
 
-
-
-function _rankQQ(A::SparseMatrixCSC{QQ,Int})
-    m, n = size(A)
-    if m == 0 || n == 0
-        return 0
-    end
-
-    R = _SparseRREF{QQ}(n)
-    rows = _sparse_rows(A)
-
-    maxrank = min(m, n)
-    for i in 1:m
-        _sparse_rref_push_homogeneous!(R, rows[i])
-        if _rref_rank(R) == maxrank
-            break
-        end
-    end
-    return _rref_rank(R)
-end
+_rankQQ(A::SparseMatrixCSC{QQ,Int}) = _rref_rank(_sparse_elimination(A))
 
 # Rational reconstruction uses small-prime Int kernels. Actual Fp arithmetic
 # supports all Int-sized primes; these auxiliary probes deliberately stay in
@@ -963,182 +904,13 @@ function _solve_fullcolumn_modp(B::AbstractMatrix{QQ}, Y::AbstractVecOrMat{QQ}, 
     return want_vec ? vec(X) : X
 end
 
-function _nullspaceQQ(A::SparseMatrixCSC{QQ,Int})
-    m, n = size(A)
-    R = _SparseRREF{QQ}(n)
-    rows = _sparse_rows(A)
-    for i in 1:m
-        _sparse_rref_push_homogeneous!(R, rows[i])
-    end
-    return _nullspace_from_pivots(R, n)
-end
+_nullspaceQQ(A::SparseMatrixCSC{QQ,Int}) = _sparse_kernel(A)
 
 # Avoid densification for transpose/adjoint sparse wrappers
 _nullspaceQQ(A::Transpose{QQ,<:SparseMatrixCSC{QQ,Int}}) = _nullspaceQQ(sparse(A))
 _nullspaceQQ(A::Adjoint{QQ,<:SparseMatrixCSC{QQ,Int}})  = _nullspaceQQ(sparse(A))
-_rankQQ(A::Transpose{QQ,<:SparseMatrixCSC{QQ,Int}}) = _rankQQ(sparse(A))
-_rankQQ(A::Adjoint{QQ,<:SparseMatrixCSC{QQ,Int}})  = _rankQQ(sparse(A))
-
-function _rankQQ_restricted(
-    A::SparseMatrixCSC{QQ,Int},
-    rows::AbstractVector{Int},
-    cols::AbstractVector{Int};
-    check::Bool=false,
-)::Int
-    nr = length(rows)
-    nc = length(cols)
-    if nr == 0 || nc == 0
-        return 0
-    end
-
-    if check
-        m, n = size(A)
-        for r in rows
-            @assert 1 <= r <= m
-        end
-        for c in cols
-            @assert 1 <= c <= n
-        end
-    end
-
-    m, _ = size(A)
-    loc = _build_row_locator(rows, m)
-
-    row_idx = [Int[] for _ in 1:nr]
-    row_val = [QQ[] for _ in 1:nr]
-
-    # Iterate over selected columns once. We remap columns to local indices
-    # 1..nc so the RREF builder does not need to allocate pivot_pos of length
-    # size(A,2) when only a small subset is used.
-    @inbounds for (jloc, col) in enumerate(cols)
-        for ptr in A.colptr[col]:(A.colptr[col + 1] - 1)
-            r = A.rowval[ptr]
-            i = _row_lookup(loc, r)
-            if i != 0
-                v = A.nzval[ptr]
-                if !iszero(v)
-                    push!(row_idx[i], jloc)
-                    push!(row_val[i], v)
-                end
-            end
-        end
-    end
-
-    R = _SparseRREF{QQ}(nc)
-    maxrank = min(nr, nc)
-    for i in 1:nr
-        _sparse_rref_push_homogeneous!(R, SparseRow{QQ}(row_idx[i], row_val[i]))
-        if _rref_rank(R) == maxrank
-            break
-        end
-    end
-    return _rref_rank(R)
-end
-
-function _rank_restricted_sparse_generic(
-    A::SparseMatrixCSC{K,Int},
-    rows::AbstractVector{Int},
-    cols::AbstractVector{Int};
-    check::Bool=false,
-)::Int where {K}
-    nr = length(rows)
-    nc = length(cols)
-    if nr == 0 || nc == 0
-        return 0
-    end
-
-    if check
-        m, n = size(A)
-        for r in rows
-            @assert 1 <= r <= m
-        end
-        for c in cols
-            @assert 1 <= c <= n
-        end
-    end
-
-    m, _ = size(A)
-    loc = _build_row_locator(rows, m)
-
-    row_idx = [Int[] for _ in 1:nr]
-    row_val = [K[] for _ in 1:nr]
-
-    @inbounds for (jloc, col) in enumerate(cols)
-        for ptr in A.colptr[col]:(A.colptr[col + 1] - 1)
-            r = A.rowval[ptr]
-            i = _row_lookup(loc, r)
-            if i != 0
-                v = A.nzval[ptr]
-                if !iszero(v)
-                    push!(row_idx[i], jloc)
-                    push!(row_val[i], v)
-                end
-            end
-        end
-    end
-
-    R = _SparseRREF{K}(nc)
-    maxrank = min(nr, nc)
-    for i in 1:nr
-        _sparse_rref_push_homogeneous!(R, SparseRow{K}(row_idx[i], row_val[i]))
-        if _rref_rank(R) == maxrank
-            break
-        end
-    end
-    return _rref_rank(R)
-end
-
-function _sparse_extract_restricted(
-    A::SparseMatrixCSC{T,Int},
-    rows::AbstractVector{Int},
-    cols::AbstractVector{Int};
-    check::Bool=false,
-) where {T}
-    nr = length(rows)
-    nc = length(cols)
-    if nr == 0 || nc == 0
-        return spzeros(T, nr, nc)
-    end
-
-    if check
-        m, n = size(A)
-        for r in rows
-            @assert 1 <= r <= m
-        end
-        for c in cols
-            @assert 1 <= c <= n
-        end
-    end
-
-    m, _ = size(A)
-    loc = _build_row_locator(rows, m)
-
-    I = Int[]
-    J = Int[]
-    V = T[]
-    sizehint!(I, nnz(A))
-    sizehint!(J, nnz(A))
-    sizehint!(V, nnz(A))
-
-    @inbounds for (jloc, col) in enumerate(cols)
-        for ptr in A.colptr[col]:(A.colptr[col + 1] - 1)
-            r = A.rowval[ptr]
-            i = _row_lookup(loc, r)
-            if i != 0
-                v = A.nzval[ptr]
-                if !iszero(v)
-                    push!(I, i)
-                    push!(J, jloc)
-                    push!(V, v)
-                end
-            end
-        end
-    end
-
-    return sparse(I, J, V, nr, nc)
-end
-
-
+_rankQQ(A::Transpose{QQ,<:SparseMatrixCSC{QQ,Int}}) = _rankQQ(parent(A))
+_rankQQ(A::Adjoint{QQ,<:SparseMatrixCSC{QQ,Int}})  = _rankQQ(parent(A))
 
 """
     _rank_modp_sparse(A::SparseMatrixCSC{QQ}, p::Int) -> Int

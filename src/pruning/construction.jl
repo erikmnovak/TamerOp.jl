@@ -57,19 +57,19 @@ function _prepare(M,epsilon,budget)
 end
 
 # Columns in the domain whose image lies in col(B), including ker(A).
-function _preimage(field,A,B)
-    N=FieldLinAlg.nullspace(field,hcat(A,-B))
-    return Matrix(FieldLinAlg.colspace(field,N[1:size(A,2),:]))
+function _preimage(A,B)
+    N=FieldLinAlg.nullspace(hcat(A,-B))
+    return Matrix(FieldLinAlg.colspace(N[1:size(A,2),:]))
 end
 
 function _pair(field,t,fs)
     K=eltype(t); n=size(t,2)
     I=eye(field,n); icount=0
     for iteration in 1:n+1
-        image=FieldLinAlg.colspace(field,t*I)
+        image=FieldLinAlg.colspace(t*I)
         J=I
         for f in fs
-            J=J*_preimage(field,f*J,image)
+            J=J*_preimage(f*J,image)
         end
         size(J,2)==size(I,2) && break
         I=J;icount+=1
@@ -83,7 +83,7 @@ function _pair(field,t,fs)
         for f in fs
             images=hcat(images,f*I*kernel)
         end
-        J=_preimage(field,tI,FieldLinAlg.colspace(field,images))
+        J=_preimage(tI,FieldLinAlg.colspace(images))
         size(J,2)==size(kernel,2) && break
         kernel=J;kcount+=1
     end
@@ -93,7 +93,7 @@ end
 function _subobject(M::PModule{K},columns) where K
     maps=Dict{Tuple{Int,Int},Matrix{K}}()
     for (u,v) in cover_edges(M.Q)
-        maps[u,v]=FieldLinAlg.solve_fullcolumn(M.field,columns[v],M.edge_maps[u,v]*columns[u])
+        maps[u,v]=FieldLinAlg.solve_fullcolumn(columns[v],M.edge_maps[u,v]*columns[u])
     end
     S=PModule{K}(M.Q,[size(B,2) for B in columns],maps;field=M.field)
     inclusion=PMorphism(S,M,columns)
@@ -108,7 +108,7 @@ function epsilon_pruning(M::RectilinearModule,epsilon;budget=InterleavingBudget(
     pairs=[_pair(A.field,t.comps[v],[f.comps[v] for f in H]) for v in eachindex(A.dims)]
     Is=Matrix{K}[p[1] for p in pairs]; Ks=Matrix{K}[p[2] for p in pairs]
     I=_subobject(A,Is)
-    Kcoords=Matrix{K}[FieldLinAlg.solve_fullcolumn(A.field,Is[v],Ks[v]) for v in eachindex(Is)]
+    Kcoords=Matrix{K}[FieldLinAlg.solve_fullcolumn(Is[v],Ks[v]) for v in eachindex(Is)]
     kernel=_subobject(submodule_object(I),Kcoords)
     Q,q=quotient_with_projection(kernel)
     U=RectilinearModule(Q,encoding_axes(R);domain=M.domain,budget,

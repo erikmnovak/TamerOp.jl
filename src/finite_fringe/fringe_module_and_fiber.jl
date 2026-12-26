@@ -41,8 +41,7 @@ the matrix `phi` records the presentation coefficients.
 
 # Best practices
 
-- Use the public constructor `FringeModule{K}(P, U, D, phi; field=...)` rather
-  than constructing this parametric type directly.
+- Use `FringeModule(P, U, D, phi)` to infer the coefficient field from `phi`.
 - Use `one_by_one_fringe(...)` for simple interval-like examples and tests.
 - Use semantic accessors such as `birth_upsets`, `death_downsets`,
   `fringe_coefficients`, `fiber_dimension`, and `hom_dimension` rather than
@@ -69,7 +68,7 @@ struct FringeModule{K, P<:AbstractPoset, F<:AbstractCoeffField, MAT<:AbstractMat
                                      D::Vector{Downset{P}},
                                      phi::MAT) where {K, P<:AbstractPoset, F<:AbstractCoeffField, MAT<:AbstractMatrix{K}}
         @assert size(phi,1) == length(D) && size(phi,2) == length(U)
-        coeff_type(field) == K || error("FringeModule: coeff_type(field) != K")
+        _check_field(K, field)
 
         idx = _should_build_fiber_query_index(Pobj, U, D) ?
             _build_fiber_query_index(Pobj, U, D) : nothing
@@ -456,9 +455,11 @@ end
 end
 
 """
-    FringeModule{K}(P, U, D, phi; field) -> FringeModule{K}
+    FringeModule(P, U, D, phi; field=field_from_eltype(eltype(phi)))
+    FringeModule{K}(P, U, D, phi; field=field_from_eltype(K))
 
-Construct a finite-fringe module over the coefficient field `field`.
+Construct a fringe module over the field determined by the entries of
+`phi`. The element type determines the field even for an empty matrix.
 
 # Inputs
 
@@ -467,8 +468,7 @@ Construct a finite-fringe module over the coefficient field `field`.
 - `D`: vector of death downsets.
 - `phi::AbstractMatrix{K}`: coefficient matrix with rows indexed by `D` and
   columns indexed by `U`.
-- `field::AbstractCoeffField`: explicit coefficient field. This keyword is
-  required on the canonical constructor so the field contract stays explicit.
+- An optional `field` must agree with the coefficient type `K`.
 
 # Output
 
@@ -488,8 +488,7 @@ Construct a finite-fringe module over the coefficient field `field`.
 
 # Best practices
 
-- Pass an explicit `field=` keyword even when `K` already determines the scalar
-  type; this keeps examples mathematically explicit and avoids hidden defaults.
+- Use `change_field` to convert a presentation to a different coefficient field.
 - This constructor expects already-closed `Upset` and `Downset` objects. It
   does not close generator sets for you.
 - For hand-built data, run `check_fringe_module(M)` after construction if you
@@ -512,17 +511,22 @@ julia> D = [FF.principal_downset(P, 2)];
 
 julia> phi = reshape([QQ(1)], 1, 1);
 
-julia> M = FF.FringeModule{QQ}(P, U, D, phi; field=TamerOp.CoreModules.QQField());
+julia> M = FF.FringeModule(P, U, D, phi);
 
 julia> Tuple(dimensions(M).fibers)
 (0, 1, 0)
 ```
 """
+function FringeModule(P::AbstractPoset, U::AbstractVector{<:Upset}, D::AbstractVector{<:Downset},
+                      phi::AbstractMatrix{K}; field::AbstractCoeffField=field_from_eltype(K)) where {K}
+    return FringeModule{K}(P, U, D, phi; field)
+end
+
 function FringeModule{K}(P::PT,
                          Uin::AbstractVector{<:Upset},
                          Din::AbstractVector{<:Downset},
                          phi::AbstractMatrix{K};
-                         field::AbstractCoeffField) where {K,PT<:AbstractPoset}
+                         field::AbstractCoeffField=field_from_eltype(K)) where {K,PT<:AbstractPoset}
     F = typeof(field)
     U = _coerce_upsets(P, Uin)
     D = _coerce_downsets(P, Din)
@@ -530,8 +534,8 @@ function FringeModule{K}(P::PT,
 end
 
 """
-    one_by_one_fringe(P, U, D, scalar; field=QQField()) -> FringeModule
-    one_by_one_fringe(P, U_mask, D_mask, scalar; field=QQField()) -> FringeModule
+    one_by_one_fringe(P, U, D, scalar; field) -> FringeModule
+    one_by_one_fringe(P, U_mask, D_mask, scalar; field) -> FringeModule
 
 Construct the simplest nontrivial finite-fringe module: a `1 x 1` presentation.
 
@@ -551,8 +555,8 @@ Equivalently, the presentation matrix is the `1 x 1` matrix `[scalar]`.
 - `U::Upset` or `U_mask::AbstractVector{Bool}`: generator support.
 - `D::Downset` or `D_mask::AbstractVector{Bool}`: relation support.
 - `scalar`: the unique matrix entry.
-- `field::AbstractCoeffField=QQField()`: coefficient field used to coerce the
-  scalar and construct the matrix.
+- An existing prime field element retains its field. Other scalars default to
+  `QQField()`. Pass `field` to coerce the scalar during construction.
 
 # Output
 
@@ -599,11 +603,11 @@ julia> Tuple(dimensions(M).fibers)
 ```
 """
 function one_by_one_fringe(P::AbstractPoset, U::Upset, D::Downset, scalar::K;
-                           field::AbstractCoeffField=QQField()) where {K}
+                           field::AbstractCoeffField=_scalar_field(K)) where {K}
     s = coerce(field, scalar)
     phi = spzeros(typeof(s), 1, 1)
     phi[1, 1] = s
-    return FringeModule{typeof(s)}(P, [U], [D], phi; field=field)
+    return FringeModule(P, [U], [D], phi)
 end
 
 # ------------------ mask-based convenience overloads ------------------
@@ -620,10 +624,10 @@ function one_by_one_fringe(P::FinitePoset,
                            U_mask::AbstractVector{Bool},
                            D_mask::AbstractVector{Bool},
                            scalar::K;
-                           field::AbstractCoeffField=QQField()) where {K}
+                           field::AbstractCoeffField=_scalar_field(K)) where {K}
     Um = _coerce_bool_mask(P, U_mask, "Upset")
     Dm = _coerce_bool_mask(P, D_mask, "Downset")
-    return one_by_one_fringe(P, Upset(P, Um), Downset(P, Dm), coerce(field, scalar); field=field)
+    return one_by_one_fringe(P, Upset(P, Um), Downset(P, Dm), scalar; field)
 end
 
 
@@ -935,7 +939,7 @@ function fiber_dimension(M::FringeModule{K}, q::Int) where {K}
             dims[q] = 0
             return 0
         end
-        d = FieldLinAlg.rank_restricted_words(M.field, M.phi,
+        d = FieldLinAlg.rank_restricted_words(M.phi,
                                               row_words, col_words, nr, nc;
                                               nrows=size(M.phi, 1),
                                               ncols=size(M.phi, 2))
@@ -951,7 +955,7 @@ function fiber_dimension(M::FringeModule{K}, q::Int) where {K}
     end
     cols = @view idx.col_idx[clo:chi]
     rows = @view idx.row_idx[rlo:rhi]
-    d = FieldLinAlg.rank_restricted(M.field, M.phi, rows, cols)
+    d = FieldLinAlg.rank_restricted(M.phi, rows, cols)
     dims[q] = d
     return d
 end

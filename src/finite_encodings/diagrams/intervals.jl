@@ -78,7 +78,7 @@ function Modules._restricted_diagram(M::_FringeIntervals{K}, P, labels) where K
     for (a,b) in FiniteFringe.cover_edges(P)
         maps[a,b] = _interval_arrow(K, bases[a], bases[b])
     end
-    return PModule{K}(P, M.dims[labels], maps; field=M.field)
+    return PModule{K}(P, M.dims[labels], maps)
 end
 
 # Reuse the sparse identity while the basis remains unchanged.
@@ -106,7 +106,7 @@ function materialize_module(M::_FringeIntervals{K}) where K
         union!(active, starts[p+1])
         maps[p,p+1] = _interval_arrow(K, prev, collect(active))
     end
-    M.cached_module = PModule{K}(M.Q, copy(M.dims), maps; field=M.field)
+    M.cached_module = PModule{K}(M.Q, copy(M.dims), maps)
     return M.cached_module
 end
 

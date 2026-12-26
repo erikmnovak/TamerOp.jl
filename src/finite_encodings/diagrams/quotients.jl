@@ -199,8 +199,8 @@ function _inverse_map(F,M)
     if issparse(M) && nnz(M)==n && all(i->M[i,i]==one(eltype(M)),1:n)
         return M
     end
-    FieldLinAlg.rank(F,M)==n || _encoding_error("singular contracted map")
-    return FieldLinAlg.solve_fullcolumn(F, Matrix(M), Matrix(_identity_map(F,n));cache=false)
+    FieldLinAlg.rank(M)==n || _encoding_error("singular contracted map")
+    return FieldLinAlg.solve_fullcolumn(Matrix(M), Matrix(_identity_map(F,n));cache=false)
 end
 
 # At each threshold the vectors with weight at most that threshold form a

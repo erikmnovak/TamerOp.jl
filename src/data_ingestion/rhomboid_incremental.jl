@@ -49,7 +49,7 @@ function _rhomboid_incremental_top!(visit!, X::Matrix{QQ}, dimension::Int,
     # coordinates of the lifted hull. Keep the full original squared norm,
     # so this projection does not change the Euclidean distance function.
     differences = QQ[X[i, axis] - X[1, axis] for i in 2:n, axis in 1:ambient]
-    _, coordinate_columns = FieldLinAlg.rref(QQField(), differences)
+    coordinate_columns = FieldLinAlg.pivot_columns(differences)
     length(coordinate_columns) == dimension || error("Inconsistent rhomboid affine dimension.")
     squared_norms = QQ[sum(X[i, axis]^2 for axis in 1:ambient; init=zero(QQ)) for i in 1:n]
     # A top rhomboid has d+1 on-sphere sites, hence anchor at most n-d-1.

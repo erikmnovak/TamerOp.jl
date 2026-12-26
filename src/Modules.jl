@@ -1,7 +1,7 @@
 module Modules
 
 using SparseArrays, LinearAlgebra
-using ..CoreModules: _TaskLocalCache, _task_local!, _task_local_context, _clear_task_local!, QQ, AbstractCoeffField, QQField, PrimeField,
+using ..CoreModules: _check_field, _TaskLocalCache, _task_local!, _task_local_context, _clear_task_local!, QQ, AbstractCoeffField, QQField, PrimeField,
     BackendMatrix, coeff_type, field_from_eltype, eye, coerce
 using ..Options: ModuleOptions
 import ..CoreModules: change_field, _append_scaled_triplets!
@@ -446,7 +446,7 @@ struct _MapLeqManyBatchStats
 end
 
 """
-    PModule{K}(Q, dims, edge_maps; field=..., check_sizes=true)
+    PModule(Q, dims, edge_maps; check_sizes=true)
 
 A module over a finite poset `Q`, viewed as a functor `Q -> Vec_K`.
 
@@ -627,10 +627,12 @@ end
 end
 
 """
+    PModule(Q, dims, edge_maps; check_sizes=true, opts=ModuleOptions())
     PModule{K}(Q, dims, edge_maps; check_sizes=true, opts=ModuleOptions())
 
-Construct a `PModule` over coefficient type `K`. `edge_maps` may be a dict or
-any mapping supporting `(u,v)` keys. Missing cover maps become zero maps.
+Infer the coefficient type from the edge matrices. A typed dictionary or
+store determines the field even when it has no edges. For an empty dictionary
+with no coefficient type, supply `K` or `field`. Missing cover maps are zero.
 `opts.cache` can reuse a `CoverCache` belonging to `Q`. The trusted-input
 `check_sizes=false` opt-out applies to construction, including an existing map
 store; structure-map queries retain their index and comparability checks.
@@ -640,30 +642,36 @@ function PModule{K}(Q::AbstractPoset, dims::Vector{Int}, edge_maps;
                     opts::ModuleOptions=ModuleOptions(),
                     field::AbstractCoeffField=field_from_eltype(K)) where {K}
     check_sizes, cache = _module_constructor_options(Q, dims, check_sizes, opts)
-    coeff_type(field) == K || error("PModule: coeff_type(field) != K")
+    _check_field(K, field)
     MatT = _pmodule_mat_type(K, edge_maps, field)
     store = CoverEdgeMapStore{K,MatT}(Q, dims, edge_maps; cache=cache, check_sizes=check_sizes)
-    ds_stats = _build_direct_sum_edge_stats(dims, store)
-    QT = typeof(Q)
-    return PModule{K, typeof(field), MatT, QT}(field, Q, dims, store, ds_stats,
-                                               _new_map_leq_memo(MatT),
-                                               _new_map_leq_dense_memo(MatT, nvertices(Q)),
-                                               _new_map_pred_slot_memo(),
-                                               _new_map_pred_slot_dense_memo(nvertices(Q)),
-                                               _new_map_leq_many_plan_cache(),
-                                               _new_map_leq_many_batch_plan_cache(),
-                                               _new_map_leq_many_batch_last_cache(),
-                                               _new_map_leq_many_plan_arena(),
-                                               _new_map_leq_scratch(K),
-                                               _new_identity_compose(MatT),
-                                               _new_map_leq_last_pair_cache(K, MatT))
+    return _pmodule_from_store(Q, dims, store, field)
 end
 
-# rebase existing store to this poset (important for ChangeOfPosets)
+# Both new and reused stores get one set of query workspaces.
+function _pmodule_from_store(Q, dims, store::CoverEdgeMapStore{K,MatT}, field) where {K,MatT}
+    ds_stats = _build_direct_sum_edge_stats(dims, store)
+    return PModule{K,typeof(field),MatT,typeof(Q)}(
+        field, Q, dims, store, ds_stats,
+        _new_map_leq_memo(MatT),
+        _new_map_leq_dense_memo(MatT, nvertices(Q)),
+        _new_map_pred_slot_memo(),
+        _new_map_pred_slot_dense_memo(nvertices(Q)),
+        _new_map_leq_many_plan_cache(),
+        _new_map_leq_many_batch_plan_cache(),
+        _new_map_leq_many_batch_last_cache(),
+        _new_map_leq_many_plan_arena(),
+        _new_map_leq_scratch(K),
+        _new_identity_compose(MatT),
+        _new_map_leq_last_pair_cache(K, MatT))
+end
+
+# Reuse a store after validating it against the requested poset.
 function PModule{K}(Q::AbstractPoset, dims::Vector{Int}, store::CoverEdgeMapStore{K,MatT};
                     check_sizes::Bool=true,
                     opts::ModuleOptions=ModuleOptions(),
                     field::AbstractCoeffField=field_from_eltype(K)) where {K,MatT<:AbstractMatrix{K}}
+    _check_field(K, field)
     check_sizes, cache = _module_constructor_options(Q, dims, check_sizes, opts)
     cc = cache === nothing ? _get_cover_cache(Q) : cache
     if MatT == Matrix{K} && _should_backendize_maps(field, store)
@@ -675,55 +683,32 @@ function PModule{K}(Q::AbstractPoset, dims::Vector{Int}, store::CoverEdgeMapStor
         return PModule{K}(Q, dims, dense_edge;
                          opts=ModuleOptions(check_sizes=check_sizes, cache=cc), field=field)
     end
-    if length(store.preds) == nvertices(Q) && length(store.succs) == nvertices(Q) &&
-       all(store.preds[v] == _preds(cc, v) for v in 1:nvertices(Q)) &&
-       all(store.succs[u] == _succs(cc, u) for u in 1:nvertices(Q))
-        coeff_type(field) == K || error("PModule: coeff_type(field) != K")
-        CoverEdgeMapStore{K,MatT}(Q, dims, store; cache=cc, check_sizes=check_sizes)
-        ds_stats = _build_direct_sum_edge_stats(dims, store)
-        QT = typeof(Q)
-        return PModule{K, typeof(field), MatT, QT}(field, Q, dims, store, ds_stats,
-                                                   _new_map_leq_memo(MatT),
-                                                   _new_map_leq_dense_memo(MatT, nvertices(Q)),
-                                                   _new_map_pred_slot_memo(),
-                                                   _new_map_pred_slot_dense_memo(nvertices(Q)),
-                                                   _new_map_leq_many_plan_cache(),
-                                                   _new_map_leq_many_batch_plan_cache(),
-                                                   _new_map_leq_many_batch_last_cache(),
-                                                   _new_map_leq_many_plan_arena(),
-                                                   _new_map_leq_scratch(K),
-                                                   _new_identity_compose(MatT),
-                                                   _new_map_leq_last_pair_cache(K, MatT))
-    end
-    new_store = CoverEdgeMapStore{K,MatT}(Q, dims, store; cache=cc, check_sizes=check_sizes)
-    coeff_type(field) == K || error("PModule: coeff_type(field) != K")
-    ds_stats = _build_direct_sum_edge_stats(dims, new_store)
-    QT = typeof(Q)
-    return PModule{K, typeof(field), MatT, QT}(field, Q, dims, new_store, ds_stats,
-                                               _new_map_leq_memo(MatT),
-                                               _new_map_leq_dense_memo(MatT, nvertices(Q)),
-                                               _new_map_pred_slot_memo(),
-                                               _new_map_pred_slot_dense_memo(nvertices(Q)),
-                                               _new_map_leq_many_plan_cache(),
-                                               _new_map_leq_many_batch_plan_cache(),
-                                               _new_map_leq_many_batch_last_cache(),
-                                               _new_map_leq_many_plan_arena(),
-                                               _new_map_leq_scratch(K),
-                                               _new_identity_compose(MatT),
-                                               _new_map_leq_last_pair_cache(K, MatT))
+    checked = CoverEdgeMapStore{K,MatT}(Q, dims, store; cache=cc, check_sizes)
+    return _pmodule_from_store(Q, dims, checked, field)
 end
 
-# infer coefficient type from first map
+_edge_coefficient_type(::CoverEdgeMapStore{K}) where {K} = K
+
+function _edge_coefficient_type(edge_maps::AbstractDict)
+    V = Base.valtype(edge_maps)
+    if V <: AbstractMatrix && isconcretetype(eltype(V))
+        return eltype(V)
+    end
+    return isempty(edge_maps) ? nothing : eltype(first(values(edge_maps)))
+end
+
 function PModule(Q::AbstractPoset, dims::Vector{Int}, edge_maps;
                  check_sizes::Bool=true,
                  opts::ModuleOptions=ModuleOptions(),
                  field::Union{AbstractCoeffField,Nothing}=nothing)
-    for (_, A) in edge_maps
-        return PModule{eltype(A)}(Q, dims, edge_maps; check_sizes=check_sizes,
-                                  opts=opts,
-                                  field=field === nothing ? field_from_eltype(eltype(A)) : field)
+    K = _edge_coefficient_type(edge_maps)
+    if K === nothing
+        field === nothing && throw(ArgumentError(
+            "empty edge maps need a matrix element type, PModule{K}, or a coefficient field"))
+        K = coeff_type(field)
     end
-    error("Cannot infer coefficient type K from empty edge_maps; use PModule{K}(...)")
+    return PModule{K}(Q, dims, edge_maps; check_sizes, opts,
+                      field=field === nothing ? field_from_eltype(K) : field)
 end
 
 
@@ -2519,7 +2504,7 @@ function zero_pmodule(Q::AbstractPoset; field::AbstractCoeffField=QQField())
     for (u,v) in cover_edges(Q)
         edge[(u,v)] = zeros(K, 0, 0)
     end
-    return PModule{K}(Q, zeros(Int, nvertices(Q)), edge; field=field)
+    return PModule{K}(Q, zeros(Int, nvertices(Q)), edge)
 end
 
 """
@@ -2757,7 +2742,7 @@ function direct_sum(A::PModule{K,FA,MatA}, B::PModule{K,FB,MatB}) where {K,FA,FB
         end
 
         store = CoverEdgeMapStore{K,OutMatT}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-        return PModule{K}(Q, dims, store; field=A.field)
+        return PModule{K}(Q, dims, store)
     end
 
     # Fallback (rare): use keyed access.
@@ -2770,7 +2755,7 @@ function direct_sum(A::PModule{K,FA,MatA}, B::PModule{K,FB,MatB}) where {K,FA,FB
         aV, bV = A.dims[v], B.dims[v]
         edge[(u, v)] = _direct_sum_edge_map(OutMatT, Au, Bu, aU, bU, aV, bV)
     end
-    return PModule{K}(Q, dims, edge; field=A.field)
+    return PModule{K}(Q, dims, edge)
 end
 
 
@@ -3893,7 +3878,7 @@ end
 function _pointwise_dual(M::PModule{K}, Q::AbstractPoset) where {K}
     # Copy rather than return lazy transposes aliasing mutable source matrices.
     edges = Dict((v,u) => copy(transpose(M.edge_maps[u,v])) for (u,v) in cover_edges(M.Q))
-    return PModule{K}(Q, copy(M.dims), edges; field=M.field)
+    return PModule{K}(Q, copy(M.dims), edges)
 end
 
 function _dual_morphism(f::PMorphism{K}, dom::PModule{K}, cod::PModule{K}) where {K}
@@ -3912,7 +3897,7 @@ function pointwise_dual(H::FiniteFringe.FringeModule{K};
     FiniteFringe._check_opposite_poset(H.P, opposite)
     U = [FiniteFringe.Upset(opposite, copy(D.mask)) for D in H.D]
     D = [FiniteFringe.Downset(opposite, copy(U.mask)) for U in H.U]
-    return FiniteFringe.FringeModule{K}(opposite, U, D, copy(transpose(H.phi)); field=H.field)
+    return FiniteFringe.FringeModule(opposite, U, D, copy(transpose(H.phi)))
 end
 
 function pointwise_dual(P::IndicatorTypes.UpsetPresentation{K};

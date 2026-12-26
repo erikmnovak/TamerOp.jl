@@ -27,20 +27,18 @@ module Resolutions
     using ...AbelianCategories: kernel_with_inclusion, _KernelIncrementalEntry, _CokernelIncrementalEntry,
                                  _zero_composition
     using ...IndicatorResolutions: projective_cover, pmodule_from_fringe,
-                                  _incoming_image_basis, _choose_projective_generators, _socle_basis
+                                  _incoming_image_basis, _socle_basis
     using  ...IndicatorResolutions: _injective_hull, _cokernel_module, _nonzero_dim_vertices,
                                     _indicator_new_array_memo, _new_resolution_workspace
     import ...IndicatorResolutions: resolution_length
     using ...FiniteFringe: AbstractPoset
     import ...FieldLinAlg
-    using ...FieldLinAlg: _SparseRREFAugmented, SparseRow, _sparse_rref_push_augmented!, rref
+    using ...FieldLinAlg: particular_solve_plan, solve_particular
 
 
     import ...Modules: pointwise_dual, _pointwise_dual, _dual_morphism
     import ...FiniteFringe: opposite_poset, _check_opposite_poset
 
-    import ..Utils
-    import ..Utils: _ParticularSolvePlan, _particular_solve_plan, _solve_particular
     import ..Utils: compose
     import ..DerivedFunctors: resolution_terms, resolution_differentials, augmentation_map,
                               coaugmentation_map, source_module, resolution_summary,
@@ -1032,8 +1030,7 @@ module Resolutions
         if check_cover
             # The checker needs top multiplicities, not a newly assembled cover.
             cc = _get_cover_cache(Q)
-            cover_expected = [length(_choose_projective_generators(res.M.field,
-                _incoming_image_basis(res.M,v;cache=cc),res.M.dims[v])) for v in 1:n]
+            cover_expected = [res.M.dims[v] - size(_incoming_image_basis(res.M, v; cache=cc), 2) for v in 1:n]
             cover_ok = (cover_expected == cover_actual)
         end
 
@@ -1164,14 +1161,14 @@ module Resolutions
     function _resolution_is_complete(res::ProjectiveResolution)
         all(iszero, last(res.Pmods).dims) && return true
         d = isempty(res.d_mor) ? res.aug : last(res.d_mor)
-        return all(v -> FieldLinAlg.rank(res.M.field, d.comps[v]) == d.dom.dims[v],
+        return all(v -> FieldLinAlg.rank(d.comps[v]) == d.dom.dims[v],
                    eachindex(d.dom.dims))
     end
 
     function _resolution_is_complete(res::InjectiveResolution)
         all(iszero, last(res.Emods).dims) && return true
         d = isempty(res.d_mor) ? res.iota0 : last(res.d_mor)
-        return all(v -> FieldLinAlg.rank(res.N.field, d.comps[v]) == d.cod.dims[v],
+        return all(v -> FieldLinAlg.rank(d.comps[v]) == d.cod.dims[v],
                    eachindex(d.cod.dims))
     end
 
@@ -1765,6 +1762,7 @@ module Resolutions
         fmap_id::UInt
         dom_id::UInt
         cod_id::UInt
+        planned::Bool
     end
 
     struct _DownsetSystemRowRef
@@ -1773,22 +1771,10 @@ module Resolutions
         j::Int
     end
 
-    @inline function _dense_from_sparse_rows(::Type{K}, rows::Vector{SparseRow{K}}, ncols::Int) where {K}
-        A = zeros(K, length(rows), ncols)
-        @inbounds for i in eachindex(rows)
-            row = rows[i]
-            for t in eachindex(row.idx)
-                A[i, row.idx[t]] = row.val[t]
-            end
-        end
-        return A
-    end
-
-    struct _DownsetPostcomposeSystem{K}
+    struct _DownsetPostcomposeSystem{S}
         structure::_DownsetHomStructure
-        rows::Vector{SparseRow{K}}
         rhs_refs::Vector{_DownsetSystemRowRef}
-        solve_plan::_ParticularSolvePlan{K}
+        solver::S
     end
 
     const _DOWNSET_HOM_STRUCTURE_CACHE = Dict{_DownsetStructureKey,Any}()
@@ -1833,53 +1819,41 @@ module Resolutions
     end
 
     function _build_downset_postcompose_system(f::PMorphism{K},
-                                               structure::_DownsetHomStructure) where {K}
-        Q = f.dom.Q
-        rows = Vector{SparseRow{K}}()
-        rhs_refs = Vector{_DownsetSystemRowRef}()
-        sizehint!(rows, sum(length(structure.act_cod[u]) * size(f.comps[u], 2) for u in 1:nvertices(Q)))
-        sizehint!(rhs_refs, length(rows))
-        @inbounds for u in 1:nvertices(Q)
-            rows_u = structure.act_cod[u]
-            cols_u = structure.act_dom[u]
+                                               structure::_DownsetHomStructure, planned::Bool) where {K}
+        rows, cols, values = Int[], Int[], K[]
+        rhs_refs = _DownsetSystemRowRef[]
+        for u in 1:nvertices(f.dom.Q)
             Fu = f.comps[u]
-            dX = size(Fu, 2)
-            for rpos in 1:length(rows_u)
-                r = rows_u[rpos]
-                for j in 1:dX
-                    idx = Int[]
-                    vals = K[]
-                    sizehint!(idx, length(cols_u))
-                    sizehint!(vals, length(cols_u))
-                    for cpos in 1:length(cols_u)
-                        c = cols_u[cpos]
-                        vidx = structure.var_idx[r, c]
-                        vidx == 0 && continue
-                        a = Fu[cpos, j]
-                        iszero(a) && continue
-                        push!(idx, vidx)
-                        push!(vals, a)
-                    end
-                    push!(rows, SparseRow{K}(idx, vals))
-                    push!(rhs_refs, _DownsetSystemRowRef(u, rpos, j))
+            for (rpos, r) in enumerate(structure.act_cod[u]), j in axes(Fu, 2)
+                push!(rhs_refs, _DownsetSystemRowRef(u, rpos, j))
+                for (cpos, c) in enumerate(structure.act_dom[u])
+                    vidx = structure.var_idx[r, c]
+                    vidx == 0 && continue
+                    value = Fu[cpos, j]
+                    iszero(value) && continue
+                    push!(rows, length(rhs_refs))
+                    push!(cols, vidx)
+                    push!(values, value)
                 end
             end
         end
-        plan = _particular_solve_plan(f.dom.field, _dense_from_sparse_rows(K, rows, structure.nunk))
-        return _DownsetPostcomposeSystem{K}(structure, rows, rhs_refs, plan)
+        A = sparse(rows, cols, values, length(rhs_refs), structure.nunk)
+        solver = planned ? particular_solve_plan(A) : A
+        return _DownsetPostcomposeSystem(structure, rhs_refs, solver)
     end
 
     @inline function _cached_downset_postcompose_system(f::PMorphism{K},
                                                         dom_bases::Vector{Int},
                                                         cod_bases::Vector{Int}) where {K}
+        planned = _RESOLUTIONS_USE_INJECTIVE_DOWNSET_SOLVE_PLAN_CACHE[]
         if !_RESOLUTIONS_USE_INJECTIVE_DOWNSET_SYSTEM_CACHE[]
-            return _build_downset_postcompose_system(f, _cached_downset_hom_structure(f.dom.Q, dom_bases, cod_bases))
+            return _build_downset_postcompose_system(f, _cached_downset_hom_structure(f.dom.Q, dom_bases, cod_bases), planned)
         end
-        key = _DownsetSystemKey(UInt(objectid(f)), UInt(objectid(dom_bases)), UInt(objectid(cod_bases)))
+        key = _DownsetSystemKey(UInt(objectid(f)), UInt(objectid(dom_bases)), UInt(objectid(cod_bases)), planned)
         lock(_DOWNSET_POSTCOMPOSE_SYSTEM_LOCK)
         try
             return get!(_DOWNSET_POSTCOMPOSE_SYSTEM_CACHE, key) do
-                _build_downset_postcompose_system(f, _cached_downset_hom_structure(f.dom.Q, dom_bases, cod_bases))
+                _build_downset_postcompose_system(f, _cached_downset_hom_structure(f.dom.Q, dom_bases, cod_bases), planned)
             end
         finally
             unlock(_DOWNSET_POSTCOMPOSE_SYSTEM_LOCK)
@@ -1930,9 +1904,8 @@ module Resolutions
     Solve for a coefficient matrix `C` such that, fiberwise for every vertex `u`,
     `C[act_cod[u], act_dom[u]] * f(u) = g(u)`.
 
-    This is implemented as a streaming sparse augmented elimination:
-    each scalar equation is assembled as a sparse row in the unknown coefficients and pushed into
-    `FieldLinAlg._SparseRREFAugmented`. A deterministic particular solution is returned (free variables set to 0).
+    Each scalar equation contributes a row of the sparse system. Both
+    streaming elimination and a reusable plan set free variables to zero.
 
     If the system is inconsistent, this throws an error (as that indicates a bug or incompatible truncation).
     """
@@ -1967,36 +1940,8 @@ module Resolutions
         system = _cached_downset_postcompose_system(f, dom_bases, cod_bases)
         structure = system.structure
         var_idx = structure.var_idx
-        nunk = structure.nunk
-
-        x = if _RESOLUTIONS_USE_INJECTIVE_DOWNSET_SOLVE_PLAN_CACHE[]
-            rhs_mat = zeros(K, length(system.rhs_refs), 1)
-            @inbounds for eq in eachindex(system.rhs_refs)
-                ref = system.rhs_refs[eq]
-                rhs_mat[eq, 1] = g.comps[ref.u][ref.rpos, ref.j]
-            end
-            _solve_particular(system.solve_plan, rhs_mat)[:, 1]
-        else
-            R = _SparseRREFAugmented{K}(nunk, 1)
-            rhs = Vector{K}(undef, 1)
-
-            @inbounds for eq in eachindex(system.rows)
-                ref = system.rhs_refs[eq]
-                rhs[1] = g.comps[ref.u][ref.rpos, ref.j]
-                row = SparseRow{K}(copy(system.rows[eq].idx), copy(system.rows[eq].val))
-                status = _sparse_rref_push_augmented!(R, row, rhs)
-                if status === :inconsistent
-                    error("Inconsistent system in injective lift. This indicates a bug or incompatible resolution truncation.")
-                end
-            end
-
-            out = zeros(K, nunk)
-            @inbounds for pos in 1:length(R.rref.pivot_cols)
-                pcol = R.rref.pivot_cols[pos]
-                out[pcol] = R.pivot_rhs[pos][1]
-            end
-            out
-        end
+        rhs = K[g.comps[ref.u][ref.rpos, ref.j] for ref in system.rhs_refs]
+        x = solve_particular(system.solver, rhs)
 
         # Assemble the full coefficient matrix C (zeros where no downset-hom variable exists).
         n_dom = length(dom_bases)
@@ -2032,7 +1977,7 @@ module Resolutions
         phis[k+1] o res_dom.d_mor[k] = res_cod.d_mor[k] o phis[k]   for k = 1..upto
 
     The lift exists because the `F_k` are injective. The choice is deterministic: linear
-    systems are solved via `Utils.solve_particular` with free variables set to 0.
+    systems are solved via `FieldLinAlg.solve_particular` with free variables set to 0.
 
     Speed tip: reuse `res_dom` and `res_cod` when lifting many maps between the same modules.
     """
@@ -2117,7 +2062,7 @@ module Resolutions
         for (u,v) in cover_edges(Q)
             edge[(u,v)] = zeros(K, 0, 0)
         end
-        return PModule{K}(Q, zeros(Int, nvertices(Q)), edge; field=field)
+        return PModule{K}(Q, zeros(Int, nvertices(Q)), edge)
     end
 
     function _pad_projective_resolution!(res::ProjectiveResolution{K}, maxdeg::Int) where {K}

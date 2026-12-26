@@ -55,11 +55,11 @@ function _simplicial_filtration(simplices,grades,order,budget)
     ordered,T[faces[s] for s in ordered]
 end
 
-function _quotient_coordinates(F,C::_SimplicialCochains,Y,d)
+function _quotient_coordinates(C::_SimplicialCochains,Y,d)
     0<=d<length(C.cells) || throw(ArgumentError("cochain degree outside stored complex"))
     size(Y,1)==length(C.cells[d+1]) || throw(ArgumentError("cochain dimension disagrees with source cells"))
     all(iszero,C.deltas[d+1]*Y) || throw(ArgumentError("cochain is not a cocycle"))
-    X=FieldLinAlg.solve_fullcolumn(F,C.quotient_bases[d+1],Y;cache=false)
+    X=FieldLinAlg.solve_fullcolumn(C.quotient_bases[d+1],Y;cache=false)
     X[size(C.boundaries[d+1],2)+1:end,:]
 end
 
@@ -93,10 +93,10 @@ function _simplicial_algebra(simplices,F,w)
     end
     boundaries=Matrix{K}[];reps=Matrix{K}[];bases=Matrix{K}[]
     for d in 0:D
-        B=d==0 ? zeros(K,ns[1],0) : Matrix{K}(FieldLinAlg.colspace(F,deltas[d]))
-        Z=Matrix{K}(FieldLinAlg.nullspace(F,deltas[d+1]))
+        B=d==0 ? zeros(K,ns[1],0) : Matrix{K}(FieldLinAlg.colspace(deltas[d]))
+        Z=Matrix{K}(FieldLinAlg.nullspace(deltas[d+1]))
         all(iszero,deltas[d+1]*B) || error("simplicial coboundary does not square to zero")
-        together=hcat(B,Z);_,pivs=FieldLinAlg.rref(F,together)
+        together=hcat(B,Z);pivs=FieldLinAlg.pivot_columns(together)
         H=together[:,[j for j in pivs if j>size(B,2)]]
         push!(boundaries,B);push!(reps,H);push!(bases,hcat(B,H))
     end
@@ -111,9 +111,9 @@ function _simplicial_algebra(simplices,F,w)
         for j in 1:dims[q+1],i in 1:dims[p+1]
             values[:,i+(j-1)*dims[p+1]]=_cochain_product(C,view(reps[p+1],:,i),view(reps[q+1],:,j),p,q)
         end
-        tables[(p,q)]=_quotient_coordinates(F,C,values,p+q)
+        tables[(p,q)]=_quotient_coordinates(C,values,p+q)
     end
-    unit=vec(_quotient_coordinates(F,C,ones(K,ns[1],1),0))
+    unit=vec(_quotient_coordinates(C,ones(K,ns[1],1),0))
     A=CohomologyAlgebra(dims,tables,unit,F,C)
     _cup_report(_algebra_issues(A,w),true);A
 end
@@ -152,7 +152,7 @@ Adding any coboundary leaves these coordinates unchanged."""
 function cohomology_coordinates(A::CohomologyAlgebra,Y::AbstractVecOrMat;degree)
     d=_cup_int(degree);C=_source_cochains(A)
     input=_cup_coefficients(field(A),Y)
-    result=_quotient_coordinates(field(A),C,Y isa AbstractVector ? reshape(input,:,1) : input,d)
+    result=_quotient_coordinates(C,Y isa AbstractVector ? reshape(input,:,1) : input,d)
     Y isa AbstractVector ? vec(result) : result
 end
 """Alexander--Whitney product of arbitrary cochains on the retained ordered

@@ -1,55 +1,4 @@
 # Matrix storage, validation and interchange.
-function _fringe_overlaps(f, A, spec)
-    if A isa _FringeMatrix && A.form === :constant
-        iszero(only(A.values)) && return
-        # Repeated assignments require only one witness per region pair.
-        rows = unique(k -> spec.rows[k], eachindex(spec.rows))
-        for j in unique(k -> spec.cols[k], eachindex(spec.cols)),
-            i in rows
-            f(i, j, spec.rows[i], spec.cols[j])
-        end
-    else
-        # When each region occurs once per side, no pair can recur.
-        repeated = !allunique(spec.cols) || !allunique(spec.rows)
-        checked = Set{Tuple{Int,Int}}()
-        _fringe_entries(A) do i, j, _
-            pair = (spec.rows[i], spec.cols[j])
-            repeated && pair in checked && return
-            f(i, j, pair...)
-            repeated && push!(checked, pair)
-        end
-    end
-end
-
-function _fringe_check_matrix(A::AbstractMatrix)
-    Base.require_one_based_indexing(A)
-    eltype(A) === QQ && !all(isfinite, A) && _fringe_error("nonfinite coefficient")
-end
-
-function _fringe_check_matrix(A::_FringeMatrix)
-    n = A.form === :diagonal ? min(size(A)...) : 1
-    length(A.values) == n || _fringe_error("wrong number of $(A.form) entries")
-    A.form === :identity && !isone(only(A.values)) && _fringe_error("identity entry must be one")
-    eltype(A) === QQ && !all(isfinite, A.values) && _fringe_error("nonfinite coefficient")
-end
-
-function _fringe_check_matrix(A::SparseMatrixCSC)
-    ptr = A.colptr
-    length(ptr) == size(A, 2)+1 && first(ptr) == 1 && issorted(ptr) &&
-        last(ptr) == length(rowvals(A))+1 == length(nonzeros(A))+1 ||
-        _fringe_error("invalid sparse column pointers")
-    for j in axes(A, 2)
-        prev = 0
-        for k in nzrange(A, j)
-            i = rowvals(A)[k]
-            prev < i <= size(A, 1) || _fringe_error("invalid sparse row in column $j")
-            prev = i
-            eltype(A) === QQ && !isfinite(nonzeros(A)[k]) &&
-                _fringe_error("nonfinite coefficient at ($i, $j)")
-        end
-    end
-end
-
 function _fringe_matrix(io, F, m, n)
     header = _fringe_words(_fringe_record(io), "matrix")
     A = _fringe_matrix_body(io, F, m, n, header)
@@ -160,16 +109,4 @@ function _fringe_write_matrix(io, A, storage)
             println(io, join((_fringe_text(A[i,j]) for j in axes(A,2)), ' '))
         end
     end
-end
-
-_fringe_native_matrix(A::SparseMatrixCSC) = copy(A)
-function _fringe_native_matrix(A::_FringeMatrix{K}) where K
-    if A.form === :constant
-        iszero(only(A.values)) && return spzeros(K, size(A)...)
-        # An explicit nonzero constant block is dense. Avoid a second,
-        # larger copy with a sparse index for every coefficient.
-        return fill(only(A.values), size(A))
-    end
-    return spdiagm(size(A)..., 0 => (A.form === :identity ?
-        fill(one(K), size(A,1)) : A.values))
 end

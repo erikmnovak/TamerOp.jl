@@ -1,4 +1,3 @@
-# Exact coordinates and the two supported kinds of source order.
 """A Fringe language, operation or resource requirement that TamerOp cannot handle."""
 struct UnsupportedFringe <: Exception
     reason::String
@@ -7,21 +6,6 @@ Base.showerror(io::IO, e::UnsupportedFringe) = print(io, "Fringe: ", e.reason)
 
 _fringe_error(msg) = throw(ArgumentError("Fringe: $msg"))
 _fringe_unsupported(msg) = throw(UnsupportedFringe(msg))
-
-const _COORDINATE_POLYNOMIAL_RING = first(Nemo.polynomial_ring(Nemo.ZZ, :x; cached=false))
-
-function _coordinate_roots(p)
-    roots = sort!(filter(isreal, Nemo.roots(Nemo.QQBar, p)))
-    return unique!(roots)
-end
-
-function _coordinate_root_data(x::AlgebraicReal)
-    p = Nemo.minpoly(_COORDINATE_POLYNOMIAL_RING, x.value)
-    roots = _coordinate_roots(p)
-    index = findfirst(==(x.value), roots)
-    index === nothing && error("exact coordinate has no real root in its minimal polynomial")
-    return p, roots, index
-end
 
 const _FringeEdges = Dict{Int,Vector{Int}}
 struct _FiniteGrades
@@ -162,45 +146,25 @@ function _foreach_order_edge(f,P)
     end
 end
 
-function _project_edge!(P, a, b, generated)
-    a==b && return
-    if generated
-        _fringe_edge!(P,a,b)
-    else
-        _fringe_leq(P,a,b) || _encoding_error("classifier reverses or loses a comparison")
-    end
+function _finite_grades(source, cells)
+    source.labels === nothing && return collect(cells)
+    names = Dict(v=>k for (k,v) in source.labels)
+    return [names[i] for i in cells]
 end
 
-# Intersect the runs with a copy shifted back by one stride. Two constant
-# runs contribute one pair. If either label varies, visit each such step.
-# The final slab in each block has no successor along this coordinate.
-function _project_runs!(T,Q,labels,generated)
-    stride = 1
-    for width in Iterators.reverse(Q.sizes)
-        width == 1 && continue
-        block = stride*width
-        i = left = right = 1
-        while i <= Q.n-stride
-            offset = (i-1) % block
-            if offset >= block-stride
-                i += block-offset
-                continue
-            end
-            while labels.ends[left] < i
-                left += 1
-            end
-            while labels.ends[right] < i+stride
-                right += 1
-            end
-            a = _assignment_value(labels,left,i)
-            b = _assignment_value(labels,right,i+stride)
-            _project_edge!(T,a,b,generated)
-            if labels.ranges[left] || labels.ranges[right]
-                i += 1
-            else
-                i = min(labels.ends[left],labels.ends[right]-stride)+1
-            end
-        end
-        stride = block
+# Queries that resolve regions of a Fringe document.
+function _fringe_pair(d, spec, x, y)
+    if d.domain === :finite
+        p, q = _fringe_grade(spec.order, x), _fringe_grade(spec.order, y)
+        _fringe_leq(spec.order, p, q) || _fringe_error("expected source <= target")
+        return p, q
     end
+    return _fringe_coordinate_pair(length(d.parameters), d.domain === :lattice, x, y)
+end
+
+function _fringe_coordinate_pair(n, lattice, x, y)
+    p = _fringe_coordinates(n, x, lattice)
+    q = _fringe_coordinates(n, y, lattice)
+    all(i -> p[i] <= q[i], 1:n) || _fringe_error("expected source <= target")
+    return p, q
 end

@@ -219,4 +219,21 @@ function Base.show(io::IO, x::AlgebraicReal)
     end
 end
 
+# Order the distinct real roots once by the same convention for predicates,
+# witnesses and exact coordinates in every file format.
+const _COORDINATE_POLYNOMIAL_RING = first(Nemo.polynomial_ring(Nemo.ZZ, :x; cached=false))
+
+function _coordinate_roots(p)
+    roots = sort!(filter(isreal, Nemo.roots(Nemo.QQBar, p)))
+    return unique!(roots)
+end
+
+function _coordinate_root_data(x::AlgebraicReal)
+    p = Nemo.minpoly(_COORDINATE_POLYNOMIAL_RING, x.value)
+    roots = _coordinate_roots(p)
+    index = findfirst(==(x.value), roots)
+    index === nothing && error("exact coordinate has no real root in its minimal polynomial")
+    return p, roots, index
+end
+
 end # module ExactReals

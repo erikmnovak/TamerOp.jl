@@ -42,12 +42,33 @@ function _quotient_model(field, domain, parameters, source, axes, q, classifier;
     (classifier === :collapse) == (contractions !== nothing) ||
         _encoding_error("supply contractions exactly when classifier=:collapse")
     sizes = [axis.size for axis in axes]
-    grid = _product_order(sizes)
     boxes = classifier === :collapse ? _contraction_boxes(contractions,sizes) : _Contraction[]
-    index = _quotient_index(q,classifier,boxes,sizes,field,max_cells)
-    cells = classifier === :cuts
-    return _presentation(field, q; domain,parameters,source,axes,classifier,
-        target=cells ? :cells : :image, order=cells ? grid : nothing, contractions=boxes,index)
+    target = classifier === :cuts ? :cells : :image
+    parts = _build_classifier(domain, parameters, source, target, nothing, classifier;
+                              axes, contractions=boxes)
+    return _assemble_model(field, parts, q, max_cells)
+end
+
+# A quotient may be classified by cells, joins or contractions. This is
+# the only point where the classifier needs the diagram to form its target.
+function _assemble_model(field, parts, data, max_cells)
+    index = nothing
+    if data isa _QuotientPresentation
+        parts.target in (:cells, :image) && length(parts.axes) == 2 ||
+            _encoding_error("quotient requires a planar grid or its image")
+        sizes = [a.size for a in parts.axes]
+        for (x,y) in Iterators.flatten((data.births, data.relations))
+            1 <= x <= sizes[1] && 1 <= y <= sizes[2] ||
+                _encoding_error("birth outside the grid")
+        end
+        if parts.validated
+            index = _quotient_index(data, parts.classifier, parts.contractions,
+                                    sizes, field, max_cells)
+        end
+    elseif parts.target === :image
+        _encoding_error("target image requires a quotient diagram")
+    end
+    return _presentation(field, data; parts..., index)
 end
 
 function _quotient_index(q,classifier,boxes,sizes,field,max_cells)

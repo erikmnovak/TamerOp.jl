@@ -79,29 +79,41 @@ end
 
 # In-memory constructions carry no file bytes. Encode their source,
 # partition and diagram independently without expanding assignments.
-function _write_partition(io, d::_Partition, F=nothing)
+function _write_partition(io, d, F=nothing; order=nothing)
     _write_source(io, d, F)
-    _write_target(io, d.target, d.order)
+    _write_target(io, d.target, order === nothing && d.target === :declared ? d.order : order)
+    println(io, "classifier ", d.classifier)
     if d.classifier === :regions
-        _fenc_write_cases(io, ((c.label,c.formula) for c in d.cases), (); names=d.names)
-    else
-        println(io,"classifier ",d.classifier)
-        _write_partition_axes(io,d)
-        for (i,assignment) in enumerate(d.assignments)
-            if i < length(d.assignments)
-                println(io,"through ",last(d.assignments[i+1].ends))
-                _fenc_list(io,"labels",assignment)
-            else
-                _fenc_list(io,"labels",assignment; names=d.names)
-            end
+        println(io, "cases ", length(d.cases))
+        for c in d.cases
+            label = isempty(d.names) ? c.label : d.names[c.label]
+            println(io, "case ", label, " = ", c.formula)
         end
+        return
     end
+    d.domain === :finite || _write_partition_axes(io, d)
+    # Each intermediate target has one vertex per entry in the next
+    # assignment. Keep empty fibers and repeated labels in their own order.
+    previous = nothing
+    for table in d.assignments
+        if previous !== nothing
+            println(io, "through ", length(table))
+            _fenc_list(io, "labels", previous)
+        end
+        previous = table
+    end
+    previous === nothing || _fenc_list(io, "labels", previous; names=d.names)
     if d.classifier === :collapse
-        println(io,"contracts ",length(d.contractions))
-        for (dir,(a,b,l,r)) in d.contractions
-            println(io,d.parameters[dir]," ",a,"..",b," ",l,"..",r)
+        println(io, "contracts ", length(d.contractions))
+        for (dir, (a,b,l,r)) in d.contractions
+            println(io, d.parameters[dir], " ", a, "..", b, " ", l, "..", r)
         end
     end
+end
+
+function _fenc_write_classifier(io, F, pi, order)
+    d = _classifier_view(pi, _fringe_nvertices(order))
+    _write_partition(io, d, F; order)
 end
 
 function _write_model(io, d::_Model)
@@ -116,7 +128,7 @@ function _write_model(io, d::_Model)
     elseif d.diagram === :constant
         println(io,"diagram constant ",d.data)
     else
-        _write_projected_fringe(io,d.data)
+        _write_projected_fringe(io, d.data, d.names)
     end
     return nothing
 end
@@ -177,7 +189,7 @@ function _fenc_write_axis(io,name,a::_CutAxis; direction=1)
 end
 
 # Compress runs, including ranges of increasing vertex numbers.
-function _fenc_list(io,key,items)
+function _fenc_list(io, key, items::AbstractVector; names=())
     print(io,key)
     isempty(items) && print(io," ()")
     i=1
@@ -187,10 +199,10 @@ function _fenc_list(io,key,items)
         while j<length(items) && items[j+1]==a
             j+=1
         end
-        print(io," ",a)
+        print(io, " ", isempty(names) ? a : names[a])
         if j>i
             print(io,"*",j-i+1)
-        elseif key=="labels"
+        elseif key == "labels" && isempty(names)
             while j<length(items) && items[j+1]==items[j]+1
                 j+=1
             end
@@ -201,33 +213,27 @@ function _fenc_list(io,key,items)
     println(io)
 end
 
-function _fenc_list(io,key,a::_Assignment; names=())
-    print(io,key)
-    isempty(a.ends) && print(io," ()")
-    offset = 0
-    for k in eachindex(a.ends)
-        count = a.ends[k] - offset
-        print(io," ",isempty(names) ? a.first[k] : names[a.first[k]])
+function _fenc_list(io, key, table; names=())
+    print(io, key)
+    empty = true
+    _foreach_label_run(table) do label, count, increasing
+        empty = false
+        print(io, " ", isempty(names) ? label : names[label])
         if count > 1
-            a.ranges[k] ? print(io,"..",a.first[k]+(count-1)) : print(io,"*",count)
+            increasing ? print(io, "..", label + (count-1)) : print(io, "*", count)
         end
-        offset = a.ends[k]
     end
+    empty && print(io, " ()")
     println(io)
 end
 
-# Edges and dimensions use file order. Translate both endpoints only when
-# retrieving a native matrix, so a permutation never changes its bases.
-function _fenc_write_maps(io,M,edges; ids=eachindex(M.dims))
-    dims = M isa PModule ? view(M.dims, ids) : [Modules.dim_at(M,i) for i in ids]
-    F = Results._coefficient_field(M)
-    arrow(a,b) = Modules.structure_map(M; source=ids[a],target=ids[b])
-    if !isempty(dims) && all(==(first(dims)),dims) &&
-            all(e -> _same_map(arrow(e...),_identity_map(F,first(dims))), edges)
-        println(io,"diagram constant ",first(dims))
-        return
+function _fenc_write_maps(io, M, edges; ids=eachindex(M.dims))
+    data = _cover_data(M, edges, ids)
+    if data.constant
+        println(io, "diagram constant ", first(data.dims))
+    else
+        _write_cover_maps(io, data.dims, edges, data.arrow, identity)
     end
-    return _write_cover_maps(io, dims, edges, arrow, identity)
 end
 
 function _write_cover_maps(io, dims, edges, arrow, name)
@@ -248,10 +254,8 @@ function _fenc_write_diagram(io,H::FringeModule,edges)
     _write_fringe_body(io, doc, _fringe_storage(doc.matrix, form))
 end
 _fenc_write_diagram(io,M::PModule,edges)=_fenc_write_maps(io,M,edges)
-_fenc_base(M::PModule)=M.Q
-_fenc_base(H::FringeModule)=H.P
 function _fenc_explicit(io,M,pi)
-    P=_fenc_base(M)
+    P = Modules._query_poset(M)
     _fringe_export_field(M.field)
     order,edges,_=_fringe_export_order(P)
     buf=IOBuffer()
@@ -279,59 +283,10 @@ function write_fenc(io::IO,enc::EncodingResult;max_cells=_DEFAULT_MAX_CELLS)
         d = enc.presentation
         return write_fenc(io, d isa FencDocument && _model(d) === original ? d : original)
     end
-    pi=enc.pi
-    pi===nothing && _unsupported("missing classifier. Write the finite module separately for the identity encoding")
-    pi isa CompiledEncoding && pi.P!==enc.P && _encoding_error("classifier and diagram have different targets")
-    raw = pi isa CompiledEncoding ? pi.pi : pi
-    if raw isa Union{Encoding.EncodingMap, Encoding.PostcomposedEncodingMap, _PartitionMap}
-        EncodingCore.check_encoding_map(raw; throw=true)
-        FiniteFringe._result_posets_equal(EncodingCore.encoding_poset(raw), enc.P) ||
-            _encoding_error("classifier and diagram have different targets")
+    return _encoding_call() do
+        M, grid = _native_diagram(enc, max_cells)
+        grid === nothing ? _fenc_explicit(io, M, enc.pi) : _fenc_window_matrices(io, grid, M)
     end
-    grid = EncodingCore._grid_classifier(pi)
-    if grid isa GridEncodingMap
-        _fenc_check_grid(grid, enc.P)
-        _result_payload_poset(enc.M) === enc.P || _encoding_error("module and encoding have different targets")
-        if !_module_materialized(enc.M)
-            max_cells === nothing || nvertices(enc.P) <= max_cells ||
-                _unsupported("explicit grid export exceeds max_cells=$max_cells")
-            if enc.M isa Modules._ImplicitDiagram && _fenc_cell_target(grid)
-                return _encoding_call(() -> _fenc_window_matrices(io,grid,enc.M))
-            end
-        end
-    end
-    M = materialize_module(enc.M)
-    base = _fenc_base(M)
-    base===enc.P || _encoding_error("module and encoding have different targets")
-    if grid isa GridEncodingMap && M isa PModule && _fenc_cell_target(grid)
-        return _encoding_call(() -> _fenc_window_matrices(io, grid, M))
-    end
-    return _encoding_call(() -> _fenc_explicit(io,M,pi))
-end
-
-# Native grids advance the first index first. This view visits native IDs
-# in the order of the file without allocating a permutation of the cells.
-function _fenc_native_ids(pi)
-    directions = EncodingCore._grid_directions(pi)
-    directions == pi.orientation && return _last_axis_order(pi.sizes)
-    indices = map(pi.sizes, directions, pi.orientation) do n, direction, sign
-        direction == sign ? (1:n) : (n:-1:1)
-    end
-    ids = view(LinearIndices(pi.sizes), indices...)
-    return vec(PermutedDimsArray(ids, reverse(ntuple(identity,length(pi.sizes)))))
-end
-function _fenc_check_grid(pi, P)
-    pi.P === P || _encoding_error("grid and encoding have different targets")
-    EncodingCore.check_encoding_map(pi; throw=true)
-end
-
-function _fenc_cell_target(pi)
-    if pi.P isa FinitePoset
-        return FiniteFringe.poset_equal(pi.P,ProductOfChainsPoset(pi.sizes))
-    end
-    return pi.P isa Union{GridPoset,ProductOfChainsPoset} &&
-        pi.P.sizes == pi.sizes && pi.P.strides == pi.strides &&
-        (pi.P isa GridPoset || all(==(1), pi.P.orientation))
 end
 
 function _fenc_write_parameter(io,name,axis)
@@ -344,139 +299,13 @@ function _fenc_write_parameter(io,name,axis)
     println(io,axis.direction == -1 ? " descending" : "")
 end
 
-function _fenc_write_window(io, F, pi)
-    d = _source_partition(pi)
-    _write_source(io, d, F)
-    _write_target(io, :cells)
-    println(io, "classifier cuts")
-    _write_partition_axes(io,d)
-end
-
-function _fenc_window_matrices(io, pi, M)
+function _fenc_window_matrices(io, grid, M)
     buf = IOBuffer()
-    _fenc_write_window(buf, Results._coefficient_field(M), pi)
-    edges = _fringe_grid_edges(collect(reverse(pi.sizes)), nvertices(pi.P))
-    _fenc_write_maps(buf, M, edges; ids=_fenc_native_ids(pi))
+    _write_partition(buf, grid.partition, Results._coefficient_field(M))
+    edges = _fringe_grid_edges(collect(reverse(grid.sizes)), length(grid.ids))
+    _fenc_write_maps(buf, M, edges; ids=grid.ids)
     write_fenc(io, read_fenc(seekstart(buf)))
 end
-
-# Dense tables already hold every label. Read them through a view in file
-# order. For a lattice with only signatures, generate runs on demand.
-function _fenc_cell_labels(pi)
-    sizes = Tuple(length(a)+1 for a in pi.coords)
-    foldl(Base.checked_mul,sizes;init=1)
-    pi.cell_to_region === nothing && return pi
-    return view(pi.cell_to_region,_last_axis_order(sizes))
-end
-
-function _fenc_list(io,key,pi::ZnEncoding.ZnEncodingMap{N}) where N
-    label(cell) = EncodingCore.locate(pi,ntuple(i -> ZnEncoding._slab_rep(pi.coords[i],cell[i]-1),N))
-    _fenc_write_runs(io,key,label,ntuple(i -> length(pi.coords[i])+1,N))
-end
-
-# A join changes only where a generator or relation can enter. Keep those
-# thresholds on each axis. Otherwise a single change along y could force the
-# writer to repeat the same row for billions of unused cuts along x.
-function _fenc_image_cells(d)
-    I = d.index
-    I isa _JoinIndex && return (I.x.coords,I.y.coords)
-    return (1:d.axes[1].size,1:d.axes[2].size)
-end
-
-function _fenc_write_cuts(io,d)
-    cells = d.target === :image ? _fenc_image_cells(d) : nothing
-    for (i,name) in enumerate(d.parameters)
-        axis = d.axes[i]
-        direction = d.source[i].direction
-        if cells === nothing || length(cells[i]) == axis.size
-            _write_partition_axis(io,name,d.source[i],axis)
-        else
-            indices = [j-1 for j in Iterators.drop(cells[i],1)]
-            values = [_cut_value(axis,j) for j in indices]
-            flags = isempty(axis.strict) ? nothing : view(axis.strict,indices)
-            _fenc_write_axis(io,name,values,flags; direction)
-        end
-    end
-end
-
-# The original quotient determines the image. The new diagram uses the
-# numbers of its vertices, in the same order as the original classifier.
-function _fenc_list(io,key,pi::_PartitionMap)
-    d = pi.partition
-    xs,ys = _fenc_image_cells(d)
-    label(cell) = _label_id(d,_cell_representative(d.index,(xs[cell[1]],ys[cell[2]])))
-    _fenc_write_runs(io,key,label,(length(xs),length(ys)))
-end
-
-function _fenc_write_runs(io,key,label,sizes)
-    print(io,key)
-    previous = 0
-    count = 0
-    function finish()
-        count == 0 && return
-        print(io," ",previous)
-        count > 1 && print(io,"*",count)
-    end
-    _visit_label_runs(label,one.(sizes),sizes) do v,n
-        if previous != v
-            finish()
-            previous = v
-            count = 0
-        end
-        count += n
-    end
-    finish()
-    println(io)
-end
-
-function _fenc_write_classifier(io,F,pi,order)
-    pi, stages = _classifier_stages(pi, _fringe_nvertices(order))
-    function finish(labels)
-        for stage in stages
-            isempty(stage) && continue
-            println(io,"through ",length(stage))
-            _fenc_list(io,"labels",labels)
-            labels=stage
-        end
-        _fenc_list(io,"labels",labels)
-    end
-    pi isa GridEncodingMap && _fenc_check_grid(pi,pi.P)
-    d = _source_partition(pi)
-    _write_source(io, d, F)
-    _write_target(io, :declared, order)
-    if d.domain === :finite
-        println(io,"classifier table")
-        pi isa Encoding.EncodingMap && return finish(pi.pi_of_q)
-        pi isa _FiniteFringeMap && return finish(1:d.source.n)
-    elseif d.classifier === :regions
-        return _fenc_write_cases(io,((c.label,c.formula) for c in d.cases),stages)
-    else
-        println(io,"classifier cuts")
-        if pi isa Union{GridEncodingMap,ZnEncoding.ZnEncodingMap,PLBackend.PLEncodingMapBoxes}
-            _write_partition_axes(io,d)
-            return finish(pi isa GridEncodingMap ? _fenc_native_ids(pi) : _fenc_cell_labels(pi))
-        end
-        _fenc_write_cuts(io,d)
-    end
-    d.target === :image && return finish(pi)
-    isempty(d.assignments) && return finish(1:_target_size(d))
-    # An existing through count is the length of the next assignment,
-    # including labels with empty fibers. Never expand a repeated run.
-    for i in 1:length(d.assignments)-1
-        println(io,"through ",last(d.assignments[i+1].ends))
-        _fenc_list(io,"labels",d.assignments[i])
-    end
-    finish(last(d.assignments))
-end
-
-function _fenc_write_cases(io,cases,stages; names=())
-    println(io,"classifier regions\ncases ",length(cases))
-    for (i,formula) in cases
-        v=foldl((a,stage)->stage[a],stages;init=i)
-        println(io,"case ",isempty(names) ? v : names[v]," = ",formula)
-    end
-end
-
 
 function _fenc_write_finite_source(io,Q)
     if Q.labels !== nothing
@@ -490,13 +319,13 @@ function _fenc_write_finite_source(io,Q)
     end
 end
 
-
-function _write_projected_fringe(io,data)
-    doc,spec = data.doc,data.spec
+function _write_projected_fringe(io, data, names)
+    doc, spec = data.doc, data.spec
+    vertex(i) = isempty(names) ? i : names[i]
     println(io,"diagram fringe")
     for (name,r) in zip(spec.names,spec.exprs)
         formula = r.kind === :all ? "true" : r.kind === :empty ? "false" :
-                  string(r.kind,"(",join(r.generators,','),")")
+                  string(r.kind,"(",join((vertex(i) for i in r.generators), ','),")")
         println(io,"region ",name," = ",formula)
     end
     _fenc_list(io,"columns",view(spec.names,spec.cols))

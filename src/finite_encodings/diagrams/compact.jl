@@ -93,3 +93,18 @@ function _encoding_result(d;max_regions=10_000, compile=EncodingCore.compile_enc
     opts=EncodingOptions(;backend=:data,field=d.field,max_regions)
     return EncodingResult(P,M,pi; presentation=d,opts)
 end
+
+# Attach a checked classifier to a diagram already in its chosen bases.
+# The order must agree vertex by vertex before rebinding the classifier.
+function _attach_classifier(M::PModule, parts, limit)
+    P, pi = _target_and_map(_partition(; parts...), limit)
+    FiniteFringe.poset_equal(P, M.Q) ||
+        throw(ArgumentError("classifier and module have different targets"))
+    if pi isa GridEncodingMap
+        pi = GridEncodingMap(M.Q, pi.coords; orientation=pi.orientation, integer_axes=pi.integer_axes)
+    else
+        pi = _PartitionMap(pi.partition, limit, M.Q)
+    end
+    return EncodingResult(M.Q, M, EncodingCore.compile_encoding(M.Q, pi);
+                          opts=EncodingOptions(; field=M.field))
+end

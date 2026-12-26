@@ -43,47 +43,46 @@ using SHA
 using SparseArrays
 using LinearAlgebra: Diagonal
 import ..FiniteEncodings
-# Existing callers can still qualify these names through Serialization.
-# All methods on the mathematical objects live in FiniteEncodings.
-import ..FiniteEncodings:
+using ..ExactReals: AlgebraicReal, _COORDINATE_POLYNOMIAL_RING, _coordinate_roots, _coordinate_root_data
+using ..FringePresentations: UnsupportedFringe, _FiniteGrades, _FiniteRegion,
+    _FringeEdges, _FringeExpr, _FringeMatrix, _LatticeRegion, _finite_grades,
+    _fringe_acyclic, _fringe_boolean, _fringe_check_matrix, _fringe_coordinates,
+    _fringe_discrete_checks, _fringe_edge!, _fringe_entries, _fringe_error,
+    _fringe_geometry, _fringe_grid_edges, _fringe_literal, _fringe_native,
+    _fringe_nnz, _fringe_node, _fringe_pair, _fringe_selection,
+    _fringe_selected_rank, _fringe_unsupported, _order_structure, _sparse_order
+
+# Keep existing qualified public names bound to their mathematical owners.
+using ..FiniteEncodings: UnsupportedFenc, fenc_summary,
     cell_transport, active_generators, active_relations, check_encoding_equivalence,
     check_coarsening, encoding_representative, encoding_requirements, reclassify,
     LazyJointEncoding, translated_encodings, EncodingFiber, encoding_fiber, is_realized,
     EncodingIdentification, identification, identification_source, identification_target,
-    identification_matrix, transport, compose_identifications, check_identification,
-    UnsupportedFenc, UnsupportedFringe, fenc_summary
-import ..FiniteEncodings:
-    _Assignment, _COORDINATE_POLYNOMIAL_RING, _Cell, _CompactDiagram, _Contraction, _CutAxis,
-    _DEFAULT_MAX_CELLS, _FiniteFringeMap, _FiniteGrades, _FiniteRegion, _FringeEdges,
-    _FringeExpr, _FringeMatrix, _JoinIndex, _JointClassifier, _Model, _Partition, _PartitionMap,
-    _Presentation, _QuotientPresentation, _RegionCase
-import ..FiniteEncodings:
-    _fringe_acyclic, _fringe_assert, _fringe_bits, _fringe_boolean, _fringe_contains,
-    _fringe_coordinates, _fringe_declarations, _fringe_diagram, _fringe_diagram_rank,
-    _fringe_edge!, _fringe_entries, _fringe_error, _fringe_grade, _fringe_grid_edges,
-    _fringe_leq, _fringe_literal, _fringe_nnz, _fringe_node, _fringe_poset, _fringe_reachable,
-    _fringe_sat, _fringe_selected_rank, _fringe_solver, _fringe_unsupported
-import ..FiniteEncodings:
-    _cell_leq, _cell_representative, _check_cell_budget, _checked_step, _classifier_stages,
-    _coordinate_root_data, _coordinate_roots, _cut_axis, _cut_value, _encoding_call,
-    _encoding_error, _encoding_result, _endpoint_labels, _finite_grades, _from_scc,
-    _identity_map, _label_id, _last_axis_order, _matrix_diagram, _model, _order_structure,
-    _original_model, _partition, _presentation, _product_order, _project_assignment!,
-    _project_regions!, _quotient_encoding, _quotient_index, _range_axis, _refinement_limit,
-    _same_map, _same_tests, _source_partition, _sparse_order, _target_and_map, _target_rank,
-    _target_size, _unsupported, _visit_label_runs
+    identification_matrix, transport, compose_identifications, check_identification
+
+# Record readers supply the mathematical parts. Writers ask for a view
+# of those parts without depending on the classifier's internal index.
+using ..FiniteEncodings: _DEFAULT_MAX_CELLS, _check_cell_budget, _refinement_limit,
+    _encoding_call, _encoding_error, _unsupported
+using ..FiniteEncodings: _Presentation, _Model, _model, _original_model, _from_scc,
+    _Assignment, _Cell, _Contraction, _CutAxis, _RegionCase, _cut_axis, _range_axis,
+    _QuotientPresentation, _fringe_diagram, _matrix_diagram,
+    _build_classifier, _assemble_model, _encoding_result
+using ..FiniteEncodings: _classifier_view, _foreach_label_run, _native_diagram, _cover_data,
+    _independent_classifier, _attach_classifier, _check_retained_fringe,
+    _identification_steps, _restore_identification
+
 import ..DerivedFunctors: basis, coordinates
 import Nemo
-using ..ExactReals: AlgebraicReal
 
 import ..DataTypes
 import ..FiniteFringe
-import ..Modules, ..EncodingCore, ..Results, ..Encoding
+import ..Modules, ..EncodingCore, ..Results
 import ..FiniteFringe: field, fringe_summary, fringe_coefficients
 import ..SimplicialReduction
 using ..CoreModules: QQ, AbstractCoeffField, QQField, RealField, PrimeField,
     coeff_type, coerce, FpElem, rational_to_string, string_to_rational
-import ..FlangeZn: Face, IndFlat, IndInj, Flange
+import ..FlangeZn: Flange
 import ..FiniteFringe: AbstractPoset, FinitePoset, ProductOfChainsPoset, GridPoset, ProductPoset,
                        FringeModule, nvertices, leq_matrix
 import ..ZnEncoding: SignaturePoset, PackedSignatureRows
@@ -92,15 +91,12 @@ using ..Modules: PModule, _clear_cover_cache!
 using ..DataTypes: PointCloud, ImageNd, GraphData, EmbeddedPlanarGraph2D, GradedComplex,
                    MultiCriticalGradedComplex, SimplexTreeMulti, point_matrix, coord_matrix,
                    edge_columns
-using ..Options: FiltrationSpec, ConstructionBudget, ConstructionOptions, PipelineOptions, EncodingOptions
-using ..EncodingCore: GridEncodingMap, CompiledEncoding
+using ..Options: FiltrationSpec, ConstructionBudget, ConstructionOptions, PipelineOptions
 using ..EncodingCore: _GradeAxis, _GradeValue, _grade_value, _orient
 using ..Results: EncodingResult
-import ..Results: materialize_module, _result_payload_poset, _module_materialized, encoding_presentation
+import ..Results: materialize_module, encoding_presentation
 import ..ChainComplexes: describe
-import ..ZnEncoding
 import ..PLPolyhedra
-import ..PLBackend
 
 const PIPELINE_SCHEMA_VERSION = 3
 const TAMER_FEATURE_SCHEMA_VERSION = v"0.2.0"
@@ -117,7 +113,6 @@ include("serialization/fringe_matrices.jl")
 include("serialization/fringe_finite.jl")
 include("serialization/fringe_discrete.jl")
 include("serialization/fringe_export.jl")
-include("serialization/fringe_geometry.jl")
 include("serialization/fringe_queries.jl")
 include("serialization/fenc.jl")
 include("serialization/fenc_coordinates.jl")

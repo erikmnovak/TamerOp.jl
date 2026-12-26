@@ -14,8 +14,7 @@ function run_module_maps_example()
         (2, 4) => reshape(OP.QQ[1, 0], 1, 2),
         (3, 4) => reshape(OP.QQ[0, 1], 1, 2),
     )
-    module_ = OA.PModule(poset, [1, 2, 2, 1], maps;
-        field=OP.CoreModules.QQField())
+    module_ = OA.PModule(poset, [1, 2, 2, 1], maps)
     @assert OA.check_module(module_; throw=true).valid
     @assert OA.check_module_functoriality(module_; throw=true).valid
     @assert OP.dimensions(module_).stalks == [1, 2, 2, 1]

@@ -145,6 +145,13 @@ function basis_completion(C::Matrix, columns::Vector{Int})
     return BasisCompletion(full, complement, columns)
 end
 
+# The sparse kernel basis restricts to the identity on its free rows.
+# Keep their order for callers that apply the retraction by indexing.
+function _kernel_with_free_rows(A::SparseMatrixCSC)
+    _check_field(eltype(A))
+    return _kernel_with_free_rows(_sparse_elimination(A))
+end
+
 """
     kernel_with_retraction(A)
 
@@ -153,14 +160,9 @@ already give the inverse on the image, so neither a second elimination
 nor materializing an image basis is necessary.
 """
 function kernel_with_retraction(A::SparseMatrixCSC{K,Int}) where {K}
-    _check_field(K)
-    R = _sparse_elimination(A)
-    N = _nullspace_from_pivots(R, R.nvars)
-    L = zeros(K, size(N, 2), R.nvars)
-    i = 0
-    for j in 1:R.nvars
-        iszero(R.pivot_pos[j]) || continue
-        i += 1
+    N, rows = _kernel_with_free_rows(A)
+    L = zeros(K, length(rows), size(A, 2))
+    for (i, j) in enumerate(rows)
         L[i, j] = one(K)
     end
     return N, L

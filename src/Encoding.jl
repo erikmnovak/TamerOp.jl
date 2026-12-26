@@ -566,8 +566,8 @@ function _assignment_checks(Q::AbstractPoset)
     return ((i,j) for i in 1:nvertices(Q) for j in upset_indices(Q,i) if i != j)
 end
 _assignment_checks(Q::Union{FiniteFringe.FinitePoset,RegionsPoset,
-                            FiniteFringe.ProductOfChainsPoset,FiniteFringe.GridPoset}) =
-    FiniteFringe.cover_edges(Q)
+                            FiniteFringe.ProductOfChainsPoset,FiniteFringe.GridPoset,
+                            FiniteFringe.ProductPoset}) = FiniteFringe.cover_edges(Q)
 
 function _check_assignment!(issues, Q, P, labels)
     length(labels) == nvertices(Q) || return push!(issues, "expected one label per source vertex")

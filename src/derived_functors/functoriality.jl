@@ -1162,9 +1162,8 @@ module Functoriality
 
     Notes
     -----
-    - This is deliberately "low-level": it returns coefficient matrices (sparse).
-    `ChangeOfPosets.pushforward_left_complex` converts these into `PMorphism`s
-    using `_pmorphism_from_upset_coeff`.
+    - Restrict each sparse coefficient matrix to the active summands at a
+      vertex to obtain the component of the morphism at that vertex.
     - If you want the lift only up to the resolution length, you should pass
     `maxlen <= min(length(res_dom.Pmods), length(res_cod.Pmods)) - 1`.
     """

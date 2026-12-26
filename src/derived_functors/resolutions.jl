@@ -1712,8 +1712,8 @@ module Resolutions
         end
     end
 
-    # Turn a global coefficient matrix into an actual PMorphism by restricting to active
-    # summands at each vertex (in the standard injective-hull basis order).
+    # Restrict coefficients to the summands active at each vertex, in the
+    # order used by both projective covers and injective hulls.
     @inline function _gather_component_matrix(C::AbstractMatrix{K},
                                               rows::Vector{Int},
                                               cols::Vector{Int}) where {K}
@@ -1729,19 +1729,16 @@ module Resolutions
         return M
     end
 
-    function _pmorphism_from_downset_coeff(E::PModule{K}, Ep::PModule{K},
-                                        act_dom::Vector{Vector{Int}},
-                                        act_cod::Vector{Vector{Int}},
-                                        C::Matrix{K}) where {K}
-        Q = E.Q
-        @assert _same_poset(Q, Ep.Q)
-        comps = Vector{Matrix{K}}(undef, nvertices(Q))
-        for u in 1:nvertices(Q)
-            rows = act_cod[u]
-            cols = act_dom[u]
-            comps[u] = _gather_component_matrix(C, rows, cols)
-        end
-        return PMorphism(E, Ep, comps)
+    function _summand_morphism(dom::PModule{K}, cod::PModule{K}, active_dom, active_cod,
+                                C::AbstractMatrix{K}) where {K}
+        comps = [_gather_component_matrix(C, active_cod[u], active_dom[u]) for u in 1:nvertices(dom.Q)]
+        return PMorphism(dom, cod, comps)
+    end
+
+    function _projective_component(dom::ProjectiveResolution, cod::ProjectiveResolution, i, C)
+        active_dom = _active_upset_indices_cached(dom.M.Q, dom.gens[i])
+        active_cod = _active_upset_indices_cached(cod.M.Q, cod.gens[i])
+        return _summand_morphism(dom.Pmods[i], cod.Pmods[i], active_dom, active_cod, C)
     end
 
     # Solve for C (coefficients) such that Phi(C) o f = g, where Phi(C) is a morphism between
@@ -1868,7 +1865,7 @@ module Resolutions
                                             dom_bases0, cod_bases0,
                                             structure0.act_dom, structure0.act_cod;
                                             check = check)
-        phis[1] = _pmorphism_from_downset_coeff(res_dom.Emods[1], res_cod.Emods[1],
+        phis[1] = _summand_morphism(res_dom.Emods[1], res_cod.Emods[1],
                                             structure0.act_dom, structure0.act_cod, C0)
 
         # Higher degrees: solve phi^k o d_dom^{k-1} = d_cod^{k-1} o phi^{k-1}.
@@ -1884,7 +1881,7 @@ module Resolutions
                                                 dom_bases, cod_bases,
                                                 structure.act_dom, structure.act_cod;
                                                 check = check)
-            phis[k+1] = _pmorphism_from_downset_coeff(res_dom.Emods[k+1], res_cod.Emods[k+1],
+            phis[k+1] = _summand_morphism(res_dom.Emods[k+1], res_cod.Emods[k+1],
                                                     structure.act_dom, structure.act_cod, Ck)
         end
 

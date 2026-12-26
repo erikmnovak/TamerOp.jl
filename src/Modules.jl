@@ -17,6 +17,8 @@ import ..Results
 import ..Results: _result_payload_poset
 import Base.Threads
 
+include("modules/finite_diagrams.jl")
+
 const MAP_LEQ_MEMO_MAX_PER_TASK = Ref(200_000)
 const MAP_LEQ_DENSE_MEMO_MIN_ENTRIES = Ref(4_096)
 const MAP_LEQ_DENSE_MEMO_MAX_ENTRIES_PER_TASK = Ref(500_000)

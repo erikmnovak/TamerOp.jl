@@ -154,7 +154,7 @@ function jordan_filtered_rank(f::JordanFiltration;source,target,power=nothing,bu
     transports=_slice_transports(f,a,b,budget)
     ranks=zeros(Int,n+1)
     if p===nothing || p==0
-        ranks[1]=sum(FieldLinAlg.rank_dim(A) for A in transports;init=0)
+        ranks[1]=sum(FieldLinAlg.rank(A) for A in transports;init=0)
     end
     if p===nothing || 0<p<n
         blocks=_translated_blocks(f,a)
@@ -165,7 +165,7 @@ function jordan_filtered_rank(f::JordanFiltration;source,target,power=nothing,bu
                 exponent=last-first+1
                 if p===nothing || exponent==p
                     _bound(big(size(transports[last+1],1))*size(product,2),budget.max_entries,"transported product entries")
-                    ranks[exponent+1]+=FieldLinAlg.rank_dim(transports[last+1]*product)
+                    ranks[exponent+1]+=FieldLinAlg.rank(transports[last+1]*product)
                 end
                 p===nothing || exponent<p || break
             end

@@ -33,7 +33,7 @@ function _subspaces(F,d,b,w)
     spaces
 end
 _basis(A)=Matrix(FL.colspace(A))
-_contains(A,B)=size(B,2)==0 || FL.rank_dim(hcat(A,B))==size(A,2)
+_contains(A,B)=size(B,2)==0 || FL.rank(hcat(A,B))==size(A,2)
 function _subobject(M::PModule{K},bases) where K
     maps=Dict{Tuple{Int,Int},Matrix{K}}()
     for (u,v) in cover_edges(M.Q)
@@ -128,10 +128,10 @@ function check_hn_filtration(r::HNFiltration;semistability::Bool=false,
                 q.dom===j.dom && q.cod===factor || error("factor projection endpoints disagree")
                 check_morphism(q;throw=true)
                 for v in 1:n
-                    FL.rank_dim(j.comps[v])==r.term_dimensions[i][v] || error("inclusion is not monic")
+                    FL.rank(j.comps[v])==r.term_dimensions[i][v] || error("inclusion is not monic")
                     _contains(j.comps[v],last[v]) || error("terms are not nested")
                     factor.dims[v]==j.dom.dims[v]-size(last[v],2) || error("incorrect factor dimension")
-                    FL.rank_dim(q.comps[v])==factor.dims[v] || error("factor projection is not epic")
+                    FL.rank(q.comps[v])==factor.dims[v] || error("factor projection is not epic")
                     coordinates=FL.solve_fullcolumn(j.comps[v],last[v])
                     iszero(q.comps[v]*coordinates) || error("factor projection does not annihilate the previous term")
                 end

@@ -148,7 +148,7 @@ function _power_ranks(blocks,dims)
         product=blocks[first]
         for last in first:n-1
             last==first || (product=blocks[last]*product)
-            rank=FieldLinAlg.rank_dim(product)
+            rank=FieldLinAlg.rank(product)
             ranks[last-first+2]+=rank
             iszero(rank) && break
         end
@@ -202,7 +202,7 @@ function multirank(M::_QueryDiagram;sources,targets,check::Bool=true,budget::Jor
         return leq(_query_poset(M),a,b) ? rank_map(M,a,b) : 0
     end
     block = only(_blocks(M,labels,ds))
-    return isempty(block) ? 0 : FieldLinAlg.rank_dim(block)
+    return isempty(block) ? 0 : FieldLinAlg.rank(block)
 end
 """Return owned block counts, indexed by block size 1 through the number of slices."""
 jordan_multiplicities(r::JordanTypeResult)=copy(r.multiplicities)

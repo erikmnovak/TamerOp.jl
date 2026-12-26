@@ -234,7 +234,7 @@ function _maximum_weight_submodule(M::PModule{K},theta,b,w) where K
             weights[pos[i]]<=-weights[neg[j]] && (single_bases[i]=Matrix{K}(FL.nullspace(A)))
         end
         value=sum(weights[pos[i]]*size(single_bases[i],2) for i in eachindex(pos))-
-            sum(-weights[neg[j]]*FL.rank_dim(A*single_bases[i]) for (i,j,A) in maps)
+            sum(-weights[neg[j]]*FL.rank(A*single_bases[i]) for (i,j,A) in maps)
         single_bases,value
     else
         _bound(6*total^2,b.max_entries,"matrix-space workspace entries")

@@ -92,7 +92,7 @@ function _f3_uint(A::AbstractMatrix{FpElem{3}})
     return M
 end
 
-function _f3_uint(A::SparseMatrixCSC{FpElem{3},Int})
+function _f3_uint(A::SparseMatrixCSC{FpElem{3}})
     m, n = size(A)
     M = fill(UInt8(0), m, n)
     @inbounds for col in 1:n
@@ -160,42 +160,7 @@ function _rref_f3(A::AbstractMatrix{FpElem{3}}; pivots::Bool=true)
     return pivots ? (R, Tuple(pivs)) : R
 end
 
-function _rref_f3(A::SparseMatrixCSC{FpElem{3},Int}; pivots::Bool=true)
-    R = _sparse_elimination(A)
-    reduced = zeros(eltype(A), size(A))
-    cols = sort(R.pivot_cols)
-    for (i, p) in enumerate(cols)
-        row = R.pivot_rows[R.pivot_pos[p]]
-        @inbounds for t in eachindex(row.idx)
-            reduced[i, row.idx[t]] = row.val[t]
-        end
-    end
-    return pivots ? (reduced, Tuple(cols)) : reduced
-end
-
-function _rank_f3(A::AbstractMatrix{FpElem{3}})
-    _, pivs = _rref_f3(A; pivots=true)
-    return length(pivs)
-end
-
-function _rank_f3(A::SparseMatrixCSC{FpElem{3},Int})
-    return _rref_rank(_sparse_elimination(A))
-end
-
-_rank_f3(A::Transpose{FpElem{3},<:SparseMatrixCSC{FpElem{3},Int}}) = _rank_f3(parent(A))
-_rank_f3(A::Adjoint{FpElem{3},<:SparseMatrixCSC{FpElem{3},Int}})  = _rank_f3(parent(A))
-
-function _nullspace_f3(A::AbstractMatrix{FpElem{3}})
-    R, pivots = _rref_f3(A)
-    return _kernel_from_rref(R, pivots)
-end
-
-_nullspace_f3(A::SparseMatrixCSC{FpElem{3},Int}) = _sparse_kernel(A)
-
-_nullspace_f3(A::Transpose{FpElem{3},<:SparseMatrixCSC{FpElem{3},Int}}) = _nullspace_f3(sparse(A))
-_nullspace_f3(A::Adjoint{FpElem{3},<:SparseMatrixCSC{FpElem{3},Int}})  = _nullspace_f3(sparse(A))
-
-function _rank_restricted_f3(A::SparseMatrixCSC{FpElem{3},Int},
+function _rank_restricted_f3(A::SparseMatrixCSC{FpElem{3}},
                              rows::AbstractVector{Int},
                              cols::AbstractVector{Int};
                              check::Bool=false)
@@ -230,16 +195,7 @@ function _rank_restricted_f3(A::SparseMatrixCSC{FpElem{3},Int},
             end
         end
     end
-    return _rank_f3(_f3_from_uint(M))
-end
-
-function _pivot_cols_f3(A::AbstractMatrix{FpElem{3}})
-    _, pivs = _rref_f3(A; pivots=true)
-    return collect(pivs)
-end
-
-function _pivot_cols_f3(A::SparseMatrixCSC{FpElem{3},Int})
-    return sort!(_sparse_elimination(A).pivot_cols)
+    return _native_rank(_f3_from_uint(M))
 end
 
 function _f3_inverse(B::Matrix{FpElem{3}})
@@ -348,52 +304,6 @@ function _rref_fp(A::AbstractMatrix{FpElem{p}}; pivots::Bool=true) where {p}
     return pivots ? (M, Tuple(pivs)) : M
 end
 
-function _rank_fp(A::AbstractMatrix{FpElem{p}}) where {p}
-    _, pivs = _rref_fp(A; pivots=true)
-    return length(pivs)
-end
-
-_rank_fp(A::SparseMatrixCSC{FpElem{p},Int}) where {p} = _rref_rank(_sparse_elimination(A))
-
-_rank_fp(A::Transpose{FpElem{p},<:SparseMatrixCSC{FpElem{p},Int}}) where {p} = _rank_fp(parent(A))
-_rank_fp(A::Adjoint{FpElem{p},<:SparseMatrixCSC{FpElem{p},Int}}) where {p} = _rank_fp(parent(A))
-
-function _nullspace_fp(A::AbstractMatrix{FpElem{p}}) where {p}
-    R, pivots = _rref_fp(A)
-    return _kernel_from_rref(R, pivots)
-end
-
-_nullspace_fp(A::SparseMatrixCSC{FpElem{p},Int}) where {p} = _sparse_kernel(A)
-
-function _nullspace_fp_from_transposed_parent(A::SparseMatrixCSC{FpElem{p},Int}) where {p}
-    # For transpose(A), rows are exactly the original sparse columns of A.
-    m, n = size(A)
-    R = _SparseRREF{FpElem{p}}(m)
-    maxrank = min(n, m)
-    for col in 1:n
-        rng = A.colptr[col]:(A.colptr[col + 1] - 1)
-        idx = Int[]
-        val = FpElem{p}[]
-        sizehint!(idx, length(rng))
-        sizehint!(val, length(rng))
-        @inbounds for ptr in rng
-            v = A.nzval[ptr]
-            if !iszero(v)
-                push!(idx, A.rowval[ptr])
-                push!(val, v)
-            end
-        end
-        _sparse_rref_push_homogeneous!(R, SparseRow{FpElem{p}}(idx, val))
-        if _rref_rank(R) == maxrank
-            break
-        end
-    end
-    return _nullspace_from_pivots(R, m)
-end
-
-_nullspace_fp(A::Transpose{FpElem{p},<:SparseMatrixCSC{FpElem{p},Int}}) where {p} = _nullspace_fp_from_transposed_parent(parent(A))
-_nullspace_fp(A::Adjoint{FpElem{p},<:SparseMatrixCSC{FpElem{p},Int}})  where {p} = _nullspace_fp_from_transposed_parent(parent(A))
-
 # Reusable native prime-field factor for a fixed full-column-rank matrix.
 # Kept by the owning homology/cohomology result, not a process-wide cache.
 function _factor_fullcolumn_fp(B::AbstractMatrix{FpElem{p}}) where {p}
@@ -440,7 +350,7 @@ function _solve_fullcolumn_fp(B::AbstractMatrix{FpElem{p}},
     return _restore_shape(X, Y)
 end
 
-function _solve_fullcolumn_fp(B::SparseMatrixCSC{FpElem{p},Int},
+function _solve_fullcolumn_fp(B::SparseMatrixCSC{FpElem{p}},
                               Y::AbstractVecOrMat{FpElem{p}};
                               check_rhs::Bool=true) where {p}
     size(Y, 1) == size(B, 1) || throw(DimensionMismatch("B and Y must have same row count"))
@@ -471,7 +381,7 @@ function _pack_f2(A::AbstractMatrix{FpElem{2}})
     return rows, n
 end
 
-function _pack_f2(A::SparseMatrixCSC{FpElem{2},Int})
+function _pack_f2(A::SparseMatrixCSC{FpElem{2}})
     m, n = size(A)
     nb = _f2_blocks(n)
     rows = [fill(UInt64(0), nb) for _ in 1:m]
@@ -574,21 +484,6 @@ function _gauss_jordan_f2!(rows::Vector{Vector{UInt64}}, ncols::Int; pivot_cols:
     return pivs
 end
 
-function _rank_f2(A::AbstractMatrix{FpElem{2}})
-    rows, n = _pack_f2(A)
-    pivs = _gauss_jordan_f2!(rows, n)
-    return length(pivs)
-end
-
-function _rank_f2(A::SparseMatrixCSC{FpElem{2},Int})
-    rows, n = _pack_f2(A)
-    pivs = _gauss_jordan_f2!(rows, n)
-    return length(pivs)
-end
-
-_rank_f2(A::Transpose{FpElem{2},<:SparseMatrixCSC{FpElem{2},Int}}) = _rank_f2(sparse(A))
-_rank_f2(A::Adjoint{FpElem{2},<:SparseMatrixCSC{FpElem{2},Int}})  = _rank_f2(sparse(A))
-
 function _rref_f2(A::AbstractMatrix{FpElem{2}}; pivots::Bool=true)
     rows, n = _pack_f2(A)
     pivs = _gauss_jordan_f2!(rows, n)
@@ -601,7 +496,7 @@ function _pivot_cols_f2(A::AbstractMatrix{FpElem{2}})
     return _gauss_jordan_f2!(rows, n)
 end
 
-function _nullspace_f2(A::AbstractMatrix{FpElem{2}})
+function _native_nullspace(A::AbstractMatrix{FpElem{2}})
     m, n = size(A)
     rows, _ = _pack_f2(A)
     pivs = _gauss_jordan_f2!(rows, n)
@@ -627,10 +522,10 @@ function _nullspace_f2(A::AbstractMatrix{FpElem{2}})
     return Z
 end
 
-_nullspace_f2(A::Transpose{FpElem{2},<:SparseMatrixCSC{FpElem{2},Int}}) = _nullspace_f2(sparse(A))
-_nullspace_f2(A::Adjoint{FpElem{2},<:SparseMatrixCSC{FpElem{2},Int}})  = _nullspace_f2(sparse(A))
+_native_nullspace(A::Transpose{FpElem{2},<:SparseMatrixCSC{FpElem{2}}}) = _native_nullspace(sparse(A))
+_native_nullspace(A::Adjoint{FpElem{2},<:SparseMatrixCSC{FpElem{2}}})  = _native_nullspace(sparse(A))
 
-function _rank_restricted_f2(A::SparseMatrixCSC{FpElem{2},Int},
+function _rank_restricted_f2(A::SparseMatrixCSC{FpElem{2}},
                              rows::AbstractVector{Int},
                              cols::AbstractVector{Int};
                              check::Bool=false)

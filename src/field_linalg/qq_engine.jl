@@ -21,12 +21,7 @@
 # QQ engine (exact rational arithmetic)
 # -----------------------------------------------------------------------------
 
-# Exact linear algebra over QQ (pure Julia). Nemo acceleration is selected via
-# _choose_linalg_backend and dispatched through _nemo_* methods in this module.
-# Keep this hook for optional backend matrix wrappers.
-@inline _to_backend_matrix(A) = A
-
-function _rref_backend(A::AbstractMatrix{QQ}; pivots::Bool=true)
+function _rrefQQ(A::AbstractMatrix{QQ}; pivots::Bool=true)
     M = Matrix{QQ}(A)
     all(isfinite, M) || throw(ArgumentError("rref: entries must be finite rational numbers"))
     m, n = size(M)
@@ -82,33 +77,6 @@ function _rref_backend(A::AbstractMatrix{QQ}; pivots::Bool=true)
 
     return pivots ? (M, Tuple(pivs)) : M
 end
-
-"""
-    _rrefQQ(A::AbstractMatrix{QQ}; pivots::Bool=true)
-
-Return the row-reduced echelon form of `A`. If `pivots=true`, also return the
-pivot column indices as a tuple.
-"""
-function _rrefQQ(A::AbstractMatrix{QQ}; pivots::Bool=true)
-    return _rref_backend(_to_backend_matrix(A); pivots=pivots)
-end
-
-_rank_backend(A::AbstractMatrix{QQ}) = length(last(_rrefQQ(A; pivots=true)))
-
-_rankQQ(A::AbstractMatrix{QQ}) = _rank_backend(_to_backend_matrix(A))
-
-function _nullspace_backend(A::AbstractMatrix{QQ})
-    R, pivots = _rrefQQ(A)
-    return _kernel_from_rref(R, pivots)
-end
-
-_nullspaceQQ(A::AbstractMatrix{QQ}) = _nullspace_backend(_to_backend_matrix(A))
-
-function _colspaceQQ(A::AbstractMatrix{QQ})
-    cols = collect(_pivot_columnsQQ(A))
-    return A[:, cols]
-end
-
 
 # ---------------------------------------------------------------
 # Reusable solvers for full-column-rank systems B * X = Y
@@ -177,62 +145,6 @@ const _NEMO_FULLCOLUMN_FACTOR_CACHE_FP = WeakKeyDict{Any,Any}()
 
 @inline _can_weak_cache_key(x) = Base.ismutabletype(typeof(x))
 
-# ---------------------------------------------------------------
-# Pivot-column detection for QQ matrices (dense or sparse)
-# ---------------------------------------------------------------
-
-# Pivot columns need forward elimination only. The left-to-right pivot scan
-# selects the same columns as RREF, without reducing above each pivot or
-# normalizing rows whose reduced entries will never be returned.
-function _pivot_columnsQQ(A::AbstractMatrix{QQ})
-    M = Matrix{QQ}(A)
-    all(isfinite, M) || throw(ArgumentError("rref: entries must be finite rational numbers"))
-    m, n = size(M)
-    pivs = Int[]
-    row = 1
-    for col in 1:n
-        pivrow = 0
-        @inbounds for r in row:m
-            if !iszero(M[r, col])
-                pivrow = r
-                break
-            end
-        end
-        pivrow == 0 && continue
-        push!(pivs, col)
-        row == m && break
-        if pivrow != row
-            @inbounds for j in col:n
-                M[row, j], M[pivrow, j] = M[pivrow, j], M[row, j]
-            end
-        end
-        pivot = M[row, col]
-        @inbounds for r in row+1:m
-            value = M[r, col]
-            iszero(value) && continue
-            fac = isone(pivot) ? value : value / pivot
-            M[r, col] = zero(QQ)
-            unit_factor = isone(fac)
-            for j in col+1:n
-                value = M[row, j]
-                iszero(value) && continue
-                M[r, j] -= unit_factor ? value : fac * value
-            end
-        end
-        row += 1
-    end
-    return Tuple(pivs)
-end
-
-# Sparse pivot columns via sparse RREF streaming
-function _pivot_columnsQQ(A::SparseMatrixCSC{QQ,Int})
-    return Tuple(sort!(_sparse_elimination(A).pivot_cols))
-end
-
-# Avoid densification for transpose/adjoint sparse wrappers
-_pivot_columnsQQ(A::Transpose{QQ,<:SparseMatrixCSC{QQ,Int}}) = _pivot_columnsQQ(sparse(A))
-_pivot_columnsQQ(A::Adjoint{QQ,<:SparseMatrixCSC{QQ,Int}})  = _pivot_columnsQQ(sparse(A))
-
 # Only array-backed dense storage is eligible. Row-indexed views used by
 # coordinate plans qualify, while sparse/structured/custom storage keeps its
 # native algorithms. Count actual nonzeros so a dense identity stays native.
@@ -258,7 +170,6 @@ end
            _QQ_at_least_half_nonzero(B)
 end
 @inline _use_nemo_QQ_factor(B) = _dense_QQ_solve_candidate(B, _QQ_NEMO_FACTOR_MIN_COLS[])
-@inline _use_nemo_QQ_direct(B) = _dense_QQ_solve_candidate(B, _QQ_NEMO_DIRECT_MIN_COLS[])
 @inline function _use_nemo_QQ_product(A, B)
     return _have_nemo() && size(A, 2) >= _QQ_NEMO_PRODUCT_MIN_INNER[] &&
            size(A, 1) >= 4 && size(B, 2) >= 4 &&
@@ -296,7 +207,7 @@ function _factor_fullcolumnQQ(B::AbstractMatrix{<:QQ}; backend::Symbol=:julia_ex
         return FullColumnFactor{QQ}(collect(1:n), R[:, n+1:end])
     end
 
-    rows = collect(_pivot_columnsQQ(transpose(B)))
+    rows = _native_pivots(transpose(B))
     if length(rows) != n
         error("_solve_fullcolumnQQ: expected full column rank, got rank $(length(rows)) < $n")
     end
@@ -393,19 +304,19 @@ end
                        UnitLowerTriangular,Symmetric,Hermitian} ||
            (issparse(A) && !(A isa SparseMatrixCSC))
 end
-@inline _finite_QQ_product_operand(A) = all(isfinite, A)
-@inline _finite_QQ_product_operand(A::SparseMatrixCSC) = all(isfinite, nonzeros(A))
-@inline _finite_QQ_product_operand(A::SparseVector) = all(isfinite, nonzeros(A))
-@inline _finite_QQ_product_operand(A::Diagonal) = all(isfinite, A.diag)
-@inline _finite_QQ_product_operand(A::Union{Bidiagonal,SymTridiagonal}) =
+@inline _finite_QQ_entries(A) = all(isfinite, A)
+@inline _finite_QQ_entries(A::SparseMatrixCSC) = all(isfinite, nonzeros(A))
+@inline _finite_QQ_entries(A::SparseVector) = all(isfinite, nonzeros(A))
+@inline _finite_QQ_entries(A::Diagonal) = all(isfinite, A.diag)
+@inline _finite_QQ_entries(A::Union{Bidiagonal,SymTridiagonal}) =
     all(isfinite, A.dv) && all(isfinite, A.ev)
-@inline _finite_QQ_product_operand(A::Tridiagonal) =
+@inline _finite_QQ_entries(A::Tridiagonal) =
     all(isfinite, A.dl) && all(isfinite, A.d) && all(isfinite, A.du)
-@inline _finite_QQ_product_operand(A::Union{Transpose,Adjoint}) =
-    _finite_QQ_product_operand(parent(A))
+@inline _finite_QQ_entries(A::Union{Transpose,Adjoint}) =
+    _finite_QQ_entries(parent(A))
 
 @inline function _check_finite_QQ_product(A, B)
-    _finite_QQ_product_operand(A) && _finite_QQ_product_operand(B) || throw(ArgumentError(
+    _finite_QQ_entries(A) && _finite_QQ_entries(B) || throw(ArgumentError(
         "matrix product: coefficients must be finite rational numbers"))
     return nothing
 end
@@ -525,26 +436,6 @@ function _solve_fullcolumnQQ(B::AbstractMatrix{<:QQ}, Y::AbstractVecOrMat{<:QQ};
     return _solve_fullcolumn_rrefQQ(B, Y; check_rhs=check_rhs)
 end
 
-@inline function _choose_solve_backend(B::AbstractMatrix{QQ};
-                                       backend::Symbol=:auto, factor=nothing,
-                                       cache::Bool=true)::Symbol
-    backend != :auto && return _choose_linalg_backend(B; op=:solve, backend=backend)
-    if factor isa NemoFullColumnFactorQQ
-        return :nemo
-    elseif factor isa FullColumnFactor{QQ}
-        return _is_sparse_like(B) ? :julia_sparse : :julia_exact
-    end
-    if factor === nothing && !cache && _use_nemo_QQ_direct(B)
-        return :nemo
-    end
-    return _choose_linalg_backend(B; op=:solve, backend=backend)
-end
-
-@inline function _choose_solve_backend(B::AbstractMatrix;
-                                       backend::Symbol=:auto, factor=nothing, cache::Bool=true)::Symbol
-    return _choose_linalg_backend(B; op=:solve, backend=backend)
-end
-
 """
     _clear_fullcolumn_cache!()
 
@@ -605,7 +496,7 @@ function _solve_fullcolumn_nemoQQ_direct(B::AbstractMatrix{<:QQ}, Y::AbstractMat
     # A native solve permits nonunique solutions. Certify independence as well:
     # full rank modulo a valid prime proves full rank over QQ, and inconclusive
     # probes fall back to exact rank. Do this even for an empty RHS.
-    rank_dim(B; backend=:modular) == n ||
+    rank(B; backend=:modular) == n ||
         error("solve_fullcolumn_nemoQQ: expected full column rank")
     if n == 0
         check_rhs && !all(iszero, Y) && error("solve_fullcolumn_nemoQQ: RHS check failed")
@@ -743,40 +634,6 @@ function _solve_fullcolumn_nemo_fp(B::AbstractMatrix{FpElem{p}},
 end
 
 
-# ---------------------------------------------------------------------------
-# Sparse elimination utilities for exact computations without densifying matrices.
-#
-# Motivation:
-# Many "naturality systems" in this code base (e.g. Hom(M,N) and various lifting
-# constraints) produce huge linear systems that are *extremely sparse* but were
-# previously assembled into dense QQ matrices.  That is catastrophic for both
-# memory and time.
-#
-# The routines below allow us to stream constraint rows one-at-a-time into an
-# exact reduced-row-echelon (RREF) basis of the row space, represented as:
-#
-#   pivots[pivot_col] = Dict{Int,QQ}  (a pivot row with pivot entry 1 at pivot_col)
-#
-# Rows are sparse Dicts keyed by column index.  This makes memory proportional
-# to the number of *nonzero* coefficients encountered, not to nvars*neqs.
-#
-# These helpers are intentionally internal (underscored) but documented because
-# they are used across multiple modules (DerivedFunctors, ChainComplexes, etc.).
-#
-# The earlier implementation used nested Dict{Int, Dict{Int,QQ}} structures to
-# represent sparse rows.  This is convenient but very allocation-heavy and
-# cache-unfriendly.  The code below replaces that representation with:
-#
-#   * SparseRow{K}: sorted (col, val) vectors for each row.
-#   * _SparseRREF{K}: a streaming RREF builder using merge-based sparse axpy.
-#
-# This layer is internal but sits on several hot paths (Hom computations,
-# derived-functor lifting, and sparse linear solves).  Keeping it allocation-
-# light has an outsized impact on overall library performance.
-# ---------------------------------------------------------------------------
-
-_rankQQ(A::SparseMatrixCSC{QQ,Int}) = _rref_rank(_sparse_elimination(A))
-
 # Rational reconstruction uses small-prime Int kernels. Actual Fp arithmetic
 # supports all Int-sized primes; these auxiliary probes deliberately stay in
 # the range where a product plus one residue fits in Int.
@@ -788,15 +645,14 @@ function _check_qq_probe_prime(p::Int; require_small::Bool=false)
     return small
 end
 
+# Callers validate the modulus once before converting the matrix.
 @inline function _modp_qQ(q::QQ, p::Int)::Int
-    q == 0 && return 0
-    den = mod(denominator(q), p)
-    den == 0 && throw(DomainError(q, "denominator not invertible modulo $p"))
-    num = mod(numerator(q), p)
-    v = num * invmod(den, p)
-    v %= p
-    v < 0 && (v += p)
-    return Int(v)
+    iszero(q) && return 0
+    num = Int(mod(numerator(q), p))
+    isone(denominator(q)) && return num
+    den = Int(mod(denominator(q), p))
+    iszero(den) && throw(DomainError(q, "denominator not invertible modulo $p"))
+    return mod(num * invmod(den, p), p)
 end
 
 function _rref_modp_dense(A::AbstractMatrix{QQ}, p::Int)
@@ -902,21 +758,13 @@ function _solve_fullcolumn_modp(B::AbstractMatrix{QQ}, Y::AbstractVecOrMat{QQ}, 
     return want_vec ? vec(X) : X
 end
 
-_nullspaceQQ(A::SparseMatrixCSC{QQ,Int}) = _sparse_kernel(A)
-
-# Avoid densification for transpose/adjoint sparse wrappers
-_nullspaceQQ(A::Transpose{QQ,<:SparseMatrixCSC{QQ,Int}}) = _nullspaceQQ(sparse(A))
-_nullspaceQQ(A::Adjoint{QQ,<:SparseMatrixCSC{QQ,Int}})  = _nullspaceQQ(sparse(A))
-_rankQQ(A::Transpose{QQ,<:SparseMatrixCSC{QQ,Int}}) = _rankQQ(parent(A))
-_rankQQ(A::Adjoint{QQ,<:SparseMatrixCSC{QQ,Int}})  = _rankQQ(parent(A))
-
 """
     _rank_modp_sparse(A::SparseMatrixCSC{QQ}, p::Int) -> Int
 
 Compute the rank of a sparse QQ-matrix after reducing coefficients modulo `p`.
 
 This is intended as a *fast certificate/diagnostic* tool:
-- For matrices with integer coefficients, _rank_modp_sparse(A,p) <= _rankQQ(A).
+- For matrices with integer coefficients, _rank_modp_sparse(A,p) <= rank(A).
 - If _rank_modp_sparse(A,p) == ncols(A), then A has full column rank over QQ.
 
 Notes
@@ -925,7 +773,7 @@ Notes
 - If any denominator in A is divisible by p, reduction is undefined and this
   function throws DomainError.
 """
-function _rank_modp_sparse(A::SparseMatrixCSC{QQ,Int}, p::Int)::Int
+function _rank_modp_sparse(A::SparseMatrixCSC{QQ}, p::Int)::Int
     _check_qq_probe_prime(p; require_small=true)
     m, n = size(A)
     if m == 0 || n == 0
@@ -1050,7 +898,7 @@ const DEFAULT_MODULAR_PRIMES = Int[
     _rank_modp_dense(A::AbstractMatrix{QQ}, p::Int) -> Int
 
 Rank over F_p for dense matrices by Gaussian elimination.
-Used by _rankQQ_dim for fast dimension computations.
+Used to certify full rational rank.
 """
 function _rank_modp_dense(A::AbstractMatrix{QQ}, p::Int)::Int
     _check_qq_probe_prime(p; require_small=true)
@@ -1061,17 +909,7 @@ function _rank_modp_dense(A::AbstractMatrix{QQ}, p::Int)::Int
 
     @inbounds for j in 1:n
         for i in 1:m
-            q = A[i, j]
-            if q == 0
-                M[i, j] = 0
-            else
-                num = Int(mod(numerator(q), p))
-                den = Int(mod(denominator(q), p))
-                v = num * invmod(den, p)
-                v %= p
-                v < 0 && (v += p)
-                M[i, j] = v
-            end
+            M[i, j] = _modp_qQ(A[i, j], p)
         end
     end
 
@@ -1118,9 +956,9 @@ function _rank_modp_dense(A::AbstractMatrix{QQ}, p::Int)::Int
 end
 
 _rank_modp(A::AbstractMatrix{QQ}, p::Int) = _rank_modp_dense(A, p)
-_rank_modp(A::SparseMatrixCSC{QQ,Int}, p::Int) = _rank_modp_sparse(A, p)
-_rank_modp(A::Transpose{QQ,<:SparseMatrixCSC{QQ,Int}}, p::Int) = _rank_modp_sparse(sparse(A), p)
-_rank_modp(A::Adjoint{QQ,<:SparseMatrixCSC{QQ,Int}}, p::Int)  = _rank_modp_sparse(sparse(A), p)
+_rank_modp(A::SparseMatrixCSC{QQ}, p::Int) = _rank_modp_sparse(A, p)
+_rank_modp(A::Transpose{QQ,<:SparseMatrixCSC{QQ}}, p::Int) = _rank_modp_sparse(sparse(A), p)
+_rank_modp(A::Adjoint{QQ,<:SparseMatrixCSC{QQ}}, p::Int)  = _rank_modp_sparse(sparse(A), p)
 
 # ---------------------------------------------------------------
 # Modular nullspace / solve with rational reconstruction (QQ only)
@@ -1379,71 +1217,19 @@ function _solve_fullcolumn_modularQQ(B::AbstractMatrix{QQ}, Y::AbstractVecOrMat{
 end
 
 # A modular rank is a lower bound. Only full rank certifies an answer.
-function _rankQQ_dim(A::AbstractMatrix{QQ}; backend, max_primes, primes, small_threshold)::Int
-    max_primes >= 0 || throw(ArgumentError("rank_dim: max_primes must be nonnegative"))
-    small_threshold >= 0 || throw(ArgumentError("rank_dim: small_threshold must be nonnegative"))
-
-    m, n = size(A)
-    (m == 0 || n == 0) && return 0
-
-    backend == :exact && return _rankQQ(A)
-
-    if backend == :auto
-        (m*n <= small_threshold) && return _rankQQ(A)
-    end
-
-    full_rank = min(m, n)
+function _certify_full_rank(A::AbstractMatrix{QQ}, primes, max_primes)
+    full_rank = min(size(A)...)
+    iszero(full_rank) && return true
     for p in Iterators.take(primes, max_primes)
         _check_qq_probe_prime(p) || continue
         try
-            _rank_modp(A, p) == full_rank && return full_rank
+            _rank_modp(A, p) == full_rank && return true
         catch err
             # A denominator divisible by this prime makes the probe unusable.
             err isa DomainError || rethrow()
         end
     end
-
-    # Even agreement at every chosen prime cannot certify a deficient rank:
-    # all those primes might divide the same nonzero rational minor.
-    return rank(A)
-end
-
-function _rank_tiny_exact(A::AbstractMatrix{K}) where {K}
-    m, n = size(A)
-    if m == 0 || n == 0
-        return 0
-    end
-    M = Matrix{K}(A)
-    r = 0
-    row = 1
-    @inbounds for col in 1:n
-        row > m && break
-        piv = 0
-        for rr in row:m
-            if !iszero(M[rr, col])
-                piv = rr
-                break
-            end
-        end
-        piv == 0 && continue
-        if piv != row
-            M[row, :], M[piv, :] = M[piv, :], M[row, :]
-        end
-        invp = inv(M[row, col])
-        for j in col:n
-            M[row, j] *= invp
-        end
-        for rr in (row + 1):m
-            fac = M[rr, col]
-            iszero(fac) && continue
-            for j in col:n
-                M[rr, j] -= fac * M[row, j]
-            end
-        end
-        r += 1
-        row += 1
-    end
-    return r
+    return false
 end
 
 function _inverse_tiny_exact(B::Matrix{K}) where {K}
@@ -1515,7 +1301,7 @@ function _select_fullrank_rows_tiny(B::AbstractMatrix)
     m, n = size(B)
     m < n && return Int[]
     for rows in _tiny_row_combinations(m, n)
-        if _rank_tiny_exact(view(B, rows, :)) == n
+        if length(_forward_pivots(view(B, rows, :))) == n
             return rows
         end
     end

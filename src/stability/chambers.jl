@@ -110,7 +110,7 @@ function _discover_chambers(g,cell,masses,poly,b,w)
     d==0 && pop!(spaces)
     _bound(w.subspaces+length(spaces),b.max_subspaces,"chamber anchor subspaces")
     w.subspaces+=length(spaces)
-    data=_AnchorData(maps,spaces,[[size(U,2)==0 ? 0 : FL.rank_dim(A) for A in maps] for U in spaces])
+    data=_AnchorData(maps,spaces,[[size(U,2)==0 ? 0 : FL.rank(A) for A in maps] for U in spaces])
     seen=Set{NTuple{2,QQ}}()
     while true
         chambers=_chamber_subdivision(data,masses,cell,poly,b,w)

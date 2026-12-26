@@ -18,6 +18,13 @@ type, either `CoreModules.QQ` or `CoreModules.FpElem{p}` for the same
 prime `p`. The `backend` keyword selects an algorithm within that field.
 Convert floating point inputs explicitly before computing an exact rank.
 
+Use `FieldLinAlg.rank(A)` for all rank queries. It replaces
+`FieldLinAlg.rank_dim(A)` and accepts the same options for rational
+certificates. With `backend=:modular`, a reduction of full rank proves
+the rational rank. If no probe proves full rank, exact elimination
+determines the answer. Use `backend=:exact` to skip probes. Operations
+that cannot use a requested backend now reject it.
+
 `Modules.PModule`, `FiniteFringe.FringeModule`, `FlangeZn.Flange` and
 complexes derive their field from their coefficients. Omit the `field`
 argument when constructing them from typed maps. A typed collection

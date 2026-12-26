@@ -1,7 +1,4 @@
-# Input contracts, backend selection and reuse of exact factorizations.
-
-@inline _supports_nemo(::Type{K}) where {K} = K === QQ
-@inline _supports_nemo(::Type{FpElem{p}}) where {p} = p > 3
+# Check compatible inputs and reuse exact factorizations.
 
 @inline function _check_coefficients(expected, actual)
     expected === actual || throw(ArgumentError(
@@ -9,20 +6,7 @@
     return nothing
 end
 
-@inline function _check_input(A, backend)
-    K = eltype(A)
-    _check_field(K)
-    backend in (:auto, :julia_exact, :julia_sparse, :exact) && return nothing
-    backend == :modular && K === QQ && return nothing
-    backend == :f2_bit && K === FpElem{2} && return nothing
-    backend == :f3_table && K === FpElem{3} && return nothing
-    backend == :fp_sparse && K <: FpElem && return nothing
-    backend == :nemo && _supports_nemo(K) && return nothing
-    throw(ArgumentError("unsupported exact linear algebra backend $backend for $K"))
-end
-
-@inline function _check_system(A, B, backend)
-    _check_input(A, backend)
+@inline function _check_system(A, B)
     _check_coefficients(eltype(A), eltype(B))
     size(A, 1) == size(B, 1) || throw(DimensionMismatch(
         "expected $(size(A, 1)) right hand side rows, got $(size(B, 1))"))
@@ -51,11 +35,6 @@ function Base.show(io::IO, fac::FullColumnSolveFactor)
 end
 
 factor_backend(fac::FullColumnSolveFactor) = fac.backend
-elimination_summary(fac::FullColumnSolveFactor) = fac.summary
-rank(fac::FullColumnSolveFactor) = rank(fac.summary)
-nullspace(fac::FullColumnSolveFactor) = nullspace(fac.summary)
-colspace(fac::FullColumnSolveFactor) = colspace(fac.summary)
-_kernel_image_summary(fac::FullColumnSolveFactor) = _kernel_image_summary(fac.summary)
 
 """
     MatrixAnalysis
@@ -76,37 +55,31 @@ function Base.show(io::IO, A::MatrixAnalysis)
 end
 
 analysis_backend(A::MatrixAnalysis) = A.backend
-elimination_summary(A::MatrixAnalysis) = A.summary
 fullcolumn_factor(A::MatrixAnalysis) = A.factor
 factor_backend(A::MatrixAnalysis) = A.factor === nothing ? nothing : factor_backend(A.factor)
 
-rank(A::MatrixAnalysis) = rank(A.summary)
-nullspace(A::MatrixAnalysis) = nullspace(A.summary)
-colspace(A::MatrixAnalysis) = colspace(A.summary)
-_kernel_image_summary(A::MatrixAnalysis) = _kernel_image_summary(A.summary)
+const _AnalyzedMatrix = Union{MatrixAnalysis, FullColumnSolveFactor}
+
+elimination_summary(A::_AnalyzedMatrix) = A.summary
+rank(A::_AnalyzedMatrix) = rank(A.summary)
+nullspace(A::_AnalyzedMatrix) = nullspace(A.summary)
+colspace(A::_AnalyzedMatrix) = colspace(A.summary)
+_kernel_image_summary(A::_AnalyzedMatrix) = _kernel_image_summary(A.summary)
 
 @inline _unwrap_factor(factor) = factor
 @inline _unwrap_factor(factor::FullColumnSolveFactor) = factor.payload
 @inline _unwrap_factor(analysis::MatrixAnalysis) = _unwrap_factor(analysis.factor)
-@inline _wrapped_factor_backend(::Any) = nothing
-@inline _wrapped_factor_backend(factor::FullColumnSolveFactor) = factor.backend
-@inline _wrapped_factor_backend(analysis::MatrixAnalysis) = analysis.factor === nothing ? nothing : factor_backend(analysis.factor)
 
-@inline function _resolve_factor_backend(B;
-                                         backend::Symbol=:auto, factor=nothing,
-                                         cache::Bool=true)
-    fac_backend = _wrapped_factor_backend(factor)
-    if fac_backend !== nothing
-        backend == :auto || backend == fac_backend ||
-            error("solve_fullcolumn: explicit backend $backend does not match factor backend $fac_backend")
-        return fac_backend
-    end
-    return _choose_solve_backend(B; backend, factor, cache)
+_factor_backend(A, factor::_AnalyzedMatrix) = factor_backend(factor)
+_factor_backend(A, ::Union{NemoFullColumnFactorQQ,NemoFullColumnFactorFp}) = :nemo
+_factor_backend(A, ::F2FullColumnFactor) = :f2_bit
+_factor_backend(A, ::F3FullColumnFactor) = :f3_table
+function _factor_backend(A, ::FullColumnFactor{K}) where {K}
+    _is_sparse_like(A) || return :julia_exact
+    return K === QQ ? :julia_sparse : :fp_sparse
 end
 
-@inline function _factor_fullcolumnQQ_cached(B::AbstractMatrix{<:QQ};
-                                             cache::Bool=true,
-                                             backend::Symbol=:julia_exact)
+function _reusable_factor(B::AbstractMatrix{QQ}, backend, cache)
     if backend == :nemo
         if cache && _can_weak_cache_key(B)
             return get!(_NEMO_FULLCOLUMN_FACTOR_CACHE_QQ, B) do
@@ -150,10 +123,6 @@ function _check_factor(B, factor)
     return nothing
 end
 
-function _reusable_factor(B::AbstractMatrix{QQ}, backend, cache)
-    return _factor_fullcolumnQQ_cached(B; backend, cache)
-end
-
 function _reusable_factor(B::AbstractMatrix{<:FpElem}, backend, cache)
     if eltype(B) === FpElem{2} || eltype(B) === FpElem{3}
         return _small_prime_factor(B, cache)
@@ -168,18 +137,6 @@ function _reusable_factor(B::AbstractMatrix{<:FpElem}, backend, cache)
     return native_factor(B)
 end
 
-# Modular solves certify individual answers, but have no reusable factor.
-function _reusable_backend(A, backend, op)
-    be = if op == :solve
-        eltype(A) === QQ && backend == :auto && _use_nemo_QQ_factor(A) ? :nemo :
-            _choose_solve_backend(A; backend)
-    else
-        _choose_linalg_backend(A; op, backend)
-    end
-    be == :modular || return be
-    return _have_nemo() ? :nemo : (_is_sparse_like(A) ? :julia_sparse : :julia_exact)
-end
-
 """
     factor_fullcolumn(B; backend=:auto, cache=true)
 
@@ -188,14 +145,13 @@ Build a reusable factor and elimination summary for B. Pass the result as
 """
 function factor_fullcolumn(B::AbstractMatrix;
                            backend::Symbol=:auto, cache::Bool=true)
-    _check_input(B, backend)
     return _build_solve_factor(B, backend, cache, nothing)
 end
 
 function _build_solve_factor(B, backend, cache, summary)
-    be = _reusable_backend(B, backend, :solve)
+    be = _choose_linalg_backend(B; op=:factor, backend)
     payload = _reusable_factor(B, be, cache)
-    data = summary === nothing ? elimination_summary(B; backend=be) : summary
+    data = summary === nothing ? elimination_summary(B; backend) : summary
     return FullColumnSolveFactor(be, payload, data)
 end
 
@@ -207,9 +163,8 @@ Share a single reduction across rank, kernel and image queries. With
 """
 function analyze_matrix(A::AbstractMatrix;
                         backend::Symbol=:auto, cache::Bool=true, fullcolumn_factor::Bool=false)
-    _check_input(A, backend)
-    be = _reusable_backend(A, backend, :rref)
-    summary = elimination_summary(A; backend=be)
+    be = _choose_linalg_backend(A; op=:summary, backend)
+    summary = _elimination_summary(A, be)
     factor = fullcolumn_factor ? _build_solve_factor(A, backend, cache, summary) : nothing
     return MatrixAnalysis(be, summary, factor)
 end
@@ -227,7 +182,7 @@ function fullcolumn_factor!(B::AbstractMatrix{K}, slot::FactorSlot{K}) where {K}
     cached === nothing || return cached
     computed = if K === QQ
         _cached_fullcolumn_factorQQ(B; backend=:auto)
-    elseif K !== FpElem{2} && K !== FpElem{3} && _choose_linalg_backend(B; op=:solve) != :nemo
+    elseif K !== FpElem{2} && K !== FpElem{3} && _choose_linalg_backend(B; op=:factor) != :nemo
         _factor_fullcolumn_fp(B)
     else
         # Packed and Nemo kernels maintain their own factors.

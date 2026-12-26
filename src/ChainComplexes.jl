@@ -685,25 +685,20 @@ function cohomology_data(C::CochainComplex{K};
 end
 
 """
-    cohomology_dims(C::CochainComplex{K}; backend=:auto, max_primes=4, small_threshold=20_000) -> Vector{Int}
+    cohomology_dims(C::CochainComplex; rank_options...) -> Vector{Int}
 
-Return the cohomology dimensions for all degrees.
-
-Uses:
-    dim H^t = dim C^t - rank(d^{t-1}) - rank(d^t)
-
-Calls FieldLinAlg.rank_dim for fast modular/exact hybrid computation.
+Return the cohomology dimensions in order of degree. In degree t the
+dimension is `dim C^t - rank(d^{t-1}) - rank(d^t)`. Compute the rank of
+each differential once. Keyword arguments pass to `FieldLinAlg.rank`,
+including the backend and the options for rational certification.
 """
-function cohomology_dims(C::CochainComplex{K};
-                         backend::Symbol=:auto,
-                         max_primes::Int=4,
-                         small_threshold::Int=20_000)::Vector{Int} where {K}
+function cohomology_dims(C::CochainComplex; rank_options...)::Vector{Int}
     ndeg = C.tmax - C.tmin + 1
     out = Vector{Int}(undef, ndeg)
     ranks = Vector{Int}(undef, max(0, ndeg - 1))
 
     for i in eachindex(ranks)
-        ranks[i] = FieldLinAlg.rank_dim(C.d[i]; backend, max_primes, small_threshold)
+        ranks[i] = FieldLinAlg.rank(C.d[i]; rank_options...)
     end
 
     for i in 1:ndeg

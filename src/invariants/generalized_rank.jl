@@ -198,7 +198,7 @@ function _gr_diagram(M::_QueryDiagram, labels, edges, budget; witnesses=false)
     # Use one anchor. A sum over vertices can vanish in finite characteristic.
     anchor = offsets[1]+1:offsets[2]
     comparison = Q[:,anchor] * L[anchor,:]
-    rank = FieldLinAlg.rank_dim(comparison)
+    rank = FieldLinAlg.rank(comparison)
     witnesses || return rank
     return GeneralizedRankResult(_query_poset(M), copy(labels), dims, rank, L, Q, comparison)
 end

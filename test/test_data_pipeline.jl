@@ -3418,7 +3418,7 @@ end
     @test C isa DI._StructuralInclusionMap
     @test Matrix(C) == Matrix(A) * Matrix(B)
 
-    @test FL.rank_dim(A) == FL.rank_dim(Matrix(A))
+    @test FL.rank(A) == FL.rank(Matrix(A))
 
     Y = Matrix{CM.QQ}(undef, 6, 2)
     fill!(Y, CM.QQ(0))
@@ -6723,7 +6723,7 @@ end
                 @test all(isfinite(g[1]) for g in G.grades)
                 # Signed boundary rank gives H0=1; graph triangle H1=1 is retained.
                 if d >= 1
-                    @test TamerOp.FieldLinAlg.rank_dim(CM.coeff_type(FIELD_QQ).(Matrix(G.boundaries[1]))) == 2
+                    @test TamerOp.FieldLinAlg.rank(CM.coeff_type(FIELD_QQ).(Matrix(G.boundaries[1]))) == 2
                 end
                 f = DI.RipsFiltration(; max_dim=d, construction=construction, kwargs...)
                 direct = DI.graded_complex(DI.build_graded_complex(D, f))

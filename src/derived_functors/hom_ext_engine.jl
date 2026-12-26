@@ -895,11 +895,11 @@ module HomExtEngine
         ranks = zeros(Int, min(length(dts), tmax + 1))
         if threads && Threads.nthreads() > 1
             Threads.@threads for i in eachindex(ranks)
-                ranks[i] = FieldLinAlg.rank_dim(dts[i])
+                ranks[i] = FieldLinAlg.rank(dts[i])
             end
         else
             for i in eachindex(ranks)
-                ranks[i] = FieldLinAlg.rank_dim(dts[i])
+                ranks[i] = FieldLinAlg.rank(dts[i])
             end
         end
         return Dict(t => dimsCt[t + 1] - (t < length(ranks) ? ranks[t + 1] : 0) -

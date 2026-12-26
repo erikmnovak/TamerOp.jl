@@ -283,7 +283,10 @@ function Base.:*(A::_StructuralInclusionMap{K}, B::_StructuralInclusionMap{K}) w
     return _StructuralInclusionMap{K}(A.nrows, B.ncols, row_for_col)
 end
 
-@inline function _rank_structural_inclusion(A::_StructuralInclusionMap)
+FieldLinAlg._use_structural_backend(::_StructuralInclusionMap, op) =
+    op === :rank || (_STRUCTURAL_MAP_FAST_KERNELS[] && op in (:colspace, :nullspace, :solve))
+
+function FieldLinAlg._structural_rank(A::_StructuralInclusionMap)
     row_for_col = A.row_for_col
     rank = 0
     last = 0
@@ -313,21 +316,12 @@ end
     return rank
 end
 
-function FieldLinAlg._rank(A::_StructuralInclusionMap;
-                          backend::Symbol=:auto)
-    return _rank_structural_inclusion(A)
-end
-
-function FieldLinAlg._rankQQ_dim(A::_StructuralInclusionMap{QQ}; kwargs...)
-    return _rank_structural_inclusion(A)
-end
-
 function FieldLinAlg._rank_restricted(A::_StructuralInclusionMap,
                                      rows::AbstractVector{Int},
                                      cols::AbstractVector{Int};
                                      backend::Symbol=:auto, check::Bool=false)
-    if !_STRUCTURAL_MAP_FAST_KERNELS[]
-        return FieldLinAlg.rank_restricted(Matrix(A), rows, cols; backend, check)
+    if !_STRUCTURAL_MAP_FAST_KERNELS[] || backend !== :auto
+        return FieldLinAlg.rank(view(A, rows, cols); backend)
     end
     nrows, ncols = size(A)
     row_active = falses(nrows)
@@ -349,28 +343,23 @@ function FieldLinAlg._rank_restricted(A::_StructuralInclusionMap,
     return rank
 end
 
-function FieldLinAlg._colspace(A::_StructuralInclusionMap{K};
-                              backend::Symbol=:auto) where {K}
-    if !_STRUCTURAL_MAP_FAST_KERNELS[]
-        return FieldLinAlg.colspace(Matrix(A); backend=backend)
-    end
+function FieldLinAlg._structural_pivots(A::_StructuralInclusionMap)
     seen = falses(A.nrows)
-    rows = Int[]
-    sizehint!(rows, min(A.nrows, A.ncols))
-    @inbounds for r in A.row_for_col
+    pivots = Int[]
+    sizehint!(pivots, min(A.nrows, A.ncols))
+    @inbounds for (col, r) in enumerate(A.row_for_col)
         if r > 0 && !seen[r]
             seen[r] = true
-            push!(rows, r)
+            push!(pivots, col)
         end
     end
-    return _StructuralInclusionMap{K}(A.nrows, length(rows), rows)
+    return pivots
 end
 
-function FieldLinAlg._nullspace(A::_StructuralInclusionMap{K};
-                               backend::Symbol=:auto) where {K}
-    if !_STRUCTURAL_MAP_FAST_KERNELS[]
-        return FieldLinAlg.nullspace(Matrix(A); backend=backend)
-    end
+FieldLinAlg._image_columns(A::_StructuralInclusionMap{K}, pivots) where {K} =
+    _StructuralInclusionMap{K}(A.nrows, length(pivots), A.row_for_col[pivots])
+
+function FieldLinAlg._structural_nullspace(A::_StructuralInclusionMap{K}) where {K}
     nrows, ncols = size(A)
     first_col_for_row = zeros(Int, nrows)
     I = Int[]
@@ -401,29 +390,16 @@ function FieldLinAlg._nullspace(A::_StructuralInclusionMap{K};
     return sparse(I, J, V, ncols, nb)
 end
 
-function FieldLinAlg._solve_fullcolumn(B::_StructuralInclusionMap{K},
-                                      Y::AbstractVecOrMat{K};
-                                      check_rhs::Bool=true,
-                                      backend::Symbol=:auto,
-                                      cache::Bool=true,
-                                      factor=nothing) where {K}
-    if !_STRUCTURAL_MAP_FAST_KERNELS[]
-        return FieldLinAlg.solve_fullcolumn(Matrix(B), Y;
-                                            check_rhs=check_rhs, backend=backend, cache=cache, factor=factor)
-    end
-    nrows, ncols = size(B)
-    Ymat = Y isa AbstractVector ? reshape(Y, :, 1) : Y
-    size(Ymat, 1) == nrows || throw(DimensionMismatch("B and Y must have same row count"))
-
-    _rank_structural_inclusion(B) == ncols ||
+function FieldLinAlg._structural_solve(B::_StructuralInclusionMap, Y; check_rhs)
+    FieldLinAlg._structural_rank(B) == size(B, 2) ||
         error("solve_fullcolumn: structural inclusion does not have full column rank")
-
+    Ymat = FieldLinAlg._as_columns(Y)
     X = _solve_through_structural_inclusion(B, Ymat)
     if check_rhs
         BX = B * X
         BX == Matrix(Ymat) || error("solve_fullcolumn: RHS check failed")
     end
-    return Y isa AbstractVector ? vec(X) : X
+    return FieldLinAlg._restore_shape(X, Y)
 end
 
 mutable struct _ActiveIndexLookupScratch
@@ -6090,7 +6066,7 @@ function _rank_dims_from_lazy_diff_monotone_chain_baseline(L::LazyModuleCochainC
             else
                 _restricted_boundary_component(B, active_rows[p], active_cols[p], L.field)
             end
-            FieldLinAlg.rank_dim(comp)
+            FieldLinAlg.rank(comp)
         end
         ranks[p] = r
         prev_rank = r
@@ -6214,7 +6190,7 @@ function _cohomology_dims_from_lazy(L::LazyModuleCochainComplex, t::Int)
             if ranks_direct === nothing
                 comps_t = _lazy_diff_components(L, idx; threaded=true)
                 @inbounds for i in 1:nP
-                    rank_dt[i] = FieldLinAlg.rank_dim(comps_t[i])
+                    rank_dt[i] = FieldLinAlg.rank(comps_t[i])
                 end
             else
                 rank_dt .= ranks_direct
@@ -6235,7 +6211,7 @@ function _cohomology_dims_from_lazy(L::LazyModuleCochainComplex, t::Int)
             if ranks_direct === nothing
                 comps_prev = _lazy_diff_components(L, idx - 1; threaded=true)
                 @inbounds for i in 1:nP
-                    rank_dprev[i] = FieldLinAlg.rank_dim(comps_prev[i])
+                    rank_dprev[i] = FieldLinAlg.rank(comps_prev[i])
                 end
             else
                 rank_dprev .= ranks_direct

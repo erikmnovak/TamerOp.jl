@@ -14,12 +14,12 @@ function _kernel_from_rref(R::AbstractMatrix{K}, pivots) where {K}
     return Z
 end
 
-@inline function _img_from_pivots(::Type{K}, A, pivs) where {K}
+@inline function _img_from_pivots(A::AbstractMatrix{K}, pivs) where {K}
     isempty(pivs) && return zeros(K, size(A, 1), 0)
     return Matrix{K}(view(A, :, pivs))
 end
 
-function _img_from_pivots(::Type{K}, A::SparseMatrixCSC{K,Int}, pivs) where {K}
+function _img_from_pivots(A::SparseMatrixCSC{K}, pivs) where {K}
     npiv = length(pivs)
     npiv == 0 && return zeros(K, size(A, 1), 0)
     out = zeros(K, size(A, 1), npiv)
@@ -31,8 +31,6 @@ function _img_from_pivots(::Type{K}, A::SparseMatrixCSC{K,Int}, pivs) where {K}
     return out
 end
 
-_sparse_kernel(A::SparseMatrixCSC) = _nullspace_from_pivots(_sparse_elimination(A), size(A, 2))
-
 nullspace(S::EliminationSummary) = _kernel_from_rref(S.rref, S.pivots)
 nullspace(S::EliminationSummary{K,_SparseRREF{K}}) where {K} =
     _nullspace_from_pivots(S.rref, S.rref.nvars)
@@ -43,38 +41,32 @@ _kernel_image_summary(A::AbstractMatrix; kwargs...) =
 
 """Return a matrix whose columns form a basis for the kernel of A."""
 function nullspace(A::AbstractMatrix; backend::Symbol=:auto)
-    _check_input(A, backend)
-    return _nullspace(A; backend)
-end
-
-function _nullspace(A; backend)
     be = _choose_linalg_backend(A; op=:nullspace, backend)
+    be === :structural && return _structural_nullspace(A)
     be == :nemo && return _nemo_nullspace(A)
-    if be == :modular && eltype(A) === QQ && !(A isa SparseMatrixCSC)
+    if be === :modular
         N = _nullspace_modularQQ(A)
         N === nothing || return N
     end
     return _native_nullspace(A)
 end
 
-_native_nullspace(A::AbstractMatrix{QQ}) = _nullspaceQQ(A)
-_native_nullspace(A::AbstractMatrix{FpElem{2}}) = _nullspace_f2(A)
-_native_nullspace(A::AbstractMatrix{FpElem{3}}) = _nullspace_f3(A)
-_native_nullspace(A::AbstractMatrix{<:FpElem}) = _nullspace_fp(A)
-
-"""Return the first independent columns of A in input order."""
-function colspace(A::AbstractMatrix; backend::Symbol=:auto)
-    _check_input(A, backend)
-    return _colspace(A; backend)
+function _native_nullspace(A)
+    if _is_sparse_like(A)
+        return _nullspace_from_pivots(_sparse_elimination(A), size(A, 2))
+    end
+    return _kernel_from_rref(_native_rref(A, true)...)
 end
 
-_colspace(A; backend) = first(_colspace_with_pivots(A; backend))
+"""Return the first independent columns of A in input order."""
+colspace(A::AbstractMatrix; backend::Symbol=:auto) = first(_colspace_with_pivots(A; backend))
 
 function _colspace_with_pivots(A; backend=:auto)
     pivots = pivot_columns(A; backend)
-    basis = eltype(A) === QQ ? _img_from_pivots(QQ, A, pivots) : A[:, pivots]
-    return basis, pivots
+    return _image_columns(A, pivots), pivots
 end
+
+_image_columns(A, pivots) = eltype(A) === QQ ? _img_from_pivots(A, pivots) : A[:, pivots]
 
 # For a basis C in K^n, pivot rows of C span its dual. Standard vectors
 # indexed by the other rows complete C to a basis of K^n. A quotient can

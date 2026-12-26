@@ -4298,6 +4298,10 @@ end
             # storage, and pass the backend-stored map into its cohomology.
             C = CC.CochainComplex{K}(0, 2, [1, 4, 1], sparse.([storage(d0), storage(d1)]))
             @test CC.cohomology_dims(C) == [0, 2, 0]
+            if K === TamerOp.CoreModules.QQ
+                @test CC.cohomology_dims(C; backend=:modular, primes=[3, 5]) == [0, 2, 0]
+                @test_throws ArgumentError CC.cohomology_dims(C; backend=:modular, primes=[4])
+            end
             H = CC.cohomology(C; degree=1, output=:full)
             @test CC.induced_map_on_cohomology(H, H, storage(F)) * CC.coordinates(H, G[:, 2:3]) ==
                       CC.coordinates(H, G[:, 2:3]) * U

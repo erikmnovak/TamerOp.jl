@@ -19,11 +19,12 @@ using ..CoreModules: _CoefficientObject, PrimeField, FpElem, BackendMatrix, _che
 include("field_linalg/thresholds.jl")
 include("field_linalg/autotune.jl")
 include("field_linalg/backend_routing.jl")
+include("field_linalg/nemo_matrices.jl")
 include("field_linalg/nonqq_engines.jl")
 include("field_linalg/sparse_rref.jl")
 include("field_linalg/qq_engine.jl")
-# Execution owns backend selection, factor reuse and input checks. The
-# mathematical operations share elimination data and the same pivot order.
+# Execution checks operands and manages reusable factors. The operations
+# share elimination data and the same pivot order.
 include("field_linalg/execution.jl")
 include("field_linalg/elimination.jl")
 include("field_linalg/subspaces.jl")

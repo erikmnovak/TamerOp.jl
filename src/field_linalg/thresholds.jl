@@ -195,8 +195,6 @@ end
     return :high
 end
 
-@inline _qq_sparse_density_bucket(A) = _qq_sparse_density_bucket((size(A, 1) * size(A, 2)) == 0 ? 0.0 : (_sparse_nnz(A) / (size(A, 1) * size(A, 2))))
-
 @inline function _qq_sparse_solve_fill(A)::Float64
     m, n = size(A)
     nnzA = _sparse_nnz(A)
@@ -240,36 +238,6 @@ end
             QQ_NEMO_SPARSE_SOLVE_POLICY_WIDE_HIGH[]) > 0
 end
 
-@inline function _qq_sparse_solve_use_julia(_shape::Symbol, dens::Float64, nnzA::Int)::Bool
-    dens >= 0.10 && return false
-    # Sparse QQ solve_fullcolumn has a small-nnz regime where the Julia sparse
-    # factor path beats Nemo even when the autotuned bucket thresholds would
-    # otherwise promote to Nemo.
-    return nnzA <= 2_048
-end
-
-@inline function _qq_sparse_rank_use_julia(shape::Symbol, dens::Float64, nnzA::Int)::Bool
-    dens >= 0.10 && return false
-    # Sparse QQ rank cost tracks nonzero structure more closely than ambient
-    # matrix area; keep the Julia sparse engine on moderate-nnz inputs even
-    # when the dense-shape Nemo thresholds would otherwise fire.
-    return nnzA <= max(RANKQQ_DIM_SMALL_THRESHOLD[], _qq_nemo_threshold(:rank, shape))
-end
-
-@inline function _qq_sparse_nullspace_use_julia(shape::Symbol, dens::Float64, nnzA::Int)::Bool
-    dens >= 0.10 && return false
-    # Sparse QQ nullspace is much more sensitive to elimination growth than
-    # rank; only keep the Julia sparse engine on genuinely tiny-nnz inputs.
-    return nnzA <= min(_qq_nemo_threshold(:nullspace, shape), max(512, fld(RANKQQ_DIM_SMALL_THRESHOLD[], 4)))
-end
-
-@inline function _qq_sparse_colspace_use_julia(_shape::Symbol, dens::Float64, nnzA::Int, _work::Int)::Bool
-    dens >= 0.10 && return false
-    # Sparse QQ colspace relies on pivot-column extraction, which tends to
-    # benefit from Nemo much earlier than pure rank, but extremely sparse
-    # matrices still favor the Julia sparse engine.
-    return nnzA <= 2_048
-end
 @inline function _is_tiny_solve(B, Y)
     rhs = Y isa AbstractVector ? 1 : size(Y, 2)
     return _is_tiny_matrix_dims(size(B, 1), size(B, 2)) && _is_tiny_dim(rhs)
@@ -340,8 +308,8 @@ function _build_row_locator(rows::AbstractVector{Int}, m::Int)
     return _RowLocatorDict(rowpos)
 end
 
-@inline _row_lookup(loc::_RowLocatorDict, r::Int) = get(loc.rowpos, r, 0)
-@inline _row_lookup(loc::_RowLocatorStamp, r::Int) = @inbounds (loc.marks[r] == loc.tag ? loc.pos[r] : 0)
+@inline _row_lookup(loc::_RowLocatorDict, r::Integer) = get(loc.rowpos, r, 0)
+@inline _row_lookup(loc::_RowLocatorStamp, r::Integer) = @inbounds (loc.marks[r] == loc.tag ? loc.pos[r] : 0)
 
 @inline _linalg_repo_root() = normpath(joinpath(@__DIR__, "..", ".."))
 

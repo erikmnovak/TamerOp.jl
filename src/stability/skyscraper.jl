@@ -73,7 +73,7 @@ function _anchor_data(M::PModule{K},anchor,b,w) where K
     _bound(big(length(spaces))*n,b.max_entries,"candidate dimension table")
     dims=Vector{Int}[]
     for U in spaces
-        push!(dims,[FL.rank_dim(A*U) for A in maps])
+        push!(dims,[FL.rank(A*U) for A in maps])
     end
     _AnchorData(maps,spaces,dims)
 end
@@ -265,9 +265,9 @@ function check_skyscraper(r::SkyscraperResult;semistability::Bool=false,
         previous=zeros(K,M.dims[a],0);lastdims=zeros(Int,n)
         for i in eachindex(r.slopes)
             U=r.source_bases[i]
-            size(U,1)==M.dims[a] && FL.rank_dim(U)==size(U,2) || error("invalid anchor basis")
+            size(U,1)==M.dims[a] && FL.rank(U)==size(U,2) || error("invalid anchor basis")
             size(U,2)>size(previous,2) && _contains(U,previous) || error("anchor flag is not strictly nested")
-            dims=[leq(M.Q,a,v) ? FL.rank_dim(map_leq(M,a,v)*U) : 0 for v in 1:n]
+            dims=[leq(M.Q,a,v) ? FL.rank(map_leq(M,a,v)*U) : 0 for v in 1:n]
             dims==r.term_dimensions[i] || error("incorrect generated dimensions")
             slope=(size(U,2)-size(previous,2))/sum(r.weights.*(dims-lastdims))
             slope==r.slopes[i] || error("incorrect slope")
@@ -278,12 +278,12 @@ function check_skyscraper(r::SkyscraperResult;semistability::Bool=false,
                 check_morphism(j;throw=true)
                 for v in 1:n
                     image=leq(M.Q,a,v) ? map_leq(M,a,v)*U : zeros(K,M.dims[v],0)
-                    FL.rank_dim(j.comps[v])==dims[v] && _contains(j.comps[v],image) || error("incorrect generated inclusion")
+                    FL.rank(j.comps[v])==dims[v] && _contains(j.comps[v],image) || error("incorrect generated inclusion")
                 end
                 factor=r.witnesses.factors[i];q=r.witnesses.factor_projections[i]
                 factor.dims==dims-lastdims && q.dom===j.dom && q.cod===factor || error("factor projection endpoints disagree")
                 check_morphism(q;throw=true)
-                all(FL.rank_dim(q.comps[v])==factor.dims[v] for v in 1:n) || error("factor projection is not epic")
+                all(FL.rank(q.comps[v])==factor.dims[v] for v in 1:n) || error("factor projection is not epic")
                 if i>1
                     prev=r.witnesses.inclusions[i-1]
                     for v in 1:n

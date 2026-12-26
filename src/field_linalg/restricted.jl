@@ -3,16 +3,23 @@
 function rank_restricted(A::AbstractMatrix,
                          rows::AbstractVector{Int}, cols::AbstractVector{Int};
                          backend::Symbol=:auto, check::Bool=false)
-    _check_input(A, backend)
+    _check_backend(A, :rank, backend)
+    if _is_sparse_like(A) && !(A isa SparseMatrixCSC)
+        return _rank_restricted(parent(A), cols, rows; backend, check)
+    end
     return _rank_restricted(A, rows, cols; backend, check)
 end
 
-function _rank_restricted(A::SparseMatrixCSC{K,Int},
+function _rank_restricted(A::SparseMatrixCSC{K},
                           rows::AbstractVector{Int}, cols::AbstractVector{Int};
                           backend::Symbol=:auto, check::Bool=false) where {K}
     nr, nc = length(rows), length(cols)
     (nr == 0 || nc == 0) && return 0
-    if _is_tiny_matrix_dims(nr, nc) && (K === QQ || K === FpElem{2} || K === FpElem{3})
+    if backend in (:nemo, :modular)
+        return rank(_sparse_extract_restricted(A, rows, cols; check); backend)
+    end
+    if backend === :auto && _is_tiny_matrix_dims(nr, nc) &&
+            (K === QQ || K === FpElem{2} || K === FpElem{3})
         return rank(Matrix(_sparse_extract_restricted(A, rows, cols; check)); backend)
     end
     K === FpElem{2} && return _rank_restricted_f2(A, rows, cols; check)
@@ -41,7 +48,7 @@ function _foreach_restricted_entry(f, A, rows, cols, check)
     end
 end
 
-function _sparse_extract_restricted(A::SparseMatrixCSC{K,Int}, rows, cols; check::Bool=false) where {K}
+function _sparse_extract_restricted(A::SparseMatrixCSC{K}, rows, cols; check::Bool=false) where {K}
     nr, nc = length(rows), length(cols)
     (nr == 0 || nc == 0) && return spzeros(K, nr, nc)
     I, J, V = Int[], Int[], K[]
@@ -264,7 +271,7 @@ function _build_row_locator_from_words(row_words::AbstractVector{UInt64},
     return _RowLocatorDict(rowpos)
 end
 
-function _rank_restricted_sparse_words_nemo_qq(A::SparseMatrixCSC{QQ,Int},
+function _rank_restricted_sparse_words_nemo_qq(A::SparseMatrixCSC{QQ},
                                                row_words::AbstractVector{UInt64},
                                                col_words::AbstractVector{UInt64},
                                                nr::Int,
@@ -324,63 +331,29 @@ function rank_restricted_words(A::AbstractMatrix,
                                ncols::Int=size(A, 2),
                                backend::Symbol=:auto,
                                check::Bool=false)
-    _check_input(A, backend)
+    _check_backend(A, :rank, backend)
     if nr == 0 || nc == 0 || !_active_words_nonempty(row_words) || !_active_words_nonempty(col_words)
         return 0
     end
-    if A isa SparseMatrixCSC
+    if _is_sparse_like(A)
+        if A isa SparseMatrixCSC{QQ} && _nemo_word_rank(A, nr, nc, backend)
+            return _rank_restricted_sparse_words_nemo_qq(A, row_words, col_words,
+                                                         nr, nc, nrows, ncols; check)
+        end
         rows = _decode_words_to_indices(row_words, nrows)
         cols = _decode_words_to_indices(col_words, ncols)
         return rank_restricted(A, rows, cols; backend, check)
     end
     if _small_words_mask_regime(row_words, col_words, nr, nc)
         return _rank_restricted_words_small_dense(A, row_words, col_words,
-                                                  nr, nc, nrows, ncols;
-                                                  backend, check)
+                                                  nr, nc, nrows, ncols; backend, check)
     end
-    B = _materialize_restricted_dense_from_words(A, row_words, col_words, nr, nc, nrows, ncols; check=check)
+    if eltype(A) === QQ && _nemo_word_rank(A, nr, nc, backend)
+        return _rank_restricted_words_nemo_qq(A, row_words, col_words, nr, nc, nrows, ncols; check)
+    end
+    B = _materialize_restricted_dense_from_words(A, row_words, col_words,
+                                                 nr, nc, nrows, ncols; check)
     return rank(B; backend)
-end
-
-function rank_restricted_words(A::AbstractMatrix{QQ},
-                               row_words::AbstractVector{UInt64},
-                               col_words::AbstractVector{UInt64},
-                               nr::Int,
-                               nc::Int;
-                               nrows::Int=size(A, 1),
-                               ncols::Int=size(A, 2),
-                               backend::Symbol=:auto,
-                               check::Bool=false)
-    _check_input(A, backend)
-    if nr == 0 || nc == 0 || !_active_words_nonempty(row_words) || !_active_words_nonempty(col_words)
-        return 0
-    end
-    shape = _qq_shape_bucket(nr, nc)
-    work = nr * nc
-
-    if !(A isa SparseMatrixCSC{QQ,Int}) && _small_words_mask_regime(row_words, col_words, nr, nc)
-        return _rank_restricted_words_small_dense(A, row_words, col_words,
-                                                  nr, nc, nrows, ncols;
-                                                  backend, check)
-    end
-
-    if A isa SparseMatrixCSC{QQ,Int}
-        sparseA = A::SparseMatrixCSC{QQ,Int}
-        if backend == :nemo ||
-           (backend == :auto && _have_nemo() &&
-            work >= RANKQQ_RESTRICTED_SPARSE_WORDS_NEMO_THRESHOLD[])
-            return _rank_restricted_sparse_words_nemo_qq(sparseA, row_words, col_words, nr, nc, nrows, ncols; check=check)
-        end
-    end
-
-    if backend == :nemo ||
-       (backend == :auto && _have_nemo() &&
-        work >= min(_qq_nemo_threshold(:rank, shape), RANKQQ_RESTRICTED_WORDS_NEMO_THRESHOLD[]))
-        return _rank_restricted_words_nemo_qq(A, row_words, col_words, nr, nc, nrows, ncols; check=check)
-    end
-
-    B = _materialize_restricted_dense_from_words(A, row_words, col_words, nr, nc, nrows, ncols; check=check)
-    return rank_dim(B; backend)
 end
 
 function colspace_restricted_words(A::AbstractMatrix,
@@ -393,7 +366,7 @@ function colspace_restricted_words(A::AbstractMatrix,
                                    backend::Symbol=:auto,
                                    pivots::Bool=false,
                                    check::Bool=false)
-    _check_input(A, backend)
+    _check_backend(A, :colspace, backend)
     K = eltype(A)
     if nr == 0 || nc == 0 || !_active_words_nonempty(row_words) || !_active_words_nonempty(col_words)
         Z = zeros(K, nr, 0)
@@ -428,7 +401,7 @@ _restricted_matrix(A::AbstractMatrix, rows, cols; check=false) = view(A, rows, c
 function nullspace_restricted(A::AbstractMatrix,
                               rows::AbstractVector{Int}, cols::AbstractVector{Int};
                               backend::Symbol=:auto, check::Bool=false)
-    _check_input(A, backend)
+    _check_backend(A, :nullspace, backend)
     isempty(cols) && return zeros(eltype(A), 0, 0)
     isempty(rows) && return Matrix{eltype(A)}(I, length(cols), length(cols))
     return nullspace(_restricted_matrix(A, rows, cols; check); backend)
@@ -439,7 +412,7 @@ function solve_fullcolumn_restricted(B::AbstractMatrix,
                                      Y::AbstractVecOrMat;
                                      check_rhs::Bool=true, backend::Symbol=:auto,
                                      check::Bool=false, kwargs...)
-    _check_system(B, Y, backend)
+    _check_system(B, Y)
     Bsub = _restricted_matrix(B, rows, cols; check)
     Ysub = _restricted_rhs_view(Y, rows)
     return solve_fullcolumn(Bsub, Ysub; check_rhs, backend, kwargs...)
@@ -456,7 +429,7 @@ function solve_fullcolumn_restricted_words(B::AbstractMatrix,
                                            check_rhs::Bool=true,
                                            backend::Symbol=:auto,
                                            check::Bool=false, kwargs...)
-    _check_input(B, backend)
+    _check_backend(B, :solve, backend)
     _check_coefficients(eltype(B), eltype(Y))
     K = eltype(B)
     size(B, 1) == nr || error("solve_fullcolumn_restricted_words: expected size(B,1) == nr")

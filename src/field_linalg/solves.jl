@@ -22,7 +22,7 @@ records row operations, including the equations testing membership in im(A).
 """
 function particular_solve_plan(A::AbstractMatrix{K};
                                backend::Symbol=:auto) where {K}
-    _check_input(A, backend)
+    _check_field(K)
     m, n = size(A)
     R, pivots = rref(hcat(A, Matrix{K}(I, m, m)); backend)
     return ParticularSolvePlan(R[:, n+1:end], Int[p for p in pivots if p <= n], n)
@@ -58,17 +58,18 @@ _require_solution(X::AbstractVecOrMat) = X
 """Return nothing only when the exact system is inconsistent."""
 function try_solve_particular(A::AbstractMatrix, B::AbstractVecOrMat;
                               backend::Symbol=:auto)
-    _check_system(A, B, backend)
-    X = if A isa SparseMatrixCSC{<:Any,Int} && backend != :nemo
+    _check_system(A, B)
+    be = _choose_linalg_backend(A; op=:particular, backend)
+    X = if be in (:julia_sparse, :fp_sparse)
         _solve_sparse_rows!(_sparse_rows(A), size(A, 2), _as_columns(B))
     else
-        _solve_augmented(A, _as_columns(B), backend)
+        _solve_augmented(A, _as_columns(B), be)
     end
     return X === nothing ? nothing : _restore_shape(X, B)
 end
 
 function try_solve_particular(plan::ParticularSolvePlan, B::AbstractVecOrMat)
-    _check_system(plan.transform, B, :auto)
+    _check_system(plan.transform, B)
     Y = _matmul(plan.transform, _as_columns(B))
     # Rows beyond the last pivot test membership in the image.
     r = length(plan.pivots)
@@ -78,7 +79,7 @@ end
 
 function _solve_augmented(A, B, backend)
     n = size(A, 2)
-    R, pivots = rref(hcat(A, B); backend)
+    R, pivots = _reduce_matrix(hcat(A, B), backend, true)
     # A pivot in the augmented block certifies inconsistency.
     any(>(n), pivots) && return nothing
     return _particular_solution(n, pivots, view(R, :, n+1:size(R, 2)))
@@ -141,7 +142,7 @@ allows the native solver to skip constructing an inverse.
 """
 function solve_fullcolumn(B::AbstractMatrix{K}, Y::AbstractVecOrMat,
                           slot::FactorSlot{K}; check_rhs::Bool=true) where {K}
-    _check_system(B, Y, :auto)
+    _check_system(B, Y)
     factor = fullcolumn_factor!(B, slot)
     if K === QQ && factor !== nothing
         return _solve_fullcolumn_factorQQ(B, factor, Y; check_rhs, backend=:auto)
@@ -152,29 +153,23 @@ end
 function solve_fullcolumn(B::AbstractMatrix, Y::AbstractVecOrMat;
                           check_rhs::Bool=true, backend::Symbol=:auto,
                           cache::Bool=true, factor=nothing, analysis=nothing)
-    _check_system(B, Y, backend)
+    _check_system(B, Y)
     if analysis !== nothing
         factor === nothing || error("solve_fullcolumn: pass either factor=... or analysis=..., not both")
         fullcolumn_factor(analysis) === nothing &&
             error("solve_fullcolumn: analysis object does not carry a full-column factor; build it with fullcolumn_factor=true")
         factor = analysis
     end
-    factor === nothing || _check_factor(B, factor)
-    return _solve_fullcolumn(B, Y; check_rhs, backend, cache, factor)
-end
-
-function _solve_fullcolumn(B, Y; check_rhs, backend, cache, factor)
-    if factor === nothing && backend == :auto && _is_tiny_solve(B, Y)
-        return _solve_fullcolumn_tiny(B, Y; check_rhs)
-    end
-    be = _resolve_factor_backend(B; backend, factor, cache)
+    be = _choose_linalg_backend(B; op=:solve, backend, cache, factor, rhs=Y)
+    be === :structural && return _structural_solve(B, Y; check_rhs)
+    be === :tiny && return _solve_fullcolumn_tiny(B, Y; check_rhs)
     return _solve_backend(B, Y, be, _unwrap_factor(factor); check_rhs, cache)
 end
 
 function _solve_backend(B::AbstractMatrix{QQ}, Y, be, factor; check_rhs, cache)
     if be == :nemo
         return _solve_fullcolumn_nemoQQ(B, Y; check_rhs, cache, factor)
-    elseif be == :modular && !(B isa SparseMatrixCSC)
+    elseif be == :modular
         X = _solve_fullcolumn_modularQQ(B, Y; check_rhs)
         X === nothing || return X
     end

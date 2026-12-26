@@ -4101,10 +4101,10 @@ end
         invalid=copy(Y);invalid[1,1]=1
         @test_throws ErrorException FL._solve_fullcolumn_factorQQ(B,fac,invalid;backend)
     end
-    for build in (CC._homology_data_from_bases,CC._cohomology_data_from_bases)
-        H=build(QQ,1,2n+2,copy(B),B[:,2:2:n];field=CM.QQField())
+    for build in (CC.HomologyData,CC.CohomologyData)
+        H=build(1, CC._cycle_quotient(copy(B),B[:,2:2:n];field=CM.QQField()))
         @test CC.coordinates(H,Y)==X[1:2:n,:]
-        @test getfield(H,:_checked_coord_plan).rows==rows
+        @test H.quotient.choice.checked.rows==rows
         @test CC.basis(H)==B[:,1:2:n]
         invalid=copy(Y);invalid[1,1]=1
         @test_throws ErrorException CC.coordinates(H,invalid)

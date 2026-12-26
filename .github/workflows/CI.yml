@@ -4,11 +4,6 @@ on:
   push:
   pull_request:
   workflow_dispatch:
-    inputs:
-      full_suite:
-        description: 'Run the full release suite (A79); ordinary CI uses focused owners'
-        type: boolean
-        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -90,9 +85,6 @@ jobs:
       - name: Public onboarding contracts
         if: matrix.suite == 'core'
         run: julia --startup-file=no --project=. test/runtests.jl --file=test_examples.jl --prefix="Package onboarding"
-      - name: Explicitly requested full release suite
-        if: matrix.suite == 'core' && github.event_name == 'workflow_dispatch' && inputs.full_suite
-        run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.test()'
 
   extensions:
     runs-on: ubuntu-latest

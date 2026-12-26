@@ -24,11 +24,11 @@ module Resolutions
     using ...Modules: PModule, PMorphism, zero_pmodule, _get_cover_cache
     using ...FiniteFringe: AbstractPoset, FinitePoset, FringeModule, Upset, cover_edges, is_subset,
                            leq, nvertices, poset_equal, upset_indices, downset_indices
-    using ...AbelianCategories: kernel_with_inclusion, _KernelIncrementalEntry, _CokernelIncrementalEntry,
+    using ...AbelianCategories: kernel_with_inclusion, cokernel_with_projection, _VertexIncrementalCacheEntry,
                                  _zero_composition
     using ...IndicatorResolutions: projective_cover, pmodule_from_fringe,
                                   _incoming_image_basis, _socle_basis
-    using  ...IndicatorResolutions: _injective_hull, _cokernel_module, _nonzero_dim_vertices,
+    using  ...IndicatorResolutions: _injective_hull, _nonzero_dim_vertices,
                                     _indicator_new_array_memo, _new_resolution_workspace
     import ...IndicatorResolutions: resolution_length
     using ...FiniteFringe: AbstractPoset
@@ -662,7 +662,7 @@ module Resolutions
         cc = _get_cover_cache(M.Q)
         map_memo = _indicator_new_array_memo(K, n)
         ws = _new_resolution_workspace(K, n)
-        kernel_cache = Vector{Union{Nothing,_KernelIncrementalEntry{K}}}(undef, n)
+        kernel_cache = Vector{_VertexIncrementalCacheEntry{K}}(undef, n)
         fill!(kernel_cache, nothing)
         # Step 0
         P0, pi0, gens0 = projective_cover(
@@ -1253,7 +1253,7 @@ module Resolutions
         cc = _get_cover_cache(N.Q)
         map_memo = _indicator_new_array_memo(K, n)
         ws = _new_resolution_workspace(K, n)
-        cokernel_cache = Vector{Union{Nothing,_CokernelIncrementalEntry{K}}}(undef, n)
+        cokernel_cache = Vector{_VertexIncrementalCacheEntry{K}}(undef, n)
         fill!(cokernel_cache, nothing)
         support_vertices = _nonzero_dim_vertices(N.dims)
 
@@ -1270,11 +1270,10 @@ module Resolutions
         gens  = [_flatten_gens_at(gens0)]
         d_mor = PMorphism{K}[]
 
-        C0, pi0 = _cokernel_module(
+        C0, pi0 = cokernel_with_projection(
             iota0;
             cache=cc,
             incremental_cache=cokernel_cache,
-            active_vertices=support_vertices,
         )
         prevC  = C0
         prevPi = pi0
@@ -1296,11 +1295,10 @@ module Resolutions
             dn = compose(iotan, prevPi)   # E^{step-1} -> E^{step}
             push!(d_mor, dn)
 
-            Cn, pin = _cokernel_module(
+            Cn, pin = cokernel_with_projection(
                 iotan;
                 cache=cc,
                 incremental_cache=cokernel_cache,
-                active_vertices=support_vertices,
             )
             prevC  = Cn
             prevPi = pin

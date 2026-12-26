@@ -278,8 +278,8 @@ end
     Q = Kc[s 0 1; 0 1 0]
     abelian = TamerOp.AbelianCategories
     for storage in (identity, sparse)
-        @test abelian._is_partial_permutation(storage(Kc[1 0; 0 0]))
-        @test !abelian._is_partial_permutation(storage(Kc[1 0; 1 0]))
+        @test abelian._unit_columns(storage(Kc[1 0; 0 0])) == [1, 0]
+        @test abelian._unit_columns(storage(Kc[1 0; 1 0])) === nothing
     end
     for A in (Q, sparse(Q))
         R = FL.right_inverse(A)
@@ -1833,6 +1833,15 @@ end
     ses_bad = TO.ShortExactSequence(i, p_bad; check=false)
     @test !TO.is_exact(ses_bad)
 
+    # With zero composite, exactness can still fail at either end or in
+    # the middle. The last pair is injective and surjective at the ends.
+    @test !TO.is_exact(TO.ShortExactSequence(MD.zero_morphism(A2, B2), p; check=false))
+    @test !TO.is_exact(TO.ShortExactSequence(i, MD.zero_morphism(B2, C2); check=false))
+    wide = _vspace_module(P, 3)
+    left = MD.PMorphism(A2, wide, [reshape(Kc[1,0,0], 3, 1)])
+    right = MD.PMorphism(wide, C2, [reshape(Kc[0,0,1], 1, 3)])
+    @test !TO.is_exact(TO.ShortExactSequence(left, right; check=false))
+
     # -------------------------------------------------------------------------
     # Snake lemma (rank sanity check for the connecting morphism)
     # -------------------------------------------------------------------------
@@ -2037,7 +2046,7 @@ end
     _, B, iota = _ab_build_morphism_fixture(P; rank_part=3, ker_part=3, coker_part=3, seed=Int(0xAB11))
     cc = MD._get_cover_cache(P)
 
-    Cnew, qnew = TO.AbelianCategories._cokernel_module(iota; cache=cc)
+    Cnew, qnew = TO.cokernel_with_projection(iota; cache=cc)
     Cold, qold = _ab_cokernel_module_old(iota; cache=cc)
 
     @test Cnew.dims == Cold.dims
@@ -2092,7 +2101,102 @@ end
     @test _ab_morphism_equal(psinew, psiold)
 end
 
-@testset "Abelian self-map fast paths" begin
+@testset "Abelian universal maps on branching posets" begin
+    AB = TO.AbelianCategories
+    # Conjugate a constant diagram by a different shear at each vertex.
+    # N^2 = 0, so the inverse of I + N is I - N over every field.
+    function diagram(P, d, seed, storage)
+        n = FF.nvertices(P)
+        changes = [zeros(Kc,d,d) for _ in 1:n]
+        for v in 1:n, j in 2:d
+            changes[v][1,j] = c(mod(seed*v + j*v + j, 5) - 2)
+        end
+        bases = [eye_mat(d) + N for N in changes]
+        inverses = [eye_mat(d) - N for N in changes]
+        edges = Dict((u,v) => storage(bases[v] * inverses[u]) for (u,v) in FF.cover_edges(P))
+        M = MD.PModule{Kc}(P, fill(d,n), edges)
+        return (; M, bases, inverses)
+    end
+    function arrow(A, B, F, storage)
+        comps = [storage(L * F * R) for (L,R) in zip(B.bases, A.inverses)]
+        return MD.PMorphism(A.M, B.M, comps)
+    end
+
+    for P in (diamond_poset(), _ab_two_layer_poset(3,4)), storage in (identity, sparse)
+        A = diagram(P, 3, 1, storage)
+        B = diagram(P, 2, 2, storage)
+        D = diagram(P, 4, 3, storage)
+        f = arrow(A, B, Kc[1 -1 0; 1 -1 0], storage)
+        g = arrow(A, D, Kc[1 0 1; 0 1 1; 0 0 0; 1 1 2], storage)
+        h = arrow(D, B, Kc[0 1 -1 1; 1 0 1 0], storage)
+        @test all(x -> MD.check_morphism(x).valid, (f,g,h))
+
+        S, b, d, q, phi = AB.pushout(f, g)
+        T, a, e, i, psi = AB.pullback(f, h)
+        @test b.dom === B.M && d.dom === D.M && b.cod === d.cod === S
+        @test a.cod === A.M && e.cod === D.M && a.dom === e.dom === T
+        @test phi.dom === A.M && phi.cod === q.dom && q.cod === S
+        @test psi.cod === B.M && psi.dom === i.cod && i.dom === T
+        @test all(x -> MD.check_morphism(x).valid, (a,b,d,e,q,phi,i,psi))
+        @test MD.check_module_functoriality(S).valid
+        @test MD.check_module_functoriality(T).valid
+        for v in eachindex(S.dims)
+            F, G, H = f.comps[v], g.comps[v], h.comps[v]
+            @test phi.comps[v] == vcat(F, -G)
+            @test psi.comps[v] == hcat(F, -H)
+            @test hcat(b.comps[v], d.comps[v]) == q.comps[v]
+            @test vcat(a.comps[v], e.comps[v]) == i.comps[v]
+            @test b.comps[v] * F == d.comps[v] * G
+            @test F * a.comps[v] == H * e.comps[v]
+            # Together with the two equalities, these ranks certify the
+            # universal property, including uniqueness of the factor maps.
+            @test FL.rank(q.comps[v]) == S.dims[v] == q.dom.dims[v] - FL.rank(phi.comps[v])
+            @test FL.rank(i.comps[v]) == T.dims[v] == i.cod.dims[v] - FL.rank(psi.comps[v])
+        end
+
+        # Include a zero summand. Both sides of a finite sum use precisely
+        # the same ordering, even across empty blocks.
+        mods = MD.PModule{Kc}[A.M, MD.zero_pmodule(P; field), B.M, D.M]
+        sum_obj, injections = AB.coproduct(mods)
+        product_obj, projections = AB.product(mods)
+        @test _ab_pmodule_equal(sum_obj, product_obj)
+        @test all(x -> MD.check_morphism(x).valid, injections)
+        @test all(x -> MD.check_morphism(x).valid, projections)
+        for v in eachindex(sum_obj.dims)
+            @test hcat((j.comps[v] for j in injections)...) == eye_mat(sum_obj.dims[v])
+            @test vcat((p.comps[v] for p in projections)...) == eye_mat(sum_obj.dims[v])
+        end
+        @test_throws ArgumentError AB.pushout(f, h)
+        @test_throws ArgumentError AB.pullback(f, g)
+    end
+end
+
+@testset "Abelian transport with mixed stalk coordinates" begin
+    AB = TO.AbelianCategories
+    P = _ab_two_layer_poset(3, 1)
+    # A zero space, a coordinate line and a general line map into a
+    # plane with no identity minor. This exercises one solve for all inputs.
+    comps = [zeros(Kc, 0, 0), reshape(Kc[0,1],2,1), reshape(Kc[1,1],2,1),
+             Kc[1 1; 1 0; 1 1]]
+    # Repeating the first row keeps the two columns independent over F2.
+    A = MD.PModule{Kc}(P, [0,1,1,2], Dict((1,4)=>zeros(Kc,2,0),
+        (2,4)=>reshape(Kc[1,0],2,1), (3,4)=>reshape(Kc[0,1],2,1)))
+    B = MD.PModule{Kc}(P, [0,2,2,3], Dict((1,4)=>zeros(Kc,3,0),
+        (2,4)=>Kc[0 1; 0 1; 0 1], (3,4)=>Kc[1 0; 0 0; 1 0]))
+    f = MD.PMorphism(A, B, comps)
+    @test MD.check_morphism(f).valid
+    J, j = AB.image_with_inclusion(f)
+    @test J.dims == A.dims
+    @test MD.check_morphism(j).valid
+    @test _ab_pmodule_equal(J, AB.image(f))
+    @test AB._StalkBasis(comps[end]).rows === nothing
+    @test _ab_pmodule_equal(AB.quotient(j), AB.cokernel(f))
+    zero_arrow = MD.zero_morphism(A, B)
+    @test_throws ErrorException AB.quotient(zero_arrow)
+    @test_throws ErrorException AB.quotient_with_projection(zero_arrow)
+end
+
+@testset "Abelian constructions with equal arrows" begin
     P = chain_poset(8)
     A, B, f = _ab_build_morphism_fixture(P; rank_part=3, ker_part=3, coker_part=3, seed=Int(0xAB32))
 
@@ -2103,6 +2207,17 @@ end
     Q, q = TO.coequalizer(f, f)
     @test Q.dims == B.dims
     @test _ab_morphism_equal(q, MD.id_morphism(B))
+
+    copy_f = MD.PMorphism(A, B, copy.(f.comps))
+    for construction in (TO.AbelianCategories.pushout, TO.AbelianCategories.pullback)
+        repeated = construction(f, f)
+        distinct = construction(f, copy_f)
+        @test _ab_pmodule_equal(first(repeated), first(distinct))
+        for (a, b) in zip(Base.tail(repeated), Base.tail(distinct))
+            @test _ab_morphism_equal(a, b)
+            @test MD.check_morphism(a).valid
+        end
+    end
 
     Cokf = TO.cokernel(f)
     Pnew, inBnew, inCnew, qnew, phinew = TO.AbelianCategories.pushout(f, f)
@@ -2252,8 +2367,14 @@ end
     @test _ab_morphism_equal(col_cached[4], col_auto[4])
     @test _ab_morphism_equal(col_cached[5], col_auto[5])
 
+    @test_throws ArgumentError TO.kernel(f; cache=cc1)
+    @test_throws ArgumentError TO.image(f; cache=cc1)
+    @test_throws ArgumentError TO.cokernel(f; cache=cc1)
+    @test_throws ArgumentError TO.is_exact(ses_cached; cache=cc)
+    @test_throws ArgumentError TO.equalizer(f, f; cache=cc1)
+    @test_throws ArgumentError TO.coequalizer(f, f; cache=cc1)
     @test_throws TypeError TO.coimage(f; cache=nothing)
-    @test_throws TypeError TO.AbelianCategories._cokernel_module(f; cache=nothing)
+    @test_throws TypeError TO.cokernel_with_projection(f; cache=nothing)
     @test_throws ErrorException TO.coimage(f; cache=:bogus)
     @test_throws ErrorException TO.equalizer(f, z; cache=:bogus)
 end
@@ -2319,7 +2440,7 @@ end
             _ab_image_with_inclusion_old(f; cache=cc)
             TO.image_with_inclusion(f; cache=cc)
             _ab_cokernel_module_old(f; cache=cc)
-            TO.AbelianCategories._cokernel_module(f; cache=cc)
+            TO.cokernel_with_projection(f; cache=cc)
 
             _, balloc_old_k = _median_time_alloc(() -> _ab_kernel_with_inclusion_old(f; cache=cc))
             _, balloc_new_k = _median_time_alloc(() -> TO.kernel_with_inclusion(f; cache=cc))
@@ -2336,7 +2457,7 @@ end
             @test balloc_new_i <= 1.03 * balloc_old_i
 
             told_c, balloc_old_c = _median_time_alloc(() -> _ab_cokernel_module_old(f; cache=cc))
-            tnew_c, balloc_new_c = _median_time_alloc(() -> TO.AbelianCategories._cokernel_module(f; cache=cc))
+            tnew_c, balloc_new_c = _median_time_alloc(() -> TO.cokernel_with_projection(f; cache=cc))
             @test tnew_c <= 1.30 * told_c
             @test balloc_new_c <= 1.03 * balloc_old_c
         end
@@ -2347,9 +2468,9 @@ end
         ccf = MD._get_cover_cache(Pf)
 
         _ab_cokernel_module_old(ff; cache=ccf)
-        TO.AbelianCategories._cokernel_module(ff; cache=ccf)
+        TO.cokernel_with_projection(ff; cache=ccf)
         told_f, _ = _median_time_alloc(() -> _ab_cokernel_module_old(ff; cache=ccf))
-        tnew_f, _ = _median_time_alloc(() -> TO.AbelianCategories._cokernel_module(ff; cache=ccf))
+        tnew_f, _ = _median_time_alloc(() -> TO.cokernel_with_projection(ff; cache=ccf))
         @test tnew_f <= 1.20 * told_f
     else
         @test true
@@ -5388,7 +5509,7 @@ end
         matrix(A)=K[CM.coerce(field,x) for x in A]
         Z=matrix([1 2;1 0;0 1;3 -1])
         X=matrix([2 3;5 7]);Y=Z*X
-        rows=MCM._cohomology_cycle_rows(Z)
+        rows=TO.AbelianCategories._StalkBasis(Z).rows
         @test Z[rows,:]==Matrix{K}(I,2,2)
         @test MCM._cohomology_cycle_coordinates(Z,rows,Y) == X
         @test MCM._cohomology_cycle_coordinates(Z,rows,Y;check_rhs=true) == X
@@ -5397,9 +5518,9 @@ end
         @test_throws Exception MCM._cohomology_cycle_coordinates(Z,rows,bad;check_rhs=true)
     end
     Z=QQ[2 3;3 5;4 7];X=reshape(QQ[2,-1],2,1)
-    @test MCM._cohomology_cycle_rows(Z)===nothing
+    @test TO.AbelianCategories._StalkBasis(Z).rows===nothing
     @test MCM._cohomology_cycle_coordinates(Z,nothing,Z*X)==X
     emptyZ=zeros(QQ,3,0)
-    @test MCM._cohomology_cycle_rows(emptyZ)==Int[]
+    @test TO.AbelianCategories._StalkBasis(emptyZ).rows==Int[]
     @test MCM._cohomology_cycle_coordinates(emptyZ,Int[],zeros(QQ,3,2))==zeros(QQ,0,2)
 end

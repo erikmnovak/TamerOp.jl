@@ -538,18 +538,18 @@ end
         CC = TO.ChainComplexes
         Z = K[1 0 0; 0 1 0; 0 0 1; 1 0 0]
         boundary = Z[:, 1:1]
-        coh = CC._cohomology_data_from_bases(K, 1, 4, Z, boundary; lazy_reps=true)
-        hom = CC._homology_data_from_bases(K, 1, 4, Z, boundary; lazy_reps=true)
-        @test getfield(coh, :_Hrep) === nothing
-        @test getfield(hom, :_Hrep) === nothing
+        coh = CC.CohomologyData(1, CC._cycle_quotient(Z, boundary; lazy_reps=true))
+        hom = CC.HomologyData(1, CC._cycle_quotient(Z, boundary; lazy_reps=true))
+        @test coh.quotient.choice.representatives === nothing
+        @test hom.quotient.choice.representatives === nothing
         model_tasks = [_a10_spawn(j) do
             a, b = CM.coerce(field, j), CM.coerce(field, j + 1)
             z = Z * K[CM.coerce(field, 3), a, b]
             yield()
             cohc = vec(CC.coordinates(coh, z))
             homc = vec(CC.coordinates(hom, z))
-            fastc = CC._cohomology_coordinates_vector(coh, z)
-            plan = field isa CM.QQField ? CC._cohomology_coord_plan(coh) : nothing
+            fastc = CC._project_known(coh.quotient, z)
+            plan = field isa CM.QQField ? CC._quotient_projection(coh.quotient) : nothing
             (CC.basis(coh), CC.basis(hom), cohc, homc, fastc, K[a, b], plan)
         end for j in 1:12]
         for (cohreps, homreps, cohc, homc, fastc, expected, plan) in fetch.(model_tasks)
@@ -561,8 +561,8 @@ end
             @test same(homc, expected)
             @test same(fastc, expected)
             if plan !== nothing
-                @test plan.rows === CC._cohomology_coord_plan(coh).rows
-                @test plan.proj === CC._cohomology_coord_plan(coh).proj
+                @test plan.rows === CC._quotient_projection(coh.quotient).rows
+                @test plan.proj === CC._quotient_projection(coh.quotient).proj
             end
         end
 
@@ -981,6 +981,10 @@ end
         L = _chain_module(P, [2, 2], [1.0 0; -1 0], field)
         T = DF.Tor(R, L, OPT.DerivedFunctorOptions(maxdeg=1))
         z = [1e-11, 1.0]
+        @test T.homol[2].field === field
+        @test T.homol[2].quotient.choice.representatives === nothing
+        @test DF.coordinates(T, 1, zeros(2)) == zeros(1)
+        @test T.homol[2].quotient.choice.representatives === nothing
         mu = sparse(z * transpose(kron([1.0, 1.0], [0.0, 1.0])))
         A = DF.TorAlgebra(T; mu_chain=Dict((0, 1) => mu))
         if accepted

@@ -215,6 +215,10 @@ end
     end
 end
 
+@testset "Slice feature layout and shared execution" begin
+    include("helpers/slice_features.jl")
+end
+
 @testset "Workflow featurizer specs and batch featurize" begin
     field = CM.QQField()
 

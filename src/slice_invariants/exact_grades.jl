@@ -236,7 +236,7 @@ function _compile_exact_slices(::Type{T}, pi, dirs, offs, opts, normalize_dirs,
     nd,no = length(directions),length(offsets)
     nd > 0 && no > 0 || throw(ArgumentError("directions and offsets must be nonempty"))
     wdir = Float64[SliceInvariants.direction_weight(_oriented_slice_direction(pi,d),direction_weight) for d in directions]
-    weights = _slice_weight_matrix(wdir,_offset_sample_weights(offsets,offset_weights),normalize_weights)
+    weights = _sample_weights(wdir, offsets, offset_weights, normalize_weights)
     chains = Vector{Int}[]
     values = Vector{T}[]
     for d in directions, x in offsets

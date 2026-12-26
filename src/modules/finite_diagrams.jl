@@ -42,10 +42,10 @@ end
 
 # Request one orientation for a Kan fiber or both for generalized rank.
 # In particular a lazy diagram is queried only once per arrow.
-function _diagram_coordinates(::Type{K}, offsets, arrows, orientations...) where {K}
+function _diagram_coordinates(::Type{K}, offsets, arrows, orientations::Vararg{Any,N}) where {K,N}
     systems = map(_ -> _DiagramEquations(Int[], Int[], K[], 0), orientations)
     for (u, v, A) in arrows
-        for (eq, orient) in zip(systems, orientations)
+        foreach(systems, orientations) do eq, orient
             _append_arrow!(eq, offsets, orient(u, v, A)...)
         end
     end

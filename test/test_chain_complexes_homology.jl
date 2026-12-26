@@ -326,21 +326,19 @@ end
     @test H1deg.K * H1deg.Cx == H1deg.B
     @test size(H1deg.Cx, 2) == H1deg.dimB
     @test FL.rank(field, H1deg.Cx) == H1deg.dimB
-    @test getfield(H1deg, :_Q) === nothing
-    @test getfield(H1deg, :_Bfull) === nothing
-    @test getfield(H1deg, :_Hrep) === nothing
+    @test H1deg.quotient.choice.completion === nothing
+    @test H1deg.quotient.choice.representatives === nothing
 
     Hall = CC.cohomology_data(Ccoh)
     H1 = Hall[2]
-    @test getfield(H1, :_Q) === nothing
-    @test getfield(H1, :_Bfull) === nothing
-    @test getfield(H1, :_Hrep) === nothing
+    @test H1.quotient.choice.completion === nothing
+    @test H1.quotient.choice.representatives === nothing
 
     reps = CC.basis(H1)
     @test size(reps) == (2, 1)
-    @test getfield(H1, :_Q) !== nothing
-    @test getfield(H1, :_Bfull) !== nothing
-    @test getfield(H1, :_Hrep) !== nothing
+    @test H1.quotient.choice.selection !== nothing
+    @test H1.quotient.choice.completion === nothing
+    @test H1.quotient.choice.representatives !== nothing
     @test CC.representatives(H1) == reps
     @test H1deg.Hrep == reps
 
@@ -353,15 +351,14 @@ end
     @test Hh.Z * Hh.Cx == Hh.B
     @test size(Hh.Cx, 2) == Hh.dimB
     @test FL.rank(field, Hh.Cx) == Hh.dimB
-    @test getfield(Hh, :_Q) === nothing
-    @test getfield(Hh, :_Bfull) === nothing
-    @test getfield(Hh, :_Hrep) === nothing
+    @test Hh.quotient.choice.completion === nothing
+    @test Hh.quotient.choice.representatives === nothing
 
     hrep = CC.basis(Hh)
     @test size(hrep) == (2, 1)
-    @test getfield(Hh, :_Q) !== nothing
-    @test getfield(Hh, :_Bfull) !== nothing
-    @test getfield(Hh, :_Hrep) !== nothing
+    @test Hh.quotient.choice.selection !== nothing
+    @test Hh.quotient.choice.completion === nothing
+    @test Hh.quotient.choice.representatives !== nothing
     @test CC.representatives(Hh) == hrep
 end
 
@@ -2672,6 +2669,7 @@ end
     @test les.HD[idx].dimH == 0
     @test les.Hcone[idx].dimH == 1
     @test les.HC[idx+1].dimH == 1
+    @test les.HCshift[idx].quotient === les.HC[idx+1].quotient
 
     # Connecting map delta^{-1} : H^{-1}(Cone) -> H^0(C) should be an isomorphism in this case.
     delta = les.delta[idx]
@@ -2679,7 +2677,6 @@ end
     @test delta[1, 1] == one(Kc)
     if field isa CM.QQField
         @test !CC._use_long_exact_precompute(Kc, tri.C)
-        @test !CC._use_batched_coordinate_solves(Kc, 2, 2)
         @test les.pH[idx] == les.delta[idx]
         @test les.pH[idx] == CC.induced_map_on_cohomology(les.Hcone[idx], les.HC[idx + 1], CC._map_at(tri.p, -1))
     else
@@ -2885,7 +2882,7 @@ end
     @test occursin("outside the supported bidegree window", err_term)
 
     err_sq = try
-        CC.subquotient_data(Matrix{Kc}([one(Kc) zero(Kc); zero(Kc) zero(Kc)]),
+        CC.subquotient_data(reshape(Kc[one(Kc), zero(Kc)], 2, 1),
                             reshape(Kc[zero(Kc), one(Kc)], 2, 1))
         nothing
     catch err
@@ -3132,7 +3129,7 @@ end
 
     SQ = CC.subquotient_data(Z, B)
     Bcoords = CC._solve_fullcolumn_cached(field, Z, B)
-    SQcoords = CC._subquotient_data_from_coords(Z, Bcoords; Zsolve_rows=1:size(Z, 1), Zsolve_basis=Z)
+    SQcoords = CC._subquotient_from_coordinates(CC._subspace(field, Z), Bcoords)
 
     @test SQ.dimZ == SQcoords.dimZ
     @test SQ.dimB == SQcoords.dimB
@@ -3161,8 +3158,9 @@ end
         @test M == Mref
 
         bd_next = sparse([1], [1], [one(Kc)], 2, 2)
-        bd_curr = spzeros(Kc, 2, 0)
+        bd_curr = spzeros(Kc, 0, 2)
         Hh = CC.homology_data(bd_next, bd_curr, 1)
+        @test Hh.dimH == 1
         G = Matrix{Kc}(I, Hh.dimC, Hh.dimC)
         N = CC.induced_map_on_homology(Hh, Hh, G)
         Nref = zeros(Kc, Hh.dimH, Hh.dimH)
@@ -3579,13 +3577,8 @@ end
     @test CC.page(ss, :inf)[(0,1)] == 0
     _ = CC.page_dims_dict(ss, :inf; nonzero_only=true)
     @test ss.Einf_spaces.value === nothing
-    if field isa CM.QQField
-        @test !CC._use_page_workspace(Kc)
-        @test !CC._use_precolspace_den(Kc)
-    else
-        @test CC._use_page_workspace(Kc)
-        @test CC._use_precolspace_den(Kc)
-    end
+    @test spaces2[1,2].choice.representatives === nothing
+    @test spaces2[3,1].choice.representatives === nothing
 
     # E_infty terms are 0-dimensional in this example.
     @test CC.page_terms(ss, :inf)[1,2].dimH == 0
@@ -4188,7 +4181,7 @@ end
                              ss.filt_img.value, ss.Einf_spaces.value,
                              map(x -> x.value, ss.filt_img_cols),
                              copy.(ss.filt_img_summary_cache),
-                             map(H -> getfield(H, :_Hrep), ss.Htot))
+                             map(H -> H.quotient.choice.representatives, ss.Htot))
             for pass in 1:2
                 for object in (ss, wrapped)
                     @test !isempty(sprint(show, object))
@@ -4206,7 +4199,7 @@ end
                 @test (ss.page_cache, ss.diff_cache, ss.split_cache,
                        ss.filt_img.value, ss.Einf_spaces.value,
                        map(x -> x.value, ss.filt_img_cols), ss.filt_img_summary_cache,
-                       map(H -> getfield(H, :_Hrep), ss.Htot)) == initial_state
+                       map(H -> H.quotient.choice.representatives, ss.Htot)) == initial_state
             end
 
             # Requesting convergence explicitly is allowed to compute pages.
@@ -4245,14 +4238,13 @@ end
         homology = CC.homology_data(entering, leaving, 1)
         for object in (cohomology, homology)
             @test (object.dimC, object.dimZ, object.dimB, object.dimH) == (3, 2, 1, 1)
-            @test getfield(object, :_Hrep) === nothing
+            @test object.quotient.choice.representatives === nothing
             for pass in 1:2
                 @test !isempty(sprint(show, object))
                 @test !isempty(sprint(show, MIME"text/plain"(), object))
                 @test CC.describe(object).dimensions == CC.dimensions(object)
-                @test getfield(object, :_Hrep) === nothing
-                @test getfield(object, :_Q) === nothing
-                @test getfield(object, :_Bfull) === nothing
+                @test object.quotient.choice.representatives === nothing
+                @test object.quotient.choice.completion === nothing
             end
             representative = CC.basis(object)
             @test size(representative) == (3, 1)
@@ -4461,9 +4453,9 @@ end
             @test size(B) == (4, 1)
             @test same(d1 * Z, zeros(K, 1, 3))
             for lazy in (true, false)
-                H = CC._cohomology_data_from_bases(K, 1, 4, Z, B; lazy_reps=lazy, field=field)
+                H = CC.CohomologyData(1, CC._cycle_quotient(Z, B; lazy_reps=lazy, field=field))
                 @test H.dimH == 2
-                lazy && (@test getfield(H, :_Hrep) === nothing)
+                lazy && (@test H.quotient.choice.representatives === nothing)
                 J = CC.coordinates(H, G[:, 2:3])
                 A = CC.induced_map_on_cohomology(H, H, storage(F))
                 @test same(A * J, J * U)
@@ -4492,10 +4484,86 @@ end
     end
 end
 
+@testset "Shared subquotients give the same classes and induced maps in both gradings" begin
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        same(A, B) = field isa CM.RealField ?
+            isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
+
+        # B=<e1> inside Z=<e1,e2,e3> in k^4. In the classes of e2 and
+        # e3 the action is known before any choices of kernel basis.
+        I4 = Matrix{K}(I, 4, 4)
+        Z, B, R = I4[:, 1:3], I4[:, 1:1], I4[:, 2:3]
+        incoming, outgoing = sparse(hcat(B, B)), sparse(I4[4:4, :])
+        C = CC.CochainComplex{K}(-2, 0, [2, 4, 1], [incoming, outgoing]; field)
+        chain = CC.homology_data(incoming, outgoing, 7; field)
+        cochain = CC.cohomology_data(C, -1)
+        # The same two arrows, listed in increasing chain degree, supply
+        # both H_0 and H_1. The final boundary still contributes to H_1.
+        for threads in (false, true)
+            groups = CC.homology_data([outgoing, incoming]; field, threads)
+            @test [H.s for H in groups] == [0, 1]
+            @test [H.dimH for H in groups] == [0, 2]
+            @test all(H -> H.field === field, groups)
+            @test all(H -> H.quotient.choice.representatives === nothing, groups)
+            @test same(CC.basis(groups[2]), CC.basis(chain))
+            @test same(CC.coordinates(groups[2], R), CC.coordinates(chain, R))
+        end
+        @test isempty(CC.homology_data(Matrix{K}[]; field))
+        quotient = CC.subquotient_data(Z, incoming; field)
+        @test chain.s == 7 && cochain.t == -1
+        @test chain.quotient isa CC.SubquotientData{K}
+        @test cochain.quotient isa CC.SubquotientData{K}
+        @test same(CC.basis(chain), CC.basis(cochain))
+        @test CC.dimensions(quotient) == (ambient=4, numerator=3, denominator=1, quotient=2)
+        @test quotient.choice.representatives === nothing
+
+        f = K[1 1 0 0; 0 0 1 0; 0 1 -1 0; 0 0 0 1]
+        action = K[0 1; 1 -1]
+        for (H, induced, lift) in (
+                (quotient, CC.induced_map_on_subquotients, CC.subquotient_representative),
+                (chain, CC.induced_map_on_homology, CC.homology_representative),
+                (cochain, CC.induced_map_on_cohomology, CC.cohomology_representative))
+            J = CC.coordinates(H, R)
+            @test same(CC.coordinates(H, R + hcat(B, B)), J)
+            @test same(CC.coordinates(H, lift(H, J)), J)
+            @test same(CC.coordinates(H, lift(H, J[:, 1])), J[:, 1:1])
+            map = induced(H, H, sparse(f))
+            @test same(map * J, J * action)
+            @test same(induced(H, H, f * f), map * map)
+            @test_throws ErrorException CC.coordinates(H, I4[:, 4])
+            bad_boundary = copy(f)
+            bad_boundary[:, 1] = I4[:, 2]
+            @test_throws ErrorException induced(H, H, bad_boundary)
+            bad_cycle = copy(f)
+            bad_cycle[:, 2] = I4[:, 4]
+            @test_throws ErrorException induced(H, H, bad_cycle)
+        end
+
+        # Even a zero source or target quotient cannot certify descent.
+        trivial = CC.subquotient_data(Z, Z; field)
+        @test_throws ErrorException CC.induced_map_on_subquotients(trivial, quotient, I4)
+        @test_throws ErrorException CC.induced_map_on_subquotients(quotient, trivial, I4[:, [1,4,3,2]])
+        @test size(CC.induced_map_on_subquotients(quotient, trivial, I4)) == (0, 2)
+        @test_throws ArgumentError CC.subquotient_data(hcat(B, B), zeros(K, 4, 0); field)
+        @test_throws DimensionMismatch CC.homology_data(incoming, zeros(K, 0, 3), 7; field)
+
+        # Two degrees may share a quotient. Concurrent readers must see
+        # the same published representatives and compatible coordinates.
+        S = CC.subquotient_data(Z, B; field)
+        views = (CC.CohomologyData(-1, S), CC.HomologyData(7, S), S)
+        jobs = [Threads.@spawn (CC.basis(H), CC.coordinates(H, R)) for H in views]
+        for (reps, coords) in fetch.(jobs)
+            @test reps === CC.basis(S)
+            @test same(reps * coords, R)
+        end
+    end
+end
+
 @testset "A75 restricted quotient coordinates validate all ambient components" begin
     field = CM.QQField()
-    empty = CC._subquotient_data_from_coords(zeros(QQ, 2, 0), zeros(QQ, 0, 0);
-        Zsolve_rows=1:0, Zsolve_basis=zeros(QQ, 0, 0), field=field)
+    empty = CC._subquotient_from_coordinates(
+        CC._supported_subspace(field, 2, 1:0, zeros(QQ, 0, 0)), zeros(QQ, 0, 0))
     @test CC.coordinates(empty, zeros(QQ, 2, 1)) == zeros(QQ, 0, 1)
     @test_throws ErrorException CC.coordinates(empty, reshape(QQ[1, 0], 2, 1))
     # A supported-row representation can also carry a numerical field. When
@@ -4503,8 +4571,8 @@ end
     # an unrestricted quotient, rather than enforcing exact floating zeros.
     numerical = CM.RealField(Float64; atol=1e-8, rtol=0.0)
     Z = reshape([0.0, 1.0], 2, 1)
-    restricted = CC._subquotient_data_from_coords(Z, zeros(1, 0);
-        Zsolve_rows=2:2, Zsolve_basis=ones(1, 1), field=numerical)
+    restricted = CC._subquotient_from_coordinates(
+        CC._supported_subspace(numerical, 2, 2:2, ones(1, 1)), zeros(1, 0))
     full = CC.subquotient_data(Z, zeros(2, 0); field=numerical)
     for vector in ([0.0, 2.0], [1e-10, 2.0])
         @test CC.coordinates(restricted, vector) == CC.coordinates(full, vector) == fill(2.0, 1, 1)
@@ -4531,25 +4599,24 @@ end
         F = G * Fstandard * Ginv
         @test same(d1 * F, d1)
         @test same(F * d0, d0)
-        eager = CC._cohomology_data_from_diffs(K, 1, 4, d0, d1;
-                                              lazy_reps=false, field=field)
+        eager = CC.CohomologyData(1, CC._differential_quotient(field, d0, d1; lazy_reps=false))
         for H in (CC.cohomology_data(C, 1), CC.cohomology_data(C)[2],
                   only(CC.cohomology_data(C; degrees=1:1)))
             @test CC.dimensions(H) == (ambient=4, cycles=3, boundaries=1, cohomology=2)
             @test H.field === field
-            @test getfield(H, :_Hrep) === nothing
+            @test H.quotient.choice.representatives === nothing
             if !(field isa CM.RealField)
-                @test getfield(H, :_Cx) === nothing
+                @test H.quotient.choice.boundary === nothing
             end
-            initial = getfield(H, :_Cx)
+            initial = H.quotient.choice.boundary
             @test CC.describe(H).dimensions == CC.dimensions(H)
             @test !isempty(sprint(show, MIME"text/plain"(), H))
-            @test getfield(H, :_Cx) === initial
-            @test getfield(H, :_Hrep) === nothing
+            @test H.quotient.choice.boundary === initial
+            @test H.quotient.choice.representatives === nothing
             # Cx remains available, with its original mathematical meaning.
             @test same(H.K * H.Cx, H.B)
-            @test H.Cx === getfield(H, :_Cx)
-            @test getfield(H, :_Hrep) === nothing
+            @test H.Cx === H.quotient.choice.boundary
+            @test H.quotient.choice.representatives === nothing
             @test same(CC.basis(H), CC.basis(eager))
             @test same(H.Bfull, eager.Bfull)
             @test same(H.Q, eager.Q)
@@ -4559,7 +4626,7 @@ end
             @test same(CC.coordinates(H, G[:, 2:3] + Matrix(d0) * K[1 -1]), J)
             @test same(CC.coordinates(H, CC.basis(H)), Matrix{K}(I, 2, 2))
             @test same(CC.coordinates(H, CC.cohomology_representative(H, J)), J)
-            @test same(CC._cohomology_coordinates_from_cocycles(H, G[:, 2:3]), J)
+            @test same(CC._project_known(H.quotient, G[:, 2:3]), J)
             @test same(CC.induced_map_on_cohomology(H, H, F) * J, J * U)
             @test same(CC.induced_map_on_cohomology(H, H, F * F) * J, J * U * U)
             @test_throws ErrorException CC.coordinates(H, G[:, 4])
@@ -4589,7 +4656,7 @@ end
         @test size(CC.coordinates(Hzero, K[1, 0])) == (0, 1)
         @test_throws ErrorException CC.coordinates(Hzero, K[0, 1])
         if !(field isa CM.RealField)
-            @test getfield(Hzero, :_Cx) === nothing
+            @test Hzero.quotient.choice.boundary === nothing
         end
         @test same(Hzero.K * Hzero.Cx, Hzero.B)
         @test size(CC.basis(Hzero)) == (2, 0)
@@ -4602,8 +4669,8 @@ end
         @test_throws ErrorException CC.cohomology_data(bad, 1)
         @test_throws Exception CC.cohomology_data(bad)
         @test_throws Exception CC.cohomology_data(bad; degrees=1:1)
-        @test_throws ErrorException CC._cohomology_data_from_bases(K, 0, 3,
-            K[1 0; 0 1; 0 0], reshape(K[0, 0, 1], 3, 1); field=field)
+        @test_throws ErrorException CC._cycle_quotient(
+            K[1 0; 0 1; 0 0], reshape(K[0, 0, 1], 3, 1); field)
     end
 end
 
@@ -4617,7 +4684,7 @@ end
             H = CC.cohomology_data(C, 1)
             @test H.field === numerical
             @test H.dimH == 1
-            @test getfield(H, :_Cx) !== nothing
+            @test H.quotient.choice.boundary !== nothing
             @test norm(H.K * H.Cx - H.B) <= numerical.atol
             @test FL.rank(numerical, CC.coordinates(H, [1.0, 0.0, 0.0])) == 1
             @test isapprox(CC.coordinates(H, CC.basis(H)), ones(1, 1))
@@ -4641,7 +4708,8 @@ end
         B = Z[:, [2, 4]]
         expected = Z[:, [1, 3]]
         Zcopy, Bcopy = copy(Z), copy(B)
-        basis_full, complement, indices = CC._cohomology_completion_from_basis(Cx; field=field)
+        completion = CC._basis_completion(Cx, CC._quotient_pivots(field, Cx).columns)
+        basis_full, complement, indices = completion.full, completion.complement, completion.columns
         @test indices == [1, 3]
         @test complement == I4[:, [1, 3]]
         @test basis_full == hcat(Cx, I4[:, [1, 3]])
@@ -4651,7 +4719,8 @@ end
         # quotient; no artificial representative is introduced.
         for (numerator_dim, boundary_dim) in ((0, 0), (4, 0), (4, 4))
             C = Matrix{K}(I, numerator_dim, numerator_dim)[:, 1:boundary_dim]
-            full, Q, selected = CC._cohomology_completion_from_basis(C; field=field)
+            completion = CC._basis_completion(C, CC._quotient_pivots(field, C).columns)
+            full, Q, selected = completion.full, completion.complement, completion.columns
             @test full == Matrix{K}(I, numerator_dim, numerator_dim)
             @test selected == collect(boundary_dim+1:numerator_dim)
             @test size(Q) == (numerator_dim, numerator_dim-boundary_dim)
@@ -4673,11 +4742,11 @@ end
         noncycle = K[0, 0, 0, 0, 1, 0]
 
         for lazy in (true, false)
-            coho = CC._cohomology_data_from_bases(K, 1, 6, Z, B; lazy_reps=lazy, field=field)
-            homo = CC._homology_data_from_bases(K, 1, 6, Z, B; lazy_reps=lazy, field=field)
+            coho = CC.CohomologyData(1, CC._cycle_quotient(Z, B; lazy_reps=lazy, field=field))
+            homo = CC.HomologyData(1, CC._cycle_quotient(Z, B; lazy_reps=lazy, field=field))
             for H in (coho, homo)
                 @test H.field === field
-                lazy && (@test getfield(H, :_Hrep) === nothing)
+                lazy && (@test H.quotient.choice.representatives === nothing)
                 @test same(CC.basis(H), expected)
                 @test same(H.Q, complement)
                 @test same(H.Bfull, basis_full)
@@ -4703,8 +4772,8 @@ end
         @test B == Bcopy
 
         for boundaries in (zeros(K, 6, 0), Z)
-            for H in (CC._cohomology_data_from_bases(K, 0, 6, Z, boundaries; field=field),
-                      CC._homology_data_from_bases(K, 0, 6, Z, boundaries; field=field),
+            for H in (CC.CohomologyData(0, CC._cycle_quotient(Z, boundaries; field=field)),
+                      CC.HomologyData(0, CC._cycle_quotient(Z, boundaries; field=field)),
                       CC.subquotient_data(Z, boundaries; field=field))
                 hdim = 4 - size(boundaries, 2)
                 @test size(CC.basis(H)) == (6, hdim)
@@ -4726,19 +4795,19 @@ end
     weights = QQ[2//3 -7//13 0; -1//5 3//11 2//17]
     boundaries = QQ[1//7 0 -3//5; -2//3 1//13 0]
     z = reps * weights + B * boundaries
-    fresh = CC._cohomology_data_from_bases(QQ, 1, 6, Z, B; field=field)
-    @test getfield(fresh, :_Hrep) === nothing
-    @test getfield(fresh, :_coord_proj) === nothing
+    fresh = CC.CohomologyData(1, CC._cycle_quotient(Z, B; field=field))
+    @test fresh.quotient.choice.representatives === nothing
+    @test fresh.quotient.choice.projection === nothing
 
     # Competing first readers must publish a consistent basis and projection.
     # The quotient projection is used only on independently known cocycles.
     jobs = [Threads.@spawn begin
-        batch = CC._cohomology_coordinates_from_cocycles(fresh, z)
-        vector = CC._cohomology_coordinates_vector(fresh, view(z, :, 2))
-        (CC.basis(fresh), CC._cohomology_coord_plan(fresh), batch, vector)
+        batch = CC._project_known(fresh.quotient, z)
+        vector = CC._project_known(fresh.quotient, view(z, :, 2))
+        (CC.basis(fresh), CC._quotient_projection(fresh.quotient), batch, vector)
     end for _ in 1:16]
     results = fetch.(jobs)
-    plan = CC._cohomology_coord_plan(fresh)
+    plan = CC._quotient_projection(fresh.quotient)
     for (basis, cached, batch, vector) in results
         @test basis === CC.basis(fresh)
         @test basis == reps
@@ -4755,16 +4824,16 @@ end
     @test fresh.Bfull_factor[] === nothing
     for input in (z, sparse(z), view(hcat(z, z), :, 1:3))
         @test CC.coordinates(fresh, input) == weights
-        @test CC._cohomology_coordinates_from_cocycles(fresh, input) == weights
+        @test CC._project_known(fresh.quotient, input) == weights
     end
     for input in (z[:, 2], sparse(z[:, 2]), view(z, :, 2))
         @test CC.coordinates(fresh, input) == weights[:, 2:2]
-        @test CC._cohomology_coordinates_vector(fresh, input) == weights[:, 2]
+        @test CC._project_known(fresh.quotient, input) == weights[:, 2]
     end
-    @test CC._cohomology_coordinates_from_cocycles(fresh, B) == zeros(QQ, 2, 2)
-    @test size(CC._cohomology_coordinates_from_cocycles(fresh, zeros(QQ, 6, 0))) == (2, 0)
-    @test_throws DimensionMismatch CC._cohomology_coordinates_from_cocycles(fresh, zeros(QQ, 5, 2))
-    @test_throws DimensionMismatch CC._cohomology_coordinates_vector(fresh, zeros(QQ, 5))
+    @test CC._project_known(fresh.quotient, B) == zeros(QQ, 2, 2)
+    @test size(CC._project_known(fresh.quotient, zeros(QQ, 6, 0))) == (2, 0)
+    @test_throws DimensionMismatch CC._project_known(fresh.quotient, zeros(QQ, 5, 2))
+    @test_throws DimensionMismatch CC._project_known(fresh.quotient, zeros(QQ, 5))
 
     # Retaining a projection does not authorize the public API to discard the
     # part of an arbitrary vector outside Z, even when the quotient is zero.
@@ -4772,13 +4841,13 @@ end
     @test_throws ErrorException CC.coordinates(fresh, bad)
     @test_throws ErrorException CC.coordinates(fresh, hcat(z, bad))
     @test_throws ErrorException CC.coordinates(fresh, zeros(QQ, 5, 1))
-    zeroquotient = CC._cohomology_data_from_bases(QQ, 1, 6, Z, Z; field=field)
+    zeroquotient = CC.CohomologyData(1, CC._cycle_quotient(Z, Z; field=field))
     @test CC.coordinates(zeroquotient, z) == zeros(QQ, 0, 3)
     @test_throws ErrorException CC.coordinates(zeroquotient, bad)
-    @test size(CC._cohomology_coordinates_from_cocycles(zeroquotient, z)) == (0, 3)
-    @test isempty(CC._cohomology_coordinates_vector(zeroquotient, z[:, 1]))
-    @test_throws DimensionMismatch CC._cohomology_coordinates_from_cocycles(zeroquotient, zeros(QQ, 5, 1))
-    @test_throws DimensionMismatch CC._cohomology_coordinates_vector(zeroquotient, zeros(QQ, 5))
+    @test size(CC._project_known(zeroquotient.quotient, z)) == (0, 3)
+    @test isempty(CC._project_known(zeroquotient.quotient, z[:, 1]))
+    @test_throws DimensionMismatch CC._project_known(zeroquotient.quotient, zeros(QQ, 5, 1))
+    @test_throws DimensionMismatch CC._project_known(zeroquotient.quotient, zeros(QQ, 5))
 end
 
 
@@ -4801,13 +4870,13 @@ end
     boundary_weights = QQ[1//7 0 -3//5; -2//3 1//13 0]
     cycles = reps * weights + B * boundary_weights
     Zcopy, Bcopy, inputcopy = copy(Z), copy(B), copy(cycles)
-    builders = (CC._cohomology_data_from_bases, CC._homology_data_from_bases)
+    builders = (CC.CohomologyData, CC.HomologyData)
 
     for build in builders, lazy in (true, false)
-        H = build(QQ, 2, 8, Z, B; field=field, lazy_reps=lazy)
-        @test getfield(H, :_checked_coord_plan) === nothing
+        H = build(2, CC._cycle_quotient(Z, B; field=field, lazy_reps=lazy))
+        @test H.quotient.choice.checked === nothing
         @test CC.coordinates(H, cycles) == weights
-        plan = getfield(H, :_checked_coord_plan)
+        plan = H.quotient.choice.checked
         @test plan.rows == [2, 4, 5, 7]
         @test plan.check_rows == [1, 3, 6, 8]
         @test plan.check == graph[plan.check_rows, :]
@@ -4816,7 +4885,7 @@ end
         @test CC.coordinates(H, reps) == Matrix{QQ}(I, 2, 2)
         for input in (cycles, sparse(cycles), view(hcat(cycles, cycles), :, 1:3))
             @test CC.coordinates(H, input) == weights
-            @test getfield(H, :_checked_coord_plan) === plan
+            @test H.quotient.choice.checked === plan
         end
         for input in (cycles[:, 2], sparse(cycles[:, 2]), view(cycles, :, 2),
                       transpose(cycles[:, 2]), reshape(cycles[:, 2], 1, :))
@@ -4845,7 +4914,7 @@ end
         returned[1, 1] += 1
         @test CC.coordinates(H, cycles) == weights
         if H isa CC.CohomologyData
-            @test plan.proj === CC._cohomology_coord_plan(H).proj
+            @test plan.proj === CC._quotient_projection(H.quotient).proj
         end
     end
     @test Z == Zcopy
@@ -4855,7 +4924,7 @@ end
     # Mixed concurrent first callers include invalid inputs as well as scalar,
     # batched and sparse inputs. All successful calls use one published plan.
     for build in builders
-        H = build(QQ, 2, 8, Z, B; field=field)
+        H = build(2, CC._cycle_quotient(Z, B; field=field))
         bad = copy(cycles[:, 1])
         bad[8] += 1
         tasks = [Threads.@spawn begin
@@ -4866,24 +4935,24 @@ end
                 catch err
                     err isa ErrorException
                 end
-                (rejected, getfield(H, :_checked_coord_plan))
+                (rejected, H.quotient.choice.checked)
             elseif j % 4 == 1
                 (CC.coordinates(H, sparse(cycles)) == weights,
-                 getfield(H, :_checked_coord_plan))
+                 H.quotient.choice.checked)
             elseif j % 4 == 2
                 (CC.coordinates(H, view(cycles, :, 2)) == weights[:, 2:2],
-                 getfield(H, :_checked_coord_plan))
+                 H.quotient.choice.checked)
             else
                 (CC.coordinates(H, cycles) == weights,
-                 getfield(H, :_checked_coord_plan))
+                 H.quotient.choice.checked)
             end
         end for j in 1:24]
         for (j, (correct, cached)) in enumerate(fetch.(tasks))
             @test correct
             if j % 4 == 0
-                @test cached === nothing || cached === getfield(H, :_checked_coord_plan)
+                @test cached === nothing || cached === H.quotient.choice.checked
             else
-                @test cached === getfield(H, :_checked_coord_plan)
+                @test cached === H.quotient.choice.checked
                 @test cached !== nothing
             end
         end
@@ -4892,13 +4961,13 @@ end
     # Rejected first queries retain the old lazy behavior: they may factor
     # the cycle basis but do not construct any quotient representatives.
     for build in builders
-        H = build(QQ, 2, 8, Z, B; field=field)
+        H = build(2, CC._cycle_quotient(Z, B; field=field))
         bad = copy(cycles[:, 1])
         bad[3] += 1
         @test_throws ErrorException CC.coordinates(H, bad)
-        @test getfield(H, :_Hrep) === nothing
-        @test getfield(H, :_Bfull) === nothing
-        @test getfield(H, :_checked_coord_plan) === nothing
+        @test H.quotient.choice.representatives === nothing
+        @test H.quotient.choice.completion === nothing
+        @test H.quotient.choice.checked === nothing
         @test H.Bfull_factor[] === nothing
         @test CC.coordinates(H, cycles) == weights
     end
@@ -4906,16 +4975,16 @@ end
     # A zero quotient must validate membership, while a zero cycle space
     # accepts only zero inputs. A full cycle space accepts every ambient vector.
     for build in builders
-        Hzero = build(QQ, 0, 8, Z, Z; field=field)
-        reps_before = getfield(Hzero, :_Hrep)
+        Hzero = build(0, CC._cycle_quotient(Z, Z; field=field))
+        reps_before = Hzero.quotient.choice.representatives
         @test CC.coordinates(Hzero, cycles) == zeros(QQ, 0, 3)
-        @test getfield(Hzero, :_Hrep) === reps_before
-        @test getfield(Hzero, :Bfull_factor)[] === nothing
+        @test Hzero.quotient.choice.representatives === reps_before
+        @test Hzero.Bfull_factor[] === nothing
         bad = copy(cycles[:, 1])
         bad[6] += 1
         @test_throws ErrorException CC.coordinates(Hzero, bad)
 
-        Hempty = build(QQ, 0, 8, zeros(QQ, 8, 0), zeros(QQ, 8, 0); field=field)
+        Hempty = build(0, CC._cycle_quotient(zeros(QQ, 8, 0), zeros(QQ, 8, 0); field=field))
         @test size(CC.coordinates(Hempty, zeros(QQ, 8))) == (0, 1)
         @test size(CC.coordinates(Hempty, spzeros(QQ, 8, 3))) == (0, 3)
         @test size(CC.coordinates(Hempty, zeros(QQ, 8, 0))) == (0, 0)
@@ -4925,12 +4994,12 @@ end
             @test_throws ErrorException CC.coordinates(Hempty, bad)
         end
 
-        Hfull = build(QQ, 0, 4, gauge, gauge[:, [2, 4]]; field=field)
+        Hfull = build(0, CC._cycle_quotient(gauge, gauge[:, [2, 4]]; field=field))
         @test isempty(CC.coordinates(Hfull, zeros(QQ, 4, 0)))
-        @test isempty(getfield(Hfull, :_checked_coord_plan).check_rows)
+        @test isempty(Hfull.quotient.choice.checked.check_rows)
         @test CC.coordinates(Hfull, gauge * QQ[1 2; 3 4; 5 6; 7 8]) == QQ[1 2; 5 6]
 
-        Hambient0 = build(QQ, 0, 0, zeros(QQ, 0, 0), zeros(QQ, 0, 0); field=field)
+        Hambient0 = build(0, CC._cycle_quotient(zeros(QQ, 0, 0), zeros(QQ, 0, 0); field=field))
         @test size(CC.coordinates(Hambient0, QQ[])) == (0, 1)
         @test size(CC.coordinates(Hambient0, zeros(QQ, 0, 3))) == (0, 3)
         @test size(CC.coordinates(Hambient0, zeros(QQ, 1, 0))) == (0, 1)
@@ -4941,10 +5010,10 @@ end
     numerical = CM.RealField(Float64; atol=1e-8, rtol=0.0)
     Zreal = reshape([1.0, 0.0], 2, 1)
     for build in builders
-        H = build(Float64, 0, 2, Zreal, zeros(2, 0); field=numerical)
+        H = build(0, CC._cycle_quotient(Zreal, zeros(2, 0); field=numerical))
         @test isapprox(CC.coordinates(H, [2.0, 1e-10]), reshape([2.0], 1, 1))
         @test_throws ErrorException CC.coordinates(H, [2.0, 1e-5])
-        @test getfield(H, :_checked_coord_plan) === nothing
+        @test H.quotient.choice.checked === nothing
     end
 end
 
@@ -4995,8 +5064,8 @@ end
     @test invalid[ambient_rows] == cycles[ambient_rows, 1]
     savedZ, savedB, saved_cycles = deepcopy(Z), deepcopy(B), deepcopy(cycles)
 
-    for build in (CC._cohomology_data_from_bases, CC._homology_data_from_bases)
-        H = build(QQ, 1, 9, copy(Z), copy(B); field)
+    for build in (CC.CohomologyData, CC.HomologyData)
+        H = build(1, CC._cycle_quotient(copy(Z), copy(B); field))
         factor_ref = H isa CC.CohomologyData ? H.Kfactor : H.Zfactor
         factor = factor_ref[]
         # Construction already checked the boundary solve. Its actual factor
@@ -5007,7 +5076,7 @@ end
         # Keep H alive while constructing another result on equal but distinct
         # matrices. Cross-result reuse and result-local reuse should alias one
         # inverse, rather than trade one form of reuse for the other.
-        repeated = build(QQ, 1, 9, copy(Z), copy(B); field)
+        repeated = build(1, CC._cycle_quotient(copy(Z), copy(B); field))
         repeated_ref = repeated isa CC.CohomologyData ? repeated.Kfactor : repeated.Zfactor
         cycle_basis = H isa CC.CohomologyData ? H.K : H.Z
         repeated_basis = repeated isa CC.CohomologyData ? repeated.K : repeated.Z
@@ -5016,63 +5085,59 @@ end
         @test repeated_ref[] === factor
         @test H.Cx == Cx
         @test_throws ErrorException CC.coordinates(H, invalid)
-        @test getfield(H, :_checked_coord_plan) === nothing
-        for slot in (:_Bfull, :_Q, :_Hrep)
-            @test getfield(H, slot) === nothing
-        end
+        @test H.quotient.choice.checked === nothing
+        @test H.quotient.choice.completion === nothing
+        @test H.quotient.choice.representatives === nothing
         @test CC.coordinates(H, cycles) == weights
         @test CC.coordinates(repeated, cycles) == weights
         @test repeated_ref[] === factor_ref[] === factor
         @test CC.coordinates(H, arbitrary_cycles) == quotient * alpha
         @test CC.coordinates(H, B) == zeros(QQ, 4, 2)
         @test size(CC.coordinates(H, zeros(QQ, 9, 0))) == (4, 0)
-        plan = getfield(H, :_checked_coord_plan)
+        plan = H.quotient.choice.checked
         @test plan.rows == ambient_rows
         @test plan.check == graph[omitted_rows, :]
         @test plan.proj == quotient * inverse_gauge
         if H isa CC.CohomologyData
-            @test CC._cohomology_coordinates_from_cocycles(H, cycles) == weights
-            @test CC._cohomology_coordinates_vector(H, cycles[:, 2]) == weights[:, 2]
-            @test CC._cohomology_coord_plan(H).proj === plan.proj
+            @test CC._project_known(H.quotient, cycles) == weights
+            @test CC._project_known(H.quotient, cycles[:, 2]) == weights[:, 2]
+            @test CC._quotient_projection(H.quotient).proj === plan.proj
         end
         @test factor_ref[] === factor
         @test H.Bfull_factor[] === nothing
-        for slot in (:_Bfull, :_Q, :_Hrep)
-            @test getfield(H, slot) === nothing
-        end
+        @test H.quotient.choice.completion === nothing
+        @test H.quotient.choice.representatives === nothing
         # Later basis materialization keeps exactly the old ordered columns
         # and does not replace the already published coordinate calculation.
         @test CC.basis(H) == expected_reps
         @test H.Q == complement
         @test H.Bfull == hcat(Cx, complement)
         @test CC.coordinates(H, expected_reps) == Matrix{QQ}(I, 4, 4)
-        @test getfield(H, :_checked_coord_plan) === plan
+        @test H.quotient.choice.checked === plan
         @test factor_ref[] === factor
         @test H.Bfull_factor[] === nothing
 
         # With no boundaries, cycle coefficients are already quotient
         # coordinates; no completed basis or inverse is needed.
-        free = build(QQ, 1, 9, copy(Z), zeros(QQ, 9, 0); field)
+        free = build(1, CC._cycle_quotient(copy(Z), zeros(QQ, 9, 0); field))
         @test CC.coordinates(free, arbitrary_cycles) == alpha
-        for slot in (:_Bfull, :_Q, :_Hrep)
-            @test getfield(free, slot) === nothing
-        end
+        @test free.quotient.choice.completion === nothing
+        @test free.quotient.choice.representatives === nothing
         @test free.Bfull_factor[] === nothing
     end
 
     # A trusted coordinate query may be the first query too. It must not
     # materialize representatives, nor weaken a later public membership check.
-    trusted = CC._cohomology_data_from_bases(QQ, 1, 9, copy(Z), copy(B); field)
-    @test CC._cohomology_coordinates_from_cocycles(trusted, cycles) == weights
-    projection = CC._cohomology_coord_plan(trusted).proj
+    trusted = CC.CohomologyData(1, CC._cycle_quotient(copy(Z), copy(B); field))
+    @test CC._project_known(trusted.quotient, cycles) == weights
+    projection = CC._quotient_projection(trusted.quotient).proj
     @test_throws ErrorException CC.coordinates(trusted, invalid)
-    @test getfield(trusted, :_checked_coord_plan) === nothing
+    @test trusted.quotient.choice.checked === nothing
     @test CC.coordinates(trusted, cycles) == weights
-    @test getfield(trusted, :_checked_coord_plan).proj === projection
+    @test trusted.quotient.choice.checked.proj === projection
     @test trusted.Bfull_factor[] === nothing
-    for slot in (:_Bfull, :_Q, :_Hrep)
-        @test getfield(trusted, slot) === nothing
-    end
+    @test trusted.quotient.choice.completion === nothing
+    @test trusted.quotient.choice.representatives === nothing
 
     # A differential certificate defers the boundary solve itself. Invalid
     # first input must still fail before that solve or any quotient work.
@@ -5087,29 +5152,30 @@ end
     public_second = CC.homology_data(copy(B), copy(differential), 1; field)
     @test public_first.Z !== public_second.Z
     @test public_first.Z == public_second.Z
-    @test public_first.Zfactor[] !== nothing
-    @test public_second.Zfactor[] === public_first.Zfactor[]
+    @test public_first.Zfactor[] === public_second.Zfactor[] === nothing
+    @test public_first.quotient.choice.boundary === nothing
     @test CC.dimensions(public_first) == CC.dimensions(public_second)
     @test public_first.dimH == 4
     @test CC.coordinates(public_first, cycles) == CC.coordinates(public_second, cycles)
+    @test public_first.Zfactor[] !== nothing
+    @test public_second.Zfactor[] === public_first.Zfactor[]
     @test CC.coordinates(public_first, CC.basis(public_second)) == Matrix{QQ}(I, 4, 4)
     @test CC.coordinates(public_first, B) == zeros(QQ, 4, 2)
 
-    deferred = CC._cohomology_data_from_bases(QQ, 1, 9, copy(Z), copy(B);
-        field, cycle_differential=differential)
-    @test getfield(deferred, :_Cx) === nothing
+    deferred = CC.CohomologyData(1, CC._cycle_quotient(copy(Z), copy(B);
+        field, cycle_differential=differential))
+    @test deferred.quotient.choice.boundary === nothing
     @test deferred.Kfactor[] === nothing
     @test_throws ErrorException CC.coordinates(deferred, invalid)
-    @test getfield(deferred, :_Cx) === nothing
+    @test deferred.quotient.choice.boundary === nothing
     factor = deferred.Kfactor[]
     @test factor !== nothing
     @test CC.coordinates(deferred, cycles) == weights
     @test deferred.Kfactor[] === factor
     @test deferred.Cx == Cx
     @test deferred.Bfull_factor[] === nothing
-    for slot in (:_Bfull, :_Q, :_Hrep)
-        @test getfield(deferred, slot) === nothing
-    end
+    @test deferred.quotient.choice.completion === nothing
+    @test deferred.quotient.choice.representatives === nothing
     @test Z == savedZ
     @test B == savedB
     @test cycles == saved_cycles
@@ -5127,8 +5193,8 @@ end
         weights = K[1 2 0; 3 1 2]
         cycles = reps*weights+B*K[2 0 1; 1 2 3]
         invalid = copy(cycles);invalid[6,2] += one(K)
-        for build in (CC._cohomology_data_from_bases,CC._homology_data_from_bases)
-            H = build(K,1,6,copy(Z),copy(B);field=field,lazy_reps=true)
+        for build in (CC.CohomologyData,CC.HomologyData)
+            H = build(1, CC._cycle_quotient(copy(Z),copy(B);field=field,lazy_reps=true))
             ref = H isa CC.CohomologyData ? H.Kfactor : H.Zfactor
             @test (ref[] !== nothing) == (p > 3)
             @test CC.coordinates(H,cycles) == weights
@@ -5141,7 +5207,7 @@ end
             @test ref[] === fac
             @test_throws ErrorException CC.coordinates(H,invalid)
             @test CC.coordinates(H,zeros(K,6,0)) == zeros(K,2,0)
-            fresh = build(K,1,6,copy(Z),copy(B);field=field,lazy_reps=true)
+            fresh = build(1, CC._cycle_quotient(copy(Z),copy(B);field=field,lazy_reps=true))
             freshref = fresh isa CC.CohomologyData ? fresh.Kfactor : fresh.Zfactor
             @test (freshref[] !== nothing) == (p > 3)
             freshref[] = nothing
@@ -5152,10 +5218,10 @@ end
                 @test freshref[] !== fac
                 @test freshref[].invB == fac.invB
             end
-            allboundaries = build(K,1,6,copy(Z),copy(Z);field=field)
+            allboundaries = build(1, CC._cycle_quotient(copy(Z),copy(Z);field=field))
             @test isempty(CC.coordinates(allboundaries,cycles))
             @test_throws ErrorException CC.coordinates(allboundaries,invalid)
-            emptycycles = build(K,1,6,zeros(K,6,0),zeros(K,6,0);field=field)
+            emptycycles = build(1, CC._cycle_quotient(zeros(K,6,0),zeros(K,6,0);field=field))
             @test isempty(CC.coordinates(emptycycles,zeros(K,6,2)))
             @test_throws ErrorException CC.coordinates(emptycycles,ones(K,6))
         end
@@ -5169,7 +5235,7 @@ end
         FL.FP_NEMO_SOLVE_THRESHOLD[] = 0
         field = CM.PrimeField(101); K = CM.coeff_type(field)
         Z = K[1 0; 0 1; 1 2; 2 1; 1 1];B=Z[:,1:1]
-        H = CC._cohomology_data_from_bases(K,1,5,Z,B;field=field)
+        H = CC.CohomologyData(1, CC._cycle_quotient(Z,B;field=field))
         @test CC.coordinates(H,Z[:,2]) == ones(K,1,1)
         @test H.Kfactor[] === nothing
         @test haskey(FL._NEMO_FULLCOLUMN_FACTOR_CACHE_FP, Z)
@@ -5204,44 +5270,44 @@ end
             @test ambient*R==R*action
             invalid=copy(cycles);invalid[end,1]+=1
             beforeZ,beforeB,beforeCycles=deepcopy(Z),deepcopy(B),deepcopy(cycles)
-            for build in (CC._cohomology_data_from_bases,CC._homology_data_from_bases), use_nemo in (false,true)
+            for build in (CC.CohomologyData,CC.HomologyData), use_nemo in (false,true)
                 FL._clear_fullcolumn_cache!();FL._NEMO_ENABLED[]=use_nemo
                 FL._reset_conversion_counters!()
-                H=build(QQ,1,2n,copy(Z),copy(B);field)
+                H=build(1, CC._cycle_quotient(copy(Z),copy(B);field))
                 fac=(H isa CC.CohomologyData ? H.Kfactor : H.Zfactor)[]
                 @test fac.rows==collect(1:n)
                 @test fac.invB==invU
                 @test fac.invB isa Matrix{QQ}
                 @test (FL._conversion_counters().qq_to_nemo>0)==(use_nemo && n==16)
                 @test_throws ErrorException CC.coordinates(H,invalid)
-                @test getfield(H,:_checked_coord_plan)===nothing
+                @test H.quotient.choice.checked===nothing
                 @test CC.coordinates(H,cycles)==weights
                 @test CC.coordinates(H,cycles[:,2])==weights[:,2:2]
                 @test CC.coordinates(H,B)==zeros(QQ,k,k)
                 @test CC.coordinates(H,zeros(QQ,2n,0))==zeros(QQ,k,0)
-                plan=getfield(H,:_checked_coord_plan)
+                plan=H.quotient.choice.checked
                 @test plan.check==graph
                 @test plan.proj==invU[hc,:]
                 @test H.Bfull_factor[]===nothing
-                @test getfield(H,:_Hrep)===nothing
-                again=build(QQ,1,2n,copy(Z),copy(B);field)
+                @test H.quotient.choice.representatives===nothing
+                again=build(1, CC._cycle_quotient(copy(Z),copy(B);field))
                 @test (again isa CC.CohomologyData ? again.Kfactor : again.Zfactor)[]===fac
                 @test CC.basis(H)==R
                 mapped=H isa CC.CohomologyData ?
                     CC.induced_map_on_cohomology(H,H,ambient) : CC.induced_map_on_homology(H,H,ambient)
                 @test mapped==action
                 @test CC.coordinates(H,ambient*cycles)==action*weights
-                @test getfield(H,:_checked_coord_plan)===plan
+                @test H.quotient.choice.checked===plan
                 @test all(==(weights),fetch.([Threads.@spawn CC.coordinates(H,cycles) for _ in 1:8]))
                 @test fac.invB==invU
                 @test_throws ErrorException CC.coordinates(H,invalid)
                 # A deferred factor exercises concurrent first coordinate queries.
-                free=build(QQ,1,2n,copy(Z),zeros(QQ,2n,0);field)
+                free=build(1, CC._cycle_quotient(copy(Z),zeros(QQ,2n,0);field))
                 alpha=QQ[(i+j)//(i+2j+3) for i in 1:n,j in 1:8];z=Z*alpha
                 @test all(==(alpha),fetch.([Threads.@spawn CC.coordinates(free,z) for _ in 1:8]))
-                @test getfield(free,:_Hrep)===nothing
+                @test free.quotient.choice.representatives===nothing
                 # Homology zero still requires membership checking.
-                zeroH=build(QQ,1,2n,copy(Z),copy(Z);field)
+                zeroH=build(1, CC._cycle_quotient(copy(Z),copy(Z);field))
                 @test CC.coordinates(zeroH,cycles)==zeros(QQ,0,8)
                 @test_throws ErrorException CC.coordinates(zeroH,invalid)
             end

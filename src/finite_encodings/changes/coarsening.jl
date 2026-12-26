@@ -94,16 +94,14 @@ end
 # The outer assignment is constant on its runs. Intersect each increasing
 # range of the inner assignment with those runs without expanding the range.
 function _block_composition(inner,outer;max_runs=nothing)
-    out = _Assignment(Int[],Int[],BitVector())
+    out = _Assignment()
     function emit(stop,label)
         if !isempty(out.ends) && last(out.first) == label
             out.ends[end] = stop
         else
             max_runs === nothing || length(out.ends) < max_runs ||
                 _unsupported("the projected label table exceeds max_cells=$max_runs")
-            push!(out.ends,stop)
-            push!(out.first,label)
-            push!(out.ranges,false)
+            _append_run!(out, label, stop - length(out), false)
         end
     end
     offset = 0
@@ -149,7 +147,7 @@ end
 function _project_labels(d, labels, max_cells)
     grid = labels isa _GridProjection
     if grid && isempty(d.assignments)
-        identity = _Assignment([d.order.n],[1],trues(1))
+        identity = _identity_assignment(d.order.n)
         return _block_composition(identity,labels;max_runs=max_cells)
     end
     for assignment in Iterators.reverse(d.assignments)
@@ -181,7 +179,7 @@ end
 function _constant_model(d,n)
     common = (;d.domain, d.parameters, d.source)
     if d.domain === :finite
-        labels = d.source.n == 0 ? _Assignment(Int[],Int[],BitVector()) :
+        labels = d.source.n == 0 ? _Assignment() :
                                    _Assignment([d.source.n],[1],falses(1))
         return _presentation(d.field, n; common..., target=:declared,
                              order=_sparse_order(1), classifier=:table, assignments=[labels])

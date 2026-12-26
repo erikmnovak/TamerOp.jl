@@ -4,6 +4,21 @@ struct _QuotientPresentation{K}
     births::Vector{_Cell}
     relations::Vector{_Cell}
     columns::SparseMatrixCSC{K,Int}
+
+    # Every producer, including SCC input and in-memory construction,
+    # must give each relation a valid homogeneous column.
+    function _QuotientPresentation(births::Vector{_Cell}, relations::Vector{_Cell},
+                                   columns::SparseMatrixCSC{K,Int}) where K
+        size(columns) == (length(births), length(relations)) ||
+            throw(DimensionMismatch("one row per generator and one column per relation required"))
+        for j in eachindex(relations), k in nzrange(columns, j)
+            iszero(nonzeros(columns)[k]) && continue
+            i = rowvals(columns)[k]
+            _cell_leq(births[i], relations[j]) ||
+                _encoding_error("generator $i is born after its relation")
+        end
+        return new{K}(births, relations, columns)
+    end
 end
 _diagram_kind(::_QuotientPresentation) = :quotient
 _cell_leq(a,b) = a[1]<=b[1] && a[2]<=b[2]

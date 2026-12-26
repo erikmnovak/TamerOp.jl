@@ -1,39 +1,6 @@
 # The optional companion is self-contained. Endpoint records are Fenc,
 # including the bases against which each matrix was checked.
-"""
-    encoding_requirements(enc; method=:auto, max_cells=250_000)
-
-Inspect the size and available computation paths before expanding an encoding.
-`source_cells` counts cells before assignment, when known. `max_regions`
-is the active Fenc diagram limit. `within_limit` checks the vertex count.
-The coarsening path is `:constant_grid`, `:constant`, `:chain`, `:grid`,
-`:joins`, `:fringe` or `:module`. For constant, chain and grid reductions, `coarsened_vertices`
-gives the resulting size. For grids, `coarsened_axes` lists the new widths.
-`table_runs` counts the runs required for a finite identity classifier.
-Cell classifiers need zero runs. When the number of runs in a composed
-grid assignment is unknown, `table_runs` and, under a finite `max_cells`,
-`coarsening_within_limit` are `nothing`. For a product of chains,
-`local_betti` indicates that the local formula applies, subject to
-the size of each predecessor cube.
-
-Inspect `serialization.fenc` and `serialization.companion` for the original
-generator coordinates and steps retained on reopening. These describe the
-contents of successful writes. Field, classifier and size limits still apply.
-"""
-function encoding_requirements(enc::EncodingResult; method::Symbol=:auto, max_cells=_DEFAULT_MAX_CELLS)
-    computation = FiniteEncodings._computation_requirements(enc, method, max_cells)
-    retained = FiniteEncodings._generator_retention(enc)
-    fenc = (; generator_coordinates=retained.original, quotient=retained.quotient,
-            cell_transport=retained.implicit_step, retains_steps=false)
-    companion = (; generator_coordinates=retained.generators,
-                 retains_steps=retained.steps || retained.implicit_step)
-    serialization = (; generator_coordinates=retained.generators, fenc, companion,
-                     companion_for_coordinates=retained.generators && !retained.original,
-                     companion_for_steps=retained.steps)
-    return (; computation..., serialization, original_fenc=retained.has_model)
-end
-
-function _endpoint_text(enc,max_cells)
+function _endpoint_text(enc::EncodingResult,max_cells)
     io = IOBuffer()
     write_fenc(io,enc;max_cells)
     return String(take!(io))
@@ -46,7 +13,7 @@ end
 
 # An auxiliary classifier carries no diagram data. A zero diagram makes
 # it independently readable, retaining the original vertex order.
-function _endpoint_text(pi::_JointClassifier,max_cells)
+function _endpoint_text(pi,max_cells)
     P = EncodingCore.encoding_poset(pi)
     _refinement_limit(nvertices(P),max_cells,"max_cells")
     order = first(_fringe_export_order(P))
@@ -64,18 +31,10 @@ function _write_witness(w,max_cells)
     return (;labels=get(w,:labels,nothing),grades=haskey(w,:grades),matrices=entries,refinement)
 end
 
-# Reclassification usually changes only the rule for assigning labels.
-# Keep one copy of the sparse presentation in this case.
-function _next_record(prev,e,max_cells)
-    if e.link.mode === :quotient
-        a,b = _original_model(prev),_original_model(e)
-        if a.parameters == b.parameters && a.domain === b.domain &&
-           all(_same_tests(x,y) for (x,y) in zip(a.axes,b.axes))
-            return (classifier=String(b.classifier),
-                    contractions=[[k,box...] for (k,box) in b.contractions])
-        end
-    end
-    return _endpoint_text(e,max_cells)
+function _next_record(target, max_cells)
+    target isa EncodingResult && return _endpoint_text(target, max_cells)
+    return (classifier=String(target.classifier),
+            contractions=[[k, box...] for (k, box) in target.contractions])
 end
 
 """
@@ -88,10 +47,10 @@ Ordinary `write_fenc` files remain independent of this companion.
 function write_identification(io::IO,t::EncodingIdentification;
                               max_regions=10_000,max_cells=_DEFAULT_MAX_CELLS)
     check_identification(t;throw=true,max_regions,max_cells)
-    source = _endpoint_text(t.source,max_cells)
-    steps = [(mode=String(e.link.mode),reversed=e.link.reversed,
-              witness=_write_witness(e.link.witness,max_cells),
-              target=_next_record(e.link.previous,e,max_cells)) for e in t.path]
+    source = _endpoint_text(identification_source(t), max_cells)
+    steps = [(mode=String(s.mode), reversed=s.reversed,
+              witness=_write_witness(s.witness, max_cells),
+              target=_next_record(s.target, max_cells)) for s in _identification_steps(t)]
     JSON3.write(io,(format="TamerOp.identification",version=1,source=source,steps=steps))
     return nothing
 end
@@ -113,12 +72,10 @@ function _read_endpoint(s,max_regions,max_cells)
     return _encoding_result(read_fenc(IOBuffer(s);max_cells);max_regions)
 end
 
-function _read_record(x,prev,mode,max_regions,max_cells)
+function _read_record(x, max_regions, max_cells)
     x isa AbstractString && return _read_endpoint(x,max_regions,max_cells)
     _identification_keys(x,(:classifier,:contractions))
-    d = _original_model(prev)
-    mode === :quotient && d !== nothing && d.diagram === :quotient &&
-        x.classifier in ("cuts","joins","collapse") && x.contractions isa AbstractVector ||
+    x.classifier in ("cuts","joins","collapse") && x.contractions isa AbstractVector ||
         _encoding_error("expected a quotient reclassification")
     steps = Tuple{Symbol,UnitRange{Int},UnitRange{Int}}[]
     for box in x.contractions
@@ -129,7 +86,7 @@ function _read_record(x,prev,mode,max_regions,max_cells)
     end
     cl = Symbol(x.classifier)
     cl === :collapse || isempty(steps) || _encoding_error("unexpected contractions")
-    return _quotient_encoding(d,cl,max_regions,cl === :collapse ? steps : nothing,max_cells)
+    return (; classifier=cl, contractions=cl === :collapse ? steps : nothing)
 end
 
 function _read_witness(x,F,max_regions,max_cells)
@@ -165,6 +122,15 @@ function _read_witness(x,F,max_regions,max_cells)
     return w
 end
 
+function _read_step(s, F, max_regions, max_cells)
+    _identification_keys(s, (:mode, :reversed, :witness, :target))
+    s.mode in ("coarsening", "pullback", "encoding", "quotient") && s.reversed isa Bool ||
+        _encoding_error("invalid identification step")
+    target = _read_record(s.target, max_regions, max_cells)
+    witness = _read_witness(s.witness, F, max_regions, max_cells)
+    return (; mode=Symbol(s.mode), s.reversed, target, witness)
+end
+
 """
     read_identification(path_or_io; max_regions=10_000, max_cells=250_000)
 
@@ -178,20 +144,10 @@ function read_identification(io::IO;max_regions=10_000,max_cells=_DEFAULT_MAX_CE
         _identification_keys(data,(:format,:version,:source,:steps))
         data.format == "TamerOp.identification" && data.version === 1 &&
             data.steps isa AbstractVector || _encoding_error("invalid identification header")
-        source = _read_endpoint(data.source,max_regions,max_cells)
-        prev = source
-        path = EncodingResult[]
-        for s in data.steps
-            _identification_keys(s,(:mode,:reversed,:witness,:target))
-            s.mode in ("coarsening","pullback","encoding","quotient") && s.reversed isa Bool ||
-                _encoding_error("invalid identification step")
-            mode = Symbol(s.mode)
-            e = _read_record(s.target,prev,mode,max_regions,max_cells)
-            w = _read_witness(s.witness,Results._coefficient_field(prev),max_regions,max_cells)
-            prev = _checked_step(prev,e,mode,w,s.reversed,max_regions,max_cells)
-            push!(path,prev)
-        end
-        return EncodingIdentification(source,path)
+        source = _read_endpoint(data.source, max_regions, max_cells)
+        F = Results._coefficient_field(source)
+        steps = (_read_step(s, F, max_regions, max_cells) for s in data.steps)
+        return _restore_identification(source, steps, max_regions, max_cells)
     end
 end
 read_identification(path::AbstractString;kw...) = open(io -> read_identification(io;kw...),path,"r")

@@ -1,20 +1,7 @@
 # Fenc target graphs, compact assignments and explicit diagrams.
 function _fenc_declared(io, validation)
-    line = _fenc_record(io)
-    tokens = _fringe_words(line,"vertices")
-    vertices = length(tokens)==1 && occursin(r"^[0-9]+$",only(tokens)) ?
-        _fringe_nat(only(tokens)) : _fringe_list(line,"vertices")
-    rel = _fenc_record(io)
-    words = _fringe_words(rel,"relations")
-    generated = words == ["generated"]
-    records = String[generated ? "relations 0" : rel]
-    if !generated && length(words)==1 && first(words)!="chain"
-        for _ in 1:_fringe_nat(only(words))
-            push!(records,_fenc_record(io))
-        end
-    end
-    decl = _FringeOrder(vertices,records)
-    return decl, _fringe_order(decl,validation), generated
+    decl, generated = _read_order_records(io; allow_generated=true)
+    return _fringe_order(decl, validation), generated
 end
 
 function _fenc_declaration(vertices, P)
@@ -27,40 +14,30 @@ function _fenc_declaration(vertices, P)
     return _FringeOrder(vertices,edges)
 end
 
-function _fenc_assignments!(io,Q,P,generated,lists,strict)
+# A through count bounds the labels of this table and gives the size of
+# the next one. The classifier checks the first table against its source.
+function _fenc_assignments!(io, order, lists)
+    expected = nothing
     while true
         line = _fenc_record(io)
-        stage = first(split(line)) == "through"
-        if stage
-            n = _fringe_nat(_fenc_tokens(line,2)[2])
-            n > 0 || _encoding_error("through requires a positive count")
-            T = _sparse_order(n)
-            line = _fenc_record(io)
-        else
-            T = P
+        if first(split(line)) != "through"
+            push!(lists, _fenc_assignment(line, "labels", expected, order))
+            return
         end
-        labels = _fenc_assignment(line,"labels",Q.n,T)
-        push!(lists,labels)
-        if strict
-            _project_assignment!(T, Q, labels, stage || generated)
-            stage && _fringe_acyclic(T)
-        end
-        stage || return
-        Q = T
+        n = _fringe_nat(_fenc_tokens(line, 2)[2])
+        n > 0 || _encoding_error("through requires a positive count")
+        push!(lists, _fenc_assignment(_fenc_record(io), "labels", expected, _sparse_order(n)))
+        expected = n
     end
 end
 
-function _fenc_cases!(io,P,generated,params,source,cases,strict)
+function _fenc_cases!(io, order, params, cases)
     vars = _fringe_parameters(params)
-    for i in 1:_fenc_count(io,"cases")
-        m = match(r"^case[ \t]+([^ \t=]+)[ \t]*=[ \t]*(.+)$",_fenc_record(io))
+    for i in 1:_fenc_count(io, "cases")
+        m = match(r"^case[ \t]+([^ \t=]+)[ \t]*=[ \t]*(.+)$", _fenc_record(io))
         isnothing(m) && _encoding_error("invalid case record")
-        push!(cases,_RegionCase(_fringe_vertex(P,m[1]),m[2],_fringe_formula(m[2],"case $i",vars,false)))
-    end
-    if strict
-        predicates = [c.predicate for c in cases]
-        labels = [c.label for c in cases]
-        _project_regions!(P, source, predicates, labels, generated)
+        push!(cases, _RegionCase(_fringe_vertex(order, m[1]), m[2],
+                                 _fringe_formula(m[2], "case $i", vars, false)))
     end
 end
 
@@ -87,11 +64,13 @@ function _fenc_write_order(io,o)
         println(io,rel)
     end
 end
-function _fenc_fringe(io,F,decl,validation)
-    header = (; field=F, domain=:finite, parameters=String[], order=decl, language=:Finite)
-    doc = _read_fringe_body(io, header, _fringe_record(io))
-    spec = _fringe_checked(doc,validation)
-    # Families and repetitions have been resolved to indices in the region
-    # table. Only the matrix and this table participate in diagram queries.
-    return _fringe_diagram(doc, spec)
+
+# Resolve the embedded Fringe on the classifier's actual target. Rebuilding
+# a second graph from relation strings would duplicate validation and storage.
+function _fenc_fringe(io, F, order, strict)
+    d = _fringe_body(io, F, order.n, order.labels === nothing, _fringe_record(io))
+    _fringe_check_matrix(d.matrix)
+    spec = _fringe_finite_spec(d, order)
+    strict && _fringe_discrete_checks(d, spec)
+    return _fringe_diagram(d, spec)
 end

@@ -135,12 +135,6 @@ function _label_preimages(d,limit,labels,n)
     return any(iszero,positions) ? nothing : positions
 end
 
-function _finite_grades(source, cells)
-    source.labels === nothing && return collect(cells)
-    names = Dict(v=>k for (k,v) in source.labels)
-    return [names[i] for i in cells]
-end
-
 EncodingCore.representatives(pi::_PartitionMap) =
     EncodingCore._assigned_representatives(pi,1:_target_size(pi.partition),_target_size(pi.partition))
 

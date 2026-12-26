@@ -26,11 +26,11 @@ end
     V=TamerOp.Visualization
     with_fields(FIELDS_FULL) do field
         K=CM.coeff_type(field);a=_a90_ext_fixture(field)
-        representatives_before=[getfield(h,:_Hrep) for h in a.E14.cohom]
+        representatives_before=[h.quotient.choice.representatives for h in a.E14.cohom]
         cheap=V.visual_spec(a.E14)
         @test cheap.metadata.dimensions==[0,0,1]
         @test !cheap.metadata.representatives_computed
-        @test all(getfield(h,:_Hrep)===before for (h,before) in zip(a.E14.cohom,representatives_before))
+        @test all(h.quotient.choice.representatives===before for (h,before) in zip(a.E14.cohom,representatives_before))
         @test V.check_visual_spec(cheap).valid
         H=DF.Hom(a.S[1],a.S[1]);before=DF.hom_summary(H).basis_cached
         @test V.visual_spec(H;kind=:graded_dimensions).metadata.dimensions==[1]

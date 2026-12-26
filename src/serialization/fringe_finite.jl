@@ -1,6 +1,10 @@
 # The order on finite grades. Keep the written generators for interchange.
 # A sparse order needs storage only for vertices incident to an edge.
-function _fringe_read_order(io)
+_fringe_read_order(io) = first(_read_order_records(io))
+
+# Only a Fenc target can inherit comparisons from a classifier. Begin
+# with the declared vertices and let the classifier supply its edges.
+function _read_order_records(io; allow_generated=false)
     line = _fringe_record(io)
     tokens = _fringe_words(line, "vertices")
     vertices = length(tokens) == 1 && occursin(r"^[0-9]+$", only(tokens)) ?
@@ -8,15 +12,16 @@ function _fringe_read_order(io)
     line = _fringe_record(io)
     h = _fringe_words(line, "relations")
     isempty(h) && _fringe_error("missing relation count or order")
-    records = String[line]
-    if length(h) == 1 && h[1] != "chain"
+    generated = allow_generated && h == ["generated"]
+    records = String[generated ? "relations 0" : line]
+    if !generated && length(h) == 1 && h[1] != "chain"
         for i in 1:_fringe_nat(h[1])
             record = _fringe_record(io)
             record === nothing && _fringe_error("missing relation $i")
             push!(records, record)
         end
     end
-    return _FringeOrder(vertices, records)
+    return _FringeOrder(vertices, records), generated
 end
 
 function _fringe_vertex(P::_FiniteGrades, s)
@@ -109,8 +114,7 @@ function _fringe_finite_region(P, text, index=nothing)
     return _FiniteRegion(Symbol(m[1]), unique!(gens))
 end
 
-function _fringe_finite_spec(d, validation)
-    P = _fringe_order(d.order, validation)
+function _fringe_finite_spec(d, P::_FiniteGrades)
     defs = Dict{String,_FiniteRegion}()
     for (name,text) in d.regions
         _fringe_definition(defs, name, text)
@@ -133,28 +137,4 @@ function _fringe_finite_spec(d, validation)
         end
     end
     return (; _fringe_resolve(d, defs)..., order=P, definitions=defs)
-end
-
-# A downset used as a column (or an upset used as a row) is valid exactly
-# when its closure also holds in the other direction.
-function _fringe_role(P, e::_FiniteRegion, column)
-    e.kind === (column ? :down : :up) || return true
-    if !isempty(P.sizes)
-        return _fringe_contains(P, e, column ? P.n : 1)
-    end
-    members = _fringe_reachable(column ? P.pred : P.succ, e.generators)
-    edges = column ? P.succ : P.pred
-    return all(v -> !haskey(edges,v) || all(in(members), edges[v]), members)
-end
-
-function _fringe_intersect(P, u::_FiniteRegion, d::_FiniteRegion)
-    (P.n == 0 || u.kind === :empty || d.kind === :empty) && return false
-    (u.kind === :all || d.kind === :all) && return true
-    # For a shared vertex, some column generator lies below it, hence
-    # belongs to the downset. A column generated downward has also passed
-    # the upset test. Its generators then lie in the same order components.
-    if u.kind === :down && d.kind === :down
-        return any(v -> _fringe_contains(P, u, v), d.generators)
-    end
-    return any(v -> _fringe_contains(P, d, v), u.generators)
 end

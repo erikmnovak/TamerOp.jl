@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.3 (unreleased)
+## 0.2.3 (2026-12-25)
 
 ### From a `.fringe` presentation to a `.fenc` encoding
 

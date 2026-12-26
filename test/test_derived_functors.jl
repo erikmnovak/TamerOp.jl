@@ -79,8 +79,8 @@ end
         @test [DF.dim(E, t) for t in 0:2] == [7, 4, 1]
         @test [H.dimB for H in E.cohom] == [0, 3, 1]
         @test DF.ext_summary(E).degree_dimensions == Dict(0 => 7, 1 => 4, 2 => 1)
-        @test all(H -> getfield(H, :_Hrep) === nothing, E.cohom)
-        @test all(H -> getfield(H, :_Cx) === nothing, E.cohom[2:3])
+        @test all(H -> H.quotient.choice.representatives === nothing, E.cohom)
+        @test all(H -> H.quotient.choice.boundary === nothing, E.cohom[2:3])
         @test isempty(DF.cached_product_degrees(A))
 
         # Request degrees out of order: materializing one quotient must not
@@ -99,8 +99,8 @@ end
             end
             @test H.K * H.Cx == H.B
             if t == 2
-                @test getfield(E.cohom[2], :_Cx) === nothing
-                @test getfield(E.cohom[2], :_Hrep) === nothing
+                @test E.cohom[2].quotient.choice.boundary === nothing
+                @test E.cohom[2].quotient.choice.representatives === nothing
             end
         end
 
@@ -4159,7 +4159,7 @@ end
             E = DF.Ext(S1, S2, OPT.DerivedFunctorOptions(maxdeg=1, model=:unified, canon=canon))
             initial_models = (E.Eproj, E.Einj)
             initial = canon === :projective ? E.Eproj : E.Einj
-            initial_representatives = map(H -> getfield(H, :_Hrep), initial.cohom)
+            initial_representatives = map(H -> H.quotient.choice.representatives, initial.cohom)
             comparison = E.comparison
             forward, backward = DF.comparison_isomorphisms(E)
             for pass in 1:2
@@ -4179,7 +4179,7 @@ end
                 @test all(isnothing, comparison.P2I)
                 @test all(isnothing, comparison.I2P)
                 @test !comparison.complete
-                @test map(H -> getfield(H, :_Hrep), initial.cohom) == initial_representatives
+                @test map(H -> H.quotient.choice.representatives, initial.cohom) == initial_representatives
             end
             # Only explicit comparison access constructs the missing model.
             p2i, i2p = forward[2], backward[2]

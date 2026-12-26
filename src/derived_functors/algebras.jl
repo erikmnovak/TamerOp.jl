@@ -19,7 +19,6 @@ module Algebras
     using ...Modules: PModule, PMorphism, map_leq, map_leq_many, map_leq_many!, _prepare_map_leq_batch_owned,
                         _accum_map_leq_many_scaled_matvecs!, _accum_map_leq_many_scaled_sourcevec!
     using ...ChainComplexes
-    using ...FieldLinAlg: solve_fullcolumn
     using ...FiniteFringe: FinitePoset, FringeModule, cover_edges, nvertices, leq, poset_equal
     using ...IndicatorResolutions: pmodule_from_fringe
 
@@ -458,7 +457,7 @@ module Algebras
         products = Array{K}(undef, dim(target, p+q), nb, na)
         cocycles = return_cocycle ? Array{K}(undef, target.offsets[p+q+1][end], nb, na) : nothing
         if nb > 0 && na > 0
-            betas = FieldLinAlg._matmul(E_MN.cohom[p+1].Hrep, B)
+            betas = ChainComplexes.cohomology_representative(E_MN.cohom[p+1], B)
             for i in axes(A, 2)
                 alpha = representative(E_LM, q, view(A, :, i))
                 F = _lift_cocycle_to_chainmap_coeff(E_LM.res, E_MN.res, E_LM, q, alpha; upto=p)
@@ -1065,7 +1064,7 @@ module Algebras
 
         dom_bases = T.resL.gens[s + 1]
         cod_bases = T.resL.gens[(s - m) + 1]
-        reps = T.homol[s + 1].Hrep
+        reps = ChainComplexes.basis(T.homol[s + 1])
         target_offsets = T.offsets[(s - m) + 1]
         source_offsets = T.offsets[s + 1]
         coeff_nnz = _coeff_nnz(coeff)
@@ -1386,17 +1385,9 @@ module Algebras
         return out
     end
 
-    function _tor_homology_coordinates(field, H, z)
+    function _tor_homology_coordinates(H, z)
         _tor_finite(z) || throw(ArgumentError("Tor product arithmetic produced nonfinite chain coordinates."))
-        c = if field isa RealField
-            # Retain the user's numerical contract rather than reconstructing
-            # a default tolerance solely from the coefficient element type.
-            alpha = solve_fullcolumn(field, H.Z, z)
-            gamma = solve_fullcolumn(field, H.Bfull, alpha)
-            gamma[H.dimB + 1:end, :]
-        else
-            ChainComplexes.homology_coordinates(H, z)
-        end
+        c = ChainComplexes.homology_coordinates(H, z)
         _tor_finite(c) || throw(ArgumentError("Tor product arithmetic produced nonfinite homology coordinates."))
         return c
     end
@@ -1407,11 +1398,12 @@ module Algebras
         field = algebra_field(A)
         # Z = B + span(Hrep): these two ideal conditions plus the Hrep products
         # certify every cycle product and independence of both representatives.
-        for (X, Y) in ((Hp.B, Hq.Z), (Hp.Hrep, Hq.B))
+        Rp = ChainComplexes.basis(Hp)
+        for (X, Y) in ((Hp.B, Hq.Z), (Rp, Hq.B))
             (size(X, 2) == 0 || size(Y, 2) == 0) && continue
             z = _tor_product_images(mu, X, Y)
             c = try
-                _tor_homology_coordinates(field, Hr, z)
+                _tor_homology_coordinates(Hr, z)
             catch err
                 (err isa ErrorException || err isa ArgumentError) || rethrow()
                 throw(ArgumentError("Tor product ($p,$q) does not preserve cycles: $(sprint(showerror, err))"))
@@ -1419,9 +1411,9 @@ module Algebras
             _tor_equal(field, c, zeros(K, size(c))) ||
                 throw(ArgumentError("Tor product ($p,$q) does not preserve boundaries; it is not independent of representatives."))
         end
-        z = _tor_product_images(mu, Hp.Hrep, Hq.Hrep)
+        z = _tor_product_images(mu, Rp, ChainComplexes.basis(Hq))
         return try
-            _tor_homology_coordinates(field, Hr, z)
+            _tor_homology_coordinates(Hr, z)
         catch err
             (err isa ErrorException || err isa ArgumentError) || rethrow()
             throw(ArgumentError("Tor product ($p,$q) does not preserve cycles: $(sprint(showerror, err))"))

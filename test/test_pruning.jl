@@ -67,7 +67,7 @@ end
     # matrices, then use the extremal defining conditions (no iteration).
     field=CM.F2();K=CM.coeff_type(field)
     spaces=[zeros(K,2,0),reshape(K[1,0],2,1),reshape(K[0,1],2,1),reshape(K[1,1],2,1),CM.eye(field,2)]
-    contained(A,B)=FL.rank(field,hcat(A,B))==FL.rank(field,B)
+    contained(A,B)=FL.rank(hcat(A,B))==FL.rank(B)
     for code in 0:15, fcode in 0:15
         t=reshape(K[(code >> i)&1 for i in 0:3],2,2)
         f=reshape(K[(fcode >> i)&1 for i in 0:3],2,2)
@@ -122,8 +122,8 @@ end
     field=CM.F3();K=CM.coeff_type(field);M=_pruning_square_fixture(;field)
     A=IL.encoding_module(M)
     G=[d==2 ? K[1 1;0 1] : CM.eye(field,d) for d in A.dims]
-    Gi=[FL.solve_fullcolumn(field,B,CM.eye(field,size(B,1))) for B in G]
-    B=MD.PModule{K}(A.Q,copy(A.dims),Dict((u,v)=>G[v]*A.edge_maps[u,v]*Gi[u] for (u,v) in FF.cover_edges(A.Q));field)
+    Gi=[FL.solve_fullcolumn(B,CM.eye(field,size(B,1))) for B in G]
+    B=MD.PModule{K}(A.Q,copy(A.dims),Dict((u,v)=>G[v]*A.edge_maps[u,v]*Gi[u] for (u,v) in FF.cover_edges(A.Q)))
     N=IL.RectilinearModule(B,EC.encoding_axes(M))
     r=PR.epsilon_pruning(M,1//2);s=PR.epsilon_pruning(N,1//2)
     rm=PR.pruning_maps(r);sm=PR.pruning_maps(s)
@@ -131,19 +131,19 @@ end
     for (v,x) in enumerate(PR._points(r.refined))
         change=G[EC.locate(M,x)]
         expected=change*rm.inclusion.comps[v]
-        coords=FL.solve_fullcolumn(field,sm.inclusion.comps[v],expected)
-        @test size(coords,1)==size(coords,2)==FL.rank(field,coords)
+        coords=FL.solve_fullcolumn(sm.inclusion.comps[v],expected)
+        @test size(coords,1)==size(coords,2)==FL.rank(coords)
         expectedK=change*rm.inclusion.comps[v]*rm.kernel_inclusion.comps[v]
         actualK=sm.inclusion.comps[v]*sm.kernel_inclusion.comps[v]
-        @test FL.rank(field,hcat(expectedK,actualK))==size(expectedK,2)==size(actualK,2)
-        T=Matrix(transpose(FL.solve_fullcolumn(field,Matrix(transpose(rm.projection.comps[v])),
+        @test FL.rank(hcat(expectedK,actualK))==size(expectedK,2)==size(actualK,2)
+        T=Matrix(transpose(FL.solve_fullcolumn(Matrix(transpose(rm.projection.comps[v])),
             Matrix(transpose(sm.projection.comps[v]*coords)))))
-        @test FL.rank(field,T)==size(T,1)==size(T,2)
+        @test FL.rank(T)==size(T,1)==size(T,2)
         push!(fs,T)
     end
     # Reidentify the equal finite grids only; retain the actual changed maps.
     Qr=IL.encoding_module(r.pruned);Qs=IL.encoding_module(s.pruned)
-    target=MD.PModule{K}(Qr.Q,copy(Qs.dims),Dict(e=>Qs.edge_maps[e...] for e in FF.cover_edges(Qr.Q));field)
+    target=MD.PModule{K}(Qr.Q,copy(Qs.dims),Dict(e=>Qs.edge_maps[e...] for e in FF.cover_edges(Qr.Q)))
     @test MD.check_morphism(MD.PMorphism(Qr,target,fs)).valid
 end
 
@@ -168,11 +168,11 @@ end
         # naturality and inverse identities on all stalks.
         P=IL.encoding_module(r.pruned);K=CM.coeff_type(field)
         root=EC.locate(r.pruned,(3//2,3//2))
-        W=MD.PModule{K}(P.Q,copy(P.dims),Dict((u,v)=>(P.dims[u]==P.dims[v]==2 ? CM.eye(field,2) : zeros(K,P.dims[v],P.dims[u])) for (u,v) in FF.cover_edges(P.Q));field)
+        W=MD.PModule{K}(P.Q,copy(P.dims),Dict((u,v)=>(P.dims[u]==P.dims[v]==2 ? CM.eye(field,2) : zeros(K,P.dims[v],P.dims[u])) for (u,v) in FF.cover_edges(P.Q)))
         fs=Matrix{K}[P.dims[v]==0 ? zeros(K,0,0) : Matrix(MD.map_leq(P,root,v)) for v in eachindex(P.dims)]
         @test MD.check_morphism(MD.PMorphism(W,P,fs)).valid
         for v in eachindex(P.dims)
-            @test FL.solve_fullcolumn(field,fs[v],CM.eye(field,P.dims[v]))*fs[v]==CM.eye(field,P.dims[v])
+            @test FL.solve_fullcolumn(fs[v],CM.eye(field,P.dims[v]))*fs[v]==CM.eye(field,P.dims[v])
         end
         # With closed terminal boundaries, every shifted Hom map must kill
         # the diagonal at (11/4,11/4), by naturality through (3,3)->(4,4).
@@ -184,7 +184,7 @@ end
         for (u,v) in FF.cover_edges(IL.encoding_module(r.pruned).Q)
             Q=IL.encoding_module(r.pruned)
             Q.dims[u]==Q.dims[v]==2 || continue
-            @test FL.rank(field,Q.edge_maps[u,v])==2
+            @test FL.rank(Q.edge_maps[u,v])==2
         end
     end
 end

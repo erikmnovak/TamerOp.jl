@@ -69,7 +69,7 @@ Those are sibling owner modules, not nested submodules of `FiniteFringe`.
 module FiniteFringe
 
 using SparseArrays, LinearAlgebra
-using ..CoreModules: _TaskLocalCache, _task_local!, _task_local_context, _clear_task_local!, QQ, QQField, AbstractCoeffField, coeff_type, field_from_eltype, coerce
+using ..CoreModules: _CoefficientObject, _check_field, _scalar_field, _TaskLocalCache, _task_local!, _task_local_context, _clear_task_local!, QQ, QQField, AbstractCoeffField, coeff_type, coerce
 import ..CoreModules: change_field
 import ..FieldLinAlg
 import ..Results: _result_poset_length, _result_posets_equal

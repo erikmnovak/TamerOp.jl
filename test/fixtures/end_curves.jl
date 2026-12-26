@@ -8,7 +8,7 @@ function _a127_module(shape,supports;field=TamerOp.CoreModules.F2(),orientation=
     end
     active=[findall(S->canonical(q) in S,supports) for q in 1:m*n]
     maps=Dict((u,v)=>K[a==b for a in active[v],b in active[u]] for (u,v) in F.cover_edges(Q))
-    M.PModule{K}(Q,length.(active),maps;field)
+    M.PModule{K}(Q,length.(active),maps)
 end
 _a127_rectangle(a,b)=[(i,j) for i in a[1]:b[1] for j in a[2]:b[2]]
 function _a127_three_lines(;field=TamerOp.CoreModules.F2(),coincident=false)
@@ -20,7 +20,7 @@ function _a127_three_lines(;field=TamerOp.CoreModules.F2(),coincident=false)
     for q in (6,8,9);bases[q]=K[1 0;0 1];end
     maps=Dict((u,v)=>(dims[u]==0 || dims[v]==0 ? zeros(K,dims[v],dims[u]) :
         dims[v]==2 ? copy(bases[u]) : ones(K,1,1)) for (u,v) in F.cover_edges(Q))
-    M.PModule{K}(Q,dims,maps;field)
+    M.PModule{K}(Q,dims,maps)
 end
 function _a127_result()
     E=TamerOp.EndCurves

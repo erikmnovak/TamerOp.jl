@@ -2,11 +2,11 @@
 function _a94_module(field;matrix=[1 1;1 -1],permuted=false)
     K=CM.coeff_type(field)
     P=permuted ? FF.FinitePoset(BitMatrix([true false;true true])) : chain_poset(2)
-    MD.PModule{K}(P,[2,2],Dict((permuted ? (2,1) : (1,2))=>K.(matrix));field)
+    MD.PModule{K}(P,[2,2],Dict((permuted ? (2,1) : (1,2))=>K.(matrix)))
 end
 function _a94_encoding(coords;orientation=(1,1))
     P=FF.ProductOfChainsPoset((length(coords[1]),length(coords[2])))
-    M=MD.PModule{QQ}(P,ones(Int,FF.nvertices(P)),Dict(e=>ones(QQ,1,1) for e in FF.cover_edges(P));field=FIELD_QQ)
+    M=MD.PModule{QQ}(P,ones(Int,FF.nvertices(P)),Dict(e=>ones(QQ,1,1) for e in FF.cover_edges(P)))
     RES.EncodingResult(P,M,EC.compile_encoding(P,EC.GridEncodingMap(P,coords;orientation)))
 end
 _a94_values(s,name)=getproperty.(s.metadata.values[name],:value)

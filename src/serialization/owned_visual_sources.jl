@@ -76,7 +76,7 @@ function _visual_module_source_from_obj(obj;max_vertices)
         all(A->typeof(A)===T,values(edges)) || throw(ArgumentError("module source matrices must use one declared storage representation"))
         Dict{Tuple{Int,Int},T}(edges)
     end
-    M=MD.PModule{K}(P,Int.(dims),typed_edges;field)
+    M=MD.PModule{K}(P,Int.(dims),typed_edges)
     MD.check_module_functoriality(M;throw=true)
     return M
 end

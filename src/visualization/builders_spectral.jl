@@ -100,7 +100,7 @@ function _spectral_supplied_maps(ss,dims,maps)
         size(m.matrix)==(dims[m.target],dims[m.source]) || throw(DimensionMismatch("Structure matrix must use target rows and source columns."))
         m.label isa AbstractString && !isempty(strip(m.label)) || throw(ArgumentError("A structure map needs a nonempty label."))
         A=Matrix(m.matrix)
-        push!(records,(;source=m.source,target=m.target,matrix=A,label=String(m.label),rank=FieldLinAlg.rank(field,A)))
+        push!(records,(;source=m.source,target=m.target,matrix=A,label=String(m.label),rank=FieldLinAlg.rank(A)))
     end
     return records
 end
@@ -171,9 +171,9 @@ function _spectral_local_homology(ss,r,p,dims,next_dims,field)
     B=incoming === nothing ? zeros(K,dims[p],0) : _spectral_matrix(ss,r,incoming,dims)
     equation=_algebra_equation(A*B,zeros(K,size(A,1),size(B,2)))
     equation.valid || throw(ArgumentError("Consecutive page differentials do not compose to zero at $p."))
-    kernel=FieldLinAlg.nullspace(field,A)
-    image=FieldLinAlg.colspace(field,B)
-    quotient=ChainComplexes.subquotient_data(kernel,image;field)
+    kernel=FieldLinAlg.nullspace(A)
+    image=FieldLinAlg.colspace(B)
+    quotient=ChainComplexes.subquotient_data(kernel,image)
     result=dimensions(quotient).quotient
     result==next_dims[p] || throw(ArgumentError("Kernel/image quotient at $p disagrees with the next page."))
     return (;bidegree=p,matrix=A,incoming_matrix=B,incoming,kernel,incoming_image=image,
@@ -242,7 +242,7 @@ function _visual_spec(ss::_SpectralVisualInput,kind::Symbol;page=2,source=nothin
         local_=_spectral_local_homology(ss,page,source,dims,ndims,field)
         target=_spectral_target(ss,page,source)
         target_data=target === nothing ? nothing : _spectral_local_homology(ss,page,target,dims,ndims,field)
-        image=FieldLinAlg.colspace(field,local_.matrix)
+        image=FieldLinAlg.colspace(local_.matrix)
         selected=merge(local_,(;source,target,target_data,image,rank=size(image,2)))
         push!(details,_algebra_matrix_panel(local_.matrix,"Selected d_$page: $source to $target",field,matrix_limit;
             subtitle="Target rows, source columns; chosen page coordinates"))

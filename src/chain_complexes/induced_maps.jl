@@ -6,17 +6,15 @@ struct _InducedMap{K,A}
     apply::A
 
     function _InducedMap(apply::A, S::SubquotientData{K}, T::SubquotientData{K}) where {K,A}
-        S.field == T.field || throw(ArgumentError(
-            "source and target must use the same coefficient field"))
         return new{K,A}(S, T, apply)
     end
 end
 
-function _InducedMap(S::SubquotientData{K}, T::SubquotientData{K}, f::AbstractMatrix{K};
-                     restricted::Bool=false) where {K}
+function _InducedMap(S::SubquotientData{K}, T::SubquotientData{K}, f::AbstractMatrix{K}) where {K}
     size(f) == (T.ambient_dim, S.ambient_dim) || error(
         "expected a linear map of size ($(T.ambient_dim), $(S.ambient_dim)), got $(size(f))")
-    if restricted
+    # Both the chosen lifts and the boundaries lie in the numerator.
+    if S.numerator.block !== S.Zbasis
         rows = S.numerator.rows
         return _InducedMap(S, T) do X
             FieldLinAlg._matmul(view(f, :, rows), view(X, rows, :))

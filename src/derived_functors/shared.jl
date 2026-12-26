@@ -59,7 +59,6 @@ end
 
 struct _ModuleIdentityWitness
     token::WeakRef
-    field::AbstractCoeffField
     poset::Any
     dims::WeakRef
     edge_arrays::NTuple{4,WeakRef}
@@ -67,11 +66,11 @@ end
 
 # PModule is an immutable wrapper: a WeakRef to a temporary boxed copy can
 # expire while the same module value is still live. Witness its stable mutable
-# storage instead. The field/poset/storage contract also distinguishes manually
+# storage instead. The poset and typed edge arrays distinguish manually
 # assembled modules that happen to share the same mutable memo owner.
 @inline function _identity_witness(M::PModule)
     edges = M.edge_maps
-    return _ModuleIdentityWitness(WeakRef(M.map_compose), M.field, M.Q, WeakRef(M.dims),
+    return _ModuleIdentityWitness(WeakRef(M.map_compose), M.Q, WeakRef(M.dims),
         map(WeakRef, (edges.preds, edges.succs, edges.maps_from_pred, edges.maps_to_succ)))
 end
 @inline function _identity_witness(owner)
@@ -83,7 +82,7 @@ end
 @inline _identity_witness_matches(w::Union{WeakRef,_ImmutableIdentityWitness}, owner) = w.value === owner
 @inline function _identity_witness_matches(w::_ModuleIdentityWitness, M::PModule)
     edges = M.edge_maps
-    return w.token.value === M.map_compose && w.field === M.field && w.poset === M.Q &&
+    return w.token.value === M.map_compose && w.poset === M.Q &&
         w.dims.value === M.dims && w.edge_arrays[1].value === edges.preds &&
         w.edge_arrays[2].value === edges.succs && w.edge_arrays[3].value === edges.maps_from_pred &&
         w.edge_arrays[4].value === edges.maps_to_succ

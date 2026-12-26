@@ -581,16 +581,15 @@ function _qq_case(op::Symbol, m::Int, n::Int, rng::Random.AbstractRNG;
 end
 
 function _bench_qq_probe(op::Symbol, probe, backend::Symbol; reps::Int=1)
-    F = QQField()
     try
         if op == :rank
             A = probe::AbstractMatrix{QQ}
             exact_backend = _is_sparse_like(A) ? :julia_sparse : :julia_exact
             if backend == :julia_exact
-                return _bench_elapsed(() -> rank(F, A; backend=exact_backend); reps=reps)
+                return _bench_elapsed(() -> rank(A; backend=exact_backend); reps=reps)
             elseif backend == :nemo
                 _have_nemo() || return Inf
-                return _bench_elapsed(() -> rank(F, A; backend=:nemo); reps=reps)
+                return _bench_elapsed(() -> rank(A; backend=:nemo); reps=reps)
             elseif backend == :modular
                 return Inf
             end
@@ -598,25 +597,25 @@ function _bench_qq_probe(op::Symbol, probe, backend::Symbol; reps::Int=1)
             A = probe::AbstractMatrix{QQ}
             exact_backend = _is_sparse_like(A) ? :julia_sparse : :julia_exact
             if backend == :julia_exact
-                return _bench_elapsed(() -> nullspace(F, A; backend=exact_backend); reps=reps)
+                return _bench_elapsed(() -> nullspace(A; backend=exact_backend); reps=reps)
             elseif backend == :nemo
                 _have_nemo() || return Inf
-                return _bench_elapsed(() -> nullspace(F, A; backend=:nemo); reps=reps)
+                return _bench_elapsed(() -> nullspace(A; backend=:nemo); reps=reps)
             elseif backend == :modular
                 _is_sparse_like(A) && return Inf
-                return _bench_elapsed(() -> nullspace(F, A; backend=:modular); reps=reps)
+                return _bench_elapsed(() -> nullspace(A; backend=:modular); reps=reps)
             end
         elseif op == :solve
             B, Y = probe::Tuple{AbstractMatrix{QQ},Matrix{QQ}}
             exact_backend = _is_sparse_like(B) ? :julia_sparse : :julia_exact
             if backend == :julia_exact
-                return _bench_elapsed(() -> solve_fullcolumn(F, B, Y; backend=exact_backend, check_rhs=false, cache=false); reps=reps)
+                return _bench_elapsed(() -> solve_fullcolumn(B, Y; backend=exact_backend, check_rhs=false, cache=false); reps=reps)
             elseif backend == :nemo
                 _have_nemo() || return Inf
-                return _bench_elapsed(() -> solve_fullcolumn(F, B, Y; backend=:nemo, check_rhs=false, cache=false); reps=reps)
+                return _bench_elapsed(() -> solve_fullcolumn(B, Y; backend=:nemo, check_rhs=false, cache=false); reps=reps)
             elseif backend == :modular
                 _is_sparse_like(B) && return Inf
-                return _bench_elapsed(() -> solve_fullcolumn(F, B, Y; backend=:modular, check_rhs=false, cache=false); reps=reps)
+                return _bench_elapsed(() -> solve_fullcolumn(B, Y; backend=:modular, check_rhs=false, cache=false); reps=reps)
             end
         end
     catch
@@ -1088,13 +1087,13 @@ function _autotune_fp_thresholds!(profile::Symbol=:full, progress_step::Function
         A = _fp_dense_rand(F, m, n; rng=rng)
         push!(rank_cases, A)
         push!(wr, m * n)
-        push!(trj, _bench_elapsed(() -> _rank_fp(A); reps=2))
-        push!(trn, _bench_elapsed(() -> _nemo_rank(F, A); reps=2))
+        push!(trj, _bench_elapsed(() -> _native_rank(A); reps=2))
+        push!(trn, _bench_elapsed(() -> _nemo_rank(A); reps=2))
         progress_step("fp-rank threshold probe $(k)/$(length(rank_shapes))")
     end
     _refine_crossover_boundary!(wr, trj, trn,
-        (i, reps) -> (_bench_elapsed(() -> _rank_fp(rank_cases[i]); reps=reps),
-                      _bench_elapsed(() -> _nemo_rank(F, rank_cases[i]); reps=reps));
+        (i, reps) -> (_bench_elapsed(() -> _native_rank(rank_cases[i]); reps=reps),
+                      _bench_elapsed(() -> _nemo_rank(rank_cases[i]); reps=reps));
         extra_reps=(profile == :full ? 4 : 3),
         window=(profile == :full ? 2 : 1))
     FP_NEMO_RANK_THRESHOLD[] = _pick_crossover_threshold(wr, trj, trn, FP_NEMO_RANK_THRESHOLD[])
@@ -1107,13 +1106,13 @@ function _autotune_fp_thresholds!(profile::Symbol=:full, progress_step::Function
         A = _fp_dense_rand(F, m, n; rng=rng)
         push!(ns_cases, A)
         push!(wn, m * n)
-        push!(tnj, _bench_elapsed(() -> _nullspace_fp(A); reps=1))
-        push!(tnn, _bench_elapsed(() -> _nemo_nullspace(F, A); reps=1))
+        push!(tnj, _bench_elapsed(() -> _native_nullspace(A); reps=1))
+        push!(tnn, _bench_elapsed(() -> _nemo_nullspace(A); reps=1))
         progress_step("fp-nullspace threshold probe $(k)/$(length(ns_shapes))")
     end
     _refine_crossover_boundary!(wn, tnj, tnn,
-        (i, reps) -> (_bench_elapsed(() -> _nullspace_fp(ns_cases[i]); reps=reps),
-                      _bench_elapsed(() -> _nemo_nullspace(F, ns_cases[i]); reps=reps));
+        (i, reps) -> (_bench_elapsed(() -> _native_nullspace(ns_cases[i]); reps=reps),
+                      _bench_elapsed(() -> _nemo_nullspace(ns_cases[i]); reps=reps));
         extra_reps=(profile == :full ? 3 : 2),
         window=(profile == :full ? 2 : 1))
     FP_NEMO_NULLSPACE_THRESHOLD[] = _pick_crossover_threshold(wn, tnj, tnn, FP_NEMO_NULLSPACE_THRESHOLD[])
@@ -1131,15 +1130,15 @@ function _autotune_fp_thresholds!(profile::Symbol=:full, progress_step::Function
         Y = B * X
         push!(solve_cases, (B, Y))
         push!(ws, m * n)
-        push!(tsj, _bench_elapsed(() -> _solve_fullcolumn_fp(B, Y; check_rhs=false); reps=1))
-        push!(tsn, _bench_elapsed(() -> _solve_fullcolumn_nemo_fp(F, B, Y; check_rhs=false, cache=false); reps=1))
+        push!(tsj, _bench_elapsed(() -> _solve_fullcolumn_elimination(B, Y; check_rhs=false); reps=1))
+        push!(tsn, _bench_elapsed(() -> _solve_fullcolumn_nemo_fp(B, Y; check_rhs=false, cache=false); reps=1))
         progress_step("fp-solve threshold probe $(k)/$(length(solve_shapes))")
     end
     _refine_crossover_boundary!(ws, tsj, tsn,
         (i, reps) -> begin
             B, Y = solve_cases[i]
-            return (_bench_elapsed(() -> _solve_fullcolumn_fp(B, Y; check_rhs=false); reps=reps),
-                    _bench_elapsed(() -> _solve_fullcolumn_nemo_fp(F, B, Y; check_rhs=false, cache=false); reps=reps))
+            return (_bench_elapsed(() -> _solve_fullcolumn_elimination(B, Y; check_rhs=false); reps=reps),
+                    _bench_elapsed(() -> _solve_fullcolumn_nemo_fp(B, Y; check_rhs=false, cache=false); reps=reps))
         end;
         extra_reps=(profile == :full ? 3 : 2),
         window=(profile == :full ? 2 : 1))
@@ -1149,9 +1148,9 @@ end
 function _autotune_modular_thresholds!(profile::Symbol=:full, progress_step::Function=_noop_progress_step)
     rng = Random.MersenneTwister(0x4d4f44554c) # "MODUL"
 
-    # Tune modular prime budget for _rankQQ_dim using exact-rank parity.
+    # Tune modular prime budget for rank using exact-rank parity.
     rank_mats = [_qq_dense_rand(n, n; rng=rng) for n in (80, 112, 144)]
-    rank_exact = [_rankQQ(A) for A in rank_mats]
+    rank_exact = [_native_rank(A) for A in rank_mats]
     max_candidates = 2:min(length(DEFAULT_MODULAR_PRIMES), 8)
     best_max = MODULAR_MAX_PRIMES[]
     best_t = Inf
@@ -1159,14 +1158,8 @@ function _autotune_modular_thresholds!(profile::Symbol=:full, progress_step::Fun
         ok = true
         ttot = 0.0
         for (k, (A, rex)) in enumerate(zip(rank_mats, rank_exact))
-            rr = _rankQQ_dim(A; backend=:modular,
-                            max_primes=maxp,
-                            primes=DEFAULT_MODULAR_PRIMES,
-                            small_threshold=1)
-            ttot += _bench_elapsed(() -> _rankQQ_dim(A; backend=:modular,
-                                                    max_primes=maxp,
-                                                    primes=DEFAULT_MODULAR_PRIMES,
-                                                    small_threshold=1); reps=1)
+            rr = rank(A; backend=:modular, max_primes=maxp)
+            ttot += _bench_elapsed(() -> rank(A; backend=:modular, max_primes=maxp); reps=1)
             progress_step("modular-rank max_primes=$(maxp) probe $(k)/$(length(rank_mats))")
             if rr != rex
                 ok = false
@@ -1198,8 +1191,7 @@ function _autotune_modular_thresholds!(profile::Symbol=:full, progress_step::Fun
         Xh = _solve_fullcolumn_modularQQ(solve_B, solve_Y;
                                          primes=DEFAULT_MODULAR_PRIMES,
                                          min_primes=minp,
-                                         max_primes=MODULAR_MAX_PRIMES[],
-                                         check_rhs=false)
+                                         max_primes=MODULAR_MAX_PRIMES[])
         ttot += _bench_elapsed(() -> _nullspace_modularQQ(ns_probe;
                                                            primes=DEFAULT_MODULAR_PRIMES,
                                                            min_primes=minp,
@@ -1208,10 +1200,9 @@ function _autotune_modular_thresholds!(profile::Symbol=:full, progress_step::Fun
         ttot += _bench_elapsed(() -> _solve_fullcolumn_modularQQ(solve_B, solve_Y;
                                                                   primes=DEFAULT_MODULAR_PRIMES,
                                                                   min_primes=minp,
-                                                                  max_primes=MODULAR_MAX_PRIMES[],
-                                                                  check_rhs=false); reps=1)
+                                                                  max_primes=MODULAR_MAX_PRIMES[]); reps=1)
         progress_step("modular min_primes=$(minp) solve probe")
-        ok = (N !== nothing && _verify_nullspaceQQ(ns_probe, N) &&
+        ok = (N !== nothing && _verify_native_nullspace(ns_probe, N) &&
               Xh !== nothing && _verify_solveQQ(solve_B, Xh, solve_Y))
         if ok && ttot < best_min_t
             best_min_t = ttot
@@ -1231,26 +1222,26 @@ function _autotune_modular_thresholds!(profile::Symbol=:full, progress_step::Fun
         min(m, n) >= 2 && (A[:, end] = A[:, 1])
         push!(ns_cases, A)
         push!(wn, m * n)
-        push!(tne, _bench_elapsed(() -> _nullspaceQQ(A); reps=1))
+        push!(tne, _bench_elapsed(() -> _native_nullspace(A); reps=1))
         push!(tnm, _bench_elapsed(() -> begin
             N = _nullspace_modularQQ(A;
                                      primes=DEFAULT_MODULAR_PRIMES,
                                      min_primes=MODULAR_MIN_PRIMES[],
                 max_primes=MODULAR_MAX_PRIMES[])
-            N === nothing ? _nullspaceQQ(A) : N
+            N === nothing ? _native_nullspace(A) : N
         end; reps=1))
         progress_step("modular-nullspace crossover probe $(k)/$(length(ns_shapes))")
     end
     _refine_crossover_boundary!(wn, tne, tnm,
         (i, reps) -> begin
             A = ns_cases[i]
-            return (_bench_elapsed(() -> _nullspaceQQ(A); reps=reps),
+            return (_bench_elapsed(() -> _native_nullspace(A); reps=reps),
                     _bench_elapsed(() -> begin
                         N = _nullspace_modularQQ(A;
                                                  primes=DEFAULT_MODULAR_PRIMES,
                                                  min_primes=MODULAR_MIN_PRIMES[],
                                                  max_primes=MODULAR_MAX_PRIMES[])
-                        N === nothing ? _nullspaceQQ(A) : N
+                        N === nothing ? _native_nullspace(A) : N
                     end; reps=reps))
         end;
         extra_reps=4,
@@ -1273,8 +1264,7 @@ function _autotune_modular_thresholds!(profile::Symbol=:full, progress_step::Fun
             Xh = _solve_fullcolumn_modularQQ(B, Y;
                                              primes=DEFAULT_MODULAR_PRIMES,
                                              min_primes=MODULAR_MIN_PRIMES[],
-                                             max_primes=MODULAR_MAX_PRIMES[],
-                                             check_rhs=false)
+                                             max_primes=MODULAR_MAX_PRIMES[])
             Xh === nothing ? _solve_fullcolumnQQ(B, Y; check_rhs=false) : Xh
         end; reps=1))
         progress_step("modular-solve crossover probe $(k)/$(length(solve_shapes))")
@@ -1287,8 +1277,7 @@ function _autotune_modular_thresholds!(profile::Symbol=:full, progress_step::Fun
                         Xh = _solve_fullcolumn_modularQQ(B, Y;
                                                          primes=DEFAULT_MODULAR_PRIMES,
                                                          min_primes=MODULAR_MIN_PRIMES[],
-                                                         max_primes=MODULAR_MAX_PRIMES[],
-                                                         check_rhs=false)
+                                                         max_primes=MODULAR_MAX_PRIMES[])
                         Xh === nothing ? _solve_fullcolumnQQ(B, Y; check_rhs=false) : Xh
                     end; reps=reps))
         end;
@@ -1296,7 +1285,7 @@ function _autotune_modular_thresholds!(profile::Symbol=:full, progress_step::Fun
         window=2)
     MODULAR_SOLVE_THRESHOLD[] = _pick_crossover_threshold(ws, tse, tsm, MODULAR_SOLVE_THRESHOLD[])
 
-    # Tune _rankQQ_dim exact/modular crossover.
+    # Tune rational rank exact/modular crossover.
     wr = Int[]
     tre = Float64[]
     trm = Float64[]
@@ -1306,21 +1295,15 @@ function _autotune_modular_thresholds!(profile::Symbol=:full, progress_step::Fun
         A = _qq_dense_rand(m, n; rng=rng)
         push!(rank_cases, A)
         push!(wr, m * n)
-        push!(tre, _bench_elapsed(() -> _rankQQ(A); reps=1))
-        push!(trm, _bench_elapsed(() -> _rankQQ_dim(A; backend=:modular,
-                                                   max_primes=MODULAR_MAX_PRIMES[],
-                                                   primes=DEFAULT_MODULAR_PRIMES,
-                                                   small_threshold=1); reps=1))
-        progress_step("_rankQQ_dim crossover probe $(k)/$(length(rank_shapes))")
+        push!(tre, _bench_elapsed(() -> _native_rank(A); reps=1))
+        push!(trm, _bench_elapsed(() -> rank(A; backend=:modular, max_primes=MODULAR_MAX_PRIMES[]); reps=1))
+        progress_step("rational rank crossover probe $(k)/$(length(rank_shapes))")
     end
     _refine_crossover_boundary!(wr, tre, trm,
         (i, reps) -> begin
             A = rank_cases[i]
-            return (_bench_elapsed(() -> _rankQQ(A); reps=reps),
-                    _bench_elapsed(() -> _rankQQ_dim(A; backend=:modular,
-                                                    max_primes=MODULAR_MAX_PRIMES[],
-                                                    primes=DEFAULT_MODULAR_PRIMES,
-                                                    small_threshold=1); reps=reps))
+            return (_bench_elapsed(() -> _native_rank(A); reps=reps),
+                    _bench_elapsed(() -> rank(A; backend=:modular, max_primes=MODULAR_MAX_PRIMES[]); reps=reps))
         end;
         extra_reps=4,
         window=2)
@@ -1349,7 +1332,7 @@ function _zn_dimat_fixture_friendly(fz, cm, field; ncuts::Int, rng::Random.Abstr
         injectives[i] = fz.IndInj(tau, (t + 1, 0); id=Symbol(:E, i))
     end
     Phi = _zn_rand_phi(cm, field, length(injectives), length(flats), rng)
-    FG = fz.Flange{cm.coeff_type(field)}(n, flats, injectives, Phi; field=field)
+    FG = fz.Flange(n, flats, injectives, Phi)
     return FG, (-2 * ncuts, -2 * ncuts), (2 * ncuts, 2 * ncuts)
 end
 
@@ -1368,7 +1351,7 @@ function _zn_dimat_fixture_adversarial(fz, cm, field; ncuts::Int, rng::Random.Ab
         injectives[i] = fz.IndInj(tau, (rand(rng, lo:hi), rand(rng, lo:hi)); id=Symbol(:E, i))
     end
     Phi = _zn_rand_phi(cm, field, m, m, rng)
-    FG = fz.Flange{cm.coeff_type(field)}(n, flats, injectives, Phi; field=field)
+    FG = fz.Flange(n, flats, injectives, Phi)
     return FG, (lo, lo), (hi, hi)
 end
 
@@ -1398,7 +1381,7 @@ function _rank_words_fixture(fz, cm, field; nflats::Int, ninj::Int, seed::UInt)
     @inbounds for i in 1:ninj, j in 1:nflats
         phi[i, j] = cm.coerce(field, rand(rng, -2:2))
     end
-    return fz.Flange{K}(2, flats, injectives, phi; field=field)
+    return fz.Flange(2, flats, injectives, phi)
 end
 
 function _rank_words_probe_states(fz, FG, nx::Int)
@@ -1445,7 +1428,7 @@ function _autotune_rank_words_threshold!(profile::Symbol=:full, progress_step::F
 
     FG0 = probes[1].FG
     for (row_words, col_words, nr, nc) in Iterators.take(probes[1].states, min(length(probes[1].states), 8))
-        rank_restricted_words(FG0.field, FG0.phi, row_words, col_words, nr, nc;
+        rank_restricted_words(FG0.phi, row_words, col_words, nr, nc;
                               nrows=size(FG0.phi, 1), ncols=size(FG0.phi, 2), backend=:auto)
     end
 
@@ -1461,7 +1444,7 @@ function _autotune_rank_words_threshold!(profile::Symbol=:full, progress_step::F
             ttot += _bench_elapsed_median(() -> begin
                 s = 0
                 @inbounds for (row_words, col_words, nr, nc) in probe.states
-                    s += rank_restricted_words(FG.field, FG.phi, row_words, col_words, nr, nc;
+                    s += rank_restricted_words(FG.phi, row_words, col_words, nr, nc;
                                                nrows=size(FG.phi, 1), ncols=size(FG.phi, 2),
                                                backend=:auto)
                 end

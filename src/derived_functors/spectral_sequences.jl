@@ -13,10 +13,10 @@ module SpectralSequences
     using LinearAlgebra
     using SparseArrays
 
-    using ...CoreModules: AbstractCoeffField, ResolutionCache,
+    using ...CoreModules: ResolutionCache,
                           ResolutionKey3, ResolutionKey5,
                           ExtDoubleComplexPayload, TorDoubleComplexPlanPayload, TorDoubleComplexPayload,
-                          _resolution_key3, _resolution_key5, field_from_eltype
+                          _resolution_key3, _resolution_key5
     using ...Options: ResolutionOptions
     import ...CoreModules: _append_scaled_triplets!
 
@@ -37,7 +37,7 @@ module SpectralSequences
                                check_ext_spectral_sequence, check_tor_spectral_sequence,
                                _derived_validation_report, _throw_invalid_derived_functor
 
-    @inline function _map_blocks_buffer(M::PModule{K,F,MatT}, n::Int) where {K,F,MatT<:AbstractMatrix{K}}
+    @inline function _map_blocks_buffer(M::PModule{K,MatT}, n::Int) where {K,MatT<:AbstractMatrix{K}}
         return Vector{MatT}(undef, n)
     end
 
@@ -217,11 +217,11 @@ module SpectralSequences
     end
 
     function _tor_horizontal_tensor_matrix!(ws::_TorBicomplexTripletWorkspace{K},
-                                            Qb::PModule{K,F,MatT},
+                                            Qb::PModule{K,MatT},
                                             plan::_TorCoeffPlan{K},
                                             offs_cod::AbstractVector{<:Integer},
                                             offs_dom::AbstractVector{<:Integer},
-                                            out_dim::Int, in_dim::Int) where {K,F,MatT<:AbstractMatrix{K}}
+                                            out_dim::Int, in_dim::Int) where {K,MatT<:AbstractMatrix{K}}
         empty!(ws.I)
         empty!(ws.J)
         empty!(ws.V)
@@ -268,7 +268,6 @@ module SpectralSequences
                               maxlen::Union{Nothing,Int}=nothing,
                               threads::Bool = (Threads.nthreads() > 1),
                               cache::Union{Nothing,ResolutionCache}=nothing) where {K}
-        M.field == N.field || throw(ArgumentError("ExtDoubleComplex requires the same coefficient field."))
         maxlen === nothing || maxlen >= 0 || throw(ArgumentError("maxlen must be nonnegative."))
         cache_key = (cache === nothing || maxlen === nothing) ? nothing : _ext_doublecomplex_cache_key(M, N, maxlen)
         if cache_key !== nothing
@@ -277,7 +276,7 @@ module SpectralSequences
         end
         F, dF = IndicatorResolutions.upset_resolution(M; maxlen=maxlen, threads=threads)
         E, dE = IndicatorResolutions.downset_resolution(N; maxlen=maxlen, threads=threads)
-        DC = ExtDoubleComplex(F, dF, E, dE; field=M.field, threads=threads, cache=cache)
+        DC = ExtDoubleComplex(F, dF, E, dE; threads, cache)
         return cache_key === nothing ? DC : _cache_ext_doublecomplex_store!(cache, cache_key, DC)
     end
 
@@ -295,26 +294,12 @@ module SpectralSequences
                               dF::Vector{SparseMatrixCSC{K,Int}},
                               E::AbstractVector{<:DownsetCopresentation{K}},
                               dE::Vector{SparseMatrixCSC{K,Int}};
-                              field::Union{Nothing,AbstractCoeffField}=nothing,
                               threads::Bool = (Threads.nthreads() > 1),
                               cache::Union{Nothing,ResolutionCache}=nothing) where {K}
-        # Attached modules carry the field. Bare indicator terms
-        # have only a scalar type, so callers may supply their field explicitly.
-        for terms in (F, E), presentation in terms
-            presentation.H === nothing && continue
-            attached_field = presentation.H.field
-            if field === nothing
-                field = attached_field
-            else
-                field == attached_field || throw(ArgumentError(
-                    "ExtDoubleComplex requires indicator terms over the same coefficient field."))
-            end
-        end
-        field === nothing && (field = field_from_eltype(K))
         dims, dv, dh = build_hom_bicomplex_data(F, dF, E, dE; threads=threads, cache=cache)
         A = length(F) - 1
         B = length(E) - 1
-        return ChainComplexes.DoubleComplex{K}(0, A, 0, B, dims, dv, dh; field=field)
+        return ChainComplexes.DoubleComplex{K}(0, A, 0, B, dims, dv, dh)
     end
 
     """
@@ -357,7 +342,6 @@ module SpectralSequences
                                 maxlen::Union{Nothing,Int}=nothing,
                                 threads::Bool = (Threads.nthreads() > 1),
                                 cache::Union{Nothing,ResolutionCache}=nothing) where {K}
-        M.field == N.field || throw(ArgumentError("ExtSpectralSequence requires the same coefficient field."))
         maxlen === nothing || maxlen >= 0 || throw(ArgumentError("maxlen must be nonnegative."))
         # Certified entries use negative keys, disjoint from raw capped
         # ExtDoubleComplex entries (nonnegative). Never let a cached truncated
@@ -375,7 +359,7 @@ module SpectralSequences
             throw(ArgumentError("maxlen truncates an unfinished resolution. Increase maxlen or omit it for a complete Ext spectral sequence; for the explicitly truncated complex use spectral_sequence(ExtDoubleComplex(...))."))
         F, dF = up
         E, dE = down
-        DC = ExtDoubleComplex(F, dF, E, dE; field=M.field, threads=threads, cache=cache)
+        DC = ExtDoubleComplex(F, dF, E, dE; threads, cache)
         cache_key === nothing || _cache_ext_doublecomplex_store!(cache, cache_key, DC)
         return ChainComplexes.spectral_sequence(DC; output=:full, first=first)
     end
@@ -572,7 +556,7 @@ module SpectralSequences
             end
         end
 
-        return ChainComplexes.DoubleComplex{K}(amin, amax, bmin, bmax, dims, dv, dh; field=Rop.field)
+        return ChainComplexes.DoubleComplex{K}(amin, amax, bmin, bmax, dims, dv, dh)
     end
 
     """
@@ -613,13 +597,12 @@ module SpectralSequences
         pg::ChainComplexes.SpectralPage{K}
     end
 
-    # Reindexing: term at (a,b) corresponds to underlying (-a,-b).
-    Base.getindex(P::TorSpectralPage, a::Int, b::Int) = P.pg[-a, -b]
-
-
-    # ---------------------------------------------------------------------------
-    # Term-level access for Tor spectral sequences (SubquotientData pages)
-    # ---------------------------------------------------------------------------
+    # Passing a tuple selects a bidegree. Two integers on the underlying
+    # page instead select a matrix entry, whose indices start at one.
+    _tor_bidegree(ab::Tuple{Int,Int}) = (-ab[1], -ab[2])
+    _tor_bidegree(::Nothing) = nothing
+    Base.getindex(P::TorSpectralPage, ab::Tuple{Int,Int}) = P.pg[_tor_bidegree(ab)]
+    Base.getindex(P::TorSpectralPage, a::Int, b::Int) = P[(a, b)]
 
     """
         TorSpectralTermsPage
@@ -632,12 +615,12 @@ module SpectralSequences
     terms (object-level access).
     """
     struct TorSpectralTermsPage{K} <: AbstractMatrix{ChainComplexes.SubquotientData{K}}
-        pg::ChainComplexes.SpectralTermsPage
+        pg::ChainComplexes.SpectralTermsPage{K}
     end
 
     Base.size(P::TorSpectralTermsPage) = size(P.pg)
     Base.getindex(P::TorSpectralTermsPage, i::Int, j::Int) = P.pg[i, j]
-    Base.getindex(P::TorSpectralTermsPage, ab::Tuple{Int,Int}) = P.pg[(-ab[1], -ab[2])]
+    Base.getindex(P::TorSpectralTermsPage, ab::Tuple{Int,Int}) = P.pg[_tor_bidegree(ab)]
 
     function ChainComplexes.E_r_terms(TSS::TorSpectralSequence{K}, r::Union{Int,Symbol}) where {K}
         return TorSpectralTermsPage{K}(ChainComplexes.E_r_terms(TSS.ss, r))
@@ -648,67 +631,39 @@ module SpectralSequences
     # Convenience: allow `page_terms(TSS, r)` in Tor indexing convention.
     ChainComplexes.page_terms(TSS::TorSpectralSequence, r::Union{Int,Symbol}) = ChainComplexes.E_r_terms(TSS, r)
 
-    function ChainComplexes.page_terms_dict(TSS::TorSpectralSequence{K}, r::Union{Int,Symbol}; nonzero_only::Bool=true) where {K}
-        base = ChainComplexes.page_terms_dict(TSS.ss, r; nonzero_only=nonzero_only)
-        out = Dict{Tuple{Int,Int}, ChainComplexes.SubquotientData{K}}()
-        for ((A, B), sq) in base
-            out[(-A, -B)] = sq
-        end
-        return out
+    function _tor_dictionary(entries::Dict{Tuple{Int,Int},T}) where {T}
+        return Dict{Tuple{Int,Int},T}(_tor_bidegree(ab) => value for (ab, value) in entries)
+    end
+
+    function ChainComplexes.page_terms_dict(TSS::TorSpectralSequence, r::Union{Int,Symbol}; nonzero_only::Bool=true)
+        return _tor_dictionary(ChainComplexes.page_terms_dict(TSS.ss, r; nonzero_only))
     end
 
     function ChainComplexes.page_dims_dict(TSS::TorSpectralSequence, r::Union{Int,Symbol}; nonzero_only::Bool=true)
-        base = ChainComplexes.page_dims_dict(TSS.ss, r; nonzero_only=nonzero_only)
-        out = Dict{Tuple{Int,Int}, Int}()
-        for ((A, B), d) in base
-            out[(-A, -B)] = d
-        end
-        return out
+        return _tor_dictionary(ChainComplexes.page_dims_dict(TSS.ss, r; nonzero_only))
     end
 
+    ChainComplexes.page(TSS::TorSpectralSequence, r::Union{Int,Symbol}) =
+        TorSpectralPage(ChainComplexes.page(TSS.ss, r))
+    ChainComplexes.E_r(TSS::TorSpectralSequence, r::Union{Int,Symbol}) = ChainComplexes.page(TSS, r)
 
+    ChainComplexes.term(TSS::TorSpectralSequence, r::Union{Int,Symbol}, ab::Tuple{Int,Int}) =
+        ChainComplexes.term(TSS.ss, r, _tor_bidegree(ab))
+    ChainComplexes.differential(TSS::TorSpectralSequence, r::Union{Int,Symbol}, ab::Tuple{Int,Int}) =
+        ChainComplexes.differential(TSS.ss, r, _tor_bidegree(ab))
 
-    # Extend the ChainComplexes spectral sequence API for the Tor wrapper.
-    function ChainComplexes.E_r(TSS::TorSpectralSequence{K}, r::Int) where {K}
-        return TorSpectralPage{K}(ChainComplexes.E_r(TSS.ss, r))
-    end
-
-    ChainComplexes.page(TSS::TorSpectralSequence{K}, r::Int) where {K} = ChainComplexes.E_r(TSS, r)
-
-    function ChainComplexes.term(TSS::TorSpectralSequence, r::Int, ab::Tuple{Int, Int})
-        a, b = ab
-        return ChainComplexes.term(TSS.ss, r, (-a, -b))
-    end
-
-    function ChainComplexes.differential(TSS::TorSpectralSequence, r::Int, ab::Tuple{Int, Int})
-        a, b = ab
-        return ChainComplexes.differential(TSS.ss, r, (-a, -b))
-    end
-
-    function ChainComplexes.dr_target(TSS::TorSpectralSequence, r::Int, ab::Tuple{Int, Int})
-        a, b = ab
-        target = ChainComplexes.dr_target(TSS.ss, r, (-a, -b))
-        return target === nothing ? nothing : (-target[1], -target[2])
-    end
-
-    function ChainComplexes.dr_source(TSS::TorSpectralSequence, r::Int, ab::Tuple{Int, Int})
-        a, b = ab
-        source = ChainComplexes.dr_source(TSS.ss, r, (-a, -b))
-        return source === nothing ? nothing : (-source[1], -source[2])
-    end
+    ChainComplexes.dr_target(TSS::TorSpectralSequence, r::Int, ab::Tuple{Int,Int}) =
+        _tor_bidegree(ChainComplexes.dr_target(TSS.ss, r, _tor_bidegree(ab)))
+    ChainComplexes.dr_source(TSS::TorSpectralSequence, r::Int, ab::Tuple{Int,Int}) =
+        _tor_bidegree(ChainComplexes.dr_source(TSS.ss, r, _tor_bidegree(ab)))
 
     ChainComplexes.convergence_report(TSS::TorSpectralSequence) = ChainComplexes.convergence_report(TSS.ss)
     ChainComplexes.convergence_page(TSS::TorSpectralSequence) = ChainComplexes.convergence_page(TSS.ss)
 
-    function ChainComplexes.edge_inclusion(TSS::TorSpectralSequence, ab::Tuple{Int, Int})
-        a, b = ab
-        return ChainComplexes.edge_inclusion(TSS.ss, (-a, -b))
-    end
-
-    function ChainComplexes.edge_projection(TSS::TorSpectralSequence, ab::Tuple{Int, Int})
-        a, b = ab
-        return ChainComplexes.edge_projection(TSS.ss, (-a, -b))
-    end
+    ChainComplexes.edge_inclusion(TSS::TorSpectralSequence, ab::Tuple{Int,Int}) =
+        ChainComplexes.edge_inclusion(TSS.ss, _tor_bidegree(ab))
+    ChainComplexes.edge_projection(TSS::TorSpectralSequence, ab::Tuple{Int,Int}) =
+        ChainComplexes.edge_projection(TSS.ss, _tor_bidegree(ab))
 
     function TorSpectralSequence(Rop::PModule{K}, L::PModule{K};
                                  maxlen=nothing, maxlenR=nothing, maxlenL=nothing, first=:vertical,

@@ -15,9 +15,9 @@ function _a127_basis_change(M)
     F=M.field;K=TamerOp.CoreModules.coeff_type(F)
     bases=[Matrix{K}(I,d,d) for d in M.dims]
     for S in bases,i in 1:size(S,1)-1;S[i,i+1]=one(K);end
-    inverses=[TamerOp.FieldLinAlg.solve_fullcolumn(F,S,Matrix{K}(I,size(S,1),size(S,1))) for S in bases]
+    inverses=[TamerOp.FieldLinAlg.solve_fullcolumn(S,Matrix{K}(I,size(S,1),size(S,1))) for S in bases]
     maps=Dict((u,v)=>bases[v]*TamerOp.Modules.map_leq(M,u,v)*inverses[u] for (u,v) in TamerOp.FiniteFringe.cover_edges(M.Q))
-    TamerOp.Modules.PModule{K}(M.Q,copy(M.dims),maps;field=F)
+    TamerOp.Modules.PModule{K}(M.Q,copy(M.dims),maps)
 end
 _a127_supports(cs)=sort([(Tuple(ENDC.curve_vertices(c)),ENDC.curve_multiplicity(c)) for c in cs])
 
@@ -111,7 +111,7 @@ end
         @test M.dims==N.dims
         for u in 1:9,v in 1:9
             TamerOp.FiniteFringe.leq(M.Q,u,v) || continue
-            @test TamerOp.FieldLinAlg.rank(F,TamerOp.Modules.map_leq(M,u,v))==TamerOp.FieldLinAlg.rank(F,TamerOp.Modules.map_leq(N,u,v))
+            @test TamerOp.FieldLinAlg.rank(TamerOp.Modules.map_leq(M,u,v))==TamerOp.FieldLinAlg.rank(TamerOp.Modules.map_leq(N,u,v))
         end
         @test ENDC.end_curve_betti(a)==ENDC.end_curve_betti(b)
         @test _a127_supports(a.births)==_a127_supports(b.births)==canonical(expected_birth)
@@ -155,7 +155,7 @@ end
     K=TamerOp.CoreModules.coeff_type(TamerOp.CoreModules.F2())
     for (coords,valid) in ((([-2,-1],[4,5]),true),(([-2,0],[4,5]),false))
         Q=TamerOp.FiniteFringe.GridPoset(coords)
-        M=TamerOp.Modules.PModule{K}(Q,ones(Int,4),Dict(e=>ones(K,1,1) for e in TamerOp.FiniteFringe.cover_edges(Q));field=TamerOp.CoreModules.F2())
+        M=TamerOp.Modules.PModule{K}(Q,ones(Int,4),Dict(e=>ones(K,1,1) for e in TamerOp.FiniteFringe.cover_edges(Q)))
         if valid
             @test ENDC.end_curves(M).origin==(-2,4)
         else

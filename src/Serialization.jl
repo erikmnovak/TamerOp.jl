@@ -66,7 +66,7 @@ using ..FiniteEncodings: _DEFAULT_MAX_CELLS, _check_cell_budget, _refinement_lim
     _encoding_call, _encoding_error, _unsupported
 using ..FiniteEncodings: _Presentation, _Model, _model, _original_model, _from_scc,
     _Assignment, _Cell, _Contraction, _CutAxis, _RegionCase, _cut_axis, _range_axis,
-    _QuotientPresentation, _fringe_diagram, _matrix_diagram,
+    _QuotientPresentation, _ConstantDiagram, _fringe_diagram, _matrix_diagram,
     _build_classifier, _assemble_model, _encoding_result
 using ..FiniteEncodings: _classifier_view, _foreach_label_run, _native_diagram, _cover_data,
     _independent_classifier, _check_retained_fringe,
@@ -80,7 +80,7 @@ import ..FiniteFringe
 import ..Modules, ..EncodingCore, ..Results
 import ..FiniteFringe: field, fringe_summary, fringe_coefficients
 import ..SimplicialReduction
-using ..CoreModules: QQ, AbstractCoeffField, QQField, PrimeField,
+using ..CoreModules: _CoefficientObject, _check_field, QQ, AbstractCoeffField, QQField, PrimeField,
     coeff_type, coerce, FpElem, rational_to_string, string_to_rational
 import ..FlangeZn: Flange
 import ..FiniteFringe: AbstractPoset, FinitePoset, ProductOfChainsPoset, GridPoset, ProductPoset,

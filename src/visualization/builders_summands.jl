@@ -77,8 +77,8 @@ function summand_collection(M::Modules.PModule,pieces;inclusions,projections,
     R=residual===nothing ? Modules.zero_pmodule(M.Q;field=M.field) : residual
     if residual===nothing
         residual_inclusion===nothing && residual_projection===nothing || throw(ArgumentError("Residual maps require a residual module."))
-        ri=Modules.PMorphism{K}(R,M,[zeros(K,d,0) for d in M.dims])
-        rp=Modules.PMorphism{K}(M,R,[zeros(K,0,d) for d in M.dims])
+        ri=Modules.PMorphism(R,M,[zeros(K,d,0) for d in M.dims])
+        rp=Modules.PMorphism(M,R,[zeros(K,0,d) for d in M.dims])
     else
         residual_inclusion isa Modules.PMorphism && residual_projection isa Modules.PMorphism || throw(ArgumentError("Supply both residual maps."))
         ri,rp=residual_inclusion,residual_projection
@@ -125,10 +125,10 @@ function summand_collection(r::IntervalDecompositions.IntervalDecompositionResul
     for (support,m) in zip(supports,ms)
         dims=[q in support ? m : 0 for q in eachindex(M.dims)]
         ranges=[offsets[q]+1:offsets[q]+dims[q] for q in eachindex(dims)]
-        S=Modules.PModule{K}(M.Q,dims,Dict(e=>Matrix{K}(w.summand.edge_maps[e[1],e[2]][ranges[e[2]],ranges[e[1]]]) for e in FiniteFringe.cover_edges(M.Q));field=M.field)
+        S=Modules.PModule{K}(M.Q,dims,Dict(e=>Matrix{K}(w.summand.edge_maps[e[1],e[2]][ranges[e[2]],ranges[e[1]]]) for e in FiniteFringe.cover_edges(M.Q)))
         push!(ps,S)
-        push!(ins,Modules.PMorphism{K}(S,M,[Matrix{K}(w.inclusion.comps[q][:,ranges[q]]) for q in eachindex(dims)]))
-        push!(outs,Modules.PMorphism{K}(M,S,[Matrix{K}(w.projection.comps[q][ranges[q],:]) for q in eachindex(dims)]))
+        push!(ins,Modules.PMorphism(S,M,[Matrix{K}(w.inclusion.comps[q][:,ranges[q]]) for q in eachindex(dims)]))
+        push!(outs,Modules.PMorphism(M,S,[Matrix{K}(w.projection.comps[q][ranges[q],:]) for q in eachindex(dims)]))
         offsets .+= dims
     end
     c=SummandCollection(M,ps,ins,outs,w.residual,w.residual_inclusion,w.residual_projection,

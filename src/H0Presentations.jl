@@ -1,7 +1,7 @@
 """Exact minimal presentations of graph H0 on a specified finite poset."""
 module H0Presentations
 using SparseArrays, LinearAlgebra
-using ..CoreModules: AbstractCoeffField, QQField, PrimeField, coeff_type
+using ..CoreModules: _CoefficientObject, AbstractCoeffField, QQField, PrimeField, coeff_type
 using ..FiniteFringe: AbstractPoset, ProductOfChainsPoset, GridPoset, nvertices, leq, cover_edges
 using ..Modules: PModule, PMorphism
 import ..AbelianCategories

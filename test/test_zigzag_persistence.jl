@@ -231,7 +231,7 @@ end
         dirs=[:backward,:forward,:backward,:forward]
         expected=[(1,5),(2,3),(4,5),(3,3)]
         module_data=_zz_scrambled_sum(expected,dirs,F,rng)
-        complexes=ZZ.ZigzagComplex{K,typeof(F)}[]
+        complexes=ZZ.ZigzagComplex{K}[]
         for h in module_data.dims
             d1=zeros(K,1,h+2); d1[1,end]=1
             d2=zeros(K,h+2,1); d2[h+1,1]=1
@@ -273,8 +273,19 @@ end
     @test_throws ArgumentError ZZ.ZigzagModule([1,1],[[1;;]];directions=[:forward],times=[2,1])
     @test_throws ArgumentError ZZ.ZigzagModule([1],[];directions=[],times=[Inf])
     @test_throws ArgumentError ZZ.ZigzagModule([true],[];directions=[])
-    @test_throws ArgumentError ZZ.ZigzagModule([1,1],[[1//2;;]];directions=[:forward])
-    @test_throws ArgumentError ZZ.ZigzagModule([1,1],[CM.coeff_type(CM.F3()).([1;;])];directions=[:forward])
+    @test ZZ.ZigzagModule([1,1],[[1//2;;]];directions=[:forward]).field == CM.QQField()
+    @test_throws ArgumentError ZZ.ZigzagModule([1,1],[[1//2;;]];directions=[:forward],field=CM.F2())
+    for F in (CM.QQField(), CM.F2(), CM.F3(), CM.Fp(5))
+        K = CM.coeff_type(F)
+        for obj in (ZZ.ZigzagModule([1], Matrix{K}[]; directions=[]),
+                    ZZ.ZigzagModule([1,1], [ones(K,1,1)]; directions=[:forward]),
+                    ZZ.ZigzagComplex([1], Matrix{K}[]))
+            @test obj.field == F
+            @test !(:field in fieldnames(typeof(obj)))
+        end
+    end
+    @test_throws ArgumentError ZZ.ZigzagModule([1,1], [ones(CM.coeff_type(CM.F3()),1,1)];
+                                              directions=[:forward],field=CM.F2())
     @test_throws ArgumentError ZZ.ZigzagBudget(max_vertices=-1)
     @test_throws ArgumentError ZZ.ZigzagBudget(max_vertices=true)
     @test_throws ArgumentError ZZ.ZigzagModule([2],[];directions=[],budget=ZZ.ZigzagBudget(max_dimension=1))

@@ -28,7 +28,7 @@ function _fringe_flange(d, spec)
     n = length(d.parameters)
     flats = IndFlat{n}[_fringe_summand(IndFlat, spec.exprs[i], n) for i in spec.cols]
     injectives = IndInj{n}[_fringe_summand(IndInj, spec.exprs[i], n) for i in spec.rows]
-    return Flange(n, flats, injectives, d.matrix; field=d.field)
+    return Flange(n, flats, injectives, d.matrix)
 end
 
 function _fringe_native(d, spec, P)
@@ -48,5 +48,5 @@ function _fringe_native(d, spec, P)
     end
     U = FiniteFringe.Upset{typeof(P)}[FiniteFringe.Upset(P, masks[i]) for i in spec.cols]
     D = FiniteFringe.Downset{typeof(P)}[FiniteFringe.Downset(P, masks[i]) for i in spec.rows]
-    return FringeModule{eltype(d.matrix)}(P, U, D, _fringe_native_matrix(d.matrix); field=d.field)
+    return FringeModule{eltype(d.matrix)}(P, U, D, _fringe_native_matrix(d.matrix))
 end

@@ -86,8 +86,7 @@ using ..FiniteFringe: AbstractPoset, Upset, Downset, FringeModule,
                       check_poset, check_upset, check_downset, check_fringe_module,
                       nvertices
 import ..FiniteFringe: ambient_poset, base_poset, field
-using ..CoreModules: AbstractCoeffField, QQField, PrimeField,
-                     coeff_type, field_from_eltype
+using ..CoreModules: _CoefficientObject, _check_field, AbstractCoeffField, QQField, PrimeField, coeff_type
 
 @inline function _coerce_indicator_matrix(::Type{K}, A::SparseMatrixCSC) where {K}
     return SparseMatrixCSC{K,Int}(A)
@@ -118,6 +117,7 @@ function _coerce_downset_labels(P::PT, D::AbstractVector{<:Downset}) where {PT<:
 end
 
 @inline function _check_indicator_fringe(::Type{K}, H) where {K}
+    _check_field(K)
     H === nothing && return nothing
     H isa FringeModule{K} || error("indicator presentation fringe module must have coefficient type $K")
     return H
@@ -126,8 +126,6 @@ end
 @inline _indicator_field_label(::QQField) = "QQ"
 @inline _indicator_field_label(field::PrimeField) = "Fp($(field.p))"
 @inline _indicator_field_label(field::AbstractCoeffField) = string(nameof(typeof(field)))
-
-@inline _indicator_field(::Type{K}, H) where {K} = H === nothing ? field_from_eltype(K) : H.field
 
 """
     UpsetPresentation{K}
@@ -166,7 +164,7 @@ object `F_1` to the generator object `F_0`.
   [`presentation_matrix`](@ref), [`attached_fringe`](@ref), and `describe(...)`
   instead of field access in ordinary user code.
 """
-struct UpsetPresentation{K,PT<:AbstractPoset,H,MAT<:AbstractMatrix{K}}
+struct UpsetPresentation{K,PT<:AbstractPoset,H,MAT<:AbstractMatrix{K}} <: _CoefficientObject{K}
     P::PT
     U0::Vector{Upset{PT}}
     U1::Vector{Upset{PT}}
@@ -180,6 +178,7 @@ struct UpsetPresentation{K,PT<:AbstractPoset,H,MAT<:AbstractMatrix{K}}
                                            Hobj::H) where {K,PT<:AbstractPoset,H,MAT<:AbstractMatrix{K}}
         size(delta, 1) == length(U1) || error("UpsetPresentation: row count must equal length(U1).")
         size(delta, 2) == length(U0) || error("UpsetPresentation: column count must equal length(U0).")
+        _check_indicator_fringe(K, Hobj)
         return new{K,PT,H,MAT}(P, U0, U1, delta, Hobj)
     end
 end
@@ -220,7 +219,7 @@ map from the cogenerator object `E^0` to the corelation object `E^1`.
   [`copresentation_matrix`](@ref), [`attached_fringe`](@ref), and
   `describe(...)` instead of field access in ordinary user code.
 """
-struct DownsetCopresentation{K,PT<:AbstractPoset,H,MAT<:AbstractMatrix{K}}
+struct DownsetCopresentation{K,PT<:AbstractPoset,H,MAT<:AbstractMatrix{K}} <: _CoefficientObject{K}
     P::PT
     D0::Vector{Downset{PT}}
     D1::Vector{Downset{PT}}
@@ -234,6 +233,7 @@ struct DownsetCopresentation{K,PT<:AbstractPoset,H,MAT<:AbstractMatrix{K}}
                                                Hobj::H) where {K,PT<:AbstractPoset,H,MAT<:AbstractMatrix{K}}
         size(rho, 1) == length(D1) || error("DownsetCopresentation: row count must equal length(D1).")
         size(rho, 2) == length(D0) || error("DownsetCopresentation: column count must equal length(D0).")
+        _check_indicator_fringe(K, Hobj)
         return new{K,PT,H,MAT}(P, D0, D1, rho, Hobj)
     end
 end
@@ -319,8 +319,7 @@ function UpsetPresentation{K}(
     U0c = _coerce_upset_labels(P, U0)
     U1c = _coerce_upset_labels(P, U1)
     deltaK = _coerce_indicator_matrix(K, delta)
-    Hc = _check_indicator_fringe(K, H)
-    return IndicatorTypes.UpsetPresentation{K,PT,typeof(Hc),typeof(deltaK)}(P, U0c, U1c, deltaK, Hc)
+    return IndicatorTypes.UpsetPresentation{K,PT,typeof(H),typeof(deltaK)}(P, U0c, U1c, deltaK, H)
 end
 
 """
@@ -405,8 +404,7 @@ function DownsetCopresentation{K}(
     D0c = _coerce_downset_labels(P, D0)
     D1c = _coerce_downset_labels(P, D1)
     rhoK = _coerce_indicator_matrix(K, rho)
-    Hc = _check_indicator_fringe(K, H)
-    return IndicatorTypes.DownsetCopresentation{K,PT,typeof(Hc),typeof(rhoK)}(P, D0c, D1c, rhoK, Hc)
+    return IndicatorTypes.DownsetCopresentation{K,PT,typeof(H),typeof(rhoK)}(P, D0c, D1c, rhoK, H)
 end
 
 """
@@ -419,17 +417,6 @@ Return the ambient finite poset of an indicator presentation or copresentation.
 @inline ambient_poset(E::DownsetCopresentation) = E.P
 @inline base_poset(F::UpsetPresentation) = F.P
 @inline base_poset(E::DownsetCopresentation) = E.P
-
-"""
-    field(X::Union{UpsetPresentation,DownsetCopresentation}) -> AbstractCoeffField
-
-Return the coefficient field of an indicator presentation or copresentation.
-
-If an attached fringe module is present, its field is returned. Otherwise the
-field is reconstructed from the coefficient element type.
-"""
-@inline field(F::UpsetPresentation{K}) where {K} = _indicator_field(K, F.H)
-@inline field(E::DownsetCopresentation{K}) where {K} = _indicator_field(K, E.H)
 
 """
     generator_labels(F::UpsetPresentation) -> Vector{Upset}

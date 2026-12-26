@@ -1,419 +1,209 @@
-# -----------------------------------------------------------------------------
-# field_linalg/backend_routing.jl
-#
-# Scope:
-#   Backend routing for individual operations together with Nemo conversion and
-#   backend-wrapper helpers used across the FieldLinAlg kernels.
-# Owns:
-#   - `_choose_linalg_backend` and operation-specific routing policy,
-#   - backend conversion/wrapper helpers,
-#   - sparse/dense shape heuristics that decide which kernel family runs.
-# Does not own:
-#   - threshold state (`thresholds.jl`),
-#   - actual elimination/solve kernels,
-#   - public API wrappers.
-# Depends on:
-#   - `thresholds.jl` for all routing thresholds and backend traits,
-#   - later engine files for the kernels selected here.
-# -----------------------------------------------------------------------------
+# The operation, coefficient type and storage determine which algorithms
+# apply. Execution and inspection run the same selector. Only inspection
+# collects threshold values and the reason for the final decision.
 
-function _choose_linalg_backend(field::AbstractCoeffField, A; op::Symbol=:rank, backend::Symbol=:auto)
-    backend == :auto || return backend
-    if field isa QQField
-        m, n = size(A)
-        shape = _qq_shape_bucket(m, n)
-        work = m * n
-        if _is_sparse_like(A)
-            nnzA = _sparse_nnz(A)
-            dens = work == 0 ? 0.0 : (nnzA / work)
-            dens_bucket = _qq_sparse_density_bucket(_qq_sparse_solve_fill(A))
-            if op == :colspace
-                if _qq_sparse_colspace_use_julia(shape, dens, nnzA, work)
-                    return :julia_sparse
-                end
-                return _have_nemo() ? :nemo : :julia_sparse
-            end
-            if op == :nullspace
-                if _qq_sparse_nullspace_use_julia(shape, dens, nnzA)
-                    return :julia_sparse
-                end
-                if _have_nemo() && work >= _qq_nemo_threshold(:nullspace, shape)
-                    return :nemo
-                end
-                return :julia_sparse
-            end
-            if op == :solve
-                solve_thr = _qq_sparse_solve_threshold(shape, dens_bucket)
-                use_ge = _qq_sparse_solve_use_ge(shape, dens_bucket)
-                choose_nemo = use_ge ? (nnzA >= solve_thr) : (nnzA <= solve_thr)
-                if !choose_nemo && _qq_sparse_solve_use_julia(shape, dens, nnzA)
-                    return :julia_sparse
-                end
-                if _have_nemo() && choose_nemo
-                    return :nemo
-                end
-                return :julia_sparse
-            end
-            if op == :rank && _qq_sparse_rank_use_julia(shape, dens, nnzA)
-                return :julia_sparse
-            end
-            if dens < 0.10 && work <= 2_000
-                return :julia_sparse
-            end
-            if _have_nemo() && work >= _qq_nemo_threshold(:rank, shape)
-                return :nemo
-            end
-            return :julia_sparse
-        end
-        if op == :nullspace
-            if _have_nemo() && work >= _qq_nemo_threshold(:nullspace, shape)
-                return :nemo
-            end
-            if work >= _qq_modular_threshold(:nullspace, shape)
-                return :modular
-            end
-        end
-        if op == :solve
-            if _have_nemo() && work >= _qq_nemo_threshold(:solve, shape)
-                return :nemo
-            end
-            if work >= _qq_modular_threshold(:solve, shape)
-                return :modular
-            end
-        end
-        if _have_nemo() && work >= _qq_nemo_threshold(:rank, shape)
-            return :nemo
-        end
-        return :julia_exact
-    end
-    if field isa PrimeField && field.p == 2
-        return :f2_bit
-    end
-    if field isa PrimeField && field.p == 3
-        return :f3_table
-    end
-    if field isa PrimeField && field.p > 3
-        if _is_sparse_like(A)
-            return :fp_sparse
-        end
-        if _have_nemo() && _nemo_dense_compatible(A)
-            work = size(A, 1) * size(A, 2)
-            if op == :rank && work >= FP_NEMO_RANK_THRESHOLD[]
-                return :nemo
-            elseif op == :nullspace && work >= FP_NEMO_NULLSPACE_THRESHOLD[]
-                return :nemo
-            elseif op == :solve && work >= FP_NEMO_SOLVE_THRESHOLD[]
-                return :nemo
-            end
-        end
-        return :julia_exact
-    end
-    return :julia_exact
+mutable struct _BackendTrace
+    thresholds::Vector{NamedTuple}
+    reason::String
 end
 
-"""
-    _explain_backend_choice(field, A; op=:rank, backend=:auto, cache=true)
+@inline function _threshold(trace, name, value)
+    trace === nothing || push!(trace.thresholds, (; name, value))
+    return value
+end
 
-Internal debugging helper for FieldLinAlg backend selection.
+@inline function _select(trace, backend, reason)
+    trace === nothing || (trace.reason = reason)
+    return backend
+end
 
-Returns a compact named tuple describing:
-- the chosen backend,
-- the shape bucket used for QQ routing (when applicable),
-- sparse-density / nnz summary,
-- thresholds consulted,
-- a human-readable reason for the choice.
-"""
-function _explain_backend_choice(field::AbstractCoeffField, A; op::Symbol=:rank,
-                                 backend::Symbol=:auto, cache::Bool=true)
-    chosen = field isa QQField && op == :solve ?
-        _choose_solve_backend(field, A; backend=backend, cache=cache) :
-        _choose_linalg_backend(field, A; op=op, backend=backend)
-    m, n = size(A)
-    work = m * n
+@inline _generic_prime(::Type) = false
+@inline _generic_prime(::Type{FpElem{p}}) where {p} = p > 3
+@inline _supports_nemo(::Type{K}) where {K} = K === QQ || _generic_prime(K)
+
+@inline _sparse_ternary(A, op) =
+    eltype(A) === FpElem{3} && _is_sparse_like(A) && op in (:rank, :rref, :colspace, :nullspace)
+
+# Restricted operations also validate empty selections before returning.
+@inline function _check_backend(A, op, backend)
+    K = eltype(A)
+    _check_field(K)
+    op in (:rank, :rref, :colspace, :nullspace, :solve, :factor, :summary, :particular) ||
+        throw(ArgumentError("unknown exact linear algebra operation $op"))
+    backend in (:auto, :julia_exact) && return
+    backend === :nemo && _supports_nemo(K) && _have_nemo() && return
+    backend === :exact && op === :rank && K === QQ && return
+    backend === :modular && K === QQ && op in (:rank, :nullspace, :solve) && return
+    backend === :julia_sparse && _is_sparse_like(A) &&
+        (K === QQ || op in (:summary, :particular) || _sparse_ternary(A, op)) && return
+    backend === :fp_sparse && _generic_prime(K) && _is_sparse_like(A) && return
+    backend === :f2_bit && K === FpElem{2} && return
+    backend === :f3_table && K === FpElem{3} && !_sparse_ternary(A, op) && return
+    throw(ArgumentError("backend $backend does not support $op on $(typeof(A))"))
+end
+
+# A structured representation can implement the operation without building
+# a matrix. Explicit backend requests still use the requested algorithm.
+_use_structural_backend(A, op) = false
+function _structural_rank end
+function _structural_pivots end
+function _structural_nullspace end
+function _structural_solve end
+
+function _choose_linalg_backend(A; op::Symbol=:rank, backend::Symbol=:auto,
+                                cache::Bool=true, factor=nothing,
+                                small_threshold::Int=RANKQQ_DIM_SMALL_THRESHOLD[],
+                                trace=nothing)
+    _check_backend(A, op, backend)
+    if factor !== nothing
+        op === :solve || throw(ArgumentError("a solve factor requires op=:solve"))
+        _check_factor(A, factor)
+        stored = _factor_backend(A, factor)
+        backend === :auto || backend === stored ||
+            error("solve_fullcolumn: explicit backend $backend does not match factor backend $stored")
+        return _select(trace, stored, "The supplied factor determines the solver.")
+    end
+    if backend !== :auto && backend !== :exact
+        return _select(trace, backend, "The caller selected this backend.")
+    end
+    if _use_structural_backend(A, op)
+        return _select(trace, :structural, "The inclusion map gives the answer directly.")
+    end
+    if op === :rank && _is_tiny_matrix(A)
+        return _select(trace, :tiny, "The matrix fits the small rank kernel.")
+    end
+
+    K = eltype(A)
+    if (_is_sparse_like(A) && op in (:summary, :particular)) || _sparse_ternary(A, op)
+        return _select(trace, :julia_sparse, "Eliminate sparse rows directly.")
+    end
+    if K === QQ
+        shape = _qq_shape_bucket(size(A)...)
+        _is_sparse_like(A) && return _sparse_qq_backend(A, op, shape, trace)
+        return _dense_qq_backend(A, op, shape, cache, backend, small_threshold, trace)
+    end
+    K === FpElem{2} && return _select(trace, :f2_bit, "Use the binary field engine.")
+    K === FpElem{3} && return _select(trace, :f3_table, "Use the ternary field engine.")
+    _is_sparse_like(A) && return _select(trace, :fp_sparse, "Use sparse prime field elimination.")
+    if _have_nemo() && _nemo_dense_compatible(A)
+        limit = if op === :rank
+            _threshold(trace, :fp_nemo_rank_threshold, FP_NEMO_RANK_THRESHOLD[])
+        elseif op === :nullspace
+            _threshold(trace, :fp_nemo_nullspace_threshold, FP_NEMO_NULLSPACE_THRESHOLD[])
+        elseif op in (:solve, :factor)
+            _threshold(trace, :fp_nemo_solve_threshold, FP_NEMO_SOLVE_THRESHOLD[])
+        else
+            nothing
+        end
+        limit !== nothing && length(A) >= limit &&
+            return _select(trace, :nemo, "The dense prime field matrix reached the Nemo threshold.")
+    end
+    return _select(trace, :julia_exact, "Use native prime field elimination.")
+end
+
+function _dense_qq_backend(A, op, shape, cache, backend, small_threshold, trace)
+    work = length(A)
+    if op === :factor && _dense_QQ_solve_candidate(A,
+            _threshold(trace, :qq_nemo_factor_min_cols, _QQ_NEMO_FACTOR_MIN_COLS[]))
+        return _select(trace, :nemo, "The leading minor and matrix are dense enough for Nemo factors.")
+    elseif op === :solve && !cache && _dense_QQ_solve_candidate(A,
+            _threshold(trace, :qq_nemo_direct_min_cols, _QQ_NEMO_DIRECT_MIN_COLS[]))
+        return _select(trace, :nemo, "Solve once with Nemo without building an inverse.")
+    end
+    if op in (:nullspace, :solve, :factor)
+        kind = op === :factor ? :solve : op
+        name = kind === :solve ? :qq_nemo_solve_threshold : :qq_nemo_nullspace_threshold
+        if _have_nemo() && work >= _threshold(trace, name, _qq_nemo_threshold(kind, shape))
+            return _select(trace, :nemo, "The operation reached its Nemo threshold.")
+        end
+        name = kind === :solve ? :qq_modular_solve_threshold : :qq_modular_nullspace_threshold
+        if work >= _threshold(trace, name, _qq_modular_threshold(kind, shape))
+            # A modular solution cannot serve as a reusable factor.
+            if op === :factor
+                return _select(trace, _have_nemo() ? :nemo : :julia_exact,
+                               "Repeated solves require an exact factor.")
+            end
+            return _select(trace, :modular, "The operation reached its modular threshold.")
+        end
+    end
+    if _have_nemo() && work >= _threshold(trace, :qq_nemo_rank_threshold, _qq_nemo_threshold(:rank, shape))
+        return _select(trace, :nemo, "The matrix reached the Nemo elimination threshold.")
+    end
+    if op === :rank && work > _threshold(trace, :rankqq_dim_small_threshold, small_threshold)
+        # Between the small and Nemo thresholds, try a certificate first.
+        # Direct elimination in this range can create large rational temporaries.
+        istriu(A) && return _select(trace, :julia_exact, "Use forward pivots on the triangular matrix.")
+        backend === :auto && return _select(trace, :modular, "Try to certify full rational rank modulo a prime.")
+        _have_nemo() && return _select(trace, :nemo, "Use Nemo for direct rank above the small matrix threshold.")
+    end
+    return _select(trace, :julia_exact, "Use native rational elimination.")
+end
+
+function _sparse_qq_backend(A, op, shape, trace)
+    _have_nemo() || return _select(trace, :julia_sparse, "Nemo is disabled.")
+    work, count = length(A), _sparse_nnz(A)
+    density = iszero(work) ? 0.0 : count / work
+    if op in (:solve, :factor)
+        bucket = _qq_sparse_density_bucket(_qq_sparse_solve_fill(A))
+        limit = _threshold(trace, :qq_sparse_solve_threshold, _qq_sparse_solve_threshold(shape, bucket))
+        above = _threshold(trace, :qq_sparse_solve_use_ge, _qq_sparse_solve_use_ge(shape, bucket))
+        use_nemo = above ? count >= limit : count <= limit
+        return _select(trace, use_nemo ? :nemo : :julia_sparse,
+                       "The sparse solve policy uses shape, fill and nonzero count.")
+    elseif op === :colspace
+        native = density < 0.10 && count <= _threshold(trace, :qq_sparse_colspace_nnz, 2_048)
+        return _select(trace, native ? :julia_sparse : :nemo, "Use the sparse pivot selection policy.")
+    end
+
+    # Elimination growth makes sparse nullspace computations cross over
+    # earlier than rank computations on the same matrix.
+    if op === :nullspace
+        limit = _threshold(trace, :qq_nemo_nullspace_threshold, _qq_nemo_threshold(:nullspace, shape))
+        sparse_limit = min(limit, max(512, fld(RANKQQ_DIM_SMALL_THRESHOLD[], 4)))
+    else
+        limit = _threshold(trace, :qq_nemo_rank_threshold, _qq_nemo_threshold(:rank, shape))
+        sparse_limit = op === :rank ? max(RANKQQ_DIM_SMALL_THRESHOLD[], limit) : 0
+        if density < 0.10 && work <= 2_000
+            return _select(trace, :julia_sparse, "Keep the small sparse matrix in Julia.")
+        end
+    end
+    if work < limit || (density < 0.10 && count <= _threshold(trace, :qq_sparse_nnz, sparse_limit))
+        return _select(trace, :julia_sparse, "Eliminate sparse rows in Julia.")
+    end
+    return _select(trace, :nemo, "The sparse elimination reached the Nemo threshold.")
+end
+
+# Masked rational rank can pack a selection directly into a Nemo matrix.
+# Otherwise dispatch on the extracted submatrix with the usual rank policy.
+function _word_rank_backend(A, nr, nc, row_words, col_words, backend)
+    backend === :auto && eltype(A) === QQ && _have_nemo() || return backend
+    work = nr * nc
+    if _is_sparse_like(A)
+        limit = RANKQQ_RESTRICTED_SPARSE_WORDS_NEMO_THRESHOLD[]
+    else
+        # Small dense masks cost less as ordinary indexed views.
+        if length(row_words) <= 1 && length(col_words) <= 1 && work <= RANK_RESTRICTED_WORDS_SMALL_WORK_THRESHOLD[]
+            return :auto
+        end
+        limit = min(_qq_nemo_threshold(:rank, _qq_shape_bucket(nr, nc)),
+                    RANKQQ_RESTRICTED_WORDS_NEMO_THRESHOLD[])
+    end
+    return work >= limit ? :nemo : :auto
+end
+
+"""Inspect the execution decision without running a kernel."""
+function _explain_backend_choice(A; kwargs...)
+    trace = _BackendTrace(NamedTuple[], "")
+    chosen = _choose_linalg_backend(A; kwargs..., trace)
+    work = length(A)
     sparse_like = _is_sparse_like(A)
-    nnzA = sparse_like ? _sparse_nnz(A) : nothing
-    density = sparse_like && work > 0 ? nnzA / work : nothing
-    fill = sparse_like && field isa QQField ? _qq_sparse_solve_fill(A) : nothing
-    shape_bucket = field isa QQField ? _qq_shape_bucket(m, n) : nothing
-    density_bucket = sparse_like && field isa QQField ? _qq_sparse_density_bucket(fill) : nothing
-    thresholds = NamedTuple[]
-    reason = "default exact backend"
-
-    if backend != :auto
-        return (
-            chosen_backend = chosen,
-            shape_bucket = shape_bucket,
-            density_summary = (sparse = sparse_like, nnz = nnzA, work = work, density = density, fill = fill, density_bucket = density_bucket),
-            thresholds_consulted = thresholds,
-            reason = "backend keyword forced to $(backend)",
-        )
-    end
-
-    if field isa QQField
-        if sparse_like
-            if op == :colspace
-                push!(thresholds, (name=:qq_sparse_colspace_rule, value=:heuristic))
-                reason = chosen == :julia_sparse ?
-                    "QQ sparse colspace heuristic stayed on Julia sparse path" :
-                    "QQ sparse colspace heuristic chose Nemo"
-            elseif op == :nullspace
-                push!(thresholds, (name=:qq_nemo_nullspace_threshold, value=_qq_nemo_threshold(:nullspace, shape_bucket)))
-                reason = chosen == :julia_sparse ?
-                    "QQ sparse nullspace heuristic stayed on Julia sparse path" :
-                    "QQ sparse nullspace crossed the Nemo threshold"
-            elseif op == :solve
-                solve_thr = _qq_sparse_solve_threshold(shape_bucket, density_bucket)
-                push!(thresholds, (name=:qq_sparse_solve_threshold, value=solve_thr))
-                push!(thresholds, (name=:qq_sparse_solve_policy_ge, value=_qq_sparse_solve_use_ge(shape_bucket, density_bucket)))
-                reason = chosen == :julia_sparse ?
-                    "QQ sparse solve heuristic stayed on Julia sparse path" :
-                    "QQ sparse solve heuristic selected Nemo"
-            else
-                push!(thresholds, (name=:qq_sparse_rank_julia_rule, value=:heuristic))
-                push!(thresholds, (name=:qq_nemo_rank_threshold, value=_qq_nemo_threshold(:rank, shape_bucket)))
-                reason = chosen == :julia_sparse ?
-                    "QQ sparse rank stayed on Julia sparse path" :
-                    "QQ sparse rank crossed the Nemo threshold"
-            end
-        else
-            if op == :nullspace
-                push!(thresholds, (name=:qq_nemo_nullspace_threshold, value=_qq_nemo_threshold(:nullspace, shape_bucket)))
-                push!(thresholds, (name=:qq_modular_nullspace_threshold, value=_qq_modular_threshold(:nullspace, shape_bucket)))
-                reason = chosen == :nemo ? "QQ dense nullspace crossed the Nemo threshold" :
-                         chosen == :modular ? "QQ dense nullspace crossed the modular threshold" :
-                         "QQ dense nullspace stayed on Julia exact path"
-            elseif op == :solve
-                push!(thresholds, (name=:qq_nemo_solve_threshold, value=_qq_nemo_threshold(:solve, shape_bucket)))
-                push!(thresholds, (name=:qq_modular_solve_threshold, value=_qq_modular_threshold(:solve, shape_bucket)))
-                !cache && push!(thresholds, (name=:qq_nemo_direct_min_cols, value=_QQ_NEMO_DIRECT_MIN_COLS[]))
-                reason = !cache && _use_nemo_QQ_direct(A) ? "QQ dense one-shot solve avoids a reusable inverse" :
-                         chosen == :nemo ? "QQ dense solve crossed the Nemo threshold" :
-                         chosen == :modular ? "QQ dense solve crossed the modular threshold" :
-                         "QQ dense solve stayed on Julia exact path"
-            else
-                push!(thresholds, (name=:qq_nemo_rank_threshold, value=_qq_nemo_threshold(:rank, shape_bucket)))
-                reason = chosen == :nemo ?
-                    "QQ dense rank crossed the Nemo threshold" :
-                    "QQ dense rank stayed on Julia exact path"
-            end
-        end
-    elseif field isa PrimeField && field.p == 2
-        reason = "F2 uses the dedicated bit-packed engine"
-    elseif field isa PrimeField && field.p == 3
-        reason = "F3 uses the dedicated table-based engine"
-    elseif field isa PrimeField
-        if sparse_like
-            reason = "generic prime-field sparse input stays on the Julia sparse exact path"
-        else
-            push!(thresholds, (name=:fp_nemo_rank_threshold, value=FP_NEMO_RANK_THRESHOLD[]))
-            push!(thresholds, (name=:fp_nemo_nullspace_threshold, value=FP_NEMO_NULLSPACE_THRESHOLD[]))
-            push!(thresholds, (name=:fp_nemo_solve_threshold, value=FP_NEMO_SOLVE_THRESHOLD[]))
-            reason = chosen == :nemo ?
-                "generic prime-field dense input crossed the Nemo threshold" :
-                "generic prime-field dense input stayed on the Julia exact path"
-        end
-    end
-
-    return (
-        chosen_backend = chosen,
-        shape_bucket = shape_bucket,
-        density_summary = (sparse = sparse_like, nnz = nnzA, work = work, density = density, fill = fill, density_bucket = density_bucket),
-        thresholds_consulted = thresholds,
-        reason = reason,
-    )
-end
-
-# Conversions between Matrix{QQ} and Nemo matrices.
-function _to_fmpq_mat(A::AbstractMatrix{QQ})
-    _bump_counter!(_QQ_TO_NEMO_CONVERSIONS)
-    return Nemo.matrix(Nemo.QQ, A)
-end
-
-function _to_fmpq_mat(A::BackendMatrix{QQ})
-    if _backend_kind(A) != :nemo
-        return _to_fmpq_mat(_unwrap_backend_matrix(A))
-    end
-    payload = _backend_payload(A)
-    if payload !== nothing
-        _bump_counter!(_QQ_TO_NEMO_CACHE_HITS)
-        return payload
-    end
-    M = _to_fmpq_mat(_unwrap_backend_matrix(A))
-    _set_backend_payload!(A, M)
-    return M
-end
-
-function _to_fmpq_mat(A::Transpose{QQ,<:BackendMatrix{QQ}})
-    return transpose(_to_fmpq_mat(parent(A)))
-end
-
-function _to_fmpq_mat(A::Adjoint{QQ,<:BackendMatrix{QQ}})
-    return transpose(_to_fmpq_mat(parent(A)))
-end
-
-# Conversions between Matrix{FpElem{p}} and Nemo matrices over GF(p).
-function _to_nemo_fp_mat(A::AbstractMatrix{FpElem{p}}) where {p}
-    _bump_counter!(_FP_TO_NEMO_CONVERSIONS)
-    Fp = Nemo.GF(p)
-    m, n = size(A)
-    M = Matrix{Int}(undef, m, n)
-    @inbounds for i in 1:m, j in 1:n
-        M[i, j] = A[i, j].val
-    end
-    return Nemo.matrix(Fp, M)
-end
-
-function _to_nemo_fp_mat(A::BackendMatrix{FpElem{p}}) where {p}
-    if _backend_kind(A) != :nemo
-        return _to_nemo_fp_mat(_unwrap_backend_matrix(A))
-    end
-    payload = _backend_payload(A)
-    if payload isa Pair
-        pp = first(payload)
-        if pp == p
-            _bump_counter!(_FP_TO_NEMO_CACHE_HITS)
-            return last(payload)
-        end
-    end
-    M = _to_nemo_fp_mat(_unwrap_backend_matrix(A))
-    _set_backend_payload!(A, p => M)
-    return M
-end
-
-function _to_nemo_fp_mat(A::Transpose{FpElem{p},<:BackendMatrix{FpElem{p}}}) where {p}
-    return transpose(_to_nemo_fp_mat(parent(A)))
-end
-
-function _to_nemo_fp_mat(A::Adjoint{FpElem{p},<:BackendMatrix{FpElem{p}}}) where {p}
-    return transpose(_to_nemo_fp_mat(parent(A)))
-end
-
-function _from_nemo_fp_mat(M, ::Val{p}) where {p}
-    _bump_counter!(_FP_FROM_NEMO_CONVERSIONS)
-    m, n = size(M)
-    A = Matrix{FpElem{p}}(undef, m, n)
-    @inbounds for i in 1:m, j in 1:n
-        x = M[i, j]
-        A[i, j] = FpElem{p}(Int(Nemo.lift(Nemo.ZZ, x)))
-    end
-    return A
-end
-
-function _from_fmpq_mat(M)
-    _bump_counter!(_QQ_FROM_NEMO_CONVERSIONS)
-    m, n = size(M)
-    A = Matrix{QQ}(undef, m, n)
-    @inbounds for i in 1:m, j in 1:n
-        x = M[i, j]
-        A[i, j] = QQ(BigInt(Nemo.numerator(x)), BigInt(Nemo.denominator(x)))
-    end
-    return A
-end
-
-# Nemo-backed implementations for QQ.
-function _nemo_rref_qq_mat(M; pivots::Bool=true)
-    _, R = Nemo.rref(M)
-    Rq = _from_fmpq_mat(R)
-
-    pivs = Int[]
-    m, n = size(Rq)
-    @inbounds for i in 1:m
-        for j in 1:n
-            if Rq[i, j] != 0
-                push!(pivs, j)
-                break
-            end
-        end
-    end
-
-    return pivots ? (Rq, Tuple(pivs)) : Rq
-end
-
-_nemo_rank_qq_mat(M) = Nemo.rank(M)
-
-function _nemo_pivots_mat(M)
-    _, R = Nemo.rref(M)
-    pivs = Int[]
-    m, n = size(R)
-    @inbounds for i in 1:m
-        for j in 1:n
-            if !iszero(R[i, j])
-                push!(pivs, j)
-                break
-            end
-        end
-    end
-    return Tuple(pivs)
-end
-
-function _nemo_nullspace_qq_mat(M)
-    _, N = Nemo.nullspace(M)
-    return _from_fmpq_mat(N)
-end
-
-function _nemo_rref(::QQField, A::AbstractMatrix{QQ}; pivots::Bool=true)
-    return _nemo_rref_qq_mat(_to_fmpq_mat(A); pivots=pivots)
-end
-
-_nemo_rank(::QQField, A::AbstractMatrix{QQ}) = _nemo_rank_qq_mat(_to_fmpq_mat(A))
-
-function _nemo_nullspace(::QQField, A::AbstractMatrix{QQ})
-    return _nemo_nullspace_qq_mat(_to_fmpq_mat(A))
-end
-
-# Nemo-backed implementations for Fp (p > 3).
-function _nemo_rref_fp_mat(F::PrimeField, M; pivots::Bool=true)
-    p = F.p
-    p > 3 || error("nemo_rref: only for p > 3")
-    _, R = Nemo.rref(M)
-    Rf = _from_nemo_fp_mat(R, Val(p))
-
-    pivs = Int[]
-    m, n = size(Rf)
-    @inbounds for i in 1:m
-        for j in 1:n
-            if Rf[i, j].val != 0
-                push!(pivs, j)
-                break
-            end
-        end
-    end
-    return pivots ? (Rf, Tuple(pivs)) : Rf
-end
-
-function _nemo_rref(F::PrimeField, A::AbstractMatrix{FpElem{p}}; pivots::Bool=true) where {p}
-    p > 3 || error("nemo_rref: only for p > 3")
-    F.p == p || error("nemo_rref: field mismatch")
-    return _nemo_rref_fp_mat(F, _to_nemo_fp_mat(A); pivots=pivots)
-end
-
-function _nemo_rank_fp_mat(F::PrimeField, M)
-    p = F.p
-    p > 3 || error("nemo_rank: only for p > 3")
-    return Nemo.rank(M)
-end
-
-_nemo_rank(F::PrimeField, A::AbstractMatrix{FpElem{p}}) where {p} =
-    (p > 3 ? (F.p == p ? _nemo_rank_fp_mat(F, _to_nemo_fp_mat(A)) : error("nemo_rank: field mismatch")) :
-     error("nemo_rank: only for p > 3"))
-
-function _nemo_nullspace_fp_mat(F::PrimeField, M)
-    p = F.p
-    p > 3 || error("nemo_nullspace: only for p > 3")
-    _, N = Nemo.nullspace(M)
-    return _from_nemo_fp_mat(N, Val(p))
-end
-
-function _nemo_nullspace(F::PrimeField, A::AbstractMatrix{FpElem{p}}) where {p}
-    p > 3 || error("nemo_nullspace: only for p > 3")
-    F.p == p || error("nemo_nullspace: field mismatch")
-    M = _to_nemo_fp_mat(A)
-    return _nemo_nullspace_fp_mat(F, M)
-end
-
-@inline _nemo_matrix(::NemoMatrixBackend, ::QQField, A::AbstractMatrix{QQ}) = _to_fmpq_mat(A)
-@inline function _nemo_matrix(::NemoMatrixBackend, F::PrimeField, A::AbstractMatrix{FpElem{p}}) where {p}
-    p > 3 || error("Nemo backend matrix conversion is only defined for p > 3")
-    F.p == p || error("Field mismatch for Nemo backend matrix conversion")
-    return _to_nemo_fp_mat(A)
+    rational = eltype(A) === QQ
+    count = sparse_like ? _sparse_nnz(A) : nothing
+    fill = sparse_like && rational ? _qq_sparse_solve_fill(A) : nothing
+    return (chosen_backend=chosen,
+            shape_bucket=rational ? _qq_shape_bucket(size(A)...) : nothing,
+            density_summary=(sparse=sparse_like, nnz=count, work=work,
+                             density=sparse_like && work > 0 ? count / work : nothing,
+                             fill=fill, density_bucket=fill === nothing ? nothing : _qq_sparse_density_bucket(fill)),
+            thresholds_consulted=trace.thresholds, reason=trace.reason)
 end

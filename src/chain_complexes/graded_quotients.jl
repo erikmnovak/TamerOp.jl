@@ -1,6 +1,6 @@
 # Chain and cochain complexes supply the degree and select the two adjacent
 # differentials. Both use the same quotient once incoming and outgoing are known.
-abstract type _GradedQuotient{K} end
+abstract type _GradedQuotient{K} <: _CoefficientObject{K} end
 
 """
     HomologyData{K}
@@ -44,38 +44,37 @@ function Base.propertynames(H::_GradedQuotient, private::Bool=false)
             :Hrep, factor, :Bfull_factor, :field, :quotient)
 end
 
-function _differential_quotient(field, incoming::AbstractMatrix{K}, outgoing::AbstractMatrix{K};
+function _differential_quotient(incoming::AbstractMatrix{K}, outgoing::AbstractMatrix{K};
                                 before=nothing, after=nothing, lazy_reps::Bool=true) where {K}
-    _validate_complex_field(K, field)
     n = size(outgoing, 2)
     size(incoming, 1) == n || throw(DimensionMismatch("differentials disagree on the middle dimension"))
-    n == 0 && return _zero_subquotient(K, 0; field)
+    n == 0 && return _zero_subquotient(K, 0)
     Z = if after !== nothing
         after.ker
     elseif size(outgoing, 1) == 0
         _eye_mat(K, n)
     else
-        _diff_summary(field, outgoing).ker
+        _diff_summary(outgoing).ker
     end
     B = if before !== nothing
         before.img
     elseif size(incoming, 2) == 0
         _empty_mat(K, n, 0)
     else
-        _diff_summary(field, incoming).img
+        _diff_summary(incoming).img
     end
-    return _cycle_quotient(Z, B; field, cycle_differential=outgoing, lazy_reps)
+    return _cycle_quotient(Z, B; cycle_differential=outgoing, lazy_reps)
 end
 
 """
-    homology_data(bd_next, bd_curr, s; field)
+    homology_data(bd_next, bd_curr, s)
 
 Return homology in degree `s`. The two matrices are the incoming boundary
 from degree `s+1` and the outgoing boundary to degree `s-1`, respectively.
 """
-function homology_data(bd_next::AbstractMatrix{K}, bd_curr::AbstractMatrix{K}, s::Int;
-                       field::AbstractCoeffField=field_from_eltype(K)) where {K}
-    return HomologyData(s, _differential_quotient(field, bd_next, bd_curr))
+function homology_data(bd_next::AbstractMatrix{K}, bd_curr::AbstractMatrix{K}, s::Int) where {K}
+    _check_field(K)
+    return HomologyData(s, _differential_quotient(bd_next, bd_curr))
 end
 
 # Matrix i joins the groups at indices i and i+1. Its direction is the
@@ -83,25 +82,25 @@ end
 _adjacent_maps(::Type{HomologyData{K}}, i) where {K} = (i, i-1)
 _adjacent_maps(::Type{CohomologyData{K}}, i) where {K} = (i-1, i)
 
-function _group_at(::Type{G}, field, maps, dims, i::Int, degree::Int,
+function _group_at(::Type{G}, maps, dims, i::Int, degree::Int,
                    summaries=nothing, offset::Int=0) where {K,G<:_GradedQuotient{K}}
     a, b = _adjacent_maps(G, i)
     incoming = checkbounds(Bool, maps, a) ? maps[a] : _empty_mat(K, dims[i], 0)
     outgoing = checkbounds(Bool, maps, b) ? maps[b] : _empty_mat(K, 0, dims[i])
     summary(j) = summaries === nothing || !checkbounds(Bool, maps, j) ? nothing : summaries[j-offset]
-    S = _differential_quotient(field, incoming, outgoing; before=summary(a), after=summary(b))
+    S = _differential_quotient(incoming, outgoing; before=summary(a), after=summary(b))
     return G(degree, S)
 end
 
 # A differential supplies the image in one degree and the kernel in the
 # next. Eliminate it once and retain only maps touching the requested range.
-function _graded_range(::Type{G}, field, maps, dims, indices::UnitRange{Int}, first_degree::Int;
+function _graded_range(::Type{G}, maps, dims, indices::UnitRange{Int}, first_degree::Int;
                        threads::Bool=true) where {G<:_GradedQuotient}
     isempty(indices) && return G[]
     adjacent = max(1, first(indices)-1):min(last(indices), length(maps))
     parallel = threads && Threads.nthreads() > 1
-    summaries = _diff_summaries(field, maps, adjacent; threads=parallel)
-    group(i) = _group_at(G, field, maps, dims, i, first_degree + i - 1, summaries, first(adjacent)-1)
+    summaries = _diff_summaries(maps, adjacent; threads=parallel)
+    group(i) = _group_at(G, maps, dims, i, first_degree + i - 1, summaries, first(adjacent)-1)
     out = Vector{G}(undef, length(indices))
     if parallel && length(indices) > 1
         Threads.@threads for j in eachindex(out)
@@ -116,21 +115,21 @@ function _graded_range(::Type{G}, field, maps, dims, indices::UnitRange{Int}, fi
 end
 
 """
-    homology_data(boundaries; field, threads=true)
+    homology_data(boundaries; threads=true)
 
 Compute homology in degrees `0:length(boundaries)-1`. Matrix `boundaries[s]`
 goes from degree `s` to degree `s-1`. The boundary out of degree zero is
 zero. The last supplied matrix gives the boundaries in the last result.
 """
 function homology_data(boundaries::AbstractVector{<:AbstractMatrix{K}};
-                       field::AbstractCoeffField=field_from_eltype(K), threads::Bool=true) where {K}
-    _validate_complex_field(K, field)
+                       threads::Bool=true) where {K}
+    _check_field(K)
     dims = [size(d, 1) for d in boundaries]
-    return _graded_range(HomologyData{K}, field, boundaries, dims, 1:length(boundaries), 0; threads)
+    return _graded_range(HomologyData{K}, boundaries, dims, 1:length(boundaries), 0; threads)
 end
 
-_zero_cohomology_data(::Type{K}, t::Int; field=field_from_eltype(K)) where {K} =
-    CohomologyData(t, _zero_subquotient(K, 0; field))
+_zero_cohomology_data(::Type{K}, t::Int) where {K} =
+    CohomologyData(t, _zero_subquotient(K, 0))
 
 # A single row is also accepted as one ambient vector by the graded APIs.
 function _graded_coordinates(H::_GradedQuotient{K}, z::AbstractVecOrMat{K}) where {K}

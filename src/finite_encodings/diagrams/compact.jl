@@ -61,7 +61,7 @@ function Modules._restricted_diagram(M::_CompactDiagram, P, vertices)
             _unsupported("dense cover maps exceed 20 million entries. Use individual queries or explicitly allow expansion with max_regions=nothing")
         maps[i,j] = Matrix(_label_map(d,labels[i],labels[j]))
     end
-    return PModule{K}(P,dims,maps;field=d.field)
+    return PModule{K}(P,dims,maps)
 end
 
 function materialize_module(M::_CompactDiagram)

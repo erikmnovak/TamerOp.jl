@@ -384,7 +384,7 @@ function _visual_spec(FG::Flange, kind::Symbol; box=nothing, alpha_up::Real=0.25
             g = [xlo + ix - 1, ylo + iy - 1]
             cols = active_flats(FG, g)
             rows = active_injectives(FG, g)
-            vals[iy, ix] = (isempty(cols) || isempty(rows)) ? 0.0 : float(rank_restricted(FG.field, FG.phi, rows, cols))
+            vals[iy, ix] = (isempty(cols) || isempty(rows)) ? 0.0 : float(rank_restricted(FG.phi, rows, cols))
         end
         return VisualizationSpec(:constant_subdivision;
                                  title="Flange constant subdivision",

@@ -7,7 +7,7 @@ function _span_products(A::CohomologyAlgebra{K},left,right,p,q,w) where {K}
     for j in axes(right,2),i in axes(left,2)
         out[:,i+(j-1)*size(left,2)]=_multiply(A,view(left,:,i),view(right,:,j),p,q)
     end
-    Matrix{K}(FieldLinAlg.colspace(field(A),out))
+    Matrix{K}(FieldLinAlg.colspace(out))
 end
 
 function _power_images(A::CohomologyAlgebra{K},k,w;generators=nothing) where {K}
@@ -22,7 +22,7 @@ function _power_images(A::CohomologyAlgebra{K},k,w;generators=nothing) where {K}
             for p in power-1:d-1
                 push!(blocks,_span_products(A,images[p+1],base[d-p+1],p,d-p,w))
             end
-            next[d+1]=Matrix{K}(FieldLinAlg.colspace(field(A),hcat(blocks...)))
+            next[d+1]=Matrix{K}(FieldLinAlg.colspace(hcat(blocks...)))
         end
         images=next
     end
@@ -102,7 +102,7 @@ function _image_module(R::PersistentCupProducts{K},power,parts,degree,budget) wh
             B=d<length(images[i]) ? images[i][d+1] : zeros(K,0,0)
             C=d<length(images[j]) ? images[j][d+1] : zeros(K,0,0)
             nr=size(B,2);nc=size(C,2)
-            M[r+1:r+nr,c+1:c+nc]=FieldLinAlg.solve_fullcolumn(field(R),B,restriction[d+1]*C;cache=false)
+            M[r+1:r+nr,c+1:c+nc]=FieldLinAlg.solve_fullcolumn(B,restriction[d+1]*C;cache=false)
             r+=nr;c+=nc
         end
         maps[j,i]=M
@@ -182,7 +182,7 @@ function cup_length(R::PersistentCupProducts{K};source=nothing,target=source,
     s=_stage(R,source);t=_stage(R,target);leq(R.poset,t,s) || throw(ArgumentError("cup length requires target <= source in the indexing poset"))
     A=R.algebras[t];w=_CupWork(budget)
     _spend!(w;entries=sum(big(_hdim(A,d))*_hdim(R.algebras[s],d) for d in 0:length(A.dims)-1))
-    generators=[d==0 ? zeros(K,_hdim(A,0),0) : Matrix{K}(FieldLinAlg.colspace(field(R),
+    generators=[d==0 ? zeros(K,_hdim(A,0),0) : Matrix{K}(FieldLinAlg.colspace(
         cohomology_restriction(R;source=s,target=t,degree=d))) for d in 0:length(A.dims)-1]
     _cup_length(A,w;generators)
 end
@@ -227,8 +227,8 @@ function check_cup_module(V::CupModule;throw=false,budget=CupProductBudget())
                     push!(issues,"cup image blocks have wrong shapes");break
                 end
                 A=cup_embedding(V;stage=i);B=cup_embedding(expected;stage=i)
-                if size(A,2)!=size(B,2) || FieldLinAlg.rank(field(V),A)!=size(A,2) ||
-                   FieldLinAlg.rank(field(V),hcat(A,B))!=size(B,2)
+                if size(A,2)!=size(B,2) || FieldLinAlg.rank(A)!=size(A,2) ||
+                   FieldLinAlg.rank(hcat(A,B))!=size(B,2)
                     push!(issues,"cup image is not the declared product span");break
                 end
             end

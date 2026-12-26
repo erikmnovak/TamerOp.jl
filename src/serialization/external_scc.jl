@@ -13,14 +13,12 @@ Use `scc_summary` to inspect the file order. In `TamerOp.Advanced`,
 gives the grades in degree `k` and `boundary_map(S; dim=k)` gives the matrix
 from degree `k` to `k-1`. File and Julia indices start at one.
 """
-struct SCC2020{N,K,F<:Union{QQField,PrimeField}}
-    field::F
+struct SCC2020{N,K} <: _CoefficientObject{K}
     ranks::Vector{Int}
     grades::Vector{Vector{NTuple{N,QQ}}}
     boundaries::Vector{SparseMatrixCSC{K,Int}}
 end
 
-field(S::SCC2020) = S.field
 DataTypes.parameter_dim(::SCC2020{N}) where {N} = N
 DataTypes.max_dim(S::SCC2020) = length(S.ranks) - 1
 DataTypes.cell_counts(S::SCC2020) = copy(S.ranks)
@@ -83,7 +81,7 @@ end
 
 function _scc_validate(S::SCC2020{N,K}) where {N,K}
     1 <= N <= 1024 || _scc_error("expected between 1 and 1024 parameters")
-    K === coeff_type(S.field) || _scc_error("coefficient type disagrees with the field")
+    _check_field(K)
     n = length(S.ranks)
     n >= 2 && length(S.grades) == n && length(S.boundaries) == n-1 ||
         _scc_error("expected at least two ranks and one matrix per adjacent pair")
@@ -248,7 +246,7 @@ function _scc_read_blocks(io, line, s, ranks, F, ::Val{N}) where {N}
         end
     end
     s === nothing || _scc_line(line[], "unexpected data after the last block")
-    return _scc_validate(SCC2020(F, ranks, grades, matrices))
+    return _scc_validate(SCC2020(ranks, grades, matrices))
 end
 
 function _scc_read_header(io)
@@ -332,7 +330,7 @@ function SCC2020(G::GradedComplex{N}; field=PrimeField(2)) where {N}
         push!(grades, NTuple{N,QQ}[])
         push!(matrices, spzeros(K, ranks[1], 0))
     end
-    return _scc_validate(SCC2020(field, ranks, grades, matrices))
+    return _scc_validate(SCC2020(ranks, grades, matrices))
 end
 
 # Use decimals when they terminate, so decimal-only readers such as mpfree

@@ -180,7 +180,7 @@ function _morphism_visual_spec(f,kind; vertex=nothing,pair=nothing,matrix_limit=
     status=validation.valid ? "All cover squares commute." :
         join(validation.issues,"\n")
     A=vertex === nothing ? nothing : copy(Modules.component(f,vertex))
-    r=A === nothing ? nothing : FieldLinAlg.rank(field,A)
+    r=A === nothing ? nothing : FieldLinAlg.rank(A)
     if A !== nothing
         push!(panels,_algebra_matrix_panel(A,"Component f($vertex)",field,matrix_limit;
             subtitle="rank $r; kernel $(size(A,2)-r); cokernel $(size(A,1)-r)",source="M($vertex)",target="N($vertex)"))
@@ -275,7 +275,7 @@ function _morphism_support_spec(f;encoding,box=nothing)
     warnings=String[]
     isempty(geometry.coordinate_collisions) || push!(warnings,"Distinct exact coordinates coincide at drawing precision.")
     isempty(geometry.dimension_collapses) || push!(warnings,"A region loses dimension at drawing precision.")
-    ranks=[FieldLinAlg.rank(field,Modules.component(f,q)) for q in 1:nvertices(f.dom.Q)]
+    ranks=[FieldLinAlg.rank(Modules.component(f,q)) for q in 1:nvertices(f.dom.Q)]
     # Pull back both modules and the supplied morphism along this SAME classifier.
     # Support intersections are only eligibility for nonzero components.
     overlap=map((a,b)->a>0 && b>0,f.dom.dims,f.cod.dims)

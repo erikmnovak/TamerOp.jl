@@ -14,7 +14,7 @@ module Algebras
     using LinearAlgebra
     using SparseArrays
 
-    using ...CoreModules: AbstractCoeffField, field_from_eltype, coerce, coeff_type
+    using ...CoreModules: _CoefficientObject, coerce
     using ...Options: DerivedFunctorOptions
     using ...Modules: PModule, PMorphism, map_leq, map_leq_many, map_leq_many!, _prepare_map_leq_batch_owned,
                         _accum_map_leq_many_scaled_matvecs!, _accum_map_leq_many_scaled_sourcevec!
@@ -51,7 +51,7 @@ module Algebras
                               cached_product_degrees, _derived_validation_report,
                               _throw_invalid_derived_functor
 
-    @inline function _map_blocks_buffer(M::PModule{K,F,MatT}, n::Int) where {K,F,MatT<:AbstractMatrix{K}}
+    @inline function _map_blocks_buffer(M::PModule{K,MatT}, n::Int) where {K,MatT<:AbstractMatrix{K}}
         return Vector{MatT}(undef, n)
     end
 
@@ -509,7 +509,7 @@ module Algebras
     Truncation:
     The product is only defined when deg(x) + deg(y) <= A.tmax.
     """
-    mutable struct ExtAlgebra{K}
+    mutable struct ExtAlgebra{K} <: _CoefficientObject{K}
         lock::ReentrantLock
         E::ExtSpaceProjective{K}
         mult_cache::Dict{Tuple{Int,Int}, Matrix{K}}
@@ -533,7 +533,7 @@ module Algebras
         return out
     end
 
-    @inline algebra_field(A::ExtAlgebra) = A.E.M.field
+    @inline algebra_field(A::ExtAlgebra) = A.field
     @inline total_dimension(A::ExtAlgebra) = sum(dim(A, t) for t in degree_range(A))
 
     """
@@ -627,7 +627,7 @@ module Algebras
     - `basis(A, deg)` or `A[deg, i]` for basis elements,
     - multiplication via `*`.
     """
-    struct ExtElement{K}
+    struct ExtElement{K} <: _CoefficientObject{K}
         A::ExtAlgebra{K}
         deg::Int
         coords::Vector{K}
@@ -819,7 +819,7 @@ module Algebras
     Base.:*(x::ExtElement{K}, c::K) where {K} = c * x
 
     Base.:*(c::Integer, x::ExtElement{K}) where {K} =
-        coerce(x.A.E.M.field, c) * x
+        coerce(x.field, c) * x
     Base.:*(x::ExtElement{K}, c::Integer) where {K} = c * x
 
     Base.iszero(x::ExtElement{K}) where {K} = all(x.coords .== 0)
@@ -1157,7 +1157,7 @@ module Algebras
     Missing products are not assumed zero unless their source or target chain
     group is zero. Without `unit_coords`, the algebra may be nonunital.
     """
-    mutable struct TorAlgebra{K}
+    mutable struct TorAlgebra{K} <: _CoefficientObject{K}
         lock::ReentrantLock
         generation::UInt
         T::Union{TorSpace{K},TorSpaceSecond{K}}
@@ -1199,7 +1199,7 @@ module Algebras
         return out
     end
 
-    @inline algebra_field(A::TorAlgebra) = A.T isa TorSpaceSecond ? A.T.resL.M.field : A.T.resRop.M.field
+    @inline algebra_field(A::TorAlgebra) = A.field
     @inline total_dimension(A::TorAlgebra) = sum(dim(A, t) for t in degree_range(A))
 
     """
@@ -1385,7 +1385,6 @@ module Algebras
     function _tor_product_coordinates(A::TorAlgebra{K}, p::Int, q::Int, mu) where {K}
         _tor_check_chain_product(A.T, p, q, mu)
         Hp, Hq, Hr = A.T.homol[p + 1], A.T.homol[q + 1], A.T.homol[p + q + 1]
-        field = algebra_field(A)
         # Z = B + span(Hrep): these two ideal conditions plus the Hrep products
         # certify every cycle product and independence of both representatives.
         Rp = ChainComplexes.basis(Hp)
@@ -1411,7 +1410,7 @@ module Algebras
     end
 
     function _check_tor_algebraic!(issues, A::TorAlgebra{K}) where {K}
-        T, field = A.T, algebra_field(A)
+        T = A.T
         n = last(degree_range(A))
         # One additional degree is essential: boundaries in H_n come from C_{n+1}.
         for s in 1:(n + 1), p in 0:s
@@ -1451,7 +1450,6 @@ module Algebras
     function _check_tor_unit!(issues, A::TorAlgebra{K}) where {K}
         u = A.unit_coords
         u === nothing && return nothing
-        field = algebra_field(A)
         for p in degree_range(A)
             Ip = Matrix{K}(I, dim(A, p), dim(A, p))
             lhs = multiplication_matrix(A, 0, p) * kron(u, Ip)
@@ -1493,7 +1491,7 @@ module Algebras
 
     A Tor class in degree `deg`, expressed in the basis used by `A.T`.
     """
-    struct TorElement{K}
+    struct TorElement{K} <: _CoefficientObject{K}
         A::TorAlgebra{K}
         deg::Int
         coords::Vector{K}

@@ -14,19 +14,6 @@ interleaving_summary(r::InterleavingSearchResult) = (;kind=:interleaving_search,
 describe(r::InterleavingSearchResult) = interleaving_summary(r)
 Base.show(io::IO,r::InterleavingSearchResult) = print(io,"InterleavingSearchResult(",r.status,", ",r.reason,", ",r.candidates," candidates)")
 
-# Linear equations after fixing one morphism; free coordinates are set to zero.
-# rref is the shared exact field engine, including its tiny/prime/QQ backends.
-function _affine_solution(field,A::AbstractMatrix{K},b::AbstractVector{K}) where K
-    n=size(A,2)
-    R,pivots=FieldLinAlg.rref(field,hcat(A,b))
-    (n+1) in pivots && return nothing
-    x=zeros(K,n)
-    for (i,j) in enumerate(pivots)
-        x[j]=R[i,n+1]
-    end
-    return x
-end
-
 function _hom_basis(M,N,budget)
     vars=sum(big(a)*b for (a,b) in zip(M.dims,N.dims);init=big(0))
     _limit(vars,budget.max_hom_variables,"Hom variables")
@@ -71,7 +58,7 @@ function _try_fixed(p,f,free_basis,b,fixed_side,budget)
     for j in eachindex(free_basis)
         A[:,j]=fixed_side==1 ? _composition_vector(p,f,free_basis[j]) : _composition_vector(p,free_basis[j],f)
     end
-    y=_affine_solution(p.sources[1].field,A,b)
+    y=FieldLinAlg.try_solve_particular(A,b)
     y===nothing && return nothing
     side=3-fixed_side
     g=_combination(p.sources[side],p.targets[side],free_basis,y)
@@ -182,7 +169,7 @@ function find_interleaving(p::InterleavingProblem; budget=InterleavingBudget(),
     for i in eachindex(F),j in eachindex(G)
         tensor[:,j,i]=_composition_vector(p,F[i],G[j])
     end
-    if _affine_solution(p.sources[1].field,reshape(tensor,length(b),:),b)===nothing
+    if FieldLinAlg.try_solve_particular(reshape(tensor,length(b),:),b)===nothing
         return result(:not_interleaved,nothing,:linear_obstruction,0,dims)
     end
     # Enumerate the smaller Hom, solving for the larger one at each trial.
@@ -201,7 +188,7 @@ function find_interleaving(p::InterleavingProblem; budget=InterleavingBudget(),
                 A .+= x[i].*view(tensor,:,i,:)
             end
         end
-        y=_affine_solution(p.sources[1].field,A,b)
+        y=FieldLinAlg.try_solve_particular(A,b)
         y===nothing && return true
         f=_combination(p.sources[side],p.targets[side],fixed,x)
         g=_combination(p.sources[3-side],p.targets[3-side],free,y)

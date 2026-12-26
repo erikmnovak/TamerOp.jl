@@ -3,7 +3,7 @@ function _a51_grid(;field=TamerOp.CoreModules.QQField())
     C=TamerOp.CoreModules;F=TamerOp.FiniteFringe;D=TamerOp.Modules
     K=C.coeff_type(field);Q=F.ProductOfChainsPoset((2,2))
     M=D.PModule{K}(Q,[2,1,1,0],Dict((1,2)=>K[1 0],(1,3)=>K[0 1],
-        (2,4)=>zeros(K,0,1),(3,4)=>zeros(K,0,1));field)
+        (2,4)=>zeros(K,0,1),(3,4)=>zeros(K,0,1)))
     TamerOp.Stability.SkyscraperGrid(M,([-2,-1,1],[4,6,9]))
 end
 _a51_chambers()=TamerOp.Stability.skyscraper_chambers(_a51_grid())

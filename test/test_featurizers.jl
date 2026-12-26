@@ -141,7 +141,7 @@ end
     K = CM.coeff_type(field)
     one_map = reshape([CM.coerce(field, 1)], 1, 1)
     M = MD.PModule{K}(P, [1, 1, 1],
-        Dict((1, 2) => one_map, (2, 3) => copy(one_map)); field=field)
+        Dict((1, 2) => one_map, (2, 3) => copy(one_map)))
     for store_zeros in (false, true)
         spec = FEA.RankGridSpec(nvertices=3, store_zeros=store_zeros)
         @test FEA.transform(spec, M; threaded=false) == [1, 1, 1, 0, 1, 1, 0, 0, 1]
@@ -982,7 +982,7 @@ end
     F = TO.FlangeZn.face(2, [1, 2])
     flats = [TO.FlangeZn.IndFlat(F, [0, 0]; id=:F)]
     injectives = [TO.FlangeZn.IndInj(F, [0, 0]; id=:E)]
-    FG = FZ.Flange{CM.QQ}(2, flats, injectives, reshape([CM.QQ(1)], 1, 1); field=field)
+    FG = FZ.Flange{CM.QQ}(2, flats, injectives, reshape([CM.QQ(1)], 1, 1))
     enc_zn = TamerOp.encode(FG; backend=:zn)
     sbispec_zn = TO.SignedBarcodeImageSpec(
         xs=collect(-1.0:0.5:1.0),
@@ -2145,7 +2145,7 @@ end
 
             face = FZ.face(2, [1, 2])
             flange = FZ.Flange{K}(2, [FZ.IndFlat(face, [0, 0]; id=:F)],
-                [FZ.IndInj(face, [0, 0]; id=:E)], reshape([CM.coerce(field, 1)], 1, 1); field=field)
+                [FZ.IndInj(face, [0, 0]; id=:E)], reshape([CM.coerce(field, 1)], 1, 1))
             enc_zn = TO.encode(flange; backend=:zn)
             zn_exact = FEA.MatchingDistanceBankSpec([enc_zn]; method=:exact_2d)
             @test !FEA.supports(zn_exact, enc_zn)

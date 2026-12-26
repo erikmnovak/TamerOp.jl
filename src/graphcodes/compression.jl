@@ -4,8 +4,7 @@
 original row/interval labels and every intermediate scalar, so expansion
 recovers the exact supplied bases and matrices, including signs and weights.
 Use `graphcode_edges` and `graphcode_continuations` to inspect those scalars."""
-struct CompressedGraphcode{K,F,X,Y}
-    field::F
+struct CompressedGraphcode{K,X,Y} <: _CoefficientObject{K}
     x::Vector{X}
     y::Vector{Y}
     supports::Vector{Tuple{Int,Int}}
@@ -14,7 +13,6 @@ struct CompressedGraphcode{K,F,X,Y}
     coefficients::Vector{K}
     continuations::Vector{Vector{K}}
 end
-field(c::CompressedGraphcode)=c.field
 graphcode_axes(g::CompressedGraphcode)=(copy(g.x),copy(g.y))
 """External compressed edges, indexed by compressed vertex, with exact weights.
 Each edge runs from the last member of its source span to the first member of
@@ -63,7 +61,7 @@ function compress_graphcode(g::Graphcode{K};budget::GraphcodeBudget=GraphcodeBud
     end
     kept=findall(alive);renumber=Dict(v=>i for (i,v) in enumerate(kept))
     edges=[(v,w) for v in kept for w in outgoing[v]]
-    c=CompressedGraphcode(field(g),copy(g.x),copy(g.y),supports[kept],members[kept],
+    c=CompressedGraphcode(copy(g.x),copy(g.y),supports[kept],members[kept],
         [(renumber[v],renumber[w]) for (v,w) in edges],K[weights[e] for e in edges],continuations[kept])
     check_graphcode(c;throw=true,budget);c
 end

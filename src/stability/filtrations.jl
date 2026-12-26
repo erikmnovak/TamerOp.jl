@@ -32,16 +32,14 @@ function _subspaces(F,d,b,w)
     for k in 0:d;choose(1,k);end
     spaces
 end
-_rank(F,A)=FL.rank_dim(F,A)
-_basis(F,A)=Matrix(FL.colspace(F,A))
-_contains(F,A,B)=size(B,2)==0 || _rank(F,hcat(A,B))==size(A,2)
+_basis(A)=Matrix(FL.colspace(A))
+_contains(A,B)=size(B,2)==0 || FL.rank(hcat(A,B))==size(A,2)
 function _subobject(M::PModule{K},bases) where K
-    F=M.field
     maps=Dict{Tuple{Int,Int},Matrix{K}}()
     for (u,v) in cover_edges(M.Q)
-        maps[u,v]=Matrix{K}(FL.solve_fullcolumn(F,bases[v],M.edge_maps[u,v]*bases[u]))
+        maps[u,v]=Matrix{K}(FL.solve_fullcolumn(bases[v],M.edge_maps[u,v]*bases[u]))
     end
-    N=PModule{K}(M.Q,[size(A,2) for A in bases],maps;field=F)
+    N=PModule{K}(M.Q,[size(A,2) for A in bases],maps)
     N,PMorphism(N,M,copy.(bases))
 end
 
@@ -87,7 +85,7 @@ function _hn_data(M::PModule{K},z,budget,w;witnesses=false) where K
         _bound(retained,budget.max_entries,"retained filtration entries")
         push!(slopes,slope);push!(dims,current);previous=current
         if witnesses
-            prefix=[Matrix{K}(FL.nullspace(F,transpose(FL.nullspace(F,transpose(B[v])))*projections[v])) for v in 1:n]
+            prefix=[Matrix{K}(FL.nullspace(transpose(FL.nullspace(transpose(B[v])))*projections[v])) for v in 1:n]
             T,j=_subobject(M,prefix)
             push!(terms,T);push!(inclusions,j)
             projections=[q.comps[v]*projections[v] for v in 1:n]
@@ -130,11 +128,11 @@ function check_hn_filtration(r::HNFiltration;semistability::Bool=false,
                 q.dom===j.dom && q.cod===factor || error("factor projection endpoints disagree")
                 check_morphism(q;throw=true)
                 for v in 1:n
-                    _rank(r.source.field,j.comps[v])==r.term_dimensions[i][v] || error("inclusion is not monic")
-                    _contains(r.source.field,j.comps[v],last[v]) || error("terms are not nested")
+                    FL.rank(j.comps[v])==r.term_dimensions[i][v] || error("inclusion is not monic")
+                    _contains(j.comps[v],last[v]) || error("terms are not nested")
                     factor.dims[v]==j.dom.dims[v]-size(last[v],2) || error("incorrect factor dimension")
-                    _rank(r.source.field,q.comps[v])==factor.dims[v] || error("factor projection is not epic")
-                    coordinates=FL.solve_fullcolumn(r.source.field,j.comps[v],last[v])
+                    FL.rank(q.comps[v])==factor.dims[v] || error("factor projection is not epic")
+                    coordinates=FL.solve_fullcolumn(j.comps[v],last[v])
                     iszero(q.comps[v]*coordinates) || error("factor projection does not annihilate the previous term")
                 end
                 last=j.comps
@@ -145,7 +143,7 @@ function check_hn_filtration(r::HNFiltration;semistability::Bool=false,
             expected.slopes==r.slopes && expected.term_dimensions==r.term_dimensions || error("filtration is not HN")
             if r.witnesses!==nothing
                 for (a,b) in zip(r.witnesses.inclusions,expected.witnesses.inclusions),v in 1:n
-                    _contains(r.source.field,a.comps[v],b.comps[v]) || error("incorrect HN subspace")
+                    _contains(a.comps[v],b.comps[v]) || error("incorrect HN subspace")
                 end
             end
             checked=true

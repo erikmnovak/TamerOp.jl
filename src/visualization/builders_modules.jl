@@ -192,7 +192,7 @@ function _inspection_readout(obj, dims, selection, label_relation, matrix_limit)
     # Own the inspection snapshot without building unrelated cover maps.
     arrow = Modules.structure_map(obj; source=u, target=v)
     A = arrow isa Union{FiniteEncodings._FringeMatrix,SparseMatrixCSC} ? deepcopy(arrow) : Matrix(arrow)
-    r = FiniteEncodings._matrix_rank(field, A)
+    r = FiniteEncodings._matrix_rank(A)
     rows = 1:min(size(A, 1), matrix_limit[1])
     cols = 1:min(size(A, 2), matrix_limit[2])
     entries = [_matrix_coefficient_text(A[i, j]) for i in rows, j in cols]

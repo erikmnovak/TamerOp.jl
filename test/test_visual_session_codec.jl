@@ -142,7 +142,7 @@ function _a100_source_module(field)
     C=TamerOp.CoreModules; F=TamerOp.FiniteFringe; M=TamerOp.Modules
     P=F.GridPoset(([0,1,2],))
     A=C.coerce.(Ref(field),[1 2;0 1]); B=C.coerce.(Ref(field),[2 1;1 1])
-    object=M.PModule{C.coeff_type(field)}(P,[2,2,2],Dict((1,2)=>A,(2,3)=>B);field)
+    object=M.PModule{C.coeff_type(field)}(P,[2,2,2],Dict((1,2)=>A,(2,3)=>B))
     return object,A,B
 end
 
@@ -164,17 +164,17 @@ end
         @test !isempty(sprint(show,restored))
     end
     object,A,B=_a100_source_module(C.QQField())
-    changed=M.PModule{eltype(A)}(object.Q,[2,2,2],Dict((1,2)=>[1//1 0;2 1],(2,3)=>B);field=object.field)
+    changed=M.PModule{eltype(A)}(object.Q,[2,2,2],Dict((1,2)=>[1//1 0;2 1],(2,3)=>B))
     @test S.visual_source_identity(changed)!=S.visual_source_identity(object)
     @test_throws ArgumentError S.visual_source_to_json(object;max_vertices=2)
     @test_throws ArgumentError S.visual_source_from_json(S.visual_source_to_json(object);max_vertices=2)
     @test_throws ArgumentError S.visual_source_to_json(identity)
     zero_maps=M.PModule{Rational{BigInt}}(object.Q,[0,2,0],
-        Dict((1,2)=>zeros(Rational{BigInt},2,0),(2,3)=>zeros(Rational{BigInt},0,2));field=C.QQField())
+        Dict((1,2)=>zeros(Rational{BigInt},2,0),(2,3)=>zeros(Rational{BigInt},0,2)))
     zero_restored=S.visual_source_from_json(S.visual_source_to_json(zero_maps))
     @test size(M.structure_map(zero_restored;source=1,target=2))==(2,0)
     @test size(M.structure_map(zero_restored;source=2,target=3))==(0,2)
-    sparse_maps=M.PModule{eltype(A)}(object.Q,[2,2,2],Dict((1,2)=>sparse(A),(2,3)=>sparse(B));field=object.field)
+    sparse_maps=M.PModule{eltype(A)}(object.Q,[2,2,2],Dict((1,2)=>sparse(A),(2,3)=>sparse(B)))
     @test S.visual_source_identity(S.visual_source_from_json(S.visual_source_to_json(sparse_maps)))==S.visual_source_identity(sparse_maps)
     raw=S.JSON3.read(S.visual_source_to_json(object),Dict{String,Any})
     pop!(raw["payload"]["module"]["edges"])
@@ -190,8 +190,8 @@ end
     P=F.FinitePoset(Bool[1 1 1 1;0 1 0 1;0 0 1 1;0 0 0 1])
     for field in (C.QQField(),C.F2(),C.F3())
         one=reshape([C.coerce(field,1)],1,1); zero=reshape([C.coerce(field,0)],1,1)
-        good=M.PModule{C.coeff_type(field)}(P,ones(Int,4),Dict((1,2)=>one,(1,3)=>one,(2,4)=>one,(3,4)=>one);field)
-        bad=M.PModule{C.coeff_type(field)}(P,ones(Int,4),Dict((1,2)=>one,(1,3)=>one,(2,4)=>one,(3,4)=>zero);field)
+        good=M.PModule{C.coeff_type(field)}(P,ones(Int,4),Dict((1,2)=>one,(1,3)=>one,(2,4)=>one,(3,4)=>one))
+        bad=M.PModule{C.coeff_type(field)}(P,ones(Int,4),Dict((1,2)=>one,(1,3)=>one,(2,4)=>one,(3,4)=>zero))
         @test M.check_module(bad).valid
         @test !M.check_module_functoriality(bad).valid
         @test_throws Exception M.check_module_functoriality(bad;throw=true)
@@ -210,7 +210,7 @@ end
         L[u,v] |= L[u,k] && L[k,v]
     end
     stale=M.PModule{Rational{BigInt}}(F.FinitePoset(L),ones(Int,6),
-        Dict(edge=>reshape([big(1)//big(1)],1,1) for edge in cover);field=C.QQField())
+        Dict(edge=>reshape([big(1)//big(1)],1,1) for edge in cover))
     @test M.structure_map(stale;source=1,target=3)==ones(Rational{BigInt},1,1)
     stale.edge_maps[2,3][1,1]=0
     @test !M.check_module_functoriality(stale).valid

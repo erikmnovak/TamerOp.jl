@@ -409,7 +409,7 @@ end
     end
 
     P = chain_poset(2)
-    finite = MD.PModule{QQ}(P,[1,1],Dict((1,2)=>reshape(QQ[1],1,1));field=CM.QQField())
+    finite = MD.PModule{QQ}(P,[1,1],Dict((1,2)=>reshape(QQ[1],1,1)))
     @test_throws ArgumentError V.inspection_session(finite; slice=line)
     finite_session = V.inspection_session(finite)
     try
@@ -456,7 +456,7 @@ end
         pi = EC.GridEncodingMap(P, ([-1//1,left,right],[-1//1,left,right]))
         dims = [0,0,0,0,1,0,0,0,0]
         maps = Dict(edge => zeros(QQ,dims[edge[2]],dims[edge[1]]) for edge in FF.cover_edges(P))
-        module_on_grid = MD.PModule{QQ}(P,dims,maps;field=CM.QQField())
+        module_on_grid = MD.PModule{QQ}(P,dims,maps)
         enc = RES.EncodingResult(P,module_on_grid,EC.compile_encoding(P,pi))
         s = V.inspection_session(enc;box=([-1,-1],[3,3]),slice=line)
         try
@@ -496,7 +496,7 @@ end
     # Geometry outside a represented grid cannot silently become zero space.
     P = FF.ProductOfChainsPoset((2,2))
     constant_module = MD.PModule{QQ}(P,ones(Int,4),
-        Dict(edge => reshape(QQ[1],1,1) for edge in FF.cover_edges(P));field=CM.QQField())
+        Dict(edge => reshape(QQ[1],1,1) for edge in FF.cover_edges(P)))
     pi = EC.GridEncodingMap(P,([0,2],[0,2]))
     grid_enc = RES.EncodingResult(P,constant_module,EC.compile_encoding(P,pi))
     unknown = V.inspection_session(grid_enc;box=([-1,-1],[3,3]))
@@ -587,7 +587,7 @@ end
         [BitVector() for _ in regions],regions,[(-1,0),(1//2,1//2),(2,1)])
     P = chain_poset(3)
     M = MD.PModule{QQ}(P,[0,1,0],
-        Dict((1,2)=>zeros(QQ,1,0),(2,3)=>zeros(QQ,0,1));field=CM.QQField())
+        Dict((1,2)=>zeros(QQ,1,0),(2,3)=>zeros(QQ,0,1)))
     half_open = RES.EncodingResult(P,M,EC.compile_encoding(P,pi))
     strict = V.inspection_session(half_open;box=([-1,-1],[2,2]),
         slice=(basepoint=(0,0),direction=(1,1)))
@@ -773,7 +773,7 @@ end
     K = CM.coeff_type(field)
     P = FF.FinitePoset(reshape(Bool[true], 1, 1))
     pi = EC.GridEncodingMap(P, ([0.0], [0.0]))
-    M = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
+    M = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}())
     Z = MD.zero_pmodule(P; field=field)
     opts = OPT.InvariantOptions(box=([0.0, 0.0], [1.0, 1.0]), threads=false)
     arr = F2D.fibered_arrangement_2d(pi, opts; precompute=:none, threads=false)
@@ -813,7 +813,7 @@ end
     for field in FIELDS_FULL
         K = CM.coeff_type(field)
         M = MD.PModule{K}(P, [2, 2, 1],
-            Dict((1, 2) => K[1 0; 0 0], (2, 3) => K[0 1]); field=field)
+            Dict((1, 2) => K[1 0; 0 0], (2, 3) => K[0 1]))
         for store_zeros in (false, true)
             result = Inv.rank_invariant(M, OPT.InvariantOptions(threads=false); store_zeros=store_zeros)
             @test haskey(result, (1, 3)) == store_zeros
@@ -995,8 +995,7 @@ end
     FG = FZ.Flange(2,
                    [FZ.IndFlat(face, (0, 0); id=:U1)],
                    [FZ.IndInj(face, (1, 1); id=:D1)],
-                   reshape([CM.coerce(qq, 1)], 1, 1);
-                   field=qq)
+                   reshape([CM.coerce(qq, 1)], 1, 1))
 
     Qmap = FF.ProductOfChainsPoset((2, 2))
     Pmap = FF.ProductOfChainsPoset((2, 2))
@@ -2140,7 +2139,7 @@ end
     for index_sign in (-1,1), coordinate_sign in (-1,1)
         P = FF.ProductOfChainsPoset((2,2); orientation=(index_sign,1))
         M = MD.PModule{QQ}(P, ones(Int,4),
-            Dict(edge => ones(QQ,1,1) for edge in FF.cover_edges(P)); field=CM.QQField())
+            Dict(edge => ones(QQ,1,1) for edge in FF.cover_edges(P)))
         pi = EC.GridEncodingMap(P, ([0,2],[0,2]); orientation=(coordinate_sign,1))
         enc = RES.EncodingResult(P,M,EC.compile_encoding(P,pi))
         start_x, end_x = index_sign == 1 ? (0,2coordinate_sign) : (2coordinate_sign,0)
@@ -2416,7 +2415,7 @@ end
     face = FZ.Face(2, [false, false])
     field = CM.QQField()
     flange = FZ.Flange(2, [FZ.IndFlat(face, (0,0); id=:U)],
-        [FZ.IndInj(face, (2,2); id=:D)], reshape([CM.coerce(field, 1)], 1, 1); field=field)
+        [FZ.IndInj(face, (2,2); id=:D)], reshape([CM.coerce(field, 1)], 1, 1))
     P, H, pi = ZE.encode_from_flange(flange)
     enc = RES.EncodingResult(P, TO.pmodule_from_fringe(H), EC.compile_encoding(P, pi))
     inv = TamerOp.invariant(enc; which=:rank_invariant)
@@ -2521,7 +2520,7 @@ end
     for field in FIELDS_FULL
         K = CM.coeff_type(field)
         M = MD.PModule{K}(P, ones(Int, 4),
-            Dict(edge => reshape(K[1], 1, 1) for edge in expected_edges); field=field)
+            Dict(edge => reshape(K[1], 1, 1) for edge in expected_edges))
         diagram = V.visual_spec(M; kind=:hasse)
         @test diagram.metadata.dimensions == ones(Int, 4)
         direct = V.visual_spec(M; kind=:module_inspector, pair=(4, 1)).metadata.inspection
@@ -2548,7 +2547,7 @@ end
         injection = reshape(K[1, 0], 2, 1)
         projection = K[0 1]
         M = MD.PModule{K}(P, [1, 2, 1],
-            Dict((1, 2) => injection, (2, 3) => projection); field=field)
+            Dict((1, 2) => injection, (2, 3) => projection))
         @test V.visual_spec(M).kind == :hasse
         @test Set(V.available_visuals(M)) == Set((:hasse, :module_inspector, :rank_section, :generalized_rank))
         cases = [
@@ -2585,7 +2584,7 @@ end
         @test MD.structure_map(M; source=1, target=2) == injection
 
         A = K[1 1; 1 -1]
-        N = MD.PModule{K}(chain_poset(2), [2, 2], Dict((1, 2) => A); field=field)
+        N = MD.PModule{K}(chain_poset(2), [2, 2], Dict((1, 2) => A))
         # The determinant is -2, so only characteristic 2 drops rank.
         expected_rank = field isa CM.PrimeField && field.p == 2 ? 1 : 2
         char_spec = V.visual_spec(N; kind=:module_inspector, pair=(1, 2))
@@ -2598,7 +2597,7 @@ end
     # Exact rational coefficients remain exact in the retained matrix and text.
     field = CM.QQField()
     A = reshape(QQ[1//3], 1, 1)
-    M = MD.PModule{QQ}(chain_poset(2), [1, 1], Dict((1, 2) => A); field=field)
+    M = MD.PModule{QQ}(chain_poset(2), [1, 1], Dict((1, 2) => A))
     spec = V.visual_spec(M; kind=:module_inspector, pair=(1, 2))
     @test spec.metadata.inspection.matrix == A
     table = only(l for l in last(spec.panels).layers if l isa V.MatrixLayer)
@@ -2610,7 +2609,7 @@ end
     for field in FIELDS_FULL
         K = CM.coeff_type(field)
         M = MD.PModule{K}(chain_poset(3), [0, 2, 0], Dict(
-            (1, 2) => zeros(K, 2, 0), (2, 3) => zeros(K, 0, 2)); field=field)
+            (1, 2) => zeros(K, 2, 0), (2, 3) => zeros(K, 0, 2)))
         for (pair, shape, nullity) in (((1, 2), (2, 0), 0),
                                       ((2, 3), (0, 2), 2),
                                       ((1, 3), (0, 0), 0),
@@ -2625,7 +2624,7 @@ end
             @test size(table.entries) == shape
             @test V.check_visual_spec(spec).valid
         end
-        empty = MD.PModule{K}(chain_poset(0), Int[], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
+        empty = MD.PModule{K}(chain_poset(0), Int[], Dict{Tuple{Int,Int},Matrix{K}}())
         @test isempty(V.visual_spec(empty; kind=:hasse).metadata.dimensions)
         @test V.visual_spec(empty; kind=:module_inspector).metadata.inspection.kind == :overview
     end
@@ -2633,7 +2632,7 @@ end
     for i in 1:14
         A[i, i] = 1
     end
-    M = MD.PModule{QQ}(chain_poset(2), [15, 14], Dict((1, 2) => A); field=CM.QQField())
+    M = MD.PModule{QQ}(chain_poset(2), [15, 14], Dict((1, 2) => A))
     spec = V.visual_spec(M; kind=:module_inspector, pair=(1, 2), matrix_limit=(3, 4))
     selected = spec.metadata.inspection
     @test selected.matrix == A
@@ -2701,7 +2700,7 @@ end
     P = FF.ProductOfChainsPoset((2, 2))
     grid = EC.GridEncodingMap(P, ([0, 2], [1, 4]); orientation=(-1, 1))
     constant_module = MD.PModule{QQ}(P, ones(Int, 4),
-        Dict(edge => reshape(QQ[1], 1, 1) for edge in FF.cover_edges(P)); field=CM.QQField())
+        Dict(edge => reshape(QQ[1], 1, 1) for edge in FF.cover_edges(P)))
     grid_enc = RES.EncodingResult(P, constant_module, EC.compile_encoding(P, grid))
     @test V.visual_spec(grid_enc; kind=:module_inspector, point=(1, 1)).metadata.inspection.kind == :outside
     extreme = V.visual_spec(grid_enc; kind=:module_inspector, point=(typemin(Int), 1))
@@ -2787,7 +2786,7 @@ end
         @test !V.check_visual_spec(bad_shape).valid
     end
     M = MD.PModule{QQ}(chain_poset(2), [1, 1],
-        Dict((1, 2) => reshape(QQ[1//3], 1, 1)); field=CM.QQField())
+        Dict((1, 2) => reshape(QQ[1//3], 1, 1)))
     inspector = V.visual_spec(M; kind=:module_inspector, pair=(1, 2))
     @test !inspector.interaction.hover && !inspector.interaction.clicks
     @test V.check_visual_request(M; kind=:hasse).construction_cost.map_queries == :none
@@ -2848,7 +2847,7 @@ end
     H = FF.FringeModule{QQ}(P,
         [FF.Upset(P, trues(3)), FF.Upset(P, BitVector([false, true, true]))],
         [FF.Downset(P, BitVector([true, true, false])), FF.Downset(P, trues(3))],
-        QQ[1 0; 0 1]; field=CM.QQField())
+        QQ[1 0; 0 1])
     M = TOA.pmodule_from_fringe(H)
     enc = RES.EncodingResult(P, M, nothing; H)
     @test TamerOp.encoding_presentation(enc) === H
@@ -2868,7 +2867,7 @@ end
 
     otherP = chain_poset(3)
     wrong_base = FF.FringeModule{QQ}(otherP, [FF.Upset(otherP, trues(3))],
-        [FF.Downset(otherP, trues(3))], reshape(QQ[1], 1, 1); field=CM.QQField())
+        [FF.Downset(otherP, trues(3))], reshape(QQ[1], 1, 1))
     wrong_field = FF.change_field(H, CM.PrimeField(3))
     for absent in (
         RES.EncodingResult(P, M, nothing),
@@ -2981,7 +2980,7 @@ end
     H = FF.FringeModule{QQ}(P,
         [FF.Upset(P, trues(3)), FF.Upset(P, BitVector([false, true, true]))],
         [FF.Downset(P, BitVector([true, true, false])), FF.Downset(P, trues(3))],
-        QQ[1 0; 0 1]; field=CM.QQField())
+        QQ[1 0; 0 1])
     expected = (((1, 2), reshape(QQ[1, 0], 2, 1)),
                 ((2, 3), QQ[0 1]), ((1, 3), zeros(QQ, 1, 1)),
                 ((2, 2), QQ[1 0; 0 1]))
@@ -3030,7 +3029,7 @@ end
     @test IR.presentation_summary(only(limited.metadata.stalks)).dimension == 1
     @test V.check_visual_spec(limited).valid
 
-    empty = FF.FringeModule{QQ}(P, FF.Upset[], FF.Downset[], zeros(QQ, 0, 0); field=CM.QQField())
+    empty = FF.FringeModule{QQ}(P, FF.Upset[], FF.Downset[], zeros(QQ, 0, 0))
     empty_spec = V.visual_spec(empty; vertex=1, basis=true)
     @test IR.presentation_summary(only(empty_spec.metadata.stalks)).dimension == 0
     @test size(IR.image_basis(only(empty_spec.metadata.stalks))) == (0, 0)
@@ -3042,7 +3041,7 @@ end
         K = CM.coeff_type(field)
         scalar = reshape(K[-1], 1, 1)
         constant = FF.FringeModule{K}(P, [FF.Upset(P, trues(3))],
-            [FF.Downset(P, trues(3))], scalar; field)
+            [FF.Downset(P, trues(3))], scalar)
         coefficient_spec = V.visual_spec(constant; vertex=2)
         full = only(p for p in coefficient_spec.panels if p.title == "Full coefficient matrix Phi")
         expected_text = field isa CM.QQField ? "-1" : string(only(scalar))
@@ -3071,7 +3070,7 @@ end
     P = FF.ProductOfChainsPoset((2, 2))
     grid = EC.GridEncodingMap(P, ([0, 2], [1, 4]); orientation=(-1, 1))
     H = FF.FringeModule{QQ}(P, [FF.Upset(P, trues(4))],
-        [FF.Downset(P, trues(4))], reshape(QQ[1], 1, 1); field=CM.QQField())
+        [FF.Downset(P, trues(4))], reshape(QQ[1], 1, 1))
     grid_enc = RES.EncodingResult(P, TOA.pmodule_from_fringe(H), EC.compile_encoding(P, grid); H)
     outside = V.visual_spec(grid_enc; kind=:presentation_inspector, point=(1, 1))
     @test outside.metadata.relation == :outside
@@ -3178,7 +3177,7 @@ end
     flange = FZ.Flange(2,
         [FZ.IndFlat(face, (0, 0); id=:U)],
         [FZ.IndInj(face, (2, 2); id=:D)],
-        reshape(QQ[1], 1, 1); field)
+        reshape(QQ[1], 1, 1))
     integer_enc = TamerOp.encode(flange; backend=:zn)
 
     # This band is genuinely non-axis-aligned, so the PL test cannot pass by
@@ -3265,7 +3264,7 @@ end
     # a three-parameter classifier does not imply a planar support picture.
     P = FF.ProductOfChainsPoset((1, 1, 1))
     H = FF.FringeModule{QQ}(P, [FF.Upset(P, trues(1))],
-        [FF.Downset(P, trues(1))], reshape(QQ[1], 1, 1); field=CM.QQField())
+        [FF.Downset(P, trues(1))], reshape(QQ[1], 1, 1))
     M = TOA.pmodule_from_fringe(H)
     raw_classifier = EC.GridEncodingMap(P, ([0], [0], [0]))
     enc = RES.EncodingResult(P, M, EC.compile_encoding(P, raw_classifier); H)
@@ -3288,7 +3287,7 @@ end
 
 # A function boundary keeps LLVM from optimizing five field implementations
 # into one very large test thunk; the package uses ordinary compilation.
-@noinline function _check_linked_inspection_field(field, ::Type{K}) where {K}
+@noinline function _check_linked_inspection_field(::Type{K}) where {K}
     V = TamerOp.Visualization
     P = chain_poset(3)
     # The two intervals [1,2] and [2,3] have dimensions 1,2,1.
@@ -3296,7 +3295,7 @@ end
     H = FF.FringeModule{K}(P,
         [FF.Upset(P, BitVector([1,1,1])), FF.Upset(P, BitVector([0,1,1]))],
         [FF.Downset(P, BitVector([1,1,0])), FF.Downset(P, BitVector([1,1,1]))],
-        K[1 0; 0 1]; field)
+        K[1 0; 0 1])
     M = TOA.pmodule_from_fringe(H)
     enc = RES.EncodingResult(P, M, nothing; H)
     session = TamerOp.inspection_session(enc; cache_limit=2)
@@ -3355,14 +3354,14 @@ end
 
 @testset "A37 linked inspection keeps maps and field semantics" begin
     for field in FIELDS_FULL
-        _check_linked_inspection_field(field, CM.coeff_type(field))
+        _check_linked_inspection_field(CM.coeff_type(field))
     end
 end
 
 @testset "A37 selection transactions and finite-only contracts" begin
     V = TamerOp.Visualization
     P = chain_poset(2)
-    M = MD.PModule{QQ}(P, [1,1], Dict((1,2) => reshape(QQ[1],1,1)); field=CM.QQField())
+    M = MD.PModule{QQ}(P, [1,1], Dict((1,2) => reshape(QQ[1],1,1)))
     s = TamerOp.inspection_session(M)
     @test V.inspection_summary(s).supported_views == (:module, :rank_from, :rank_to)
     @test TamerOp.available_visuals(s) == (:linked_inspector,)
@@ -3768,7 +3767,7 @@ end
     P = FF.ProductOfChainsPoset((2, 2))
     grid = EC.GridEncodingMap(P, ([0, 2], [1, 4]); orientation=(-1, 1))
     U, D = FF.Upset(P, trues(4)), FF.Downset(P, trues(4))
-    H = FF.FringeModule{QQ}(P, [U, U], [D, D], QQ[1 0; 0 1]; field=CM.QQField())
+    H = FF.FringeModule{QQ}(P, [U, U], [D, D], QQ[1 0; 0 1])
     enc = RES.EncodingResult(P, TOA.pmodule_from_fringe(H), EC.compile_encoding(P, grid); H)
     s = TamerOp.inspection_session(enc; box=([-3, 0], [2, 5]), cache_limit=16)
     prepared = V._inspection_scene(s)
@@ -3860,7 +3859,7 @@ end
 @testset "A37 failed listeners do not stop later listeners or cleanup" begin
     V = TamerOp.Visualization
     P = chain_poset(2)
-    M = MD.PModule{QQ}(P, [1, 1], Dict((1,2) => reshape(QQ[1], 1, 1)); field=CM.QQField())
+    M = MD.PModule{QQ}(P, [1, 1], Dict((1,2) => reshape(QQ[1], 1, 1)))
     s = TamerOp.inspection_session(M)
     observed = Int[]
     failed = V._on_inspection(s, changed -> V.reset_inspection!(changed))
@@ -3883,7 +3882,7 @@ end
 @testset "A37 zero-capacity and evicted algebra caches" begin
     V = TamerOp.Visualization
     P = chain_poset(2)
-    M = MD.PModule{QQ}(P, [1, 1], Dict((1,2) => reshape(QQ[1], 1, 1)); field=CM.QQField())
+    M = MD.PModule{QQ}(P, [1, 1], Dict((1,2) => reshape(QQ[1], 1, 1)))
     uncached = TamerOp.inspection_session(M; cache_limit=0)
     for _ in 1:2
         V.select_inspection!(uncached; pair=(1, 2))

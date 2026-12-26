@@ -159,7 +159,7 @@ function _prepare_transport(x; sources=nothing,joint=nothing,comparison=nothing,
         issues=String[];_append_visual_request_issues!(issues,f,:morphism_inspector)
         isempty(issues) || throw(ArgumentError(join(issues," ")))
         v=_algebra_morphism_validation(f)
-        ranks=[FieldLinAlg.rank(f.dom.field,Modules.component(f,q)) for q in 1:nvertices(base)]
+        ranks=[FieldLinAlg.rank(Modules.component(f,q)) for q in 1:nvertices(base)]
         iso=v.valid && all(q->ranks[q]==f.dom.dims[q]==f.cod.dims[q],1:nvertices(base))
         validation=(;v...,component_ranks=ranks,isomorphism=iso)
     end

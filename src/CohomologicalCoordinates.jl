@@ -241,7 +241,7 @@ function toroidal_coordinates(source::DataIngestion.FilteredComplex;scale,
         end
     end
     periods=gauged-K.(D0)*values
-    FieldLinAlg.rank_dim(field,periods)==size(A,2) ||
+    FieldLinAlg.rank(periods)==size(A,2) ||
         throw(ArgumentError("Selected cocycles must be independent nonzero cohomology classes at this scale."))
     p=(;construction=:integral_harmonic_coordinates,lift=method,
         solver=:grounded_weighted_sparse_cholesky,gauge=:one_zero_potential_per_component,

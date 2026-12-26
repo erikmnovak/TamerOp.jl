@@ -5,7 +5,7 @@ function _lifecycle_interval(F, n=3)
     P = FF.ProductOfChainsPoset((n,))
     dims = vcat(0, ones(Int,n-1))
     maps = Dict((i,i+1) => ones(K,dims[i+1],dims[i]) for i in 1:n-1)
-    M = MD.PModule{K}(P,dims,maps;field=F)
+    M = MD.PModule{K}(P,dims,maps)
     pi = TO.EncodingCore.GridEncodingMap(P,(collect(0:n-1),))
     return TO.EncodingResult(P,M,pi)
 end
@@ -83,7 +83,7 @@ Base.@noinline _lifecycle_alive(ref::WeakRef) = ref.value !== nothing
         F=CM.QQField(); K=CM.coeff_type(F); old=_lifecycle_interval(F)
         maps=Dict(e=>copy(old.M.edge_maps[e...]) for e in FF.cover_edges(old.P))
         maps[2,3].=0
-        new=MD.PModule{K}(old.P,copy(old.M.dims),maps;field=F)
+        new=MD.PModule{K}(old.P,copy(old.M.dims),maps)
         @test TO.multirank(old;sources=[2],targets=[3],cache=sc)==1
         @test TO.multirank(TO.EncodingResult(old.P,new,old.pi);sources=[2],targets=[3],cache=sc)==0
         @test TO.multirank(old;sources=[2],targets=[3],cache=sc)==1

@@ -10,5 +10,5 @@ end
 function _a125_zero_composite(field=TamerOp.CoreModules.QQField())
     K=TamerOp.CoreModules.coeff_type(field)
     P=TamerOp.FiniteFringe.FinitePoset(BitMatrix([i<=j for i in 1:3,j in 1:3]))
-    TamerOp.Modules.PModule{K}(P,[1,2,1],Dict((1,2)=>reshape(K[1,0],2,1),(2,3)=>reshape(K[0,1],1,2));field)
+    TamerOp.Modules.PModule{K}(P,[1,2,1],Dict((1,2)=>reshape(K[1,0],2,1),(2,3)=>reshape(K[0,1],1,2)))
 end

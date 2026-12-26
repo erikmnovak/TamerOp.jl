@@ -19,7 +19,7 @@ function D._rational_division_certificate(L::Vector{Matrix{CM.QQ}}, budget)
     J = CM.QQ[D._coefficient(CM.QQField(),rb[j,i]) for i in 1:d, j in 1:Hecke.nrows(rb)]
     # Check nilpotence in TamerOp's own multiplication table. The radical is
     # obtained by the regular trace pairing in characteristic zero.
-    nilindex = D._nilpotency_index(CM.QQField(),L,J)
+    nilindex = D._nilpotency_index(L, J)
     nilindex === nothing && error("Hecke returned a nonnilpotent radical.")
     S,_ = Hecke.quo(A,radical)
     Hecke.is_simple(S) || return nothing

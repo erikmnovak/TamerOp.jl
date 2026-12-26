@@ -499,7 +499,7 @@ end
                     @test unit[:,other_active[j]] * nf == unit[:,other_active[i]]
                     # The rank invariant cannot distinguish these modules:
                     # every comparable map in either module is injective.
-                    @test FL.rank(field,f) == FL.rank(field,nf) == length(active[i])
+                    @test FL.rank(f) == FL.rank(nf) == length(active[i])
                 end
                 for i in eachindex(points), j in eachindex(points), k in eachindex(points)
                     all(points[i] .<= points[j]) && all(points[j] .<= points[k]) || continue
@@ -518,16 +518,16 @@ end
                 right = MD.structure_map(M;source=q,target=r)
                 @test left == unit[:,1:1]
                 @test right == unit[:,2:2]
-                @test FL.rank(field,left) == 1
-                @test FL.rank(field,right) == 1
-                @test FL.rank(field,hcat(left,right)) == 2
+                @test FL.rank(left) == 1
+                @test FL.rank(right) == 1
+                @test FL.rank(hcat(left,right)) == 2
                 @test !FF.leq(P,p,q) && !FF.leq(P,q,p)
                 np,nq,nr = [EC.locate(rho,QQ[x,y];mode=mode)
                             for (x,y) in ((-1,1),(1,-1),(1,1))]
                 nleft = MD.structure_map(N;source=np,target=nr)
                 nright = MD.structure_map(N;source=nq,target=nr)
                 @test nleft == nright == unit[:,1:1]
-                @test FL.rank(field,hcat(nleft,nright)) == 1
+                @test FL.rank(hcat(nleft,nright)) == 1
             end
         end
     end

@@ -818,7 +818,29 @@ function _nullspace_from_pivots(R::_SparseRREF{K}, nvars::Int) where {K}
     return Z
 end
 
-function _sparse_rows(A::SparseMatrixCSC{K,Int}) where {K}
+# Sparse row elimination consumes each row. For a transposed matrix each
+# column already gives one such row, so copy only that column on demand.
+function _sparse_rows(A::Union{Transpose{<:Any,<:SparseMatrixCSC},Adjoint{<:Any,<:SparseMatrixCSC}})
+    M = parent(A)
+    eltype(M) === QQ && !all(isfinite, nonzeros(M)) &&
+        throw(ArgumentError("sparse elimination requires finite rational entries"))
+    return (_column_as_row(M, j) for j in axes(M, 2))
+end
+
+function _column_as_row(A::SparseMatrixCSC{K}, j) where {K}
+    indices = nzrange(A, j)
+    idx = sizehint!(Int[], length(indices))
+    val = sizehint!(K[], length(indices))
+    @inbounds for ptr in indices
+        v = nonzeros(A)[ptr]
+        iszero(v) && continue
+        push!(idx, rowvals(A)[ptr])
+        push!(val, v)
+    end
+    return SparseRow{K}(idx, val)
+end
+
+function _sparse_rows(A::SparseMatrixCSC{K}) where {K}
     m, n = size(A)
 
     row_nnz = zeros(Int, m)
@@ -839,6 +861,7 @@ function _sparse_rows(A::SparseMatrixCSC{K,Int}) where {K}
         for ptr in A.colptr[col]:(A.colptr[col + 1] - 1)
             r = A.rowval[ptr]
             v = A.nzval[ptr]
+            K === QQ && !isfinite(v) && throw(ArgumentError("sparse elimination requires finite rational entries"))
             if !iszero(v)
                 push!(rows_idx[r], col)
                 push!(rows_val[r], v)

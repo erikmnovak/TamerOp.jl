@@ -49,7 +49,7 @@ end
     region=PL.HPoly(2,Q[-1 0;0 -1;1 0;0 1],Q[0,0,2,2],nothing,falses(4),zero(Q))
     pi=PL.PLEncodingMap(2,[BitVector()],[BitVector()],[region],[(1,1)])
     P=TamerOp.FiniteFringe.FinitePoset(trues(1,1))
-    M=TamerOp.Modules.PModule{Q}(P,[1],Dict{Tuple{Int,Int},Matrix{Q}}();field=TamerOp.CoreModules.QQField())
+    M=TamerOp.Modules.PModule{Q}(P,[1],Dict{Tuple{Int,Int},Matrix{Q}}())
     enc=TamerOp.Results.EncodingResult(P,M,TamerOp.EncodingCore.compile_encoding(P,pi))
     a=TamerOp.parameter_atlas(enc;parameters=[(0,1),(1,0),(2,2),(3,3)],witnesses=true)
     @test getproperty.(V.atlas_states(a),:label)==[1,1,1,0]

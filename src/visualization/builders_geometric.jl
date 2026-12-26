@@ -128,7 +128,7 @@ function _geometric_betti(x,o)
     sum((big(ns[d])*ns[d+1] for d in 1:length(ns)-1);init=big(0))<=o.max_matrix_entries ||
         throw(ArgumentError("Active boundary ranks exceed max_matrix_entries; select invariant=:none or raise the budget."))
     K=CoreModules.coeff_type(o.field)
-    ranks=[FieldLinAlg.rank(o.field,K.(DataTypes.boundary_map(G;dim=d)[ids[d],ids[d+1]])) for d in 1:length(ns)-1]
+    ranks=[FieldLinAlg.rank(K.(DataTypes.boundary_map(G;dim=d)[ids[d],ids[d+1]])) for d in 1:length(ns)-1]
     padded=vcat(0,ranks,0)
     return [ns[d]-padded[d]-padded[d+1] for d in eachindex(ns)]
 end

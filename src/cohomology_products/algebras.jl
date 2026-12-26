@@ -63,15 +63,13 @@ end
 with `cohomology_algebra`; use `dimensions`, `cup_product`, `cup_unit`, and
 `cup_product_matrix`. Missing degrees above the stored range are zero, not
 unknown. A supplied algebra is not asserted to be realizable by a space."""
-struct CohomologyAlgebra{K,F}
+struct CohomologyAlgebra{K} <: _CoefficientObject{K}
     dims::Vector{Int}
     products::Dict{Tuple{Int,Int},Matrix{K}}
     unit::Vector{K}
-    field::F
     cochains::Union{Nothing,_SimplicialCochains{K}}
 end
 
-field(A::CohomologyAlgebra)=A.field
 dimensions(A::CohomologyAlgebra)=copy(A.dims)
 _hdim(A,d)=0<=d<length(A.dims) ? A.dims[d+1] : 0
 """Coordinates of the multiplicative identity in degree zero."""
@@ -190,7 +188,7 @@ function cohomology_algebra(ds::AbstractVector,products::AbstractDict;unit,
         _spend!(w;entries=length(M));tables[(p,q)]=Matrix{K}(_cup_coefficients(F,M))
     end
     unit isa AbstractVector && length(unit)==dims[1] || throw(ArgumentError("unit must be a degree-zero vector"))
-    A=CohomologyAlgebra(dims,tables,Vector{K}(_cup_coefficients(F,unit)),F,nothing)
+    A=CohomologyAlgebra(dims,tables,Vector{K}(_cup_coefficients(F,unit)),nothing)
     _cup_report(_algebra_issues(A,w),true);A
 end
 

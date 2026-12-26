@@ -17,7 +17,7 @@ function _a50_interval_sum(Q,supports,field)
     K = CM.coeff_type(field)
     active = [findall(I -> v in I,supports) for v in 1:FF.nvertices(Q)]
     return MD.PModule{K}(Q,length.(active),Dict((u,v) =>
-        K[i == j for i in active[v],j in active[u]] for (u,v) in FF.cover_edges(Q));field)
+        K[i == j for i in active[v],j in active[u]] for (u,v) in FF.cover_edges(Q)))
 end
 
 # The common centralizer of Ts is End of this subspace representation: coordinate
@@ -27,7 +27,7 @@ function _a50_centralizer(field,Ts;Q=_a50_star(length(Ts)+3))
     E,Z = CM.eye(field,n),zeros(K,n,n)
     maps = [vcat(E,Z),vcat(Z,E),vcat(E,E),[vcat(E,K.(T)) for T in Ts]...]
     return MD.PModule{K}(Q,[fill(n,length(maps));2n],
-        Dict((j,length(maps)+1) => A for (j,A) in enumerate(maps));field)
+        Dict((j,length(maps)+1) => A for (j,A) in enumerate(maps)))
 end
 
 function _a50_conjugate(M,rng=MersenneTwister(501))
@@ -38,9 +38,9 @@ function _a50_conjugate(M,rng=MersenneTwister(501))
         i,j = randperm(rng,size(C,1))[1:2]
         C[i,:] .+= K(rand(rng,-2:2)).*C[j,:]
     end
-    inverses = [FL.solve_fullcolumn(M.field,C,CM.eye(M.field,size(C,1))) for C in Cs]
+    inverses = [FL.solve_fullcolumn(C,CM.eye(M.field,size(C,1))) for C in Cs]
     return MD.PModule{K}(M.Q,copy(M.dims),Dict((u,v) => sparse(Cs[v]*M.edge_maps[u,v]*inverses[u])
-        for (u,v) in FF.cover_edges(M.Q));field=M.field)
+        for (u,v) in FF.cover_edges(M.Q)))
 end
 
 function _a50_reconstruction(r)
@@ -72,7 +72,7 @@ end
     for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(5),CM.Fp(101))
         K = CM.coeff_type(field); Q = _a50_star(3)
         N = MD.PModule{K}(Q,[1,1,1,2],Dict((1,4)=>reshape(K[1,0],2,1),
-            (2,4)=>reshape(K[0,1],2,1),(3,4)=>reshape(K[1,1],2,1));field)
+            (2,4)=>reshape(K[0,1],2,1),(3,4)=>reshape(K[1,1],2,1)))
         @test D.is_indecomposable(N)
         @test !TamerOp.IntervalDecompositions.is_interval_decomposable(N)
         M = _a50_conjugate(MD.direct_sum(MD.direct_sum(N,N),
@@ -171,7 +171,7 @@ end
         K = CM.coeff_type(field); Q = _a50_star(2)
         for a in 0:field.p^2-1,b in 0:field.p^2-1
             M = MD.PModule{K}(Q,[1,1,2],Dict((1,3)=>reshape(K.(digits(a;base=field.p,pad=2)),2,1),
-                (2,3)=>reshape(K.(digits(b;base=field.p,pad=2)),2,1));field)
+                (2,3)=>reshape(K.(digits(b;base=field.p,pad=2)),2,1)))
             r = D.indecomposable_decomposition(M;witnesses=true)
             @test D.is_indecomposable(r) == !_a50_has_idempotent(M)
             @test all(!_a50_has_idempotent(N) for N in D.indecomposable_summands(r))
@@ -223,14 +223,14 @@ end
         R = FF.FinitePoset(Bool[FF.leq(Q,perm[u],perm[v]) for u in eachindex(perm),v in eachindex(perm)])
         K = CM.coeff_type(field)
         relabeled = MD.PModule{K}(R,M.dims[perm],Dict((u,v) => Matrix(M.edge_maps[perm[u],perm[v]])
-            for (u,v) in FF.cover_edges(R));field)
+            for (u,v) in FF.cover_edges(R)))
         @test sort(D.summand_dimensions(D.bipath_decomposition(relabeled))) == sort([d[perm] for d in expected])
         # Equal arm barcodes: two surjections from bottom k^2 with either equal
         # or transverse kernels, zero top. Their glued decompositions differ.
         K = CM.coeff_type(field); P = _a50_bipath(1,1)
         common = Dict((1,2)=>reshape(K[1,0],1,2),(2,4)=>zeros(K,0,1),(3,4)=>zeros(K,0,1))
-        A = MD.PModule{K}(P,[2,1,1,0],merge(common,Dict((1,3)=>reshape(K[1,0],1,2)));field)
-        B = MD.PModule{K}(P,[2,1,1,0],merge(common,Dict((1,3)=>reshape(K[0,1],1,2)));field)
+        A = MD.PModule{K}(P,[2,1,1,0],merge(common,Dict((1,3)=>reshape(K[1,0],1,2))))
+        B = MD.PModule{K}(P,[2,1,1,0],merge(common,Dict((1,3)=>reshape(K[0,1],1,2))))
         @test sort(D.summand_dimensions(D.bipath_decomposition(A))) == sort([[1,1,1,0],[1,0,0,0]])
         @test sort(D.summand_dimensions(D.bipath_decomposition(B))) == sort([[1,1,0,0],[1,0,1,0]])
     end

@@ -35,7 +35,7 @@ end
         basis=[C.coerce.(Ref(field),[1 i;0 1]) for i in 1:4]
         inverse=[C.coerce.(Ref(field),[1 -i;0 1]) for i in 1:4]
         maps=Dict((u,v)=>basis[v]*inverse[u] for (u,v) in FF.cover_edges(P))
-        changed=MO.PModule{C.coeff_type(field)}(P,fill(2,4),maps;field)
+        changed=MO.PModule{C.coeff_type(field)}(P,fill(2,4),maps)
         @test MO.module_path_witness(changed)===nothing
         @test MO.structure_map(changed;source=1,target=4)==basis[4]*inverse[1]
         # Random acyclic relations, closed independently, with non-topological IDs.
@@ -47,7 +47,7 @@ end
             permutation=randperm(rng,n);L=L[permutation,permutation]
             Q=FF.FinitePoset(L);edges=collect(FF.cover_edges(Q))
             values=Dict(e=>reshape([C.coerce(field,rand(rng,0:3))],1,1) for e in edges)
-            candidate=MO.PModule{C.coeff_type(field)}(Q,ones(Int,n),values;field)
+            candidate=MO.PModule{C.coeff_type(field)}(Q,ones(Int,n),values)
             valid=true
             for u in 1:n,v in 1:n
                 paths=_a99_all_paths(edges,u,v)
@@ -63,7 +63,7 @@ end
     L=Bool[1 1 1 1 1;0 1 0 0 1;0 0 1 1 1;0 0 0 1 1;0 0 0 0 1]
     P=FF.FinitePoset(L);maps=Dict(e=>ones(C.QQ,1,1) for e in FF.cover_edges(P))
     maps[4,5].=2
-    M=MO.PModule{C.QQ}(P,ones(Int,5),maps;field=C.QQField())
+    M=MO.PModule{C.QQ}(P,ones(Int,5),maps)
     w=MO.module_path_witness(M)
     @test w!==nothing
     @test sort([length(w.first_path),length(w.second_path)])==[3,4]

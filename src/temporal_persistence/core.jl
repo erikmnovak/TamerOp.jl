@@ -39,7 +39,7 @@ Use `temporal_barcode`, `temporal_map`, `temporal_source`, `temporal_cycle` and
 `spatiotemporal_landscape` to inspect it. Sources and returned mathematical
 objects are read only. Repeated time labels remain distinct occurrences.
 """
-struct TemporalPersistenceResult{K,F}
+struct TemporalPersistenceResult{K} <: _CoefficientObject{K}
     module_object::Modules.PModule{K}
     times::Vector{Rational{BigInt}}
     scales::Vector{Rational{BigInt}}
@@ -49,7 +49,6 @@ struct TemporalPersistenceResult{K,F}
     homology::Union{Nothing,Matrix{Any}}
     active::Matrix{Vector{Int}}
     degree::Int
-    field::F
     provenance::NamedTuple
     budget::TemporalBudget
 end
@@ -93,7 +92,7 @@ function temporal_cycle(r::TemporalPersistenceResult;scale_index,interval,occurr
     K=coeff_type(r.field);x=r.sources[i];counts=DataTypes.cell_counts(x.complex)
     n=r.degree<length(counts) ? counts[r.degree+1] : 0
     coeffs=zeros(K,n);coeffs[r.active[i,j]]=vec(ChainComplexes.homology_representative(r.homology[i,j],v))
-    c=DataIngestion.SourceChain(x,coeffs,r.degree,(r.scales[j],),r.field,:cycle,
+    c=DataIngestion.SourceChain(x,coeffs,r.degree,(r.scales[j],),:cycle,
         (;choice=:compatible_zigzag_interval,interval,occurrence=i,scale_index=j,canonical=false))
     DataIngestion.check_source_chain(c;throw=true);c
 end

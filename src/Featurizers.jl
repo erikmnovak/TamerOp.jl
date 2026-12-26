@@ -148,8 +148,8 @@ end
 
 Cache wrapper for module-only featurizers (`RankGridSpec`).
 """
-struct ModuleInvariantCache{K,F<:AbstractCoeffField,MatT<:AbstractMatrix{K}} <: AbstractInvariantCache
-    M::PModule{K,F,MatT}
+struct ModuleInvariantCache{K,MatT<:AbstractMatrix{K}} <: AbstractInvariantCache
+    M::PModule{K,MatT}
     opts::InvariantOptions
     threads::Bool
     level::Symbol
@@ -161,8 +161,8 @@ end
 Dedicated cache object for restricted-Hilbert-driven computations on `(M, pi)`.
 This is currently used by `EulerSurfaceSpec` transforms.
 """
-struct RestrictedHilbertInvariantCache{K,F<:AbstractCoeffField,MatT<:AbstractMatrix{K},PiT} <: AbstractInvariantCache
-    M::PModule{K,F,MatT}
+struct RestrictedHilbertInvariantCache{K,MatT<:AbstractMatrix{K},PiT} <: AbstractInvariantCache
+    M::PModule{K,MatT}
     pi::PiT
     opts::InvariantOptions
     threads::Bool
@@ -205,8 +205,8 @@ end
 Cache wrapper for featurizers that require both `(M, pi)`.
 It owns per-sample typed memo tables for slice plans and projected caches.
 """
-mutable struct EncodingInvariantCache{K,F<:AbstractCoeffField,MatT<:AbstractMatrix{K},PiT} <: AbstractInvariantCache
-    M::PModule{K,F,MatT}
+mutable struct EncodingInvariantCache{K,MatT<:AbstractMatrix{K},PiT} <: AbstractInvariantCache
+    M::PModule{K,MatT}
     pi::PiT
     opts::InvariantOptions
     threads::Bool
@@ -4403,20 +4403,20 @@ end
     return level == :auto ? :all : level
 end
 
-function build_cache(M::PModule{K,F,MatT};
+function build_cache(M::PModule{K,MatT};
                      opts::InvariantOptions=InvariantOptions(),
                      level::Symbol=:auto,
-                     threaded::Bool=true) where {K,F<:AbstractCoeffField,MatT<:AbstractMatrix{K}}
+                     threaded::Bool=true) where {K,MatT<:AbstractMatrix{K}}
     _validate_cache_level(level)
     opts0 = opts
-    return ModuleInvariantCache{K,F,MatT}(M, opts0, threaded, level)
+    return ModuleInvariantCache{K,MatT}(M, opts0, threaded, level)
 end
 
-function build_cache(M::PModule{K,F,MatT}, pi;
+function build_cache(M::PModule{K,MatT}, pi;
                      opts::InvariantOptions=InvariantOptions(),
                      level::Symbol=:auto,
                      threaded::Bool=true,
-                     cache=:auto) where {K,F<:AbstractCoeffField,MatT<:AbstractMatrix{K}}
+                     cache=:auto) where {K,MatT<:AbstractMatrix{K}}
     _validate_cache_level(level)
     opts0 = opts
     session_cache = _resolve_workflow_session_cache(cache)
@@ -4424,7 +4424,7 @@ function build_cache(M::PModule{K,F,MatT}, pi;
     if spcache === nothing
         spcache = SlicePlanCache()
     end
-    return EncodingInvariantCache{K,F,MatT,typeof(pi)}(
+    return EncodingInvariantCache{K,MatT,typeof(pi)}(
         M,
         pi,
         opts0,
@@ -4443,16 +4443,16 @@ function build_cache(M::PModule{K,F,MatT}, pi;
 end
 
 function build_restricted_hilbert_cache(
-    M::PModule{K,F,MatT},
+    M::PModule{K,MatT},
     pi;
     opts::InvariantOptions=InvariantOptions(),
     level::Symbol=:auto,
     threaded::Bool=true,
-) where {K,F<:AbstractCoeffField,MatT<:AbstractMatrix{K}}
+) where {K,MatT<:AbstractMatrix{K}}
     _validate_cache_level(level)
     opts0 = opts
     h = Invariants.restricted_hilbert(M)
-    return RestrictedHilbertInvariantCache{K,F,MatT,typeof(pi)}(
+    return RestrictedHilbertInvariantCache{K,MatT,typeof(pi)}(
         M, pi, opts0, threaded, level, h
     )
 end
@@ -4628,12 +4628,12 @@ function _build_resolution_measure_cache(obj,
     return _build_resolution_measure_cache(obj, agg; opts=opts, level=level, threaded=threaded, cache=cache)
 end
 
-function build_cache(M::PModule{K,F,MatT},
+function build_cache(M::PModule{K,MatT},
                      spec::AbstractFeaturizerSpec;
                      opts::InvariantOptions=InvariantOptions(),
                      level::Symbol=:auto,
                      threaded::Bool=true,
-                     cache=:auto) where {K,F<:AbstractCoeffField,MatT<:AbstractMatrix{K}}
+                     cache=:auto) where {K,MatT<:AbstractMatrix{K}}
     supports(spec, M) || throw(ArgumentError("build_cache: sample is unsupported for $(typeof(spec))"))
     if spec isa BettiTableSpec || spec isa BassTableSpec
         return _build_resolution_cache(M, spec; level=level, threaded=threaded, cache=cache)

@@ -49,7 +49,7 @@ function random_fringe_module(P::FF.FinitePoset; mbound::Int=3, rbound::Int=3, d
             Phi[j, i] = c(rand(-2:2))
         end
     end
-    return FF.FringeModule{K}(P, U, D, Phi; field=field)
+    return FF.FringeModule{K}(P, U, D, Phi)
 end
 
 @testset "Random stress" begin
@@ -76,7 +76,7 @@ end
                 @test FF.fiber_dimension(M, q) == 0
             else
                 Aq = Matrix(M.phi[rows, cols])
-            @test FF.fiber_dimension(M, q) == TamerOp.FieldLinAlg.rank(field, Aq)
+            @test FF.fiber_dimension(M, q) == TamerOp.FieldLinAlg.rank(Aq)
             end
         end
 

@@ -3,12 +3,12 @@ function _a89_complex(field=CM.QQField())
     K=CM.coeff_type(field)
     # K --(1,0,0)--> K^3 --(0,0,1)--> K.
     CC.CochainComplex{K}(0,2,[1,3,1],
-        [sparse(reshape(K[1,0,0],3,1)),sparse(reshape(K[0,0,1],1,3))];field)
+        [sparse(reshape(K[1,0,0],3,1)),sparse(reshape(K[0,0,1],1,3))])
 end
 function _a89_cone(field=CM.QQField())
     K=CM.coeff_type(field)
-    C=CC.CochainComplex{K}(0,0,[1],SparseMatrixCSC{K,Int}[];field)
-    D=CC.CochainComplex{K}(0,0,[0],SparseMatrixCSC{K,Int}[];field)
+    C=CC.CochainComplex{K}(0,0,[1],SparseMatrixCSC{K,Int}[])
+    D=CC.CochainComplex{K}(0,0,[0],SparseMatrixCSC{K,Int}[])
     f=CC.CochainMap(C,D,[spzeros(K,0,1)])
     CC.long_exact_sequence(f;output=:full)
 end
@@ -55,17 +55,17 @@ end
     V=TamerOp.Visualization
     for field in (CM.QQField(),CM.F2(),CM.F3())
         K=CM.coeff_type(field)
-        C=CC.CochainComplex{K}(0,1,[1,1],[sparse(reshape(K[2],1,1))];field)
+        C=CC.CochainComplex{K}(0,1,[1,1],[sparse(reshape(K[2],1,1))])
         s=V.visual_spec(C;degree=1,compute=true)
         @test s.metadata.local_data.quotient.dimensions.quotient==(field==CM.F2() ? 1 : 0)
-        empty=CC.CochainComplex{K}(-2,-1,[0,0],[spzeros(K,0,0)];field)
+        empty=CC.CochainComplex{K}(-2,-1,[0,0],[spzeros(K,0,0)])
         e=V.visual_spec(empty;degree=-2,vector=K[])
         @test e.metadata.selection.is_boundary
         @test size(e.metadata.local_data.quotient.representatives)==(0,0)
         @test V.check_visual_spec(e).valid
         # Different coordinates describe the same class and the same boundary.
         C=_a89_complex(field);P=K[1 1 0;0 1 0;0 0 1];Pinv=K[1 -1 0;0 1 0;0 0 1]
-        D=CC.CochainComplex{K}(0,2,[1,3,1],[sparse(Pinv*CC.differential(C,0)),sparse(CC.differential(C,1)*P)];field)
+        D=CC.CochainComplex{K}(0,2,[1,3,1],[sparse(Pinv*CC.differential(C,0)),sparse(CC.differential(C,1)*P)])
         f=CC.CochainMap(C,D,[sparse(reshape(K[1],1,1)),sparse(Pinv),sparse(reshape(K[1],1,1))])
         s=V.visual_spec(f;degree=1,vector=K[1,1,0])
         a,b=s.metadata.selection,s.metadata.map_data.target.selected
@@ -186,8 +186,8 @@ end
     V,MC=TamerOp.Visualization,TamerOp.ModuleComplexes
     for field in (CM.QQField(),CM.F3())
         K=CM.coeff_type(field);P=FF.FinitePoset(trues(1,1))
-        M=MD.PModule{K}(P,[2],Dict{Tuple{Int,Int},Matrix{K}}();field)
-        N=MD.PModule{K}(P,[1],Dict{Tuple{Int,Int},Matrix{K}}();field)
+        M=MD.PModule{K}(P,[2],Dict{Tuple{Int,Int},Matrix{K}}())
+        N=MD.PModule{K}(P,[1],Dict{Tuple{Int,Int},Matrix{K}}())
         Z=MD.zero_pmodule(P;field)
         d=MD.PMorphism(M,N,[reshape(K[0,1],1,2)])
         C=MC.ModuleCochainComplex([M,N],[d])
@@ -213,7 +213,7 @@ end
     V,AC=TamerOp.Visualization,TamerOp.AbelianCategories
     for field in (CM.QQField(),CM.F3())
         K=CM.coeff_type(field);P=FF.FinitePoset(trues(1,1))
-        M=MD.PModule{K}(P,[1],Dict{Tuple{Int,Int},Matrix{K}}();field)
+        M=MD.PModule{K}(P,[1],Dict{Tuple{Int,Int},Matrix{K}}())
         Z=MD.zero_pmodule(P;field)
         # 0 -> 0 -> K -> K -> 0 above 0 -> K -> K -> 0 -> 0.
         top=AC.ShortExactSequence(MD.zero_morphism(Z,M),MD.id_morphism(M);check=true)
@@ -278,7 +278,7 @@ end
 @testset "A89 homotopy naturality" begin
     V,MC=TamerOp.Visualization,TamerOp.ModuleComplexes
     field=CM.QQField();K=CM.coeff_type(field);P=FF.FinitePoset(Bool[1 1;0 1])
-    M=MD.PModule{K}(P,[1,1],Dict((1,2)=>reshape(K[1],1,1));field)
+    M=MD.PModule{K}(P,[1,1],Dict((1,2)=>reshape(K[1],1,1)))
     Z=MD.zero_pmodule(P;field)
     C=MC.ModuleCochainComplex([M,M],[MD.zero_morphism(M,M)])
     z=MC.ModuleCochainMap(C,C,[MD.zero_morphism(M,M),MD.zero_morphism(M,M)])

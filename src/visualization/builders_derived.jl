@@ -148,7 +148,7 @@ function _derived_class_data(x,t,v;representative=nothing)
     equation=_algebra_equation(recovered,c)
     equation.valid || throw(ArgumentError("The representative does not recover its requested quotient coordinates."))
     canonical=DerivedFunctors.representative(E,t,c)
-    adjustment=_chain_preimage(field,B,z-canonical)
+    adjustment=_chain_preimage(B,z-canonical)
     return (;degree=t,complex_degree=ct,coordinates=copy(c),representative=copy(z),canonical=copy(canonical),
         incoming=B,outgoing=A,boundary_adjustment=adjustment,cycle_equation=cycle,coordinate_equation=equation,
         quotient_equation=_algebra_equation(z,canonical+B*adjustment),

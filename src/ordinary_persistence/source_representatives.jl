@@ -112,7 +112,7 @@ function _cocycle_source(diag,result)
 end
 
 _ordinary_source_context(c,context)=DataIngestion.SourceChain(c.source,c.coefficients,c.dimension,
-    c.parameter,c.field,c.kind,merge(c.metadata,context))
+    c.parameter,c.kind,merge(c.metadata,context))
 
 # Portable sparse integer-residue matrices and primitive source geometry. This
 # keeps JSON independent of private chain and ingestion implementation types.

@@ -3,7 +3,7 @@
 function _simplicial_diagram(P,complexes,F,budget)
     Q=_cup_poset(P,budget);K=coeff_type(_cup_field(F))
     length(complexes)==nvertices(Q) || throw(ArgumentError("one simplicial complex per poset vertex is required"))
-    w=_CupWork(budget);As=CohomologyAlgebra{K,typeof(F)}[]
+    w=_CupWork(budget);As=CohomologyAlgebra{K}[]
     for cells in complexes
         push!(As,_simplicial_algebra(cells,F,w))
     end
@@ -20,12 +20,12 @@ function _simplicial_diagram(P,complexes,F,budget)
             end
             source=Dict(s=>j for (j,s) in enumerate(A.cochains.cells[d+1]))
             rows=[source[s] for s in B.cochains.cells[d+1]]
-            push!(ms,_quotient_coordinates(F,B.cochains,A.cochains.representatives[d+1][rows,:],d))
+            push!(ms,_quotient_coordinates(B.cochains,A.cochains.representatives[d+1][rows,:],d))
         end
         maps[v,u]=ms
     end
     _cup_report(_restriction_issues(Q,As,maps,w),true)
-    PersistentCupProducts(Q,As,maps,nothing,:poset,F,:simplicial_inclusion_diagram)
+    PersistentCupProducts(Q,As,maps,nothing,:poset,:simplicial_inclusion_diagram)
 end
 
 """
@@ -67,7 +67,7 @@ function persistent_cup_products(simplices::AbstractVector;grades,field=F2(),
     P=FinitePoset([i<=j for i in 1:n,j in 1:n])
     complexes=[[s for (s,g) in zip(cells,gs) if order===:sublevel ? g<=t : g>=t] for t in ts]
     R=_simplicial_diagram(P,complexes,field,budget)
-    PersistentCupProducts(R.poset,R.algebras,R.restrictions,ts,order,R.field,:ordered_simplicial_filtration)
+    PersistentCupProducts(R.poset,R.algebras,R.restrictions,ts,order,:ordered_simplicial_filtration)
 end
 
 function _graded_cup_products(simplices,grade_sets,F,order,budget;closed)
@@ -111,7 +111,7 @@ function _graded_cup_products(simplices,grade_sets,F,order,budget;closed)
     complexes=[[s for s in cells if any(g->before(g,t),faces[s])] for t in ts]
     R=_simplicial_diagram(ProductOfChainsPoset(shape),complexes,F,budget)
     parameters=N==1 ? [only(t) for t in ts] : ts
-    PersistentCupProducts(R.poset,R.algebras,R.restrictions,parameters,order,R.field,:ordered_simplicial_filtration)
+    PersistentCupProducts(R.poset,R.algebras,R.restrictions,parameters,order,:ordered_simplicial_filtration)
 end
 
 """

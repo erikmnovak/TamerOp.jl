@@ -38,7 +38,7 @@ function _gc_fixture(rows,coeffs,m;reverse=(false,false),scramble=false,rng=Mers
             maps[u,v]=bases[v]*C*inverses[u]
         end
     end
-    MD.PModule{K}(Q,ds,maps;field),ids
+    MD.PModule{K}(Q,ds,maps),ids
 end
 function _gc_reconstruction(M,g)
     N=GRC.graphcode_module(g);ids=GRC.graphcode_vertices(g);m,n=size(ids)
@@ -146,14 +146,14 @@ end
     @test_throws ArgumentError GRC.GraphcodeBudget(max_entries=-1)
     @test_throws ArgumentError GRC.graphcode_map(g;row=4)
     @test_throws ArgumentError GRC.graphcode_basis(g;row=true,column=1)
-    @test GRC.field(GRC.graphcode(MD.PModule{CM.coeff_type(CM.F3())}(FF.ProductOfChainsPoset((1,1)),[0],Dict{Tuple{Int,Int},Matrix{CM.coeff_type(CM.F3())}}();field=CM.F3())))==CM.F3()
+    @test GRC.field(GRC.graphcode(MD.PModule{CM.coeff_type(CM.F3())}(FF.ProductOfChainsPoset((1,1)),[0],Dict{Tuple{Int,Int},Matrix{CM.coeff_type(CM.F3())}}())))==CM.F3()
     h=GRC.graphcode(M);fill!(h.bases[1][1],0)
     @test !GRC.check_graphcode(h).valid
     @test_throws ArgumentError GRC.check_graphcode(h;throw=true)
     c=GRC.compress_graphcode(g);push!(c.members[1],first(c.members[1]))
     @test !GRC.check_graphcode(c).valid
     # A noncommuting source square is rejected rather than choosing an arbitrary path.
-    bad=MD.PModule{CM.coeff_type(CM.F2())}(FF.ProductOfChainsPoset((2,2)),ones(Int,4),Dict((1,2)=>ones(CM.coeff_type(CM.F2()),1,1),(1,3)=>ones(CM.coeff_type(CM.F2()),1,1),(2,4)=>ones(CM.coeff_type(CM.F2()),1,1),(3,4)=>zeros(CM.coeff_type(CM.F2()),1,1));field=CM.F2())
+    bad=MD.PModule{CM.coeff_type(CM.F2())}(FF.ProductOfChainsPoset((2,2)),ones(Int,4),Dict((1,2)=>ones(CM.coeff_type(CM.F2()),1,1),(1,3)=>ones(CM.coeff_type(CM.F2()),1,1),(2,4)=>ones(CM.coeff_type(CM.F2()),1,1),(3,4)=>zeros(CM.coeff_type(CM.F2()),1,1)))
     @test_throws Exception GRC.graphcode(bad)
 end
 

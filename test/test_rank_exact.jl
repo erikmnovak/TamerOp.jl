@@ -10,7 +10,7 @@ function _rx_rank(A)
 end
 function _rx_indicator(Q,support,F)
     K=CM.coeff_type(F);dims=[Int(i in support) for i in 1:FF.nvertices(Q)]
-    MD.PModule{K}(Q,dims,Dict{Tuple{Int,Int},Matrix{K}}(e=>ones(K,dims[e[2]],dims[e[1]]) for e in FF.cover_edges(Q));field=F)
+    MD.PModule{K}(Q,dims,Dict{Tuple{Int,Int},Matrix{K}}(e=>ones(K,dims[e[2]],dims[e[1]]) for e in FF.cover_edges(Q)))
 end
 function _rx_scramble(M,rng)
     K=CM.coeff_type(M.field);bs=Matrix{K}[];inv=Matrix{K}[]
@@ -24,7 +24,7 @@ function _rx_scramble(M,rng)
         push!(bs,B);push!(inv,Bi)
     end
     maps=Dict{Tuple{Int,Int},Matrix{K}}((u,v)=>bs[v]*M.edge_maps[u,v]*inv[u] for (u,v) in FF.cover_edges(M.Q))
-    MD.PModule{K}(M.Q,copy(M.dims),maps;field=M.field)
+    MD.PModule{K}(M.Q,copy(M.dims),maps)
 end
 function _rx_counts(r)
     B=RX.rank_exact_table(r);hs=RX.hook_labels(r)
@@ -116,7 +116,7 @@ end
             # star representation which cannot be a sum of thin intervals.
             Qs=FF.FinitePoset(Bool[1 0 0 1;0 1 0 1;0 0 1 1;0 0 0 1]);K=CM.coeff_type(F)
             star=MD.PModule{K}(Qs,[1,1,1,2],Dict((1,4)=>reshape(K[1,0],2,1),
-                (2,4)=>reshape(K[0,1],2,1),(3,4)=>reshape(K[1,1],2,1));field=F)
+                (2,4)=>reshape(K[0,1],2,1),(3,4)=>reshape(K[1,1],2,1)))
             sr=RX.rank_exact_resolution(_rx_scramble(star,MersenneTwister(1051)))
             @test _rx_counts(sr)==Dict((degree=0,birth=1,death=nothing)=>1,
                 (degree=0,birth=2,death=nothing)=>1,(degree=0,birth=3,death=nothing)=>1,
@@ -127,7 +127,7 @@ end
     @testset "Fields, truncation, relabeling and contracts" begin
         for F in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101))
             K=CM.coeff_type(F);Q=FF.ProductOfChainsPoset((2,))
-            M=MD.PModule{K}(Q,[2,2],Dict((1,2)=>K[1 1;1 -1]);field=F)
+            M=MD.PModule{K}(Q,[2,2],Dict((1,2)=>K[1 1;1 -1]))
             r=RX.rank_exact_resolution(M)
             expected=F==CM.F2() ? Dict((degree=0,birth=1,death=2)=>1,
                 (degree=0,birth=1,death=nothing)=>1,(degree=0,birth=2,death=nothing)=>1) :

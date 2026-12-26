@@ -1130,14 +1130,14 @@ function _autotune_fp_thresholds!(profile::Symbol=:full, progress_step::Function
         Y = B * X
         push!(solve_cases, (B, Y))
         push!(ws, m * n)
-        push!(tsj, _bench_elapsed(() -> _solve_fullcolumn_fp(B, Y; check_rhs=false); reps=1))
+        push!(tsj, _bench_elapsed(() -> _solve_fullcolumn_elimination(B, Y; check_rhs=false); reps=1))
         push!(tsn, _bench_elapsed(() -> _solve_fullcolumn_nemo_fp(B, Y; check_rhs=false, cache=false); reps=1))
         progress_step("fp-solve threshold probe $(k)/$(length(solve_shapes))")
     end
     _refine_crossover_boundary!(ws, tsj, tsn,
         (i, reps) -> begin
             B, Y = solve_cases[i]
-            return (_bench_elapsed(() -> _solve_fullcolumn_fp(B, Y; check_rhs=false); reps=reps),
+            return (_bench_elapsed(() -> _solve_fullcolumn_elimination(B, Y; check_rhs=false); reps=reps),
                     _bench_elapsed(() -> _solve_fullcolumn_nemo_fp(B, Y; check_rhs=false, cache=false); reps=reps))
         end;
         extra_reps=(profile == :full ? 3 : 2),
@@ -1191,8 +1191,7 @@ function _autotune_modular_thresholds!(profile::Symbol=:full, progress_step::Fun
         Xh = _solve_fullcolumn_modularQQ(solve_B, solve_Y;
                                          primes=DEFAULT_MODULAR_PRIMES,
                                          min_primes=minp,
-                                         max_primes=MODULAR_MAX_PRIMES[],
-                                         check_rhs=false)
+                                         max_primes=MODULAR_MAX_PRIMES[])
         ttot += _bench_elapsed(() -> _nullspace_modularQQ(ns_probe;
                                                            primes=DEFAULT_MODULAR_PRIMES,
                                                            min_primes=minp,
@@ -1201,8 +1200,7 @@ function _autotune_modular_thresholds!(profile::Symbol=:full, progress_step::Fun
         ttot += _bench_elapsed(() -> _solve_fullcolumn_modularQQ(solve_B, solve_Y;
                                                                   primes=DEFAULT_MODULAR_PRIMES,
                                                                   min_primes=minp,
-                                                                  max_primes=MODULAR_MAX_PRIMES[],
-                                                                  check_rhs=false); reps=1)
+                                                                  max_primes=MODULAR_MAX_PRIMES[]); reps=1)
         progress_step("modular min_primes=$(minp) solve probe")
         ok = (N !== nothing && _verify_native_nullspace(ns_probe, N) &&
               Xh !== nothing && _verify_solveQQ(solve_B, Xh, solve_Y))
@@ -1266,8 +1264,7 @@ function _autotune_modular_thresholds!(profile::Symbol=:full, progress_step::Fun
             Xh = _solve_fullcolumn_modularQQ(B, Y;
                                              primes=DEFAULT_MODULAR_PRIMES,
                                              min_primes=MODULAR_MIN_PRIMES[],
-                                             max_primes=MODULAR_MAX_PRIMES[],
-                                             check_rhs=false)
+                                             max_primes=MODULAR_MAX_PRIMES[])
             Xh === nothing ? _solve_fullcolumnQQ(B, Y; check_rhs=false) : Xh
         end; reps=1))
         progress_step("modular-solve crossover probe $(k)/$(length(solve_shapes))")
@@ -1280,8 +1277,7 @@ function _autotune_modular_thresholds!(profile::Symbol=:full, progress_step::Fun
                         Xh = _solve_fullcolumn_modularQQ(B, Y;
                                                          primes=DEFAULT_MODULAR_PRIMES,
                                                          min_primes=MODULAR_MIN_PRIMES[],
-                                                         max_primes=MODULAR_MAX_PRIMES[],
-                                                         check_rhs=false)
+                                                         max_primes=MODULAR_MAX_PRIMES[])
                         Xh === nothing ? _solve_fullcolumnQQ(B, Y; check_rhs=false) : Xh
                     end; reps=reps))
         end;

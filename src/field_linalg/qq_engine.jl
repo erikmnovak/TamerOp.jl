@@ -113,30 +113,6 @@ struct NemoFullColumnFactorFp{p}
     invB::Any
 end
 
-const _QQ_FACTOR_GATHER_MIN_RHS = Ref(9)
-
-@inline function _gather_rows!(dest::AbstractMatrix{QQ}, Y::AbstractMatrix{<:QQ}, rows::AbstractVector{Int})
-    n = length(rows)
-    rhs = size(Y, 2)
-    size(dest, 1) == n || throw(DimensionMismatch("gather destination has wrong row count"))
-    size(dest, 2) == rhs || throw(DimensionMismatch("gather destination has wrong column count"))
-    @inbounds for j in 1:rhs
-        for i in 1:n
-            dest[i, j] = Y[rows[i], j]
-        end
-    end
-    return dest
-end
-
-@inline function _gather_rows!(dest::AbstractVector{QQ}, Y::AbstractVector{<:QQ}, rows::AbstractVector{Int})
-    n = length(rows)
-    length(dest) == n || throw(DimensionMismatch("gather destination has wrong length"))
-    @inbounds for i in 1:n
-        dest[i] = Y[rows[i]]
-    end
-    return dest
-end
-
 # Cache of factors keyed by the left matrix B.
 # IMPORTANT: values do not reference the key, so WeakKeyDict works correctly.
 const _FULLCOLUMN_FACTOR_CACHE = WeakKeyDict{Any,Any}()
@@ -194,63 +170,7 @@ function _factor_fullcolumnQQ(B::AbstractMatrix{<:QQ}; backend::Symbol=:julia_ex
         fac = _factor_fullcolumn_nemoQQ(B)
         return FullColumnFactor{QQ}(fac.rows, _from_fmpq_mat(fac.invB))
     end
-    m, n = size(B)
-    n == 0 && return FullColumnFactor{QQ}(Int[], Matrix{QQ}(I, 0, 0))
-
-    if m == n
-        # A full-rank square matrix necessarily selects every row. Its
-        # augmented inverse reduction also detects singular inputs, without
-        # a second elimination just to rediscover those same row indices.
-        R, pivs = _rrefQQ(hcat(Matrix{QQ}(B), Matrix{QQ}(I, n, n)))
-        rankB = count(p -> p <= n, pivs)
-        rankB == n || error("_solve_fullcolumnQQ: expected full column rank, got rank $rankB < $n")
-        return FullColumnFactor{QQ}(collect(1:n), R[:, n+1:end])
-    end
-
-    rows = _native_pivots(transpose(B))
-    if length(rows) != n
-        error("_solve_fullcolumnQQ: expected full column rank, got rank $(length(rows)) < $n")
-    end
-
-    Bsub = Matrix{QQ}(B[rows, :])
-    invB = _solve_fullcolumn_rrefQQ(Bsub, Matrix{QQ}(I, n, n))
-    return FullColumnFactor{QQ}(rows, invB)
-end
-
-# Ground-truth RREF solver, always exact, no caching
-function _solve_fullcolumn_rrefQQ(B::AbstractMatrix{<:QQ}, Y::AbstractVecOrMat{<:QQ};
-                                  check_rhs::Bool=true)
-    want_vec = false
-    Ymat = Y
-    if Y isa AbstractVector
-        want_vec = true
-        Ymat = reshape(Y, :, 1)
-    end
-
-    m, n = size(B)
-    size(Ymat, 1) == m || throw(DimensionMismatch("B and Y must have same row count"))
-
-    if n == 0
-        if check_rhs && !all(iszero, Ymat)
-            error("right-hand side is not in column space of B")
-        end
-        return want_vec ? QQ[] : zeros(QQ, 0, size(Ymat, 2))
-    end
-
-    By = hcat(Matrix{QQ}(B), Matrix{QQ}(Ymat))
-    R, pivs = _rrefQQ(By)
-
-    for j in 1:n
-        (j in pivs) || error("expected full column rank; missing pivot in column $j")
-    end
-    if check_rhs
-        for pj in pivs
-            pj > n && error("right-hand side is not in column space of B")
-        end
-    end
-
-    X = R[1:n, n+1:end]
-    return want_vec ? vec(X) : X
+    return _inverse_minor_factor(B)
 end
 
 # Exact products choose Nemo only for dense matrix-matrix work that amortizes
@@ -371,34 +291,13 @@ _matmul!(C::AbstractVecOrMat{QQ}, A::AbstractMatrix{QQ}, B::AbstractVecOrMat{QQ}
 function _solve_fullcolumn_factorQQ(B::AbstractMatrix{<:QQ}, fac::FullColumnFactor{QQ},
                                     Y::AbstractVecOrMat{<:QQ};
                                     check_rhs::Bool=true, backend::Symbol=:julia_exact)
-    m, n = size(B)
-    length(fac.rows) == n || error("stale FullColumnFactor: wrong row set length")
-    if Y isa AbstractVector
-        length(Y) == m || throw(DimensionMismatch("B and Y must have same row count"))
-        ysub = Vector{QQ}(undef, n)
-        _gather_rows!(ysub, Y, fac.rows)
-        x = _mulQQ(fac.invB, ysub; backend=backend)
-        if check_rhs && !_verify_solveQQ(B, x, Y; backend)
-            error("right-hand side is not in column space of B")
-        end
-        return x
-    end
-
-    Ymat = Y
-    size(Ymat, 1) == m || throw(DimensionMismatch("B and Y must have same row count"))
-    rhs = size(Ymat, 2)
-    X = if rhs < _QQ_FACTOR_GATHER_MIN_RHS[]
-        _mulQQ(fac.invB, view(Ymat, fac.rows, :); backend=backend)
-    else
-        Ysub = Matrix{QQ}(undef, n, rhs)
-        _gather_rows!(Ysub, Ymat, fac.rows)
-        _mulQQ(fac.invB, Ysub; backend=backend)
-    end
-
-    if check_rhs && !_verify_solveQQ(B, X, Ymat; backend)
+    _check_system(B, Y)
+    length(fac.rows) == size(B, 2) || error("stale FullColumnFactor: wrong row set length")
+    selected = Y isa AbstractVector ? Y[fac.rows] : Y[fac.rows, :]
+    X = _mulQQ(fac.invB, selected; backend)
+    if check_rhs && !_verify_solveQQ(B, X, Y; backend)
         error("right-hand side is not in column space of B")
     end
-
     return X
 end
 
@@ -425,15 +324,11 @@ function _solve_fullcolumnQQ(B::AbstractMatrix{<:QQ}, Y::AbstractVecOrMat{<:QQ};
                             cache::Bool=true,
                             factor::Union{Nothing,FullColumnFactor{QQ}}=nothing,
                             check_rhs::Bool=true)
-    if factor !== nothing
-        return _solve_fullcolumn_factorQQ(B, factor, Y; check_rhs=check_rhs)
+    if factor === nothing && !cache
+        return _solve_fullcolumn_elimination(B, Y; check_rhs)
     end
-    if cache
-        fac = _cached_fullcolumn_factorQQ(B)
-        return _solve_fullcolumn_factorQQ(B, fac, Y; check_rhs=check_rhs)
-    end
-
-    return _solve_fullcolumn_rrefQQ(B, Y; check_rhs=check_rhs)
+    fac = factor === nothing ? _cached_fullcolumn_factorQQ(B) : factor
+    return _solve_fullcolumn_factorQQ(B, fac, Y; check_rhs)
 end
 
 """
@@ -508,11 +403,9 @@ function _solve_fullcolumn_nemoQQ_direct(B::AbstractMatrix{<:QQ}, Y::AbstractMat
     consistent, Xn = Nemo.can_solve_with_solution(Bn, Yn; side=:right)
     if !consistent
         check_rhs && error("solve_fullcolumn_nemoQQ: RHS check failed")
-        # Unchecked solves historically use the first independent rows, even
-        # for an inconsistent RHS. Preserve that convention without charging
-        # valid one-shot solves for an inverse they will never reuse.
+        # Only an inconsistent system requires the selected minor here.
         fac = _factor_fullcolumn_nemoQQ(B)
-        return _from_fmpq_mat(fac.invB * _to_fmpq_mat(Matrix{QQ}(view(Y, fac.rows, :))))
+        return _from_fmpq_mat(fac.invB * _to_fmpq_mat(Y[fac.rows, :]))
     end
     check_rhs && Bn * Xn != Yn && error("solve_fullcolumn_nemoQQ: RHS check failed")
     return _from_fmpq_mat(Xn)
@@ -525,41 +418,15 @@ function _solve_fullcolumn_nemoQQ(B::AbstractMatrix{<:QQ}, Y::AbstractVecOrMat{<
         return _solve_fullcolumn_factorQQ(B, factor, Y; check_rhs=check_rhs)
     end
 
-    want_vec = false
-    Ymat = Y
-    if Y isa AbstractVector
-        want_vec = true
-        Ymat = reshape(Y, :, 1)
-    end
-
-    m, n = size(B)
-    size(Ymat, 1) == m || throw(DimensionMismatch("B and Y must have same row count"))
-
+    _check_system(B, Y)
+    Ymat = _as_columns(Y)
     if factor === nothing && !cache
         X = _solve_fullcolumn_nemoQQ_direct(B, Ymat; check_rhs=check_rhs)
-        return want_vec ? vec(X) : X
+        return _restore_shape(X, Y)
     end
 
-    fac = factor
-    if fac === nothing
-        if cache && _can_weak_cache_key(B)
-            fac = get!(_NEMO_FULLCOLUMN_FACTOR_CACHE_QQ, B) do
-                _factor_fullcolumn_nemoQQ(B)
-            end
-        else
-            fac = _factor_fullcolumn_nemoQQ(B)
-        end
-    end
-
-    Ysub = if want_vec
-        reshape(_gather_rows!(Vector{QQ}(undef, n), vec(Ymat), fac.rows), :, 1)
-    elseif size(Ymat, 2) < _QQ_FACTOR_GATHER_MIN_RHS[]
-        Matrix{QQ}(view(Ymat, fac.rows, :))
-    else
-        tmp = Matrix{QQ}(undef, n, size(Ymat, 2))
-        _gather_rows!(tmp, Ymat, fac.rows)
-    end
-    Xn = fac.invB * _to_fmpq_mat(Ysub)
+    fac = factor === nothing ? _reusable_factor(B, :nemo, cache) : factor
+    Xn = fac.invB * _to_fmpq_mat(Ymat[fac.rows, :])
     # Keep dense verification in the selected exact backend. Converting X
     # first and multiplying Rational{BigInt} matrices discards the benefit of
     # the native solve. Sparse inputs retain their sparse certificate below.
@@ -572,7 +439,7 @@ function _solve_fullcolumn_nemoQQ(B::AbstractMatrix{<:QQ}, Y::AbstractVecOrMat{<
         error("solve_fullcolumn_nemoQQ: RHS check failed")
     end
 
-    return want_vec ? vec(X) : X
+    return _restore_shape(X, Y)
 end
 
 function _factor_fullcolumn_nemo_fp(B::AbstractMatrix{FpElem{p}}) where {p}
@@ -595,42 +462,20 @@ end
 function _solve_fullcolumn_nemo_fp(B::AbstractMatrix{FpElem{p}},
                                    Y::AbstractVecOrMat{FpElem{p}};
                                    check_rhs::Bool=true, cache::Bool=true,
-                                   factor=nothing) where {p}
+                                   factor::Union{Nothing,NemoFullColumnFactorFp{p}}=nothing) where {p}
     p > 3 || error("solve_fullcolumn_nemo_fp: only for p > 3")
 
-    want_vec = false
-    Ymat = Y
-    if Y isa AbstractVector
-        want_vec = true
-        Ymat = reshape(Y, :, 1)
-    end
-
-    m, n = size(B)
-    size(Ymat, 1) == m || throw(DimensionMismatch("B and Y must have same row count"))
-
-    fac = factor
-    if fac !== nothing && !(fac isa NemoFullColumnFactorFp{p})
-        error("solve_fullcolumn_nemo_fp: incompatible factor type $(typeof(fac))")
-    end
-    if fac === nothing
-        if cache && _can_weak_cache_key(B)
-            fac = get!(_NEMO_FULLCOLUMN_FACTOR_CACHE_FP, B) do
-                _factor_fullcolumn_nemo_fp(B)
-            end
-        else
-            fac = _factor_fullcolumn_nemo_fp(B)
-        end
-    end
-
-    Ysub = Matrix{FpElem{p}}(Ymat[fac.rows, :])
-    Xn = fac.invB * _to_nemo_fp_mat(Ysub)
+    _check_system(B, Y)
+    Ymat = _as_columns(Y)
+    fac = factor === nothing ? _reusable_factor(B, :nemo, cache) : factor
+    Xn = fac.invB * _to_nemo_fp_mat(Ymat[fac.rows, :])
     X = _from_nemo_fp_mat(Xn, Val(p))
 
     if check_rhs && (B * X != Ymat)
         error("solve_fullcolumn_nemo_fp: RHS check failed")
     end
 
-    return want_vec ? vec(X) : X
+    return _restore_shape(X, Y)
 end
 
 
@@ -1165,17 +1010,9 @@ end
 function _solve_fullcolumn_modularQQ(B::AbstractMatrix{QQ}, Y::AbstractVecOrMat{QQ};
                                      primes::Vector{Int}=DEFAULT_MODULAR_PRIMES,
                                      min_primes::Int=MODULAR_MIN_PRIMES[],
-                                     max_primes::Int=MODULAR_MAX_PRIMES[],
-                                     check_rhs::Bool=true)
-    want_vec = false
-    Ymat = Y
-    if Y isa AbstractVector
-        want_vec = true
-        Ymat = reshape(Y, :, 1)
-    end
-
-    size(Ymat, 1) == size(B, 1) || throw(DimensionMismatch("B and Y must have same row count"))
-    n = size(B, 2)
+                                     max_primes::Int=MODULAR_MAX_PRIMES[])
+    _check_system(B, Y)
+    Ymat = _as_columns(Y)
     mod = BigInt(1)
     sol_mod = Matrix{BigInt}(undef, 0, 0)
     used = 0
@@ -1204,10 +1041,10 @@ function _solve_fullcolumn_modularQQ(B::AbstractMatrix{QQ}, Y::AbstractVecOrMat{
 
         if used >= min_primes
             X = _reconstruct_matrix_QQ(sol_mod, mod)
-            if X !== nothing
-                if !check_rhs || _verify_solveQQ(B, X, Ymat)
-                    return want_vec ? vec(X) : X
-                end
+            # A lift can be wrong until enough primes have been combined.
+            # Even an unchecked solve needs an exact certificate.
+            if X !== nothing && _verify_solveQQ(B, X, Ymat)
+                return _restore_shape(X, Y)
             end
         end
         used >= max_primes && break
@@ -1230,108 +1067,6 @@ function _certify_full_rank(A::AbstractMatrix{QQ}, primes, max_primes)
         end
     end
     return false
-end
-
-function _inverse_tiny_exact(B::Matrix{K}) where {K}
-    n = size(B, 1)
-    size(B, 2) == n || error("_inverse_tiny_exact: expected square matrix")
-    Aug = zeros(K, n, 2 * n)
-    @inbounds for i in 1:n
-        for j in 1:n
-            Aug[i, j] = B[i, j]
-        end
-        Aug[i, n + i] = one(K)
-    end
-    @inbounds for col in 1:n
-        piv = 0
-        for rr in col:n
-            if !iszero(Aug[rr, col])
-                piv = rr
-                break
-            end
-        end
-        piv == 0 && error("_inverse_tiny_exact: matrix not invertible")
-        if piv != col
-            Aug[col, :], Aug[piv, :] = Aug[piv, :], Aug[col, :]
-        end
-        invp = inv(Aug[col, col])
-        for j in col:(2 * n)
-            Aug[col, j] *= invp
-        end
-        for rr in 1:n
-            rr == col && continue
-            fac = Aug[rr, col]
-            iszero(fac) && continue
-            for j in col:(2 * n)
-                Aug[rr, j] -= fac * Aug[col, j]
-            end
-        end
-    end
-    return Matrix(Aug[:, (n + 1):(2 * n)])
-end
-
-function _tiny_row_combinations(m::Int, n::Int)
-    if n == 0
-        return [Int[]]
-    elseif n == 1
-        return [[i] for i in 1:m]
-    elseif n == 2
-        out = Vector{Vector{Int}}()
-        for i in 1:(m - 1), j in (i + 1):m
-            push!(out, [i, j])
-        end
-        return out
-    elseif n == 3
-        out = Vector{Vector{Int}}()
-        for i in 1:(m - 2), j in (i + 1):(m - 1), k in (j + 1):m
-            push!(out, [i, j, k])
-        end
-        return out
-    elseif n == 4
-        out = Vector{Vector{Int}}()
-        for i in 1:(m - 3), j in (i + 1):(m - 2), k in (j + 1):(m - 1), l in (k + 1):m
-            push!(out, [i, j, k, l])
-        end
-        return out
-    end
-    return Vector{Vector{Int}}()
-end
-
-function _select_fullrank_rows_tiny(B::AbstractMatrix)
-    m, n = size(B)
-    m < n && return Int[]
-    for rows in _tiny_row_combinations(m, n)
-        if length(_forward_pivots(view(B, rows, :))) == n
-            return rows
-        end
-    end
-    return Int[]
-end
-
-function _solve_fullcolumn_tiny(B, Y; check_rhs::Bool=true)
-    want_vec = Y isa AbstractVector
-    Ymat = want_vec ? reshape(Y, :, 1) : Matrix(Y)
-    m, n = size(B)
-    size(Ymat, 1) == m || throw(DimensionMismatch("B and Y must have same row count"))
-    if n == 0
-        if check_rhs
-            z = zero(eltype(Ymat))
-            @inbounds for y in Ymat
-                y == z || error("solve_fullcolumn: right-hand side is not in column space of B")
-            end
-        end
-        return want_vec ? eltype(Ymat)[] : zeros(eltype(Ymat), 0, size(Ymat, 2))
-    end
-    Bdense = Matrix(B)
-    rows = _select_fullrank_rows_tiny(Bdense)
-    isempty(rows) && error("solve_fullcolumn: expected full column rank in tiny solve path")
-    invB = _inverse_tiny_exact(Bdense[rows, :])
-    X = _matmul(invB, Matrix(Ymat[rows, :]))
-    if check_rhs
-        BX = _matmul(Bdense, X)
-        BX == Ymat || error("solve_fullcolumn: RHS check failed in tiny solve path")
-    end
-    return want_vec ? vec(X) : X
 end
 
 # Sparse rational kernel by primitive integer echelon rows. Clearing denominators

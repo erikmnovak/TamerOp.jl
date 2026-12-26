@@ -87,6 +87,8 @@ const MODULAR_MIN_PRIMES = Ref(2)
 const MODULAR_MAX_PRIMES = Ref(6)
 const RANKQQ_DIM_SMALL_THRESHOLD = Ref(20_000)
 const RANKQQ_RESTRICTED_WORDS_NEMO_THRESHOLD = Ref(16)
+const RANKQQ_RESTRICTED_SPARSE_WORDS_NEMO_THRESHOLD = Ref(256)
+const RANK_RESTRICTED_WORDS_SMALL_WORK_THRESHOLD = Ref(256)
 const ROWPOS_STAMP_MIN_ROWS = Ref(128)
 const ROWPOS_STAMP_DENSITY_NUM = Ref(1) # use stamp when nr/m >= 1/5
 const ROWPOS_STAMP_DENSITY_DEN = Ref(5)
@@ -131,6 +133,8 @@ function _conversion_counters()
 end
 
 @inline _nemo_dense_compatible(A) = A isa StridedMatrix
+# Nemo packs entries by index, including selections with nonconsecutive rows.
+@inline _nemo_dense_compatible(::SubArray{<:Any,2,<:StridedMatrix}) = true
 @inline _nemo_dense_compatible(::BackendMatrix) = true
 @inline _is_sparse_like(A) =
     A isa SparseMatrixCSC ||
@@ -238,10 +242,6 @@ end
             QQ_NEMO_SPARSE_SOLVE_POLICY_WIDE_HIGH[]) > 0
 end
 
-@inline function _is_tiny_solve(B, Y)
-    rhs = Y isa AbstractVector ? 1 : size(Y, 2)
-    return _is_tiny_matrix_dims(size(B, 1), size(B, 2)) && _is_tiny_dim(rhs)
-end
 @inline function _is_tiny_mul(A::AbstractMatrix, B::AbstractMatrix)
     m, k = size(A)
     k2, n = size(B)

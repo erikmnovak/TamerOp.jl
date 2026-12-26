@@ -77,9 +77,14 @@ function try_solve_particular(plan::ParticularSolvePlan, B::AbstractVecOrMat)
     return _restore_shape(_particular_solution(plan.nvars, plan.pivots, Y), B)
 end
 
-function _solve_augmented(A, B, backend)
+function _solve_augmented(A, B, backend; fullcolumn=false)
     n = size(A, 2)
     R, pivots = _reduce_matrix(hcat(A, B), backend, true)
+    if fullcolumn
+        count(<=(n), pivots) == n || error("solve_fullcolumn: expected full column rank")
+        # Every variable is a pivot. No free coordinates need to be filled.
+        return length(pivots) == n ? R[1:n, n+1:end] : nothing
+    end
     # A pivot in the augmented block certifies inconsistency.
     any(>(n), pivots) && return nothing
     return _particular_solution(n, pivots, view(R, :, n+1:size(R, 2)))
@@ -87,13 +92,15 @@ end
 
 # Rows are consumed by elimination. Callers retaining their equations supply
 # a fresh copy of each row. No dense coefficient matrix or identity is needed.
-function _solve_sparse_rows!(rows, n, B::AbstractMatrix{K}; fullcolumn=false) where {K}
+function _solve_sparse_rows!(rows, n, B::AbstractMatrix{K};
+                             fullcolumn=false, check_rhs=true) where {K}
     R = _SparseRREFAugmented{K}(n, size(B, 2))
     rhs = Vector{K}(undef, size(B, 2))
     for (i, row) in enumerate(rows)
         copyto!(rhs, view(B, i, :))
         status = _sparse_rref_push_augmented!(R, row, rhs)
-        if status === :inconsistent
+        # A dependent row never changes the stored pivot equations.
+        if status === :inconsistent && check_rhs
             fullcolumn && error("solve_fullcolumn: RHS is not in column space of B")
             return nothing
         end
@@ -105,6 +112,27 @@ function _solve_sparse_rows!(rows, n, B::AbstractMatrix{K}; fullcolumn=false) wh
         X[p, :] .= R.pivot_rhs[i]
     end
     return X
+end
+
+# Direct elimination avoids building an inverse for a single solve.
+function _solve_fullcolumn_elimination(B, Y; check_rhs=true)
+    _check_system(B, Y)
+    rhs = _as_columns(Y)
+    if _is_sparse_like(B)
+        eltype(B) === QQ && !_finite_QQ_entries(Y) &&
+            throw(ArgumentError("solve: entries must be finite rational numbers"))
+        X = _solve_sparse_rows!(_sparse_rows(B), size(B, 2), rhs; fullcolumn=true, check_rhs)
+    else
+        X = _solve_augmented(B, rhs, :julia_exact; fullcolumn=true)
+        if X === nothing
+            check_rhs && error("solve_fullcolumn: RHS is not in column space of B")
+            # Reducing an inconsistent augmented block changes the pivot
+            # equations. Recover the specified solution from the original rows.
+            factor = native_factor(B)
+            X = apply_inverse_minor(factor, rhs, factor.rows)
+        end
+    end
+    return _restore_shape(X, Y)
 end
 
 """Return L with L * A = I, using the row operations of [A I]."""
@@ -133,7 +161,10 @@ end
 
 Solve `B * X = Y` for a matrix with independent columns, preserving vector or
 matrix RHS shape. Both inputs must use the same field.
-Verify equality when `check_rhs=true`.
+With `check_rhs=true`, reject any column of `Y` outside the image of `B`.
+With `check_rhs=false`, return the solution on the first independent rows
+of `B` in input order, even if the other equations disagree. Both modes
+require full column rank, including when `Y` has no columns.
 
 Cached or explicitly factored solves require an unchanged left matrix.
 Use `factor_fullcolumn` or `analyze_matrix` to share an elimination summary
@@ -160,9 +191,8 @@ function solve_fullcolumn(B::AbstractMatrix, Y::AbstractVecOrMat;
             error("solve_fullcolumn: analysis object does not carry a full-column factor; build it with fullcolumn_factor=true")
         factor = analysis
     end
-    be = _choose_linalg_backend(B; op=:solve, backend, cache, factor, rhs=Y)
+    be = _choose_linalg_backend(B; op=:solve, backend, cache, factor)
     be === :structural && return _structural_solve(B, Y; check_rhs)
-    be === :tiny && return _solve_fullcolumn_tiny(B, Y; check_rhs)
     return _solve_backend(B, Y, be, _unwrap_factor(factor); check_rhs, cache)
 end
 
@@ -170,20 +200,18 @@ function _solve_backend(B::AbstractMatrix{QQ}, Y, be, factor; check_rhs, cache)
     if be == :nemo
         return _solve_fullcolumn_nemoQQ(B, Y; check_rhs, cache, factor)
     elseif be == :modular
-        X = _solve_fullcolumn_modularQQ(B, Y; check_rhs)
+        X = _solve_fullcolumn_modularQQ(B, Y)
         X === nothing || return X
     end
     return _solve_fullcolumnQQ(B, Y; check_rhs, cache, factor)
 end
 
-_solve_backend(B::AbstractMatrix{<:Union{FpElem{2},FpElem{3}}}, Y, be, factor; check_rhs, cache) =
-    _solve_small_prime(B, Y; check_rhs, cache, factor)
-
 function _solve_backend(B::AbstractMatrix{K}, Y, be, factor; check_rhs, cache) where {K<:FpElem}
-    if factor isa FullColumnFactor{K}
-        return _solve_fullcolumn_factor_fp(B, factor, Y; check_rhs)
-    elseif be == :nemo
+    if be === :nemo
         return _solve_fullcolumn_nemo_fp(B, Y; check_rhs, cache, factor)
+    elseif factor === nothing && _generic_prime(K)
+        return _solve_fullcolumn_elimination(B, Y; check_rhs)
     end
-    return _solve_fullcolumn_fp(B, Y; check_rhs)
+    fac = factor === nothing ? _small_prime_factor(B, cache) : factor
+    return _solve_fullcolumn_factor_fp(B, fac, Y; check_rhs)
 end

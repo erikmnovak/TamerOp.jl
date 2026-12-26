@@ -304,62 +304,6 @@ function _rref_fp(A::AbstractMatrix{FpElem{p}}; pivots::Bool=true) where {p}
     return pivots ? (M, Tuple(pivs)) : M
 end
 
-# Reusable native prime-field factor for a fixed full-column-rank matrix.
-# Kept by the owning homology/cohomology result, not a process-wide cache.
-function _factor_fullcolumn_fp(B::AbstractMatrix{FpElem{p}}) where {p}
-    m, n = size(B)
-    n == 0 && return FullColumnFactor{FpElem{p}}(Int[], zeros(FpElem{p}, 0, 0))
-    if m == n
-        rows = collect(1:n)
-    else
-        _, pivots = _rref_fp(transpose(B); pivots=true)
-        rows = collect(pivots)
-        length(rows) == n || error("solve_fullcolumn_fp: expected full column rank")
-    end
-    inverse = _solve_fullcolumn_fp(B[rows, :], Matrix{FpElem{p}}(I, n, n); check_rhs=false)
-    return FullColumnFactor{FpElem{p}}(rows, inverse)
-end
-
-function _solve_fullcolumn_factor_fp(B::AbstractMatrix{FpElem{p}}, factor,
-                                      Y::AbstractVecOrMat{FpElem{p}};
-                                      check_rhs::Bool=true) where {p}
-    m, n = size(B)
-    size(Y, 1) == m || throw(DimensionMismatch("B and Y must have same row count"))
-    length(factor.rows) == n || error("stale full-column factor: wrong row set length")
-    Ymat = Y isa AbstractVector ? reshape(Y, :, 1) : Y
-    X = factor.invB * view(Ymat, factor.rows, :)
-    if check_rhs
-        B * X == Ymat || error("solve_fullcolumn_fp: RHS is not in column space of B")
-    end
-    return Y isa AbstractVector ? vec(X) : X
-end
-
-function _solve_fullcolumn_fp(B::AbstractMatrix{FpElem{p}},
-                              Y::AbstractVecOrMat{FpElem{p}};
-                              check_rhs::Bool=true) where {p}
-    size(Y, 1) == size(B, 1) || throw(DimensionMismatch("B and Y must have same row count"))
-    Ymat = _as_columns(Y)
-    n = size(B, 2)
-    R, pivots = _rref_fp(hcat(B, Ymat))
-    rank_B = count(<=(n), pivots)
-    rank_B == n || error("solve_fullcolumn_fp: expected full column rank, got rank $rank_B < $n")
-    length(pivots) == n || error("solve_fullcolumn_fp: RHS is not in column space of B")
-    # Full rank forces the pivot columns to be exactly 1:n.
-    X = R[1:n, n+1:end]
-    check_rhs && B * X != Ymat && error("solve_fullcolumn_fp: RHS check failed")
-    return _restore_shape(X, Y)
-end
-
-function _solve_fullcolumn_fp(B::SparseMatrixCSC{FpElem{p}},
-                              Y::AbstractVecOrMat{FpElem{p}};
-                              check_rhs::Bool=true) where {p}
-    size(Y, 1) == size(B, 1) || throw(DimensionMismatch("B and Y must have same row count"))
-    Ymat = _as_columns(Y)
-    X = _solve_sparse_rows!(_sparse_rows(B), size(B, 2), Ymat; fullcolumn=true)
-    check_rhs && B * X != Ymat && error("solve_fullcolumn_fp: RHS check failed")
-    return _restore_shape(X, Y)
-end
-
 @inline function _f2_setbit!(row::Vector{UInt64}, col::Int)
     blk = (col - 1) >>> 6
     bit = (col - 1) & 63
@@ -608,7 +552,7 @@ function _small_prime_factor(B, cache::Bool)
     return _small_prime_factor(B)
 end
 
-function _verify_small_prime(B::AbstractMatrix{FpElem{2}}, X, Y)
+function _verify_solve_fp(B::AbstractMatrix{FpElem{2}}, X, Y)
     @inbounds for j in axes(Y, 2), i in axes(B, 1)
         acc = 0
         for k in axes(B, 2)
@@ -618,13 +562,15 @@ function _verify_small_prime(B::AbstractMatrix{FpElem{2}}, X, Y)
     end
     return true
 end
-_verify_small_prime(B::AbstractMatrix{FpElem{3}}, X, Y) = B * X == Y
+_verify_solve_fp(B::AbstractMatrix{<:FpElem}, X, Y) = B * X == Y
 
-function _solve_small_prime(B, Y; check_rhs::Bool=true, cache::Bool=true, factor=nothing)
-    size(Y, 1) == size(B, 1) || throw(DimensionMismatch("B and Y must have same row count"))
-    fact = factor === nothing ? _small_prime_factor(B, cache) : factor
-    rhs = _as_columns(Y)
-    X = apply_inverse_minor(fact, rhs, fact.rows)
-    check_rhs && !_verify_small_prime(B, X, rhs) && error("solve_fullcolumn: RHS check failed")
+function _solve_fullcolumn_factor_fp(B::AbstractMatrix{FpElem{p}}, factor,
+                                      Y::AbstractVecOrMat{FpElem{p}};
+                                      check_rhs::Bool=true) where {p}
+    _check_system(B, Y)
+    length(factor.rows) == size(B, 2) || error("stale full-column factor: wrong row set length")
+    Ymat = _as_columns(Y)
+    X = apply_inverse_minor(factor, Ymat, factor.rows)
+    check_rhs && !_verify_solve_fp(B, X, Ymat) && error("solve_fullcolumn: RHS is not in column space of B")
     return _restore_shape(X, Y)
 end

@@ -99,7 +99,21 @@ native_factor_type(::Type{FpElem{3}}) = F3FullColumnFactor
 
 native_factor(B::AbstractMatrix{QQ}) = _factor_fullcolumnQQ(B)
 native_factor(B::AbstractMatrix{<:Union{FpElem{2},FpElem{3}}}) = _small_prime_factor(B)
-native_factor(B::AbstractMatrix{<:FpElem}) = _factor_fullcolumn_fp(B)
+native_factor(B::AbstractMatrix{<:FpElem}) = _inverse_minor_factor(B)
+
+# A square matrix has only one possible minor. Reducing [B I] also
+# detects singularity, so no preliminary pivot search is needed there.
+function _inverse_minor_factor(B::AbstractMatrix{K}) where {K}
+    m, n = size(B)
+    n == 0 && return FullColumnFactor(Int[], zeros(K, 0, 0))
+    rows = m == n ? collect(1:n) : _native_pivots(transpose(B))
+    length(rows) == n || error("solve_fullcolumn: expected full column rank")
+    # The inverse is dense. Convert the minor before adjoining the identity
+    # so a sparse input does not convert the entire augmented block to CSC.
+    minor = convert(Matrix{K}, m == n ? B : B[rows, :])
+    inverse = _solve_augmented(minor, Matrix{K}(I, n, n), :julia_exact; fullcolumn=true)
+    return FullColumnFactor(rows, inverse)
+end
 
 apply_inverse_minor(factor::F2FullColumnFactor, Y, rows) = _apply_fullcolumn_factor_f2(factor, Y, rows)
 apply_inverse_minor(factor::Union{FullColumnFactor,F3FullColumnFactor}, Y, rows) =
@@ -111,8 +125,7 @@ _factor_scalar(::F3FullColumnFactor) = FpElem{3}
 _factor_scalar(::NemoFullColumnFactorQQ) = QQ
 _factor_scalar(::NemoFullColumnFactorFp{p}) where {p} = FpElem{p}
 
-# The gather kernels use unchecked row indices. Reject an incompatible
-# factor before a solve can reach one of those kernels.
+# Check compatibility before applying the selected inverse minor.
 function _check_factor(B, factor)
     payload = _unwrap_factor(factor)
     payload === nothing && throw(ArgumentError("analysis does not carry a solve factor"))
@@ -183,7 +196,7 @@ function fullcolumn_factor!(B::AbstractMatrix{K}, slot::FactorSlot{K}) where {K}
     computed = if K === QQ
         _cached_fullcolumn_factorQQ(B; backend=:auto)
     elseif K !== FpElem{2} && K !== FpElem{3} && _choose_linalg_backend(B; op=:factor) != :nemo
-        _factor_fullcolumn_fp(B)
+        native_factor(B)
     else
         # Packed and Nemo kernels maintain their own factors.
         return nothing

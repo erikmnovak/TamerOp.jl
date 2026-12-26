@@ -1780,7 +1780,7 @@ end
                                    rng::AbstractRNG;
                                    nsample::Int=72) where {K}
         M_fast = ZE.pmodule_on_box(FG; a=a, b=b, cache=ZE.compile_zn_box_cache(FG))
-        M_ref  = _naive_pmodule_on_box(FG, a, b, field)
+        M_ref = _naive_pmodule_on_box(FG, a, b)
 
         @test FF.poset_equal(M_fast.Q, M_ref.Q)
         @test M_fast.dims == M_ref.dims

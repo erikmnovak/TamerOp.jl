@@ -216,7 +216,7 @@ end
     @test report.chosen_backend === :modular
     @test isempty(report.thresholds_consulted)
     @test FL._explain_backend_choice(A[1:2, 1:2]).chosen_backend === :tiny
-    @test FL._explain_backend_choice(A; op=:solve, rhs=A).chosen_backend !== :tiny
+    @test FL._explain_backend_choice(A[1:2, 1:2]; op=:solve).chosen_backend === :julia_exact
     @test FL._explain_backend_choice(sparse(A); small_threshold=0).chosen_backend === :julia_sparse
     @test FL.rank(sparse(A); backend=:modular, primes=[3, 5]) == 6
     @test_throws ArgumentError FL._explain_backend_choice(A; op=:unknown)
@@ -278,6 +278,23 @@ end
     @test isempty(chosen.thresholds_consulted)
     @test FL.solve_fullcolumn(A, A; factor=fac, cache=false) == Matrix{QQ}(I, 6, 6)
     @test_throws ErrorException FL._explain_backend_choice(A; op=:solve, factor=fac, backend=:modular)
+
+    # Restriction uses an indexed view. Its parent still has dense storage,
+    # so it is eligible for the same prime field backend as a copy.
+    if FL._have_nemo()
+        threshold = FL.FP_NEMO_RANK_THRESHOLD[]
+        try
+            FL.FP_NEMO_RANK_THRESHOLD[] = 25
+            D = Matrix{CM.FpElem{5}}(I, 10, 10)
+            idx = [1, 3, 5, 7, 9]
+            selected = FL._restricted_matrix(D, idx, idx)
+            @test FL._choose_linalg_backend(selected) === :nemo
+            mask = UInt64[0x155]
+            @test FL.rank_restricted_words(D, mask, mask, 5, 5) == 5
+        finally
+            FL.FP_NEMO_RANK_THRESHOLD[] = threshold
+        end
+    end
 
     # An explicit modular rank must bypass Nemo on success. On failure
     # the normal exact backend may reuse the native representation.
@@ -376,6 +393,49 @@ end
             @test FL.rank(FL.extend_to_basis(C)) == n
         end
     end
+end
+
+@testset "Unchecked solves use the first independent equations" begin
+    for field in FIELDS_FULL
+        K = CM.coeff_type(field)
+        # Rows 2 and 4 determine the solution. The other equations disagree,
+        # including a dependent row before the second pivot.
+        A = K[0 0; 1 1; 1 1; 0 1; 1 0]
+        X = K[1 0; 1 1]
+        Y = A * X
+        Y[[1, 3, 5], :] .+= one(K)
+        for B in (A, sparse(A), transpose(sparse(transpose(A))))
+            backends = [:auto, :julia_exact]
+            K === QQ && push!(backends, :modular)
+            K in (QQ, CM.FpElem{5}) && push!(backends, :nemo)
+            for backend in backends, cache in (false, true)
+                @test FL.solve_fullcolumn(B, Y; backend, cache, check_rhs=false) == X
+                @test FL.solve_fullcolumn(B, Y[:, 1]; backend, cache, check_rhs=false) == X[:, 1]
+                @test_throws ErrorException FL.solve_fullcolumn(B, Y; backend, cache)
+                @test FL.solve_fullcolumn(B, zeros(K, 5, 0); backend, cache, check_rhs=false) == zeros(K, 2, 0)
+                singular = B[:, [1, 1]]
+                @test_throws ErrorException FL.solve_fullcolumn(singular, zeros(K, 5, 0);
+                                                               backend, cache, check_rhs=false)
+            end
+            fac = FL.factor_fullcolumn(B)
+            analysis = FL.analyze_matrix(B; fullcolumn_factor=true)
+            @test FL.solve_fullcolumn(B, Y; factor=fac, check_rhs=false) == X
+            @test FL.solve_fullcolumn(B, Y; analysis, check_rhs=false) == X
+            @test FL.solve_fullcolumn(B, Y, FL.factor_slot(K); check_rhs=false) == X
+        end
+        # This system used to take a different route for a single column.
+        B = reshape(K[1, 1], 2, 1)
+        @test FL.solve_fullcolumn(B, K[1, 0]; cache=false, check_rhs=false) == K[1]
+        @test_throws ErrorException FL.solve_fullcolumn(B, K[1, 0]; cache=false)
+        @test_throws DimensionMismatch FL.solve_fullcolumn(B, K[1]; check_rhs=false)
+    end
+
+    # The early reconstruction is 1 modulo every probe, even though the
+    # rational answer is much larger. An unchecked solve must still be exact.
+    B = ones(QQ, 1, 1)
+    y = QQ[1 + prod(BigInt, FL.DEFAULT_MODULAR_PRIMES)]
+    @test FL._solve_fullcolumn_modularQQ(B, y; min_primes=1) === nothing
+    @test FL.solve_fullcolumn(B, y; backend=:modular, cache=false, check_rhs=false) == y
 end
 
 @testset "A79 backend matrices check public indexing" begin
@@ -1498,6 +1558,42 @@ end
         end
     end
 
+    @testset "Restricted operations share mask coordinates across word boundaries" begin
+        rows, cols = [1, 64, 65, 129], [2, 64, 66, 127, 129]
+        # The bit for index 130 is padding in both masks.
+        rw = _selection_words([rows; 130], 130)
+        cw = _selection_words([cols; 130], 130)
+        dims = (; nrows=129, ncols=129, check=true)
+        for field in FIELDS_FULL
+            K = CM.coeff_type(field)
+            C = K[1 0; 0 1; 1 1; 0 0]
+            X = K[0 1 1 0 1; 0 0 0 1 1]
+            A = zeros(K, 130, 130)
+            A[rows, cols] = C * X
+            A[130, 130] = one(K)
+            S = SparseMatrixCSC{K,Int32}(sparse(A))
+            for M in (A, S, transpose(sparse(transpose(S))), adjoint(sparse(adjoint(S))))
+                @test FL.rank_restricted_words(M, rw, cw, 4, 5; dims...) == 2
+                if K === QQ
+                    @test FL.rank_restricted_words(M, rw, cw, 4, 5; dims..., backend=:nemo) == 2
+                end
+                basis, pivots = FL.colspace_restricted_words(M, rw, cw, 4, 5; dims..., pivots=true)
+                @test basis == C
+                @test pivots == [64, 127]
+                @test FL.solve_fullcolumn_restricted_words(C, M, rw, cw, 4, 5; dims...) == X
+                empty_cols = zeros(UInt64, 3)
+                @test FL.colspace_restricted_words(M, rw, empty_cols, 4, 0; dims..., pivots=true) ==
+                      (zeros(K, 4, 0), Int[])
+                @test FL.solve_fullcolumn_restricted_words(C, M, rw, empty_cols, 4, 0; dims...) == zeros(K, 2, 0)
+                @test_throws ErrorException FL.solve_fullcolumn_restricted_words(zeros(K, 4, 1), M,
+                                                                                 rw, empty_cols, 4, 0; dims...)
+            end
+            @test_throws DimensionMismatch FL.rank_restricted_words(A, rw, cw, 3, 5; nrows=129, ncols=129)
+            @test_throws DimensionMismatch FL.colspace_restricted_words(A, rw, cw, 4, 6; dims...)
+            @test_throws DimensionMismatch FL.solve_fullcolumn_restricted_words(C, A, rw, cw, 4, 5; nrows=131)
+        end
+    end
+
     @testset "restricted nullspace/solve API parity (dense + sparse)" begin
         rng = MersenneTwister(20260206)
         with_fields(FIELDS_FULL) do field
@@ -1754,26 +1850,18 @@ end
         @test_throws ErrorException FL.solve_fullcolumn(B, Y; backend=:nemo, factor=fac, cache=false)
     end
 
-    @testset "QQ factor solve narrow/wide RHS gate parity" begin
-        F = CM.QQField()
+    @testset "QQ factors select the same rows for every RHS shape" begin
         B = FL._qq_sparse_fullcolumn_rand(90, 30, 0.09; rng=MersenneTwister(0xBEEF))
-        fac = FL._factor_fullcolumnQQ(B)
-        Xsmall = reshape(QQ[mod1(i + 2j, 7) for i in 1:30, j in 1:4], 30, 4)
-        Ysmall = B * Xsmall
-        Xwide = reshape(QQ[mod1(2i + 3j, 13) for i in 1:30, j in 1:12], 30, 12)
-        Ywide = B * Xwide
-        oldgate = FL._QQ_FACTOR_GATHER_MIN_RHS[]
-        try
-            FL._QQ_FACTOR_GATHER_MIN_RHS[] = typemax(Int)
-            Xsmall_direct = FL.solve_fullcolumn(B, Ysmall; factor=fac, cache=false, check_rhs=true)
-            Xwide_direct = FL.solve_fullcolumn(B, Ywide; factor=fac, cache=false, check_rhs=true)
-            FL._QQ_FACTOR_GATHER_MIN_RHS[] = 1
-            Xsmall_gather = FL.solve_fullcolumn(B, Ysmall; factor=fac, cache=false, check_rhs=true)
-            Xwide_gather = FL.solve_fullcolumn(B, Ywide; factor=fac, cache=false, check_rhs=true)
-            @test Xsmall_direct == Xsmall_gather == Xsmall
-            @test Xwide_direct == Xwide_gather == Xwide
-        finally
-            FL._QQ_FACTOR_GATHER_MIN_RHS[] = oldgate
+        X = QQ[mod1(i + 2j, 7) for i in 1:30, j in 1:32]
+        Y = B * X
+        for backend in (:julia_exact, :nemo)
+            factor = FL.factor_fullcolumn(B; backend, cache=false)
+            @test FL.solve_fullcolumn(B, view(Y, :, 2); factor) == X[:, 2]
+            for k in (0, 1, 8, 9, 12, 32)
+                rhs = view(Y, :, 1:k)
+                @test FL.solve_fullcolumn(B, rhs; factor) == X[:, 1:k]
+                @test FL.solve_fullcolumn(B, sparse(rhs); factor, check_rhs=false) == X[:, 1:k]
+            end
         end
     end
 
@@ -2115,6 +2203,7 @@ end
             Bfull = F5Elem[1 0; 0 1; 1 1]
             Xtrue = F5Elem[2 3; 4 1]
             @test FL.solve_fullcolumn(Bfull, Bfull * Xtrue; backend=:julia_exact) == Xtrue
+            Bempty = zeros(F5Elem, 3, 0)
             for check_rhs in (false, true)
                 # rank([Bdef Y])=2 equals ncols(Bdef), but Bdef has rank one.
                 # The RHS pivot must never be used as an index into X.
@@ -2124,13 +2213,14 @@ end
                 end
                 @test_throws ErrorException FL.solve_fullcolumn(Bdef, F5Elem[1, 0, 0];
                     backend=:julia_exact, check_rhs=check_rhs)
-                @test_throws ErrorException FL.solve_fullcolumn(Bfull, F5Elem[0, 0, 1];
-                    backend=:julia_exact, check_rhs=check_rhs)
-                Bempty = zeros(F5Elem, 3, 0)
                 @test FL.solve_fullcolumn(Bempty, zeros(F5Elem, 3, 2);
-                    backend=:julia_exact, check_rhs=check_rhs) == zeros(F5Elem, 0, 2)
-                @test_throws ErrorException FL.solve_fullcolumn(Bempty, F5Elem[0, 1, 0];
-                    backend=:julia_exact, check_rhs=check_rhs)
+                    backend=:julia_exact, check_rhs) == zeros(F5Elem, 0, 2)
+            end
+            # Only checked solves reject disagreement outside the pivot rows.
+            for (B, y) in ((Bfull, F5Elem[0, 0, 1]), (Bempty, F5Elem[0, 1, 0]))
+                @test_throws ErrorException FL.solve_fullcolumn(B, y; backend=:julia_exact)
+                @test FL.solve_fullcolumn(B, y; backend=:julia_exact, check_rhs=false) ==
+                      zeros(F5Elem, size(B, 2))
             end
         end
 
@@ -2204,10 +2294,9 @@ end
                 @test FL.rank(A) == FL.rank(A; backend=:fp_sparse) == n
                 @test FL._choose_linalg_backend(transpose(A); op=:nullspace) === :fp_sparse
                 @test size(FL.nullspace(transpose(A))) == (n, 0)
+                @test FL._explain_backend_choice(adjoint(A); op=:solve).chosen_backend === :fp_sparse
                 for k in (1, cutoff + 1)
                     Y = ones(F5Elem, n, k)
-                    be = k <= cutoff ? expected : :fp_sparse
-                    @test FL._explain_backend_choice(adjoint(A); op=:solve, rhs=Y).chosen_backend === be
                     @test FL.solve_fullcolumn(adjoint(A), Y) == Y
                 end
             end
@@ -2397,9 +2486,9 @@ end
                 @test size(FL.solve_fullcolumn(A, ones(QQ, m, 2); backend=backend, cache=cache, check_rhs=false)) == (0, 2)
             end
         end
-        @test_throws ErrorException FL._solve_fullcolumn_rrefQQ(zeros(QQ, 3, 0), QQ[1, 0, 0])
-        @test_throws ErrorException FL._solve_fullcolumn_rrefQQ(zeros(QQ, 3, 0), reshape(QQ[1, 0, 0], :, 1))
-        @test FL._solve_fullcolumn_rrefQQ(zeros(QQ, 3, 0), zeros(QQ, 3)) == QQ[]
+        @test_throws ErrorException FL._solve_fullcolumn_elimination(zeros(QQ, 3, 0), QQ[1, 0, 0])
+        @test_throws ErrorException FL._solve_fullcolumn_elimination(zeros(QQ, 3, 0), reshape(QQ[1, 0, 0], :, 1))
+        @test FL._solve_fullcolumn_elimination(zeros(QQ, 3, 0), zeros(QQ, 3)) == QQ[]
         @test_throws DimensionMismatch FL._solve_fullcolumn_modularQQ(B, zeros(QQ, 4); primes=Int[])
         @test_throws DimensionMismatch FL._solve_fullcolumn_modularQQ(B, zeros(QQ, 4, 1); primes=Int[])
     end
@@ -3302,7 +3391,7 @@ end
                 @test B[rows, :] * factor.invB == Matrix{QQ}(I, n, n)
                 @test FL._solve_fullcolumnQQ(input, Y; factor=factor) == X
                 @test FL._solve_fullcolumnQQ(input, view(Y, :, 2); factor=factor) == X[:, 2]
-                @test FL._solve_fullcolumn_rrefQQ(input, Y) == X
+                @test FL._solve_fullcolumn_elimination(input, Y) == X
                 @test size(FL._solve_fullcolumnQQ(input, zeros(QQ, size(B, 1), 0);
                                                  factor=factor)) == (n, 0)
                 @test input == beforeB
@@ -3318,7 +3407,7 @@ end
         for input in (B, sparse(B), view(B, :, :))
             saved = deepcopy(input)
             @test_throws ErrorException FL._factor_fullcolumnQQ(input)
-            @test_throws ErrorException FL._solve_fullcolumn_rrefQQ(input, zeros(QQ, size(B, 1), 1))
+            @test_throws ErrorException FL._solve_fullcolumn_elimination(input, zeros(QQ, size(B, 1), 1))
             @test input == saved
         end
     end
@@ -3488,7 +3577,7 @@ end
         B = K[1 2 0; 0 1 1; 1 3 1; 0 0 1; 2 4 0]
         X = K[1 0 2; 3 1 0; 2 3 1]; Y = B*X
         for storage in (B,sparse(B),view(B,:,:))
-            fac = FL._factor_fullcolumn_fp(storage)
+            fac = FL.native_factor(storage)
             @test FL._solve_fullcolumn_factor_fp(storage,fac,Y) == X
             @test FL._solve_fullcolumn_factor_fp(storage,fac,view(Y,:,2)) == X[:,2]
             @test FL._solve_fullcolumn_factor_fp(storage,fac,sparse(Y)) == X
@@ -3498,11 +3587,11 @@ end
             @test_throws DimensionMismatch FL._solve_fullcolumn_factor_fp(storage,fac,Y[1:4,:])
             @test FL._solve_fullcolumn_factor_fp(storage,fac,bad;check_rhs=false) == X
         end
-        @test_throws ErrorException FL._factor_fullcolumn_fp(hcat(B,B[:,1]))
-        @test_throws ErrorException FL._factor_fullcolumn_fp(zeros(K,3,3))
-        @test_throws ErrorException FL._factor_fullcolumn_fp(zeros(K,2,3))
+        @test_throws ErrorException FL.native_factor(hcat(B,B[:,1]))
+        @test_throws ErrorException FL.native_factor(zeros(K,3,3))
+        @test_throws ErrorException FL.native_factor(zeros(K,2,3))
         for m in (0,4)
-            Z = zeros(K,m,0);fac = FL._factor_fullcolumn_fp(Z)
+            Z = zeros(K,m,0);fac = FL.native_factor(Z)
             @test FL._solve_fullcolumn_factor_fp(Z,fac,zeros(K,m,3)) == zeros(K,0,3)
             if m > 0
                 @test_throws ErrorException FL._solve_fullcolumn_factor_fp(Z,fac,ones(K,m))
@@ -3557,14 +3646,14 @@ end
         savedB, savedY = copy(B), copy(Y)
         for storage in (B, sparse(B), view(B, :, :))
             FL._clear_f2_fullcolumn_cache!()
-            @test FL._solve_small_prime(storage, Y; cache=false) == X
-            @test FL._solve_small_prime(storage, Y; cache=true) == X
-            @test FL._solve_small_prime(storage, Y; cache=true) == X
+            @test FL.solve_fullcolumn(storage, Y; cache=false) == X
+            @test FL.solve_fullcolumn(storage, Y; cache=true) == X
+            @test FL.solve_fullcolumn(storage, Y; cache=true) == X
             if rhs > 0
-                @test FL._solve_small_prime(storage, Y[:, 1]; cache=false) == X[:, 1]
+                @test FL.solve_fullcolumn(storage, Y[:, 1]; cache=false) == X[:, 1]
                 bad = copy(Y); bad[end, end] = one(K)
-                @test_throws ErrorException FL._solve_small_prime(storage, bad; cache=false)
-                @test FL._solve_small_prime(storage, bad; cache=false, check_rhs=false) == X
+                @test_throws ErrorException FL.solve_fullcolumn(storage, bad; cache=false)
+                @test FL.solve_fullcolumn(storage, bad; cache=false, check_rhs=false) == X
             end
         end
         @test B == savedB && Y == savedY

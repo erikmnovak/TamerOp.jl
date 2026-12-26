@@ -51,7 +51,7 @@ function _structural_nullspace end
 function _structural_solve end
 
 function _choose_linalg_backend(A; op::Symbol=:rank, backend::Symbol=:auto,
-                                cache::Bool=true, factor=nothing, rhs=nothing,
+                                cache::Bool=true, factor=nothing,
                                 small_threshold::Int=RANKQQ_DIM_SMALL_THRESHOLD[],
                                 trace=nothing)
     _check_backend(A, op, backend)
@@ -71,8 +71,6 @@ function _choose_linalg_backend(A; op::Symbol=:rank, backend::Symbol=:auto,
     end
     if op === :rank && _is_tiny_matrix(A)
         return _select(trace, :tiny, "The matrix fits the small rank kernel.")
-    elseif op === :solve && (rhs === nothing ? _is_tiny_matrix(A) : _is_tiny_solve(A, rhs))
-        return _select(trace, :tiny, "The matrix and right hand side fit the small solve kernel.")
     end
 
     K = eltype(A)
@@ -177,15 +175,23 @@ end
 
 # Masked rational rank can pack a selection directly into a Nemo matrix.
 # Otherwise dispatch on the extracted submatrix with the usual rank policy.
-function _nemo_word_rank(A, nr, nc, backend)
-    backend === :auto || return backend === :nemo
-    _have_nemo() || return false
-    limit = A isa SparseMatrixCSC ? RANKQQ_RESTRICTED_SPARSE_WORDS_NEMO_THRESHOLD[] :
-        min(_qq_nemo_threshold(:rank, _qq_shape_bucket(nr, nc)), RANKQQ_RESTRICTED_WORDS_NEMO_THRESHOLD[])
-    return nr * nc >= limit
+function _word_rank_backend(A, nr, nc, row_words, col_words, backend)
+    backend === :auto && eltype(A) === QQ && _have_nemo() || return backend
+    work = nr * nc
+    if _is_sparse_like(A)
+        limit = RANKQQ_RESTRICTED_SPARSE_WORDS_NEMO_THRESHOLD[]
+    else
+        # Small dense masks cost less as ordinary indexed views.
+        if length(row_words) <= 1 && length(col_words) <= 1 && work <= RANK_RESTRICTED_WORDS_SMALL_WORK_THRESHOLD[]
+            return :auto
+        end
+        limit = min(_qq_nemo_threshold(:rank, _qq_shape_bucket(nr, nc)),
+                    RANKQQ_RESTRICTED_WORDS_NEMO_THRESHOLD[])
+    end
+    return work >= limit ? :nemo : :auto
 end
 
-"""Inspect the execution decision without running a kernel. Pass rhs for a solve with multiple columns."""
+"""Inspect the execution decision without running a kernel."""
 function _explain_backend_choice(A; kwargs...)
     trace = _BackendTrace(NamedTuple[], "")
     chosen = _choose_linalg_backend(A; kwargs..., trace)

@@ -190,7 +190,7 @@ end
             lhs=V.visual_spec(E;kind=:yoneda_product,right=E,p=1,q=1,left_vector=b,right_vector=a,target=E)
             rhs=V.visual_spec(F;kind=:yoneda_product,right=F,p=1,q=1,
                 left_vector=transport[2]*b,right_vector=transport[2]*a,target=F)
-            @test V._algebra_equation(field,transport[3]*lhs.metadata.selection.coordinates,rhs.metadata.selection.coordinates).valid
+            @test transport[3] * lhs.metadata.selection.coordinates == rhs.metadata.selection.coordinates
         end
     end
 end

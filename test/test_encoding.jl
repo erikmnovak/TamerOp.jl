@@ -1636,7 +1636,6 @@ end
     inv2(A) = [A[2, 2] -A[1, 2]; -A[2, 1] A[1, 1]] / (A[1, 1] * A[2, 2] - A[1, 2] * A[2, 1])
     for field in FIELDS_FULL
         K = CM.coeff_type(field)
-        equal(A, B) = A == B
         G = [CM.coerce.(Ref(field), A) for A in integral_bases]
         Gi = inv2.(G)
         M = MD.PModule{K}(P, fill(2, 4), Dict((u, v) => G[v] * Gi[u] for (u, v) in FF.cover_edges(P)); field=field)
@@ -1672,11 +1671,11 @@ end
                 for u in 1:4, v in 1:4
                     FF.leq(P, u, v) || continue
                     expected = G[v] * Gi[u]
-                    @test equal(J[v] * MD.map_leq(N, u, v), expected * J[u])
+                    @test J[v] * MD.map_leq(N, u, v) == expected * J[u]
                 end
                 for q in 1:4
-                    @test equal(J[q] * loaded_f.comps[q], f.comps[q] * J[q])
-                    @test equal(J[q] * loaded_g.comps[q] * loaded_f.comps[q], g.comps[q] * f.comps[q] * J[q])
+                    @test J[q] * loaded_f.comps[q] == f.comps[q] * J[q]
+                    @test J[q] * loaded_g.comps[q] * loaded_f.comps[q] == g.comps[q] * f.comps[q] * J[q]
                 end
                 # Deserialization creates a distinct poset object. The
                 # identity-on-labels order isomorphism is explicit, as
@@ -1697,12 +1696,12 @@ end
                             FF.leq(Q, u, v) || continue
                             pu, pv = left.pi_of_q[u], left.pi_of_q[v]
                             expected = G[pv] * Gi[pu]
-                            @test equal(J[pv] * MD.map_leq(direct, u, v), expected * J[pu])
-                            @test equal(MD.map_leq(direct, u, v), MD.map_leq(via_joint, u, v))
+                            @test J[pv] * MD.map_leq(direct, u, v) == expected * J[pu]
+                            @test MD.map_leq(direct, u, v) == MD.map_leq(via_joint, u, v)
                         end
                         for q in 1:6
                             pq = left.pi_of_q[q]
-                            @test equal(J[pq] * jf.comps[q], f.comps[pq] * J[pq])
+                            @test J[pq] * jf.comps[q] == f.comps[pq] * J[pq]
                         end
                     end
                 end
@@ -1720,7 +1719,6 @@ end
     pi = EC.GridEncodingMap(P, P.coords)
     for field in FIELDS_FULL
         K = CM.coeff_type(field)
-        equal(A, B) = A == B
         G = K[1 1; 1 2]
         Gi = K[2 -1; -1 1]
         M = MD.PModule{K}(P, [1, 2, 1, 0], Dict(
@@ -1737,7 +1735,7 @@ end
             @test all(MD.map_leq(N,u,v) == MD.map_leq(M,u,v) for (u,v) in FF.cover_edges(P))
             @test N.dims == [1, 2, 1, 0]
             alpha, beta = MD.map_leq(N, 1, 2), MD.map_leq(N, 2, 3)
-            @test equal(beta * alpha, zeros(K, 1, 1))
+            @test beta * alpha == zeros(K, 1, 1)
             pivot = findfirst(x -> !iszero(x), vec(beta))
             @test pivot !== nothing
             second = zeros(K, 2)
@@ -1751,10 +1749,10 @@ end
                                           fill(CM.coerce(field, 2), 1, 1), zeros(K, 0, 0)])
             @test MD.check_morphism(nf).valid
             for u in 1:4, v in u:4
-                @test equal(J[v] * MD.map_leq(N, u, v), MD.map_leq(M, u, v) * J[u])
+                @test J[v] * MD.map_leq(N, u, v) == MD.map_leq(M, u, v) * J[u]
             end
             for q in 1:4
-                @test equal(J[q] * nf.comps[q], f.comps[q] * J[q])
+                @test J[q] * nf.comps[q] == f.comps[q] * J[q]
             end
         end
     end
@@ -1817,7 +1815,6 @@ end
 
 with_fields(FIELDS_FULL) do field
     K = CM.coeff_type(field)
-    a71_equal(A, B) = A == B
 
     @testset "A71 finite joint encoding and factorization maps" begin
         CO = TO.ChangeOfPosets
@@ -1868,7 +1865,7 @@ with_fields(FIELDS_FULL) do field
                 composed = CO.restriction(j, pulled; session_cache=sc)
                 @test direct.dims == composed.dims
                 for (u, v) in FF.cover_edges(Q)
-                    @test a71_equal(direct.edge_maps[u, v], composed.edge_maps[u, v])
+                    @test direct.edge_maps[u, v] == composed.edge_maps[u, v]
                 end
             end
             direct_map = CO.restriction(left, f; session_cache=sc)
@@ -2027,7 +2024,7 @@ with_fields(FIELDS_FULL) do field
             for (after, before, module_out) in ((eps_LM, L_eta, LM),
                     (restrict_eps, eta_RN, RN), (R_eps, eta_RM, RM), (eps_RN, restrict_eta, RN))
                 for q in eachindex(module_out.dims)
-                    @test a71_equal(after.comps[q] * before.comps[q], Matrix{K}(I, module_out.dims[q], module_out.dims[q]))
+                    @test after.comps[q] * before.comps[q] == Matrix{K}(I, module_out.dims[q], module_out.dims[q])
                 end
             end
 
@@ -2042,12 +2039,12 @@ with_fields(FIELDS_FULL) do field
             LRg = CO.pushforward_left(pi, Rg; kwargs...)
             RRg = CO.pushforward_right(pi, Rg; kwargs...)
             for q in eachindex(M.dims)
-                @test a71_equal(RLf.comps[q] * etaL.comps[q], etaL2.comps[q] * f.comps[q])
-                @test a71_equal(f.comps[q] * epsR.comps[q], epsR2.comps[q] * RRf.comps[q])
+                @test RLf.comps[q] * etaL.comps[q] == etaL2.comps[q] * f.comps[q]
+                @test f.comps[q] * epsR.comps[q] == epsR2.comps[q] * RRf.comps[q]
             end
             for p in eachindex(N.dims)
-                @test a71_equal(RRg.comps[p] * etaR.comps[p], etaR2.comps[p] * g.comps[p])
-                @test a71_equal(g.comps[p] * epsL.comps[p], epsL2.comps[p] * LRg.comps[p])
+                @test RRg.comps[p] * etaR.comps[p] == etaR2.comps[p] * g.comps[p]
+                @test g.comps[p] * epsL.comps[p] == epsL2.comps[p] * LRg.comps[p]
             end
         end
 
@@ -2084,7 +2081,7 @@ with_fields(FIELDS_FULL) do field
                 input = (comparison === CO.kan_unit) == (side === :left) ? M : N
                 serial = comparison(pi, input; side=side, threads=false)
                 threaded = comparison(pi, input; side=side, threads=true, session_cache=CM.SessionCache())
-                @test all(a71_equal(a, b) for (a, b) in zip(serial.comps, threaded.comps))
+                @test all(a == b for (a, b) in zip(serial.comps, threaded.comps))
             end
         end
     end
@@ -2096,8 +2093,8 @@ with_fields(FIELDS_FULL) do field
         for relations in (reshape(K[1, -1], 1, 2),
                           K[1 -1 0; 1 0 -1], zeros(K, 0, 2), Matrix{K}(I, 2, 2))
             W, L = CO._left_kan_quotient_summary(field, sparse(relations))
-            @test a71_equal(L * transpose(relations), zeros(K, size(L, 1), size(relations, 1)))
-            @test a71_equal(L * W, Matrix{K}(I, size(L, 1), size(L, 1)))
+            @test L * transpose(relations) == zeros(K, size(L, 1), size(relations, 1))
+            @test L * W == Matrix{K}(I, size(L, 1), size(L, 1))
         end
         Q = FF.FinitePoset(Bool[1 1 1; 0 1 0; 0 0 1])
         point = chain_poset(1)
@@ -2115,7 +2112,7 @@ with_fields(FIELDS_FULL) do field
         eta_M = CO.kan_unit(pi, M; threads=false)
         eps_V = CO.kan_counit(pi, V; threads=false)
         for q in (2, 3)
-            @test a71_equal(eps_V.comps[1] * lan_f.comps[1] * eta_M.comps[q], ones(K, 1, 1))
+            @test eps_V.comps[1] * lan_f.comps[1] * eta_M.comps[q] == ones(K, 1, 1)
         end
 
         # The zero-branch slot bug also changed actual structure maps, not
@@ -2126,7 +2123,7 @@ with_fields(FIELDS_FULL) do field
             Dict((1, 2) => zeros(K, 0, 1), (1, 3) => ones(K, 1, 1)); field=field)
         right = CO.pushforward_right(split, branched; threads=false)
         @test right.dims == [1, 1]
-        @test a71_equal(right.edge_maps[1, 2], ones(K, 1, 1))
+        @test right.edge_maps[1, 2] == ones(K, 1, 1)
     end
 
     @testset "A71 nonzero higher derived Kan maps and composition" begin
@@ -2164,10 +2161,10 @@ with_fields(FIELDS_FULL) do field
                 coordinates = hcat(inclusion1[index].comps[1], inclusion2[index].comps[1])
                 determinant = coordinates[1, 1] * coordinates[2, 2] - coordinates[1, 2] * coordinates[2, 1]
                 @test !iszero(determinant)
-                @test a71_equal(inducedA[index].comps[1] * coordinates, coordinates * A)
-                @test a71_equal(inducedB[index].comps[1] * coordinates, coordinates * B)
-                @test a71_equal(inducedBA[index].comps[1] * coordinates, coordinates * B * A)
-                @test a71_equal(inducedBA[index].comps[1], inducedB[index].comps[1] * inducedA[index].comps[1])
+                @test inducedA[index].comps[1] * coordinates == coordinates * A
+                @test inducedB[index].comps[1] * coordinates == coordinates * B
+                @test inducedBA[index].comps[1] * coordinates == coordinates * B * A
+                @test inducedBA[index].comps[1] == inducedB[index].comps[1] * inducedA[index].comps[1]
             end
         end
     end
@@ -2223,12 +2220,12 @@ with_fields(FIELDS_FULL) do field
         for t in 0:1
             forward = DF.ext_map_second(E, E2, eta; t=t)
             backward = DF.ext_map_second(E2, E, inverse; t=t)
-            @test a71_equal(backward * forward, ones(K, 1, 1))
-            @test a71_equal(forward * backward, ones(K, 1, 1))
+            @test backward * forward == ones(K, 1, 1)
+            @test forward * backward == ones(K, 1, 1)
             tor_forward = DF.tor_map_second(T, T2, eta; s=t)
             tor_backward = DF.tor_map_second(T2, T, inverse; s=t)
-            @test a71_equal(tor_backward * tor_forward, ones(K, 1, 1))
-            @test a71_equal(tor_forward * tor_backward, ones(K, 1, 1))
+            @test tor_backward * tor_forward == ones(K, 1, 1)
+            @test tor_forward * tor_backward == ones(K, 1, 1)
         end
     end
 end
@@ -2347,7 +2344,6 @@ end
     owner = TamerOp.ChangeOfPosets
     with_fields((CM.QQField(), CM.F2(), CM.F3(), CM.Fp(101))) do field
         K = CM.coeff_type(field)
-        eq(A, B) = A == B
         # A cycle face poset and a separate component. The target includes an
         # empty lower fiber and nontrivial inclusions of disconnected fibers.
         order = Matrix{Bool}(I, 7, 7)
@@ -2392,16 +2388,16 @@ end
                     for q in ids[p]; ambient[blocks[q],blocks[q]] = f.comps[q]; end
                     L = data.L[p]
                     if side == :left
-                        @test eq(L*data.W[p], Matrix{K}(I,out.dims[p],out.dims[p]))
-                        @test eq(L*rel, zeros(K,out.dims[p],size(rel,2)))
+                        @test L*data.W[p] == Matrix{K}(I,out.dims[p],out.dims[p])
+                        @test L*rel == zeros(K,out.dims[p],size(rel,2))
                         @test out.dims[p] == total-FL.rank(field,rel)
-                        @test eq(pushed.comps[p]*L, L*ambient)
+                        @test pushed.comps[p]*L == L*ambient
                     else
                         S = data.Ksec[p]
-                        @test eq(L*S, Matrix{K}(I,out.dims[p],out.dims[p]))
-                        @test eq(con*S, zeros(K,size(con,1),out.dims[p]))
+                        @test L*S == Matrix{K}(I,out.dims[p],out.dims[p])
+                        @test con*S == zeros(K,size(con,1),out.dims[p])
                         @test out.dims[p] == total-FL.rank(field,con)
-                        @test eq(S*pushed.comps[p], ambient*S)
+                        @test S*pushed.comps[p] == ambient*S
                     end
                 end
                 for (u,v) in FF.cover_edges(P)
@@ -2415,19 +2411,19 @@ end
                         J[b[j]+1:b[j+1],a[i]+1:a[i+1]] = Matrix{K}(I,dims[q],dims[q])
                     end
                     if side == :left
-                        @test eq(MD.map_leq(out,u,v)*data.L[u],data.L[v]*J)
+                        @test MD.map_leq(out,u,v)*data.L[u] == data.L[v]*J
                     else
-                        @test eq(data.Ksec[v]*MD.map_leq(out,u,v),transpose(J)*data.Ksec[u])
+                        @test data.Ksec[v]*MD.map_leq(out,u,v) == transpose(J)*data.Ksec[u]
                     end
                 end
                 identity = op(pi,MD.id_morphism(N);threads,session_cache=sc)
-                @test all(eq(A,Matrix{K}(I,size(A)...)) for A in identity.comps)
+                @test all(A == Matrix{K}(I,size(A)...) for A in identity.comps)
                 if sc !== nothing
                     @test op(pi,f;threads,session_cache=sc) === pushed
                     CM._clear_session_cache!(sc)
                     rebuilt = op(pi,f;threads,session_cache=sc)
                     @test rebuilt !== pushed
-                    @test all(eq(A,B) for (A,B) in zip(rebuilt.comps,pushed.comps))
+                    @test all(A == B for (A,B) in zip(rebuilt.comps,pushed.comps))
                 end
             end
         end
@@ -2447,12 +2443,12 @@ end
                     zeros(Int,3,0), Matrix{Int}(I,3,3), moderate, boundary...)
             A = sparse(Matrix{K}(CM.coerce.(Ref(field),raw)))
             S,L = owner._nullspace_selector_summary(field,A)
-            @test eq(A*S,zeros(K,size(A,1),size(S,2)))
-            @test eq(L*S,Matrix{K}(I,size(S,2),size(S,2)))
+            @test A*S == zeros(K,size(A,1),size(S,2))
+            @test L*S == Matrix{K}(I,size(S,2),size(S,2))
             @test size(S,2)==size(A,2)-FL.rank(field,A)
             W,Qmap = owner._left_kan_quotient_summary(field,A)
-            @test eq(Qmap*transpose(A),zeros(K,size(Qmap,1),size(A,1)))
-            @test eq(Qmap*W,Matrix{K}(I,size(Qmap,1),size(Qmap,1)))
+            @test Qmap*transpose(A) == zeros(K,size(Qmap,1),size(A,1))
+            @test Qmap*W == Matrix{K}(I,size(Qmap,1),size(Qmap,1))
         end
     end
 end

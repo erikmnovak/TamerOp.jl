@@ -150,7 +150,6 @@ end
             with_fields(FIELDS_FULL) do field
                 K = CM.coeff_type(field)
                 c(x) = CM.coerce(field, x)
-                same(x, y) = x == y
                 # Nonintegral, determinant-one gauges mix the simple and
                 # constant summands. Denominator seven is invertible in every
                 # tested field.
@@ -159,7 +158,7 @@ end
                     a, b = c((mod(v, 3) - 1) // 7), c((mod(v + 1, 3) - 1) // 7)
                     push!(gauge, K[1 + a*b a; b 1])
                     push!(inverse_gauge, K[1 -a; -b 1 + a*b])
-                    @test same(gauge[end] * inverse_gauge[end], Matrix{K}(I, 2, 2))
+                    @test gauge[end] * inverse_gauge[end] == Matrix{K}(I, 2, 2)
                 end
                 edges = Dict((u, v) => gauge[v] * K[0 0; 0 1] * inverse_gauge[u]
                              for (u, v) in FF.cover_edges(P))
@@ -187,22 +186,21 @@ end
                     reps = DF.basis(E, t)
                     @test length(reps) == d
                     for j in 1:d
-                        @test same(DF.coordinates(E, t, reps[j]), identity[:, j])
-                        @test same(E.complex.d[t + 1] * reps[j],
-                                   zeros(K, E.complex.dims[t + 2]))
+                        @test DF.coordinates(E, t, reps[j]) == identity[:, j]
+                        @test E.complex.d[t + 1] * reps[j] == zeros(K, E.complex.dims[t + 2])
                     end
                     # An independently chosen rational combination exercises
                     # actual coordinates, rather than only unit-vector roundtrips.
                     weights = K[c((-1)^j * (mod(j, 5) + 1) // 7) for j in 1:d]
                     mixed = sum(weights[j] .* reps[j] for j in 1:d)
-                    @test same(DF.coordinates(E, t, mixed), weights)
+                    @test DF.coordinates(E, t, mixed) == weights
                     if t > 0
                         boundaries = DF.boundaries(E, t)
                         @test size(boundaries, 2) > 0
                         for boundary in eachcol(boundaries)
-                            @test !same(boundary, zeros(K, length(boundary)))
-                            @test same(DF.coordinates(E, t, boundary), zeros(K, d))
-                            @test same(DF.coordinates(E, t, mixed + boundary), weights)
+                            @test !(boundary == zeros(K, length(boundary)))
+                            @test DF.coordinates(E, t, boundary) == zeros(K, d)
+                            @test DF.coordinates(E, t, mixed + boundary) == weights
                         end
                     end
 
@@ -220,21 +218,20 @@ end
                     @test FL.rank(field, constant_second) == (t == 0 ? 2 : 0)
                     for projection in (bottom_first, bottom_second,
                                        constant_first, constant_second)
-                        @test same(projection * projection, projection)
+                        @test projection * projection == projection
                     end
-                    @test same(bottom_first * bottom_second, bottom_second * bottom_first)
-                    @test same(constant_first * constant_second,
-                               constant_second * constant_first)
-                    @test same(bottom_first * constant_first, zeros(K, d, d))
-                    @test same(bottom_second * constant_second, zeros(K, d, d))
+                    @test bottom_first * bottom_second == bottom_second * bottom_first
+                    @test constant_first * constant_second == constant_second * constant_first
+                    @test bottom_first * constant_first == zeros(K, d, d)
+                    @test bottom_second * constant_second == zeros(K, d, d)
                     if t > 0
-                        @test same(constant_first, zeros(K, d, d))
-                        @test same(constant_second, zeros(K, d, d))
+                        @test constant_first == zeros(K, d, d)
+                        @test constant_second == zeros(K, d, d)
                         if t == top_degree
                             # Check actual induced maps for the complementary
                             # all-simples projector on a nonzero top Ext group.
-                            @test same(Matrix(DF.ext_map_first(E, E, all_simples; t)), identity)
-                            @test same(Matrix(DF.ext_map_second(E, E, all_simples; t)), identity)
+                            @test Matrix(DF.ext_map_first(E, E, all_simples; t)) == identity
+                            @test Matrix(DF.ext_map_second(E, E, all_simples; t)) == identity
                         end
                     else
                         @test FL.rank(field, constant_first * constant_second) == 1
@@ -254,7 +251,6 @@ end
 @testset "Unified Ext bases retain canonical coordinates and independent copies" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same(x, y) = x == y
         P = diamond_poset()
         # Four simples plus the constant projective-injective summand give
         # independently known Ext dimensions (7,4,1), with nonzero boundaries.
@@ -274,7 +270,7 @@ end
             @test [DF.dim(E, t) for t in 0:2] == [7, 4, 1]
             for t in 0:2
                 canonical = DF.basis(E, t)
-                @test all(same(a, b) for (a, b) in zip(canonical, DF.basis(native, t)))
+                @test all(a == b for (a, b) in zip(canonical, DF.basis(native, t)))
                 @test getfield(E, other_slot) === nothing
                 @test all(isnothing, E.comparison.P2I)
                 @test all(isnothing, E.comparison.I2P)
@@ -291,12 +287,11 @@ end
                     for i in 1:d
                         # The scalar API is a separate implementation; roundtrips
                         # and cocycle equations additionally verify the quotient.
-                        @test same(B[i], DF.representative(E, t, identity[:, i]; model))
-                        @test same(DF.coordinates(E, t, B[i]; model), identity[:, i])
-                        @test same(realization.complex.d[t + 1] * B[i],
-                                   zeros(K, realization.complex.dims[t + 2]))
+                        @test B[i] == DF.representative(E, t, identity[:, i]; model)
+                        @test DF.coordinates(E, t, B[i]; model) == identity[:, i]
+                        @test realization.complex.d[t + 1] * B[i] == zeros(K, realization.complex.dims[t + 2])
                         for boundary in eachcol(DF.boundaries(realization, t))
-                            @test same(DF.coordinates(E, t, B[i] + boundary; model), identity[:, i])
+                            @test DF.coordinates(E, t, B[i] + boundary; model) == identity[:, i]
                         end
                     end
                     # Returned vectors may be edited without mutating cached
@@ -304,9 +299,9 @@ end
                     saved = deepcopy(B)
                     B[1][1] += one(K)
                     again = DF.basis(E, t; model)
-                    @test all(same(a, b) for (a, b) in zip(again, saved))
+                    @test all(a == b for (a, b) in zip(again, saved))
                     @test all(B[i] !== again[i] for i in 1:d)
-                    @test all(same(B[i], saved[i]) for i in 2:d)
+                    @test all(B[i] == saved[i] for i in 2:d)
                 end
                 # The bottom-simple projection has known ranks on the two Ext
                 # arguments. Both realizations must express the same canonical map.
@@ -315,8 +310,8 @@ end
                     a = Matrix(operation(E, E, projection; t, backend=:projective))
                     b = Matrix(operation(E, E, projection; t, backend=:injective))
                     @test FL.rank(field, a) == expected_rank
-                    @test same(a, b)
-                    @test same(a * a, a)
+                    @test a == b
+                    @test a * a == a
                 end
             end
             # Products of the transported degree-one basis still span the
@@ -2425,7 +2420,6 @@ end
         A = DF.ExtAlgebra(M, OPT.DerivedFunctorOptions(maxdeg=0))
         E = DF.underlying_ext_space(A)
         @test DF.dim(A, 0) == 4
-        equal_coefficients(x, y) = x == y
         # Hom(M,M) is Mat_2(k). Products are left-after-right composition,
         # so the two elementary nilpotents multiply to different idempotents.
         X = K[0 1; 0 0]
@@ -2434,11 +2428,11 @@ end
         x, y = encode(X), encode(Y)
         xy = DF.multiply(A, 0, x, 0, y)
         yx = DF.multiply(A, 0, y, 0, x)
-        @test equal_coefficients(xy, encode(K[1 0; 0 0]))
-        @test equal_coefficients(yx, encode(K[0 0; 0 1]))
-        @test !equal_coefficients(xy, yx)
-        @test equal_coefficients(DF.multiply(A, 0, x, 0, x), zeros(K, 4))
-        @test equal_coefficients(one(A).coords, encode(CM.eye(field, 2)))
+        @test xy == encode(K[1 0; 0 0])
+        @test yx == encode(K[0 0; 0 1])
+        @test !(xy == yx)
+        @test DF.multiply(A, 0, x, 0, x) == zeros(K, 4)
+        @test one(A).coords == encode(CM.eye(field, 2))
     end
 end
 
@@ -2446,7 +2440,6 @@ end
     with_fields(FIELDS_FULL) do field
         P = diamond_poset()
         K = CM.coeff_type(field)
-        equal_coefficients(x, y) = x == y
         simple(v) = _derived_window_interval(P, v, v, field)
         S1, S2, S4 = simple(1), simple(2), simple(4)
         P1 = _derived_window_interval(P, 1, 4, field)
@@ -2473,36 +2466,33 @@ end
         _, expected, base_cocycle = DF.yoneda_product(
             EMN, 1, K[1], ELM, 1, K[1]; ELN, return_cocycle=true)
         @test !all(iszero, expected)
-        @test equal_coefficients(DF.coordinates(ELN, 2, base_cocycle), expected)
+        @test DF.coordinates(ELN, 2, base_cocycle) == expected
         for da in (zeros(K, length(alpha)), ba[:, 1]),
             db in (zeros(K, length(beta)), bb[:, 1])
             a = alpha + da
             b = beta + db
-            @test equal_coefficients(DF.coordinates(ELM, 1, a), K[1])
-            @test equal_coefficients(DF.coordinates(EMN, 1, b), K[1])
-            @test equal_coefficients(ELM.complex.d[2] * a,
-                                     zeros(K, ELM.complex.dims[3]))
-            @test equal_coefficients(EMN.complex.d[2] * b,
-                                     zeros(K, EMN.complex.dims[3]))
+            @test DF.coordinates(ELM, 1, a) == K[1]
+            @test DF.coordinates(EMN, 1, b) == K[1]
+            @test ELM.complex.d[2] * a == zeros(K, ELM.complex.dims[3])
+            @test EMN.complex.d[2] * b == zeros(K, EMN.complex.dims[3])
             lift = DF.Functoriality._lift_cocycle_to_chainmap_coeff(
                 ELM.res, EMN.res, ELM, 1, a; upto=1)
             # This is the classical unshifted comparison convention, dF=Fd.
             # No Koszul sign is inserted in this Yoneda composition model.
-            @test equal_coefficients(EMN.res.d_mat[1] * lift[2],
-                                     lift[1] * ELM.res.d_mat[2])
+            @test EMN.res.d_mat[1] * lift[2] == lift[1] * ELM.res.d_mat[2]
             product = DF.Algebras._compose_into_module_cocycle(
                 ELM.res, EMN.res, N, 1, 1, lift[2], b, EMN, ELN)
-            @test equal_coefficients(DF.coordinates(ELN, 2, product), expected)
+            @test DF.coordinates(ELN, 2, product) == expected
             # A pure boundary in either factor must induce the zero class.
             boundary_product = DF.Algebras._compose_into_module_cocycle(
                 ELM.res, EMN.res, N, 1, 1, lift[2], bb[:, 1], EMN, ELN)
-            @test equal_coefficients(DF.coordinates(ELN, 2, boundary_product), zeros(K, 1))
+            @test DF.coordinates(ELN, 2, boundary_product) == zeros(K, 1)
         end
         boundary_lift = DF.Functoriality._lift_cocycle_to_chainmap_coeff(
             ELM.res, EMN.res, ELM, 1, ba[:, 1]; upto=1)
         boundary_product = DF.Algebras._compose_into_module_cocycle(
             ELM.res, EMN.res, N, 1, 1, boundary_lift[2], beta, EMN, ELN)
-        @test equal_coefficients(DF.coordinates(ELN, 2, boundary_product), zeros(K, 1))
+        @test DF.coordinates(ELN, 2, boundary_product) == zeros(K, 1)
 
         # Naturality under actual inclusions/projections, not just identity or
         # scalar endomorphisms. First enlarge the middle and target modules.
@@ -2512,14 +2502,13 @@ end
         _, product = DF.yoneda_product(EMN, 1, b, ELM, 1, a; ELN)
         _, base_product = DF.yoneda_product(E24, 1, K[1], E12, 1, K[1]; ELN=E14)
         pushed_product = DF.ext_map_second(E14, ELN, i4; t=2) * base_product
-        @test equal_coefficients(product, pushed_product)
-        @test equal_coefficients(DF.ext_map_second(ELN, E14, p4; t=2) * product,
-                                 base_product)
+        @test product == pushed_product
+        @test DF.ext_map_second(ELN, E14, p4; t=2) * product == base_product
         # Balancing at the middle argument: beta o (i_* alpha) = (i^* beta) o alpha.
         restricted_beta = DF.ext_map_first(E2N, EMN, i2; t=1) * b
         _, balanced_product = DF.yoneda_product(E2N, 1, restricted_beta,
                                                 E12, 1, K[1]; ELN)
-        @test equal_coefficients(product, balanced_product)
+        @test product == balanced_product
 
         # Contravariant naturality in the first argument.
         L2, _, _, projection, _ = MD.direct_sum_with_maps(S1, P1)
@@ -2527,8 +2516,7 @@ end
         EL2N = DF.Ext(EL2M.res, N)
         pulled_alpha = DF.ext_map_first(EL2M, ELM, projection; t=1) * a
         _, pulled_product = DF.yoneda_product(EMN, 1, b, EL2M, 1, pulled_alpha; ELN=EL2N)
-        @test equal_coefficients(pulled_product,
-            DF.ext_map_first(EL2N, ELN, projection; t=2) * product)
+        @test pulled_product == DF.ext_map_first(EL2N, ELN, projection; t=2) * product
 
         # Reorient P_2(S1). This is the same resolution up to a basis change,
         # but the identity comparison in degree two is minus the identity.
@@ -2557,15 +2545,15 @@ end
                 E12, 1, reshape(K[1,-1],1,:); ELN=changed_target, return_cocycle=true)
             for i in 1:2, j in 1:3
                 scale = K[1,-1,0][j] * K[1,-1][i]
-                @test equal_coefficients(table[:,j,i], scale .* changed_product)
-                @test equal_coefficients(cocycles[:,j,i], scale .* changed_cocycle)
+                @test table[:,j,i] == scale .* changed_product
+                @test cocycles[:,j,i] == scale .* changed_cocycle
             end
-            @test equal_coefficients(changed_product, -base_product)
-            @test equal_coefficients(changed_cocycle, -DF.representative(E14, 2, base_product))
-            @test equal_coefficients(DF.coordinates(changed_target, 2, changed_cocycle), changed_product)
+            @test changed_product == -base_product
+            @test changed_cocycle == -DF.representative(E14, 2, base_product)
+            @test DF.coordinates(changed_target, 2, changed_cocycle) == changed_product
             if res.M === S1
-                @test equal_coefficients(changed_product,
-                    DF.ext_map_first(changed_target, E14, IR.id_morphism(S1); t=2) * base_product)
+                @test changed_product ==
+                          DF.ext_map_first(changed_target, E14, IR.id_morphism(S1); t=2) * base_product
             end
         end
     end
@@ -3187,7 +3175,6 @@ end
         for t in 0:E.tmax
             @test DF.dim(A, t) == DF.dim(E, t)
         end
-        equal_coordinates(x, y) = x == y
         @test [DF.dim(A, t) for t in 0:2] == [3, 2, 1]
 
         # The unit should act as both-sided identity on every homogeneous degree <= tmax.
@@ -3201,8 +3188,8 @@ end
             # Deterministic "generic" element: (1,2,3,...,dt).
             x = DF.element(A, t, [c(i) for i in 1:dt])
 
-            @test equal_coordinates((oneA * x).coords, x.coords)
-            @test equal_coordinates((x * oneA).coords, x.coords)
+            @test (oneA * x).coords == x.coords
+            @test (x * oneA).coords == x.coords
         end
 
         # Cache behavior: after one multiplication in (p,q), the multiplication matrix should exist,
@@ -3222,8 +3209,8 @@ end
             # Cached multiplication must match a direct call to the mathematical core (Yoneda product)
             # in the same Ext space and bases.
             _, coords_direct = TO.DerivedFunctors.yoneda_product(A.E, 1, x.coords, A.E, 1, y.coords; ELN=A.E)
-            @test equal_coordinates(prod1.coords, coords_direct)
-            @test equal_coordinates(prod2.coords, coords_direct)
+            @test prod1.coords == coords_direct
+            @test prod2.coords == coords_direct
         end
 
         # Associativity in the cached algebra (within truncation).
@@ -3241,8 +3228,8 @@ end
 
             c0 = oneA
 
-            @test equal_coordinates(((a * b) * c0).coords, (a * (b * c0)).coords)
-            @test equal_coordinates(((c0 * a) * b).coords, (c0 * (a * b)).coords)
+            @test ((a * b) * c0).coords == (a * (b * c0)).coords
+            @test ((c0 * a) * b).coords == (c0 * (a * b)).coords
         end
     end
 end
@@ -4248,7 +4235,6 @@ end
     for field in (CM.QQField(), CM.PrimeField(2), CM.PrimeField(3), CM.PrimeField(101))
         K = CM.coeff_type(field)
         P = diamond_poset()
-        eq(x,y) = x == y
         simple(v) = _derived_window_interval(P,v,v,field)
         S1, S2, S4 = simple(1), simple(2), simple(4)
         M = MD.direct_sum(MD.direct_sum(S1,S2), S4)
@@ -4263,10 +4249,10 @@ end
             @test size(table) == (DF.dim(E,p+q),dp+2,dq+1)
             for i in axes(A,2), j in axes(B,2)
                 _,scalar,z = DF.yoneda_product(E,p,B[:,j],E,q,A[:,i];ELN=E,return_cocycle=true)
-                @test eq(table[:,j,i],scalar)
-                @test eq(cocycles[:,j,i],z)
-                @test eq(DF.coordinates(E,p+q,cocycles[:,j,i]),scalar)
-                @test eq(DF.multiply(alg,p,B[:,j],q,A[:,i]),scalar)
+                @test table[:,j,i] == scalar
+                @test cocycles[:,j,i] == z
+                @test DF.coordinates(E,p+q,cocycles[:,j,i]) == scalar
+                @test DF.multiply(alg,p,B[:,j],q,A[:,i]) == scalar
             end
             _, emptytable = DF.yoneda_product(E,p,zeros(K,dp,0),E,q,A;ELN=E)
             @test size(emptytable) == (DF.dim(E,p+q),0,dq+1)

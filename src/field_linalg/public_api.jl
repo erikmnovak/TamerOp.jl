@@ -505,7 +505,8 @@ end
                      factor=nothing, analysis=nothing)
 
 Solve `B * X = Y` for a matrix with independent columns, preserving vector or
-matrix RHS shape. Verify equality when `check_rhs=true`.
+matrix RHS shape. Both inputs must have element type `coeff_type(field)`.
+Verify equality when `check_rhs=true`.
 
 Cached or explicitly factored solves require an unchanged left matrix. Reusable
 `factor_fullcolumn`/`analysis` objects are currently a QQ capability.
@@ -516,10 +517,9 @@ structured and small-matrix paths.
 function solve_fullcolumn(field::AbstractCoeffField, B, Y;
                           check_rhs::Bool=true, backend::Symbol=:auto,
                           cache::Bool=true, factor=nothing, analysis=nothing)
-    # Call path:
-    # `solve_fullcolumn` -> routing/factor selection (`backend_routing.jl`) ->
-    # backend factorization/solve kernel (`qq_engine.jl` or
-    # `nonqq_engines.jl`).
+    K = coeff_type(field)
+    eltype(B) === K && eltype(Y) === K ||
+        throw(ArgumentError("solve_fullcolumn: both inputs must have element type $K"))
     if analysis !== nothing
         factor === nothing || error("solve_fullcolumn: pass either factor=... or analysis=..., not both")
         fullcolumn_factor(analysis) === nothing &&

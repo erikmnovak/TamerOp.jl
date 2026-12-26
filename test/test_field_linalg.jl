@@ -125,6 +125,19 @@ end
     @test FL.rank(CM.QQField(), B) == 2
 end
 
+@testset "Solve inputs must use the declared coefficient field" begin
+    for field in FIELDS_FULL
+        K = CM.coeff_type(field)
+        A = CM.eye(field, 2)
+        y = K[1, 0]
+        @test FL.solve_fullcolumn(field, A, y) == y
+        @test_throws ArgumentError FL.solve_fullcolumn(field, [1.0 0.0; 0.0 1.0], y)
+        @test_throws ArgumentError FL.solve_fullcolumn(field, A, [1.0, 0.0])
+    end
+    I3 = CM.eye(CM.F3(), 2)
+    @test_throws ArgumentError FL.solve_fullcolumn(CM.F2(), I3, I3)
+end
+
 @testset "A79 backend matrices check public indexing" begin
     matrix = CM.BackendMatrix([11 13; 12 14])
     @test matrix[2, 1] == 12
@@ -2142,6 +2155,55 @@ end
         @test FL._solve_fullcolumn_rrefQQ(zeros(QQ, 3, 0), zeros(QQ, 3)) == QQ[]
         @test_throws DimensionMismatch FL._solve_fullcolumn_modularQQ(B, zeros(QQ, 4); primes=Int[])
         @test_throws DimensionMismatch FL._solve_fullcolumn_modularQQ(B, zeros(QQ, 4, 1); primes=Int[])
+    end
+
+    @testset "Fp sparse adversarial oracle families (larger)" begin
+        F5 = CM.Fp(5)
+        F5Elem = CM.FpElem{5}
+        rng = MersenneTwister(20260216)
+
+        function _sparse_planted_rank_fp(rng::AbstractRNG, m::Int, n::Int, r::Int)
+            U = zeros(Int, m, r)
+            V = zeros(Int, r, n)
+            @inbounds for i in 1:r
+                U[i, i] = 1
+                V[i, i] = 1
+            end
+            # Sparse low-density fill to keep structure adversarial but controlled.
+            fill_u = max(1, div((m - r) * r, 14))
+            fill_v = max(1, div(r * (n - r), 14))
+            for _ in 1:fill_u
+                i = rand(rng, r+1:m)
+                j = rand(rng, 1:r)
+                U[i, j] = rand(rng, 1:4)
+            end
+            for _ in 1:fill_v
+                i = rand(rng, 1:r)
+                j = rand(rng, r+1:n)
+                V[i, j] = rand(rng, 1:4)
+            end
+            Aint = (U * V) .% 5
+            return sparse(F5Elem.(Aint))
+        end
+
+        for (m, n, r) in ((80, 120, 45), (96, 144, 51))
+            A = _sparse_planted_rank_fp(rng, m, n, r)
+            @test FL.rank(F5, A; backend=:fp_sparse) == r
+            @test FL.rank(F5, A; backend=:auto) == r
+
+            N = FL.nullspace(F5, A; backend=:fp_sparse)
+            @test size(N) == (n, n - r)
+            @test A * N == zeros(F5Elem, m, n - r)
+
+            Rt, pivs = FL.rref(F5, transpose(A); pivots=true, backend=:fp_sparse)
+            @test length(pivs) == r
+            @test size(Rt) == size(transpose(A))
+
+            C = FL.colspace(F5, A; backend=:fp_sparse)
+            @test size(C, 1) == m
+            @test size(C, 2) == r
+            @test FL.rank(F5, C; backend=:fp_sparse) == r
+        end
     end
 
     @testset "backend-forced rref/colspace oracle checks (large sparse)" begin

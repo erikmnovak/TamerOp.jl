@@ -15,7 +15,6 @@ using Test
         active(x) = [k for k in 1:4 if !iszero(scalars[k]) &&
             all(lows[k][j] <= x[j] <= highs[k][j] for j in 1:2)]
         expected(x,y) = K[CM.coerce(field,s == t) for s in active(y), t in active(x)]
-        same(A,B) = A == B
         function identifications(H,pi)
             Dict(x => begin
                 stalk = IR.presentation_stalk(H;vertex=EC.locate(pi,x),basis=true)
@@ -61,8 +60,8 @@ using Test
                 all(x .<= y) || continue
                 a,b = EC.locate(pi,x),EC.locate(pi,y)
                 ga,gb = EC.locate(gp,x),EC.locate(gp,y)
-                @test same(MI[y] * Matrix(MD.map_leq(M,a,b)), expected(x,y) * MI[x])
-                @test same(GI[y] * Matrix(MD.map_leq(GM,ga,gb)), expected(x,y) * GI[x])
+                @test MI[y] * Matrix(MD.map_leq(M,a,b)) == expected(x,y) * MI[x]
+                @test GI[y] * Matrix(MD.map_leq(GM,ga,gb)) == expected(x,y) * GI[x]
             end
             batch = hcat(collect.(points)...)
             for mode in (:fast,:verified), threaded in (false,true)
@@ -80,7 +79,7 @@ using Test
                 @test EC.check_encoding_map(rp).valid
                 for x in points, y in points
                     all(x .<= y) || continue
-                    @test same(MI[y] * Matrix(MD.map_leq(RM,EC.locate(rp,x),EC.locate(rp,y))), expected(x,y) * MI[x])
+                    @test MI[y] * Matrix(MD.map_leq(RM,EC.locate(rp,x),EC.locate(rp,y))) == expected(x,y) * MI[x]
                 end
             end
         end

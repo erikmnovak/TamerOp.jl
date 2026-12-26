@@ -250,7 +250,6 @@ end
 end
 
 @testset "A58 pivot-only basis completion and right inverse oracles" begin
-    same(A, B) = A == B
     s = one(Kc)
     C = Kc[s 0; 0 s; s s; 0 0]
     for complete in (CC.extend_to_basis, CC.extend_to_basis_from_basis)
@@ -258,16 +257,20 @@ end
         @test size(B) == (4, 4)
         @test FL.rank(field, B) == 4
         @test FL.rank(field, hcat(B[:, 1:2], C)) == 2
-        @test same(B * FL.solve_fullcolumn(field, B, C), C)
+        @test B * FL.solve_fullcolumn(field, B, C) == C
     end
-    @test same(CC.extend_to_basis_from_basis(C)[:, 1:2], C)
+    @test CC.extend_to_basis_from_basis(C)[:, 1:2] == C
 
     Q = Kc[s 0 1; 0 1 0]
     abelian = TamerOp.AbelianCategories
+    for storage in (identity, sparse)
+        @test abelian._is_partial_permutation(storage(Kc[1 0; 0 0]))
+        @test !abelian._is_partial_permutation(storage(Kc[1 0; 1 0]))
+    end
     for A in (Q, sparse(Q))
         R = abelian._right_inverse_full_row(field, A)
         @test size(R) == (3, 2)
-        @test same(A * R, CM.eye(field, 2))
+        @test A * R == CM.eye(field, 2)
     end
     @test size(abelian._right_inverse_full_row(field, zeros(Kc, 0, 3))) == (3, 0)
     @test_throws ErrorException abelian._right_inverse_full_row(field, Kc[1 0; 0 0])
@@ -276,7 +279,7 @@ end
     A = Kc[s 0; s s; 0 0]
     X = Kc[1 -1; -1 1]
     Y = A * X
-    @test same(CC.solve_particular(field, A, Y), X)
+    @test CC.solve_particular(field, A, Y) == X
     bad = copy(Y)
     bad[3, 2] = one(Kc)
     @test_throws ErrorException CC.solve_particular(field, A, bad)
@@ -433,8 +436,7 @@ end
 end
 
 @testset "Module complexes / hyperExt / hyperTor" begin
-    same(A, B) = A == B
-    same_blocks(A, B) = size(A) == size(B) && all(same(a, b) for (a, b) in zip(A, B))
+    same_blocks(A, B) = size(A) == size(B) && all(a == b for (a, b) in zip(A, B))
 
     # --------------------------
     # 1) hyperExt agrees with Ext for degree-0 complex
@@ -470,7 +472,7 @@ end
                 coords[1] = c(1)
                 z = MCM.representative(H, t, coords)
                 coords2 = MCM.coordinates(H, t, z)
-                @test same(coords2, coords)
+                @test coords2 == coords
             end
         end
     end
@@ -573,10 +575,10 @@ end
     hgf = TO.induced_map_on_cohomology_modules(gfmap,0)
 
     for u in 1:M.Q.n
-        @test same(hf.comps[u], c(2) * eye_mat(M.dims[u]))
-        @test same(hg.comps[u], c(3) * eye_mat(M.dims[u]))
-        @test same(hgf.comps[u], c(6) * eye_mat(M.dims[u]))
-        @test same(hgf.comps[u], hg.comps[u]*hf.comps[u])
+        @test hf.comps[u] == c(2) * eye_mat(M.dims[u])
+        @test hg.comps[u] == c(3) * eye_mat(M.dims[u])
+        @test hgf.comps[u] == c(6) * eye_mat(M.dims[u])
+        @test hgf.comps[u] == hg.comps[u]*hf.comps[u]
     end
 
     # --------------------------
@@ -621,7 +623,7 @@ end
                 coords[1] = c(1)
                 z = MCM.representative(HT, n, coords)
                 coords2 = MCM.coordinates(HT, n, z)
-                @test same(coords2, coords)
+                @test coords2 == coords
             end
         end
     end
@@ -677,7 +679,6 @@ end
 end
 
 @testset "A60 cohomological shifts and canonical module cone triangles" begin
-    same(A, B) = A == B
     P = chain_poset(1)
     vector_space(n) = MD.PModule{Kc}(P, [n], Dict{Tuple{Int,Int}, Matrix{Kc}}(); field=field)
     function module_complex(tmin, dims, matrices)
@@ -718,24 +719,24 @@ end
                for t in MCM.degree_range(shifted)] == [0, 1, 1]
         for t in MCM.degree_range(shifted)
             @test MCM.component(shifted, t) === MCM.component(C, t + k)
-            @test same(MCM.differential(shifted, t).comps[1],
-                       (isodd(k) ? -one(Kc) : one(Kc)) * MCM.differential(C, t + k).comps[1])
-            @test same(MCM.differential(shifted, t).comps[1], CC.differential(scalar_shifted, t))
+            @test MCM.differential(shifted, t).comps[1] ==(
+                      (isodd(k) ? -one(Kc) : one(Kc)) * MCM.differential(C, t + k).comps[1])
+            @test MCM.differential(shifted, t).comps[1] == CC.differential(scalar_shifted, t)
         end
         inverse_shift = MCM.shift(shifted, -k)
         @test MCM.degree_range(inverse_shift) == -2:0
         @test inverse_shift.terms == C.terms
-        @test all(same(a.comps[1], b) for (a, b) in zip(inverse_shift.diffs, c_diffs))
+        @test all(a.comps[1] == b for (a, b) in zip(inverse_shift.diffs, c_diffs))
         for ell in (-1, 2)
             composed = MCM.shift(shifted, ell)
             combined = MCM.shift(C, k + ell)
             @test MCM.degree_range(composed) == MCM.degree_range(combined)
             @test composed.terms == combined.terms
-            @test all(same(a.comps[1], b.comps[1]) for (a, b) in zip(composed.diffs, combined.diffs))
+            @test all(a.comps[1] == b.comps[1] for (a, b) in zip(composed.diffs, combined.diffs))
         end
     end
     @test MCM.shift(C, 0) === C
-    @test all(same(a.comps[1], b) for (a, b) in zip(C.diffs, c_diffs))
+    @test all(a.comps[1] == b for (a, b) in zip(C.diffs, c_diffs))
 
     # Explicit unshifted oracle, independent of the other cone implementation.
     expected_diffs = [reshape(Kc[-1, 0, 0], 3, 1),
@@ -745,7 +746,7 @@ end
     cone = MCM.mapping_cone(f)
     @test MCM.degree_range(cone) == -3:1
     @test [only(M.dims) for M in cone.terms] == [1, 3, 4, 3, 1]
-    @test all(same(d.comps[1], A) for (d, A) in zip(cone.diffs, expected_diffs))
+    @test all(d.comps[1] == A for (d, A) in zip(cone.diffs, expected_diffs))
     @test [only(MCM.cohomology_module(cone, t).dims) for t in -3:1] == [0, 0, 1, 1, 0]
 
     for k in (-2, -1, 0, 1, 2)
@@ -782,17 +783,17 @@ end
             it = MCM.component(maps.inclusion, t).comps[1]
             pt = MCM.component(maps.projection, t).comps[1]
             @test size(dt) == (a_next + b_next, a + b)
-            @test same(dt, block)
-            @test same(dt, CC.differential(scalartri.cone, t))
-            @test same(it, inclusion)
-            @test same(pt, projection)
-            @test same(it, CC.component(scalartri.i, t))
-            @test same(pt, CC.component(scalartri.p, t))
-            @test same(pt * it, zeros(Kc, b, a))
-            @test same(dt * it,
-                       MCM.component(maps.inclusion, t + 1).comps[1] * MCM.differential(Ds, t).comps[1])
-            @test same(MCM.differential(MCM.target(maps.projection), t).comps[1] * pt,
-                       MCM.component(maps.projection, t + 1).comps[1] * dt)
+            @test dt == block
+            @test dt == CC.differential(scalartri.cone, t)
+            @test it == inclusion
+            @test pt == projection
+            @test it == CC.component(scalartri.i, t)
+            @test pt == CC.component(scalartri.p, t)
+            @test pt * it == zeros(Kc, b, a)
+            @test dt * it ==
+                      MCM.component(maps.inclusion, t + 1).comps[1] * MCM.differential(Ds, t).comps[1]
+            @test MCM.differential(MCM.target(maps.projection), t).comps[1] * pt ==
+                      MCM.component(maps.projection, t + 1).comps[1] * dt
         end
 
         # The cone of the identity is contractible. The zero-map cone is the
@@ -858,7 +859,6 @@ end
 end
 
 @testset "A60 shifts preserve hyperderived degrees and differentials" begin
-    same(A, B) = A == B
     # k -> k^2 by the first coordinate has H^1 = k. Over one vertex,
     # both resolutions terminate in degree zero, so these are exact oracles.
     M = one_vertex_module(1)
@@ -882,14 +882,14 @@ end
         expected_t = CC.shift(T.tot, k)
         @test CC.degree_range(HX.R.tot) == CC.degree_range(expected_r)
         @test HX.R.tot.dims == expected_r.dims
-        @test all(same(a, b) for (a, b) in zip(HX.R.tot.d, expected_r.d))
+        @test all(a == b for (a, b) in zip(HX.R.tot.d, expected_r.d))
         @test CC.degree_range(HT.T.tot) == CC.degree_range(expected_t)
         @test HT.T.tot.dims == expected_t.dims
-        @test all(same(a, b) for (a, b) in zip(HT.T.tot.d, expected_t.d))
+        @test all(a == b for (a, b) in zip(HT.T.tot.d, expected_t.d))
         scalar = MCM.ModuleCochainMap(Cs, Cs,
             [scalar_morphism(M, 2), scalar_morphism(M2, 2)])
-        @test same(MCM.hyperExt_map_first(scalar, HX, HX; t=k-1), reshape(Kc[c(2)], 1, 1))
-        @test same(MCM.hyperTor_map_second(scalar, HT, HT; n=k-1), reshape(Kc[c(2)], 1, 1))
+        @test MCM.hyperExt_map_first(scalar, HX, HX; t=k-1) == reshape(Kc[c(2)], 1, 1)
+        @test MCM.hyperTor_map_second(scalar, HT, HT; n=k-1) == reshape(Kc[c(2)], 1, 1)
     end
 
     # Both bicomplex directions nonzero: shifting the input changes just
@@ -4082,7 +4082,6 @@ end
 @testset "A75 spectral higher differentials commute with explicit comparison maps" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same = (A, B) -> A == B
         for r in (2, 3)
             # Two parallel length-r staircases, with the last horizontal map
             # replaced by T. Its rank is one in every field: d_r kills one
@@ -4134,12 +4133,12 @@ end
                 isempty(blocks) ? zeros(K, 0, 0) : Matrix(blockdiag(sparse.(blocks)...))
             end
             for t in (r - 1):r
-                @test same(total(t, :inverse) * total(t, :gauge), Matrix{K}(I, 2r, 2r))
+                @test total(t, :inverse) * total(t, :gauge) == Matrix{K}(I, 2r, 2r)
             end
             d = ss.Tot.d[r]
             dg = sg.Tot.d[r]
-            @test same(dg * total(r - 1, :gauge), total(r, :gauge) * d)
-            @test same(d * total(r - 1, :unipotent), total(r, :unipotent) * d)
+            @test dg * total(r - 1, :gauge) == total(r, :gauge) * d
+            @test d * total(r - 1, :unipotent) == total(r, :unipotent) * d
             @test ss.Htot_dims[r:r+1] == sg.Htot_dims[r:r+1] == [1, 1]
             @test sum(ss.Htot_dims) == 2
             @test Set(keys(ss.page_cache)) == Set([1])
@@ -4184,25 +4183,25 @@ end
                     backward = CC.coordinates(S, total(degree, :inverse) * CC.basis(G))
                     endomorphism = CC.coordinates(S, total(degree, :unipotent) * CC.basis(S))
                     composite = CC.coordinates(G, total(degree, :gauge) * total(degree, :unipotent) * CC.basis(S))
-                    @test same(forward * J, JG)
-                    @test same(backward * forward, Matrix{K}(I, 2, 2))
-                    @test same(endomorphism * J, J * U)
-                    @test same(composite, forward * endomorphism)
-                    @test same(CC.coordinates(G, total(degree, :gauge) * S.Bbasis), zeros(K, 2, S.dimB))
+                    @test forward * J == JG
+                    @test backward * forward == Matrix{K}(I, 2, 2)
+                    @test endomorphism * J == J * U
+                    @test composite == forward * endomorphism
+                    @test CC.coordinates(G, total(degree, :gauge) * S.Bbasis) == zeros(K, 2, S.dimB)
                     @test S.field === G.field === field
                 end
                 if page < r
-                    @test same(dpage, zeros(K, size(dpage)))
+                    @test dpage == zeros(K, size(dpage))
                 else
                     # The recurrence is dictated by d_tot = dh + (-1)^a dv:
                     # x_a = (-1)^(a+1) x_(a-1), hence d2=+T and d3=-T.
                     @test sign == (r == 2 ? one(K) : -one(K))
-                    @test same(dpage * JS, JD * (sign .* T))
+                    @test dpage * JS == JD * (sign .* T)
                     gauged_d = CC.differential(sg, page, source)
-                    @test same(gauged_d * JGS, JGD * (sign .* T))
+                    @test gauged_d * JGS == JGD * (sign .* T)
                     FS = CC.coordinates(gsrc, total(r-1, :gauge) * CC.basis(src))
                     FD = CC.coordinates(gdst, total(r, :gauge) * CC.basis(dst))
-                    @test same(gauged_d * FS, FD * dpage)
+                    @test gauged_d * FS == FD * dpage
                     @test CC.differential(ss, page, source) === dpage
                     if field isa CM.QQField
                         previous = CC._spectral_exact_diff_mode[]
@@ -4226,14 +4225,14 @@ end
                 H, HG = ss.Htot[degree+1], sg.Htot[degree+1]
                 cohom_map = CC.induced_map_on_cohomology(H, HG, total(degree, :gauge))
                 cohom_endo = CC.induced_map_on_cohomology(H, H, total(degree, :unipotent))
-                @test same(cohom_endo, ones(K, 1, 1))
-                @test same(cohom_map * CC.coordinates(H, representative),
-                           CC.coordinates(HG, total(degree, :gauge) * representative))
+                @test cohom_endo == ones(K, 1, 1)
+                @test cohom_map * CC.coordinates(H, representative) ==
+                          CC.coordinates(HG, total(degree, :gauge) * representative)
                 inf, infg = CC.term(ss, :inf, termkey), CC.term(sg, :inf, termkey)
                 @test inf.dimH == infg.dimH == 1
                 graded_map = CC.coordinates(infg, cohom_map * CC.basis(inf))
-                @test same(graded_map * CC.coordinates(inf, CC.coordinates(H, representative)),
-                           CC.coordinates(infg, CC.coordinates(HG, total(degree, :gauge) * representative)))
+                @test graded_map * CC.coordinates(inf, CC.coordinates(H, representative)) ==
+                          CC.coordinates(infg, CC.coordinates(HG, total(degree, :gauge) * representative))
                 @test TamerOp.FieldLinAlg.rank(field, graded_map) == 1
             end
             @test CC.collapse_page(ss) == CC.collapse_page(sg) == r + 1
@@ -4244,7 +4243,6 @@ end
 @testset "A75 algebra backends preserve quotient maps through explicit identifications" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same = (A, B) -> A == B
         # A unimodular change of basis of 0 -> k -> k^4 -> k -> 0,
         # with d0=e1 and d1=e4*. H^1 has the explicit basis e2,e3.
         G = K[1 1 0 0; 0 1 1 0; 0 0 1 1; 0 0 0 1]
@@ -4254,8 +4252,8 @@ end
         Fstandard = Matrix{K}(I, 4, 4)
         Fstandard[2:3, 2:3] = U
         F = G * Fstandard * Ginv
-        @test same(d1 * F, d1)
-        @test same(F * d0, d0)
+        @test d1 * F == d1
+        @test F * d0 == d0
         backends = field isa CM.QQField ? (:julia_exact, :julia_sparse, :nemo) :
                    field == CM.Fp(5) ? (:julia_exact, :nemo) : (:auto,)
         spaces = CC.CohomologyData{K}[]
@@ -4270,15 +4268,15 @@ end
             B = Matrix(TamerOp.FieldLinAlg.colspace(field, storage(d0); backend=backend))
             @test size(Z) == (4, 3)
             @test size(B) == (4, 1)
-            @test same(d1 * Z, zeros(K, 1, 3))
+            @test d1 * Z == zeros(K, 1, 3)
             for lazy in (true, false)
                 H = CC.CohomologyData(1, CC._cycle_quotient(Z, B; lazy_reps=lazy, field=field))
                 @test H.dimH == 2
                 lazy && (@test H.quotient.choice.representatives === nothing)
                 J = CC.coordinates(H, G[:, 2:3])
                 A = CC.induced_map_on_cohomology(H, H, storage(F))
-                @test same(A * J, J * U)
-                @test same(CC.coordinates(H, d0), zeros(K, 2, 1))
+                @test A * J == J * U
+                @test CC.coordinates(H, d0) == zeros(K, 2, 1)
                 @test H.field === field
                 push!(spaces, H)
             end
@@ -4287,8 +4285,8 @@ end
             C = CC.CochainComplex{K}(0, 2, [1, 4, 1], sparse.([storage(d0), storage(d1)]); field=field)
             @test CC.cohomology_dims(C) == [0, 2, 0]
             H = CC.cohomology(C; degree=1, output=:full)
-            @test same(CC.induced_map_on_cohomology(H, H, storage(F)) * CC.coordinates(H, G[:, 2:3]),
-                       CC.coordinates(H, G[:, 2:3]) * U)
+            @test CC.induced_map_on_cohomology(H, H, storage(F)) * CC.coordinates(H, G[:, 2:3]) ==
+                      CC.coordinates(H, G[:, 2:3]) * U
             push!(spaces, H)
         end
         reference = first(spaces)
@@ -4297,8 +4295,8 @@ end
             forward = CC.coordinates(H, CC.basis(reference))
             backward = CC.coordinates(reference, CC.basis(H))
             actual = CC.induced_map_on_cohomology(H, H, F)
-            @test same(backward * forward, Matrix{K}(I, 2, 2))
-            @test same(forward * reference_map, actual * forward)
+            @test backward * forward == Matrix{K}(I, 2, 2)
+            @test forward * reference_map == actual * forward
         end
     end
 end
@@ -4306,7 +4304,6 @@ end
 @testset "Shared subquotients give the same classes and induced maps in both gradings" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same(A, B) = A == B
 
         # B=<e1> inside Z=<e1,e2,e3> in k^4. In the classes of e2 and
         # e3 the action is known before any choices of kernel basis.
@@ -4324,15 +4321,15 @@ end
             @test [H.dimH for H in groups] == [0, 2]
             @test all(H -> H.field === field, groups)
             @test all(H -> H.quotient.choice.representatives === nothing, groups)
-            @test same(CC.basis(groups[2]), CC.basis(chain))
-            @test same(CC.coordinates(groups[2], R), CC.coordinates(chain, R))
+            @test CC.basis(groups[2]) == CC.basis(chain)
+            @test CC.coordinates(groups[2], R) == CC.coordinates(chain, R)
         end
         @test isempty(CC.homology_data(Matrix{K}[]; field))
         quotient = CC.subquotient_data(Z, incoming; field)
         @test chain.s == 7 && cochain.t == -1
         @test chain.quotient isa CC.SubquotientData{K}
         @test cochain.quotient isa CC.SubquotientData{K}
-        @test same(CC.basis(chain), CC.basis(cochain))
+        @test CC.basis(chain) == CC.basis(cochain)
         @test CC.dimensions(quotient) == (ambient=4, numerator=3, denominator=1, quotient=2)
         @test quotient.choice.representatives === nothing
 
@@ -4343,12 +4340,12 @@ end
                 (chain, CC.induced_map_on_homology, CC.homology_representative),
                 (cochain, CC.induced_map_on_cohomology, CC.cohomology_representative))
             J = CC.coordinates(H, R)
-            @test same(CC.coordinates(H, R + hcat(B, B)), J)
-            @test same(CC.coordinates(H, lift(H, J)), J)
-            @test same(CC.coordinates(H, lift(H, J[:, 1])), J[:, 1:1])
+            @test CC.coordinates(H, R + hcat(B, B)) == J
+            @test CC.coordinates(H, lift(H, J)) == J
+            @test CC.coordinates(H, lift(H, J[:, 1])) == J[:, 1:1]
             map = induced(H, H, sparse(f))
-            @test same(map * J, J * action)
-            @test same(induced(H, H, f * f), map * map)
+            @test map * J == J * action
+            @test induced(H, H, f * f) == map * map
             @test_throws ErrorException CC.coordinates(H, I4[:, 4])
             bad_boundary = copy(f)
             bad_boundary[:, 1] = I4[:, 2]
@@ -4373,7 +4370,7 @@ end
         jobs = [Threads.@spawn (CC.basis(H), CC.coordinates(H, R)) for H in views]
         for (reps, coords) in fetch.(jobs)
             @test reps === CC.basis(S)
-            @test same(reps * coords, R)
+            @test reps * coords == R
         end
     end
 end
@@ -4394,7 +4391,6 @@ end
 @testset "Lazy cohomology boundary coordinates preserve quotient algebra" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same = (A, B) -> A == B
         # A unimodular change of basis of k -> k^4 -> k. The middle
         # cohomology has basis classes G*e2, G*e3 over every supported field.
         G = K[1 0 0 0; 1 1 0 0; 0 1 1 0; 0 0 1 1]
@@ -4405,8 +4401,8 @@ end
         Fstandard = Matrix{K}(I, 4, 4)
         Fstandard[2:3, 2:3] = U
         F = G * Fstandard * Ginv
-        @test same(d1 * F, d1)
-        @test same(F * d0, d0)
+        @test d1 * F == d1
+        @test F * d0 == d0
         eager = CC.CohomologyData(1, CC._differential_quotient(field, d0, d1; lazy_reps=false))
         for H in (CC.cohomology_data(C, 1), CC.cohomology_data(C)[2],
                   only(CC.cohomology_data(C; degrees=1:1)))
@@ -4420,21 +4416,21 @@ end
             @test H.quotient.choice.boundary === initial
             @test H.quotient.choice.representatives === nothing
             # Cx remains available, with its original mathematical meaning.
-            @test same(H.K * H.Cx, H.B)
+            @test H.K * H.Cx == H.B
             @test H.Cx === H.quotient.choice.boundary
             @test H.quotient.choice.representatives === nothing
-            @test same(CC.basis(H), CC.basis(eager))
-            @test same(H.Bfull, eager.Bfull)
-            @test same(H.Q, eager.Q)
+            @test CC.basis(H) == CC.basis(eager)
+            @test H.Bfull == eager.Bfull
+            @test H.Q == eager.Q
             J = CC.coordinates(H, G[:, 2:3])
             @test FL.rank(field, J) == 2
-            @test same(CC.coordinates(H, Matrix(d0)), zeros(K, 2, 1))
-            @test same(CC.coordinates(H, G[:, 2:3] + Matrix(d0) * K[1 -1]), J)
-            @test same(CC.coordinates(H, CC.basis(H)), Matrix{K}(I, 2, 2))
-            @test same(CC.coordinates(H, CC.cohomology_representative(H, J)), J)
-            @test same(CC._project_known(H.quotient, G[:, 2:3]), J)
-            @test same(CC.induced_map_on_cohomology(H, H, F) * J, J * U)
-            @test same(CC.induced_map_on_cohomology(H, H, F * F) * J, J * U * U)
+            @test CC.coordinates(H, Matrix(d0)) == zeros(K, 2, 1)
+            @test CC.coordinates(H, G[:, 2:3] + Matrix(d0) * K[1 -1]) == J
+            @test CC.coordinates(H, CC.basis(H)) == Matrix{K}(I, 2, 2)
+            @test CC.coordinates(H, CC.cohomology_representative(H, J)) == J
+            @test CC._project_known(H.quotient, G[:, 2:3]) == J
+            @test CC.induced_map_on_cohomology(H, H, F) * J == J * U
+            @test CC.induced_map_on_cohomology(H, H, F * F) * J == J * U * U
             @test_throws ErrorException CC.coordinates(H, G[:, 4])
         end
         # Concurrent first access publishes one consistent coordinate/basis
@@ -4450,8 +4446,8 @@ end
         for (cx, reps, coords) in results
             @test cx === fresh.Cx
             @test reps === CC.basis(fresh)
-            @test same(fresh.K * cx, fresh.B)
-            @test same(coords, CC.coordinates(eager, G[:, 2:3]))
+            @test fresh.K * cx == fresh.B
+            @test coords == CC.coordinates(eager, G[:, 2:3])
         end
         # Vanishing cohomology must still reject noncycles, without needing
         # quotient coordinates just to return the zero cohomology class.
@@ -4462,7 +4458,7 @@ end
         @test size(CC.coordinates(Hzero, K[1, 0])) == (0, 1)
         @test_throws ErrorException CC.coordinates(Hzero, K[0, 1])
         @test Hzero.quotient.choice.boundary === nothing
-        @test same(Hzero.K * Hzero.Cx, Hzero.B)
+        @test Hzero.K * Hzero.Cx == Hzero.B
         @test size(CC.basis(Hzero)) == (2, 0)
         @test size(Hzero.Bfull) == (1, 1)
         @test size(Hzero.Q) == (1, 0)
@@ -4481,7 +4477,6 @@ end
 @testset "Quotient representatives preserve selected-column ordering" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same = (A, B) -> A == B
         I4 = Matrix{K}(I, 4, 4)
         # Z is the graph of a linear map k^4 -> k^2. Modding out its
         # second and fourth columns leaves the first and third, in that order.
@@ -4529,25 +4524,25 @@ end
             for H in (coho, homo)
                 @test H.field === field
                 lazy && (@test H.quotient.choice.representatives === nothing)
-                @test same(CC.basis(H), expected)
-                @test same(H.Q, complement)
-                @test same(H.Bfull, basis_full)
-                @test same(CC.coordinates(H, cycles), weights)
-                @test same(CC.coordinates(H, B), zeros(K, 2, 2))
-                @test same(CC.coordinates(H, expected), Matrix{K}(I, 2, 2))
+                @test CC.basis(H) == expected
+                @test H.Q == complement
+                @test H.Bfull == basis_full
+                @test CC.coordinates(H, cycles) == weights
+                @test CC.coordinates(H, B) == zeros(K, 2, 2)
+                @test CC.coordinates(H, expected) == Matrix{K}(I, 2, 2)
                 @test size(CC.coordinates(H, zeros(K, 6, 0))) == (2, 0)
                 @test_throws ErrorException CC.coordinates(H, noncycle)
                 @test_throws ErrorException CC.coordinates(H, hcat(cycles, noncycle))
             end
-            @test same(CC.induced_map_on_cohomology(coho, coho, F), U)
-            @test same(CC.induced_map_on_homology(homo, homo, F), U)
-            @test same(CC.induced_map_on_cohomology(coho, coho, F * F), U * U)
+            @test CC.induced_map_on_cohomology(coho, coho, F) == U
+            @test CC.induced_map_on_homology(homo, homo, F) == U
+            @test CC.induced_map_on_cohomology(coho, coho, F * F) == U * U
         end
         SQ = CC.subquotient_data(Z, hcat(B, B[:, 1]); field=field)
-        @test same(CC.basis(SQ), expected)
-        @test same(CC.coordinates(SQ, cycles), weights)
-        @test same(CC.coordinates(SQ, B), zeros(K, 2, 2))
-        @test same(CC.coordinates(SQ, expected), Matrix{K}(I, 2, 2))
+        @test CC.basis(SQ) == expected
+        @test CC.coordinates(SQ, cycles) == weights
+        @test CC.coordinates(SQ, B) == zeros(K, 2, 2)
+        @test CC.coordinates(SQ, expected) == Matrix{K}(I, 2, 2)
         @test_throws ErrorException CC.coordinates(SQ, noncycle)
         @test_throws ErrorException CC.coordinates(SQ, hcat(cycles, noncycle))
         @test Z == Zcopy
@@ -5129,7 +5124,6 @@ end
     @test TOA.opposite_poset === FF.opposite_poset
     with_fields(FIELDS_FULL) do field
         K=CM.coeff_type(field)
-        same49(A,B)=A==B
         for P in (chain_poset(4), FF.ProductOfChainsPoset((2,2))), seed=49:51
             n=FF.nvertices(P); Q=FF.opposite_poset(P)
             @test FF.opposite_poset(Q) === P
@@ -5151,7 +5145,7 @@ end
             end
             for u=1:n,v=1:n
                 FF.leq(P,u,v) || continue
-                @test same49(MD.map_leq(DM,v,u),transpose(MD.map_leq(M,u,v)))
+                @test MD.map_leq(DM,v,u) == transpose(MD.map_leq(M,u,v))
             end
             @test_throws ArgumentError MD.pointwise_dual(M;opposite=P)
             D=MD.pointwise_dual(C;opposite=Q)
@@ -5184,7 +5178,7 @@ end
             f=MD.PMorphism(M,M,[scale*CM.eye(field,d) for d in M.dims])
             df=MD.pointwise_dual(f;opposite=Q)
             @test MD.check_morphism(df).valid
-            @test all(v->same49(df.comps[v],transpose(f.comps[v])),1:n)
+            @test all(v->df.comps[v] == transpose(f.comps[v]),1:n)
             maps=MD.PMorphism{K}[MD.PMorphism(T,T,[scale*CM.eye(field,d) for d in T.dims]) for T in C.terms]
             cf=MCM.ModuleCochainMap(C,C,maps)
             dcf=MD.pointwise_dual(cf;opposite=Q)
@@ -5193,8 +5187,8 @@ end
             dhf=MCM.induced_map_on_cohomology_modules(dcf,-4)
             @test MD.check_morphism(hf).valid
             for v=1:n
-                @test same49(hf.comps[v],scale*CM.eye(field,got.dims[v]))
-                @test same49(transpose(hf.comps[v])*pairing.comps[v],pairing.comps[v]*dhf.comps[v])
+                @test hf.comps[v] == scale*CM.eye(field,got.dims[v])
+                @test transpose(hf.comps[v])*pairing.comps[v] == pairing.comps[v]*dhf.comps[v]
             end
             # A two-step resolution is nontrivial for the downset interval.
             R=DF.projective_resolution(H,TO.ResolutionOptions(maxlen=3);threads=false)
@@ -5204,7 +5198,7 @@ end
             @test DF.check_injective_resolution(DR;check_hull=true).valid
             @test DF.check_projective_resolution(RR;check_cover=true).valid
             @test R.gens==RR.gens==DR.gens
-            @test all(i->same49(R.d_mat[i],RR.d_mat[i]),eachindex(R.d_mat))
+            @test all(i->R.d_mat[i] == RR.d_mat[i],eachindex(R.d_mat))
             @test DF.Resolutions._resolution_is_complete(DR)
             @test all(i->R.d_mor[i].comps==RR.d_mor[i].comps,eachindex(R.d_mor))
             F=IR.fringe_presentation(H)
@@ -5265,7 +5259,6 @@ end
 @testset "A49 naturality under changes of stalk bases" begin
     with_fields(FIELDS_FULL) do field
         K=CM.coeff_type(field); P=FF.ProductOfChainsPoset((2,2)); Q=FF.opposite_poset(P)
-        same49(A,B)=A==B
         C,_,_,S,Si=_a49_test_complex(field,P;seed=81)
         D,_,_,T,Ti=_a49_test_complex(field,P;seed=82)
         E,_,_,U,Ui=_a49_test_complex(field,P;seed=83)
@@ -5285,14 +5278,14 @@ end
         df=MD.pointwise_dual(f;opposite=Q); dg=MD.pointwise_dual(g;opposite=Q)
         dgf=MD.pointwise_dual(gf;opposite=Q)
         for i=1:3,v=1:4
-            @test same49(dgf.comps[i].comps[v],df.comps[i].comps[v]*dg.comps[i].comps[v])
+            @test dgf.comps[i].comps[v] == df.comps[i].comps[v]*dg.comps[i].comps[v]
         end
         dhf=MCM.induced_map_on_cohomology_modules(df,-4)
         pC=MCM.cohomology_duality(C,4;opposite=Q)
         pD=MCM.cohomology_duality(D,4;opposite=Q)
         for v=1:4
-            @test same49(hgf.comps[v],hg.comps[v]*hf.comps[v])
-            @test same49(pC.comps[v]*dhf.comps[v],transpose(hf.comps[v])*pD.comps[v])
+            @test hgf.comps[v] == hg.comps[v]*hf.comps[v]
+            @test pC.comps[v]*dhf.comps[v] == transpose(hf.comps[v])*pD.comps[v]
         end
         # Kernel inclusion dualizes to a cokernel projection, including maps.
         b=C.diffs[2]; Z,iZ=TO.kernel_with_inclusion(b)
@@ -5302,7 +5295,7 @@ end
         @test diZ.cod.dims==cok.dims
         @test MD.check_morphism(diZ).valid
         for v=1:4
-            @test same49(diZ.comps[v]*db.comps[v],zeros(K,Z.dims[v],b.cod.dims[v]))
+            @test diZ.comps[v]*db.comps[v] == zeros(K,Z.dims[v],b.cod.dims[v])
             @test FL.rank(field,diZ.comps[v])==cok.dims[v]
         end
     end
@@ -5325,7 +5318,6 @@ end
 @testset "A49 derived pushforward cohomology coordinates" begin
     with_fields(FIELDS_FULL) do field
         K=CM.coeff_type(field); P=FF.ProductOfChainsPoset((2,2))
-        same49(A,B)=A==B
         C,_,repsC,S,Si=_a49_test_complex(field,P;tmin=-1,seed=81)
         D,_,repsD,T,Ti=_a49_test_complex(field,P;tmin=-1,seed=82)
         dual_id=MD.pointwise_dual(MD.id_morphism(C.terms[2]))
@@ -5347,10 +5339,10 @@ end
             @test MD.check_morphism(fast[i+1]).valid
             @test fast[i+1].dom.dims==HC.dims
             @test fast[i+1].cod.dims==HD.dims
-            @test all(v->same49(fast[i+1].comps[v],expected.comps[v]),1:4)
+            @test all(v->fast[i+1].comps[v] == expected.comps[v],1:4)
             for (u,v) in FF.cover_edges(P)
-                @test same49(fast[i+1].dom.edge_maps[u,v],HC.edge_maps[u,v])
-                @test same49(fast[i+1].cod.edge_maps[u,v],HD.edge_maps[u,v])
+                @test fast[i+1].dom.edge_maps[u,v] == HC.edge_maps[u,v]
+                @test fast[i+1].cod.edge_maps[u,v] == HD.edge_maps[u,v]
             end
         end
         # The known interval classes are carried identically through the map.
@@ -5359,7 +5351,7 @@ end
         for v=1:4
             x=fc[v].q*FL.solve_fullcolumn(field,fc[v].Z,repsC[v])
             y=fd[v].q*FL.solve_fullcolumn(field,fd[v].Z,repsD[v])
-            @test same49(fast[1].comps[v]*x,y)
+            @test fast[1].comps[v]*x == y
         end
     end
 end
@@ -5372,9 +5364,8 @@ end
         X=matrix([2 3;5 7]);Y=Z*X
         rows=MCM._cohomology_cycle_rows(Z)
         @test Z[rows,:]==Matrix{K}(I,2,2)
-        same(A,B)=A==B
-        @test same(MCM._cohomology_cycle_coordinates(field,Z,rows,Y),X)
-        @test same(MCM._cohomology_cycle_coordinates(field,Z,rows,Y;check_rhs=true),X)
+        @test MCM._cohomology_cycle_coordinates(field,Z,rows,Y) == X
+        @test MCM._cohomology_cycle_coordinates(field,Z,rows,Y;check_rhs=true) == X
         # Selecting the correct rows alone would accept this non-cycle.
         bad=copy(Y);bad[1,1]+=one(K)
         @test_throws Exception MCM._cohomology_cycle_coordinates(field,Z,rows,bad;check_rhs=true)

@@ -1496,7 +1496,7 @@ end
 function _cohomology_stalk(field, A, B, n::Int)
     K = coeff_type(field)
     n == 0 && return (Z=zeros(K,0,0), q=zeros(K,0,0), lift=zeros(K,0,0), rows=Int[])
-    Z = AbelianCategories._is_partial_permutation(field,B) ?
+    Z = AbelianCategories._is_partial_permutation(B) ?
         AbelianCategories._kernel_basis_partial_permutation(K,B) : FieldLinAlg.nullspace(field,B)
     cycle_rows = _cohomology_cycle_rows(Z)
     J = if cycle_rows === nothing
@@ -1508,7 +1508,7 @@ function _cohomology_stalk(field, A, B, n::Int)
         # separate column-space elimination; dependent generators are valid.
         A[cycle_rows,:]
     end
-    q = AbelianCategories._is_partial_permutation(field,J) ?
+    q = AbelianCategories._is_partial_permutation(J) ?
         AbelianCategories._cokernel_q_partial_permutation(K,J) :
         Matrix{K}(transpose(FieldLinAlg.nullspace(field,
             J isa SparseMatrixCSC ? copy(transpose(J)) : transpose(J))))

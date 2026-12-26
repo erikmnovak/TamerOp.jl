@@ -374,7 +374,7 @@ pushout transport code when only selected columns are needed.
 end
 
 """
-    _is_partial_permutation(field, A) -> Bool
+    _is_partial_permutation(A) -> Bool
 
 Return `true` when each column of `A` is either zero or a single `1`, with no
 other nonzero entries.
@@ -382,7 +382,7 @@ other nonzero entries.
 This internal structural detector enables specialized exact kernel/cokernel
 construction without generic nullspace computation.
 """
-@inline function _is_partial_permutation(field::AbstractCoeffField, A::SparseMatrixCSC)
+@inline function _is_partial_permutation(A::SparseMatrixCSC)
     m, n = size(A)
     (m == 0 || n == 0) && return true
     @inbounds for j in 1:n
@@ -399,14 +399,14 @@ construction without generic nullspace computation.
 end
 
 """
-    _is_partial_permutation(field, A::AbstractMatrix) -> Bool
+    _is_partial_permutation(A::AbstractMatrix) -> Bool
 
 Dense-matrix fallback for `_is_partial_permutation`.
 
 Returns `true` exactly when each column of `A` is either zero or a single unit
 entry and no column contains more than one nonzero.
 """
-@inline function _is_partial_permutation(field::AbstractCoeffField, A::AbstractMatrix)
+@inline function _is_partial_permutation(A::AbstractMatrix)
     m, n = size(A)
     @inbounds for j in 1:n
         nz = 0
@@ -805,7 +805,7 @@ function _kernel_with_inclusion_cached(
             end
         end
         if B === nothing
-            B = if _is_partial_permutation(f.dom.field, fi)
+            B = if _is_partial_permutation(fi)
                 _kernel_basis_partial_permutation(K, fi)
             else
                 FieldLinAlg.nullspace(f.dom.field, fi)
@@ -1183,7 +1183,7 @@ function _cokernel_module_cached(
             end
         end
         if qi === nothing
-            if _is_partial_permutation(field, ii)
+            if _is_partial_permutation(ii)
                 qi = _cokernel_q_partial_permutation(K, ii)
             else
                 Ni = FieldLinAlg.nullspace(field, transpose(ii))     # dim E_i x (dim E_i - rank)
@@ -2580,7 +2580,7 @@ function _pushout_cokernel_module(
     @inbounds for i in 1:n
         phi_i = _pushout_phi_component(K, f.comps[i], g.comps[i])
         phi_comps[i] = phi_i
-        qi = if _is_partial_permutation(field, phi_i)
+        qi = if _is_partial_permutation(phi_i)
             _cokernel_q_partial_permutation(K, phi_i)
         else
             transpose(FieldLinAlg.nullspace(field, transpose(phi_i)))
@@ -2806,7 +2806,7 @@ function _pullback_kernel_with_inclusion(
     @inbounds for i in 1:n
         psi_i = _pullback_psi_component(K, f.comps[i], g.comps[i])
         psi_comps[i] = psi_i
-        Bi = if _is_partial_permutation(field, psi_i)
+        Bi = if _is_partial_permutation(psi_i)
             _kernel_basis_partial_permutation(K, psi_i)
         else
             FieldLinAlg.nullspace(field, psi_i)

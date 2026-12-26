@@ -37,7 +37,6 @@ end
 @testset "A58 projective generators preserve the incoming-image prefix" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same(A, B) = A == B
         # The incoming image must be retained before choosing standard basis
         # complements, so the chosen coordinates are independent modulo Img.
         s = one(K)
@@ -60,15 +59,15 @@ end
         F0, pi0, _ = cover
         @test F0.dims == [1, 2]
         @test IR.generator_count(cover) == 2
-        @test same(pi0.comps[1], CM.eye(field, 1))
-        @test same(pi0.comps[2], K[s 0; 0 1])
+        @test pi0.comps[1] == CM.eye(field, 1)
+        @test pi0.comps[2] == K[s 0; 0 1]
         @test FL.rank(field, pi0.comps[2]) == 2
         @test IR.check_projective_cover(cover).valid
         ker, _ = TamerOp.AbelianCategories.kernel_with_inclusion(pi0)
         @test ker.dims == [0, 0]
 
         S = K[s 0; 0 s; s s]
-        @test same(IR._left_inverse_full_column(field, S) * S, CM.eye(field, 2))
+        @test IR._left_inverse_full_column(field, S) * S == CM.eye(field, 2)
     end
 
     field = CM.QQField()
@@ -1395,7 +1394,6 @@ end
     f = MD.PMorphism{K}(Dom, Cod, [S, S])
 
     AB = TamerOp.AbelianCategories
-    @test AB._is_partial_permutation(field, S)
 
     Kmod, iota = AB.kernel_with_inclusion(f)
     Cmod, q = AB._cokernel_module(f)
@@ -3738,9 +3736,7 @@ end
         pairs = [(u,v) for u in 1:4 for v in u:n]
         batch = MD.prepare_map_leq_batch(pairs)
         expected = [K[1 CM.coerce(field,v-u); 0 1] for (u,v) in pairs]
-        same(xs, ys) = all(x == y
-            for (x,y) in zip(xs,ys))
-        @test same(MD.map_leq_many(M,batch; cache=cc), expected)
+        @test MD.map_leq_many(M,batch; cache=cc) == expected
         function concurrent_maps()
             local memo = MD._map_leq_memo_dict(M)
             local scratch = MD._map_leq_scratch(M)
@@ -3748,7 +3744,7 @@ end
             yield()
             actual = MD.map_leq_many(M,batch; cache=cc)
             yield()
-            return same(actual,expected) && memo === MD._map_leq_memo_dict(M) &&
+            return actual == expected && memo === MD._map_leq_memo_dict(M) &&
                 scratch === MD._map_leq_scratch(M) && parents === FF._chain_parent_dict(cc)
         end
         jobs = [Threads.@spawn concurrent_maps() for _ in 1:6]
@@ -3768,7 +3764,7 @@ end
         @test isempty(CM._task_local_values(M.map_compose))
         @test isempty(CM._task_local_values(cc.chain_parent))
         @test MD._map_leq_scratch(M) === before
-        @test same(MD.map_leq_many(M,batch; cache=cc), expected)
+        @test MD.map_leq_many(M,batch; cache=cc) == expected
     end
 end
 
@@ -3794,7 +3790,6 @@ end
     fields = (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(5))
     for field in fields
         K = CM.coeff_type(field)
-        same(A,B) = A==B
         for n in (8,67)
             P = chain_poset(n)
             edge = K[1 1;0 1]
@@ -3805,12 +3800,12 @@ end
             pairs = vcat(pairs,pairs)
             expected = [K[1 CM.coerce(field,v-u);0 1] for (u,v) in pairs]
             batch = MD.prepare_map_leq_batch(pairs)
-            @test all(same(A,B) for (A,B) in zip((@inferred MD.map_leq_many(M,batch;cache=cc)),expected))
+            @test all(A == B for (A,B) in zip((@inferred MD.map_leq_many(M,batch;cache=cc)),expected))
             for _ in 1:2
                 for queries in (pairs,batch)
                     out = MD.map_leq_many(M,queries;cache=cc)
-                    @test all(same(out[i],expected[i]) for i in eachindex(pairs))
-                    @test all(same(MD.map_leq(M,u,v;cache=cc),expected[i]) for (i,(u,v)) in enumerate(pairs))
+                    @test all(out[i] == expected[i] for i in eachindex(pairs))
+                    @test all(MD.map_leq(M,u,v;cache=cc) == expected[i] for (i,(u,v)) in enumerate(pairs))
                 end
                 MD._clear_map_leq_memo!(M)
                 MD._clear_map_leq_many_plan_cache!(M)
@@ -3828,22 +3823,22 @@ end
                 I,J,V = Int[],Int[],K[]
                 MD._append_map_leq_many_scaled_triplets!(I,J,V,M,batch,ids,ids,offsets,offsets,scales;cache=cc)
                 assembled = sparse(I,J,V,2m,2m)
-                @test same(assembled*reduce(vcat,vectors),expected_action)
+                @test assembled*reduce(vcat,vectors) == expected_action
                 for i in ids
-                    @test same(Matrix(assembled[2i-1:2i,2i-1:2i]),scales[i]*expected[i])
+                    @test Matrix(assembled[2i-1:2i,2i-1:2i]) == scales[i]*expected[i]
                 end
                 out = zeros(K,2m)
                 MD._accum_map_leq_many_scaled_matvecs!(out,M,batch,ids,ids,offsets,vectors,scales;cache=cc)
-                @test same(out,expected_action)
+                @test out == expected_action
                 fill!(out,zero(K))
                 MD._accum_map_leq_many_scaled_sourcevec!(out,M,batch,ids,ids,offsets,offsets,reduce(vcat,vectors),scales;cache=cc)
-                @test same(out,expected_action)
+                @test out == expected_action
             end
             jobs = map(1:6) do i
                 operation = () -> begin
                     out = MD.map_leq_many(M,batch;cache=cc)
                     yield()
-                    all(same(out[j],expected[j]) for j in eachindex(pairs))
+                    all(out[j] == expected[j] for j in eachindex(pairs))
                 end
                 Threads.nthreads(:interactive)>0 && iseven(i) ?
                     Threads.@spawn(:interactive,operation()) : Threads.@spawn(operation())
@@ -3872,7 +3867,7 @@ end
                 @test MD._map_leq_scratch(M).in_use
                 @test MD._map_leq_many_plan_arena(M).in_use
                 nested = MD.map_leq_many(M,nested_pairs;cache=cc)
-                @test all(same(nested[i],nested_expected[i]) for i in eachindex(nested))
+                @test all(nested[i] == nested_expected[i] for i in eachindex(nested))
                 if clears
                     MD._clear_map_leq_memo!(M)
                     MD._clear_map_leq_many_plan_cache!(M)
@@ -3884,7 +3879,7 @@ end
             queries = prepared ? MD.prepare_map_leq_batch(pairs) : pairs
             actual = MD.map_leq_many(M,queries;cache=cc)
             @test calls[] == 1
-            @test all(same(actual[i],expected[i]) for i in eachindex(actual))
+            @test all(actual[i] == expected[i] for i in eachindex(actual))
             @test !MD._map_leq_scratch(M).in_use
             @test !MD._map_leq_many_plan_arena(M).in_use
             if clears
@@ -3893,7 +3888,7 @@ end
                 @test isempty(CM._task_local_values(M.map_many_batch_plan))
                 @test isempty(CM._task_local_values(cc.chain_parent))
             end
-            @test all(same(A,B) for (A,B) in zip(MD.map_leq_many(M,queries;cache=cc),expected))
+            @test all(A == B for (A,B) in zip(MD.map_leq_many(M,queries;cache=cc),expected))
         end
         # A scalar long-chain callback may fire after an accumulator has been
         # written. Its nested batch must not borrow that accumulator.
@@ -3905,10 +3900,10 @@ end
             scalar_nested[] = true
             @test MD._map_leq_scratch(M).in_use
             nested = MD.map_leq_many(M,nested_pairs;cache=cc)
-            @test all(same(nested[i],nested_expected[i]) for i in eachindex(nested))
+            @test all(nested[i] == nested_expected[i] for i in eachindex(nested))
         end
         P.countdown = 8
-        @test same(MD.map_leq(M,1,8;cache=cc),oracle(1,8))
+        @test MD.map_leq(M,1,8;cache=cc) == oracle(1,8)
         @test scalar_nested[]
         @test !MD._map_leq_scratch(M).in_use
         # An interrupted fill returns both leases even before a plan exists.
@@ -3918,7 +3913,7 @@ end
         @test_throws ErrorException MD.map_leq_many(M,MD.prepare_map_leq_batch(pairs);cache=cc)
         @test !MD._map_leq_scratch(M).in_use
         @test !MD._map_leq_many_plan_arena(M).in_use
-        @test all(same(A,B) for (A,B) in zip(MD.map_leq_many(M,pairs;cache=cc),expected))
+        @test all(A == B for (A,B) in zip(MD.map_leq_many(M,pairs;cache=cc),expected))
     end
 end
 
@@ -3932,7 +3927,6 @@ end
             M = MD.PModule{K}(P,fill(2,8),Dict((i,i+1)=>copy(edge) for i in 1:7);field=field)
             cc = MD._get_cover_cache(P)
             pairs = [(1,8),(1,1),(2,5),(3,8),(4,7)]
-            same(A,B) = A==B
             for count in (0,1,4,5), gate in (1,5)
                 MD._MAP_LEQ_BATCH_VALUES_MIN_LEN[] = gate
                 subset = pairs[1:count]
@@ -3944,7 +3938,7 @@ end
                     for _ in 1:2
                         actual = MD.map_leq_many(M,queries;cache=cc)
                         @test length(actual)==count
-                        @test all(same(A,B) for (A,B) in zip(actual,expected))
+                        @test all(A == B for (A,B) in zip(actual,expected))
                     end
                 end
             end
@@ -4036,7 +4030,6 @@ end
 @testset "A83 two summands have nonzero adjacent maps and zero composite" begin
     for field in FIELDS_FULL
         K = CM.coeff_type(field)
-        same(A, B) = A == B
         P = chain_poset(3)
         H = FF.FringeModule{K}(P,
             [FF.principal_upset(P, 1), FF.principal_upset(P, 2)],
@@ -4065,14 +4058,14 @@ end
         @test IR.ambient_projection(direct) == K[0 1]
         @test any(!iszero, IR.induced_map(first))
         @test any(!iszero, IR.induced_map(second))
-        @test same(IR.induced_map(direct), zeros(K, 1, 1))
-        @test same(IR.induced_map(second) * IR.induced_map(first), IR.induced_map(direct))
+        @test IR.induced_map(direct) == zeros(K, 1, 1)
+        @test IR.induced_map(second) * IR.induced_map(first) == IR.induced_map(direct)
         # The ambient projection followed by the source embedding equals the
         # target embedding followed by the induced map. This is the mathematical
         # square the explorer must explain; basis coordinates may vary.
         for f in (first, second, direct)
             Bu, Bv = IR.image_basis(IR.source_stalk(f)), IR.image_basis(IR.target_stalk(f))
-            @test same(Bv * IR.induced_map(f), IR.ambient_projection(f) * Bu)
+            @test Bv * IR.induced_map(f) == IR.ambient_projection(f) * Bu
             @test IR.check_presentation_map(f).valid
         end
         # Compatibility with the existing PModule coordinates is additional
@@ -4081,7 +4074,7 @@ end
         for f in (first, second, direct)
             u = IR.presentation_vertex(IR.source_stalk(f))
             v = IR.presentation_vertex(IR.target_stalk(f))
-            @test same(IR.induced_map(f), MD.structure_map(M; source=u, target=v))
+            @test IR.induced_map(f) == MD.structure_map(M; source=u, target=v)
         end
     end
 end
@@ -4089,7 +4082,6 @@ end
 @testset "A83 square and overlapping-square active coefficients" begin
     for field in FIELDS_FULL
         K = CM.coeff_type(field)
-        same(A, B) = A == B
         opts = TOA.EncodingOptions(; backend=:pl_backend, poset_kind=:signature, field=field)
         square = TamerOp.encode([TOA.BoxUpset([0.0, 0.0])],
             [TOA.BoxDownset([2.0, 2.0])], reshape(K[1], 1, 1), opts)
@@ -4125,7 +4117,7 @@ end
             u, v = EC.locate(pi, collect(x)), EC.locate(pi, collect(y))
             f = IR.presentation_map(H; source=u, target=v)
             expected_map = fill(K(scalar), shape...)
-            @test same(IR.induced_map(f), expected_map)
+            @test IR.induced_map(f) == expected_map
             @test IR.check_presentation_map(f).valid
         end
 
@@ -4169,13 +4161,13 @@ end
                IR.presentation_summary(IR.target_stalk(left)).dimension,
                IR.presentation_summary(IR.target_stalk(right)).dimension) == (1, 2, 1)
         @test any(!iszero, IR.induced_map(left)) && any(!iszero, IR.induced_map(right))
-        @test same(IR.induced_map(total), zeros(K, 1, 1))
-        @test same(IR.induced_map(right) * IR.induced_map(left), IR.induced_map(total))
+        @test IR.induced_map(total) == zeros(K, 1, 1)
+        @test IR.induced_map(right) * IR.induced_map(left) == IR.induced_map(total)
         M = TamerOp.encoding_module(overlap)
         for (f, source, target) in ((left, u, v), (right, v, w), (total, u, w))
-            @test same(IR.induced_map(f), MD.structure_map(M; source, target))
-            @test same(IR.image_basis(IR.target_stalk(f)) * IR.induced_map(f),
-                       IR.ambient_projection(f) * IR.image_basis(IR.source_stalk(f)))
+            @test IR.induced_map(f) == MD.structure_map(M; source, target)
+            @test IR.image_basis(IR.target_stalk(f)) * IR.induced_map(f) ==
+                      IR.ambient_projection(f) * IR.image_basis(IR.source_stalk(f))
         end
     end
 end
@@ -4194,7 +4186,6 @@ end
     P = FF.FinitePoset(relation)
     for field in FIELDS_FULL
         K = CM.coeff_type(field)
-        same(A, B) = A == B
         H = FF.FringeModule{K}(P, [FF.principal_upset(P, 4)],
             [FF.principal_downset(P, 2), FF.principal_downset(P, 1)],
             reshape(K[1, 1], 2, 1); field=field)
@@ -4206,7 +4197,7 @@ end
             @test IR.presentation_matrix(s) == reshape(K[1, 1], 2, 1)
             @test size(B) == (2, 1)
             @test !iszero(B[1, 1])
-            @test same(B[1:1, :], B[2:2, :]) # Exactly the diagonal image line.
+            @test B[1:1, :] == B[2:2, :] # Exactly the diagonal image line.
         end
         maps = Dict((u, v) => IR.presentation_map(H; source=u, target=v)
             for (u, v) in ((4, 2), (4, 3), (2, 1), (3, 1), (4, 1)))
@@ -4218,13 +4209,13 @@ end
         for f in values(maps)
             @test size(IR.induced_map(f)) == (1, 1)
             @test !iszero(only(IR.induced_map(f)))
-            @test same(IR.image_basis(IR.target_stalk(f)) * IR.induced_map(f),
-                       IR.ambient_projection(f) * IR.image_basis(IR.source_stalk(f)))
+            @test IR.image_basis(IR.target_stalk(f)) * IR.induced_map(f) ==
+                      IR.ambient_projection(f) * IR.image_basis(IR.source_stalk(f))
             @test IR.check_presentation_map(f).valid
         end
         direct = IR.induced_map(maps[(4, 1)])
-        @test same(IR.induced_map(maps[(2, 1)]) * IR.induced_map(maps[(4, 2)]), direct)
-        @test same(IR.induced_map(maps[(3, 1)]) * IR.induced_map(maps[(4, 3)]), direct)
+        @test IR.induced_map(maps[(2, 1)]) * IR.induced_map(maps[(4, 2)]) == direct
+        @test IR.induced_map(maps[(3, 1)]) * IR.induced_map(maps[(4, 3)]) == direct
         @test_throws ArgumentError IR.presentation_map(H; source=2, target=3)
         @test_throws ArgumentError IR.presentation_map(H; source=1, target=4)
     end
@@ -4411,7 +4402,7 @@ end
 @testset "A83 map snapshots retain one presentation" begin
     P = chain_poset(2)
     U, D = FF.principal_upset(P, 1), FF.principal_downset(P, 2)
-    for field in (CM.QQField(),)
+    for field in (CM.QQField(), CM.F3())
         K = CM.coeff_type(field)
         H = FF.FringeModule{K}(P, [U, U], [D, D], K[1 0; 0 1]; field=field)
         m = IR.presentation_map(H; source=1, target=2)

@@ -39,17 +39,16 @@ Use `dimensions`, `basis`, `representatives` and `coordinates` to inspect the
 quotient. The chosen basis and its ambient representatives are computed on
 demand. Treat shared matrices as read-only.
 """
-struct SubquotientData{K}
+struct SubquotientData{K} <: _CoefficientObject{K}
     numerator::_Subspace{K}
     denominator::_Subspace{K}
     choice::_QuotientBasis{K}
 end
 
 # Keep the inspectable matrices available without storing a second copy.
-@inline function Base.getproperty(S::SubquotientData, name::Symbol)
+@inline function Base.getproperty(S::SubquotientData{K}, name::Symbol) where {K}
     Z = getfield(S, :numerator)
     B = getfield(S, :denominator)
-    name === :field && return field_from_eltype(eltype(Z.basis))
     name === :ambient_dim && return size(Z.basis, 1)
     name === :dimZ && return size(Z.basis, 2)
     name === :dimB && return size(B.basis, 2)
@@ -64,7 +63,7 @@ end
     name === :Zsolve_basis && return Z.block
     name === :Zsolve_factor && return Z.factor
     name === :Bfull_factor && return getfield(S, :choice).factor
-    return getfield(S, name)
+    return _coefficient_property(S, name, K)
 end
 
 function Base.propertynames(::SubquotientData, private::Bool=false)
@@ -86,9 +85,9 @@ end
 
 # In a complex the two bases are already independent. Preserve them exactly.
 function _cycle_quotient(cycles::AbstractMatrix{K}, boundaries::AbstractMatrix{K};
-                         field=field_from_eltype(K), cycle_differential=nothing,
+                         cycle_differential=nothing,
                          lazy_reps::Bool=true) where {K}
-    _check_field(K, field)
+    _check_field(K)
     Z = _subspace(cycles)
     B = _concrete_mat(boundaries)
     size(Z.basis, 1) == size(B, 1) || throw(DimensionMismatch("different chain dimensions"))
@@ -116,17 +115,16 @@ function _subquotient_from_coordinates(Z::_Subspace{K}, generators::AbstractMatr
 end
 
 """
-    subquotient_data(Zbasis, Bgens; field=field_from_eltype(eltype(Zbasis)))
+    subquotient_data(Zbasis, Bgens)
 
 Form `Z/B` from a basis of Z and possibly dependent generators of B.
 Both matrices use ambient coordinates in columns. Every generator must
 belong to Z.
 """
-function subquotient_data(Zbasis::AbstractMatrix{K}, Bgens::AbstractMatrix{K};
-                          field::AbstractCoeffField=field_from_eltype(K)) where {K}
+function subquotient_data(Zbasis::AbstractMatrix{K}, Bgens::AbstractMatrix{K}) where {K}
     size(Bgens, 1) == size(Zbasis, 1) || error(
         "subquotient_data: expected numerator and denominator generators in the same ambient dimension")
-    _check_field(K, field)
+    _check_field(K)
     Z = _subspace(Zbasis)
     # Solving for generators also checks the rank of Z. The empty list
     # needs its own check, since it never enters a solver.

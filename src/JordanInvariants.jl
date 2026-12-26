@@ -9,7 +9,7 @@ module JordanInvariants
 
 using SparseArrays
 using LinearAlgebra: I
-using ..CoreModules: QQ, QQField, PrimeField, coeff_type
+using ..CoreModules: _CoefficientObject, QQ, QQField, PrimeField, coeff_type
 using ..FiniteFringe: nvertices, leq, cover_edges, GridPoset
 using ..Modules: PModule, map_leq, check_module, check_module_functoriality
 using ..Interleavings: RectilinearModule, InterleavingBudget, InterleavingCertificate,
@@ -54,8 +54,7 @@ end
 _bound(n,b,label)=n<=b || throw(ArgumentError("Jordan $label budget exceeded ($n > $b)"))
 
 """Block multiplicities and power ranks, with optional consecutive-subset maps."""
-struct JordanTypeResult{K,F}
-    field::F
+struct JordanTypeResult{K} <: _CoefficientObject{K}
     source_vertices::Int
     slices::Vector{Vector{Int}}
     stalk_dimensions::Vector{Vector{Int}}
@@ -184,7 +183,7 @@ function jordan_type(M::_QueryDiagram;slices,witness::Bool=false,check::Bool=tru
     blocks=_blocks(M,labels,ds)
     ranks=_power_ranks(blocks,sum.(ds));counts=_multiplicities(ranks)
     all(>=(0),counts) || error("invalid Jordan multiplicities")
-    return JordanTypeResult{coeff_type(F),typeof(F)}(F,nvertices(_query_poset(M)),
+    return JordanTypeResult{coeff_type(F)}(nvertices(_query_poset(M)),
         labels,ds,counts,ranks,witness ? blocks : nothing)
 end
 """
@@ -228,7 +227,6 @@ function jordan_operator(r::JordanTypeResult{K};budget::JordanBudget=JordanBudge
     end
     return sparse(rows,cols,vals,d,d)
 end
-field(r::JordanTypeResult)=r.field
 dimensions(r::JordanTypeResult)=sum.(r.stalk_dimensions)
 provenance(r::JordanTypeResult)=(category=:finite_poset,field=r.field,source_vertices=r.source_vertices,
     construction=:consecutive_subset_operator,slices=jordan_slices(r),translated=false)

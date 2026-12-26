@@ -302,7 +302,7 @@ function jordan_module(f::JordanFiltration;power,witness=false,budget::JordanBud
     for (u,v) in cover_edges(Q)
         maps[u,v]=_image_map(f,data[u],data[v],_slice_transports(f,data[u].data,data[v].data,budget),budget)
     end
-    M=PModule{K}(Q,dims,maps;field=field(f))
+    M=PModule{K}(Q,dims,maps)
     ambient=RectilinearModule(M,cuts;domain=f.source.domain,budget=_ambient_budget(budget),
         origin=(;kind=:jordan_image,power=p,slices=jordan_slices(f),source=provenance(f.source)))
     if witness

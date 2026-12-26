@@ -525,10 +525,10 @@ function _solve_fullcolumnQQ(B::AbstractMatrix{<:QQ}, Y::AbstractVecOrMat{<:QQ};
     return _solve_fullcolumn_rrefQQ(B, Y; check_rhs=check_rhs)
 end
 
-@inline function _choose_solve_backend(field::QQField, B;
+@inline function _choose_solve_backend(B::AbstractMatrix{QQ};
                                        backend::Symbol=:auto, factor=nothing,
                                        cache::Bool=true)::Symbol
-    backend != :auto && return _choose_linalg_backend(field, B; op=:solve, backend=backend)
+    backend != :auto && return _choose_linalg_backend(B; op=:solve, backend=backend)
     if factor isa NemoFullColumnFactorQQ
         return :nemo
     elseif factor isa FullColumnFactor{QQ}
@@ -537,12 +537,12 @@ end
     if factor === nothing && !cache && _use_nemo_QQ_direct(B)
         return :nemo
     end
-    return _choose_linalg_backend(field, B; op=:solve, backend=backend)
+    return _choose_linalg_backend(B; op=:solve, backend=backend)
 end
 
-@inline function _choose_solve_backend(field::AbstractCoeffField, B;
-                                       backend::Symbol=:auto, factor=nothing)::Symbol
-    return _choose_linalg_backend(field, B; op=:solve, backend=backend)
+@inline function _choose_solve_backend(B::AbstractMatrix;
+                                       backend::Symbol=:auto, factor=nothing, cache::Bool=true)::Symbol
+    return _choose_linalg_backend(B; op=:solve, backend=backend)
 end
 
 """
@@ -583,7 +583,7 @@ function _factor_fullcolumn_nemoQQ(B::AbstractMatrix{<:QQ})::NemoFullColumnFacto
         end
     end
 
-    _, rows_tup = _nemo_rref(QQField(), transpose(B); pivots=true)
+    _, rows_tup = _nemo_rref(transpose(B); pivots=true)
     rows = collect(rows_tup)
     if length(rows) != n
         error("solve_fullcolumn_nemoQQ: expected full column rank, got rank $(length(rows)) < $n")
@@ -605,7 +605,7 @@ function _solve_fullcolumn_nemoQQ_direct(B::AbstractMatrix{<:QQ}, Y::AbstractMat
     # A native solve permits nonunique solutions. Certify independence as well:
     # full rank modulo a valid prime proves full rank over QQ, and inconclusive
     # probes fall back to exact rank. Do this even for an empty RHS.
-    _rankQQ_dim(B; backend=:modular) == n ||
+    rank_dim(B; backend=:modular) == n ||
         error("solve_fullcolumn_nemoQQ: expected full column rank")
     if n == 0
         check_rhs && !all(iszero, Y) && error("solve_fullcolumn_nemoQQ: RHS check failed")
@@ -684,14 +684,13 @@ function _solve_fullcolumn_nemoQQ(B::AbstractMatrix{<:QQ}, Y::AbstractVecOrMat{<
     return want_vec ? vec(X) : X
 end
 
-function _factor_fullcolumn_nemo_fp(F::PrimeField, B::AbstractMatrix{FpElem{p}}) where {p}
+function _factor_fullcolumn_nemo_fp(B::AbstractMatrix{FpElem{p}}) where {p}
     p > 3 || error("solve_fullcolumn_nemo_fp: only for p > 3")
-    F.p == p || error("solve_fullcolumn_nemo_fp: field mismatch")
 
     m, n = size(B)
     n == 0 && return NemoFullColumnFactorFp{p}(Int[], Nemo.matrix(Nemo.GF(p), zeros(Int, 0, 0)))
 
-    _, rows_tup = _nemo_rref(F, transpose(B); pivots=true)
+    _, rows_tup = _nemo_rref(transpose(B); pivots=true)
     rows = collect(rows_tup)
     if length(rows) != n
         error("solve_fullcolumn_nemo_fp: expected full column rank, got rank $(length(rows)) < $n")
@@ -702,12 +701,11 @@ function _factor_fullcolumn_nemo_fp(F::PrimeField, B::AbstractMatrix{FpElem{p}})
     return NemoFullColumnFactorFp{p}(rows, invB)
 end
 
-function _solve_fullcolumn_nemo_fp(F::PrimeField, B::AbstractMatrix{FpElem{p}},
+function _solve_fullcolumn_nemo_fp(B::AbstractMatrix{FpElem{p}},
                                    Y::AbstractVecOrMat{FpElem{p}};
                                    check_rhs::Bool=true, cache::Bool=true,
                                    factor=nothing) where {p}
     p > 3 || error("solve_fullcolumn_nemo_fp: only for p > 3")
-    F.p == p || error("solve_fullcolumn_nemo_fp: field mismatch")
 
     want_vec = false
     Ymat = Y
@@ -726,10 +724,10 @@ function _solve_fullcolumn_nemo_fp(F::PrimeField, B::AbstractMatrix{FpElem{p}},
     if fac === nothing
         if cache && _can_weak_cache_key(B)
             fac = get!(_NEMO_FULLCOLUMN_FACTOR_CACHE_FP, B) do
-                _factor_fullcolumn_nemo_fp(F, B)
+                _factor_fullcolumn_nemo_fp(B)
             end
         else
-            fac = _factor_fullcolumn_nemo_fp(F, B)
+            fac = _factor_fullcolumn_nemo_fp(B)
         end
     end
 
@@ -1380,34 +1378,10 @@ function _solve_fullcolumn_modularQQ(B::AbstractMatrix{QQ}, Y::AbstractVecOrMat{
     return nothing
 end
 
-"""
-    _rankQQ_dim(A; backend=:auto, max_primes=4, primes=DEFAULT_MODULAR_PRIMES,
-                 small_threshold=RANKQQ_DIM_SMALL_THRESHOLD[]) -> Int
-
-Exact rational rank intended for dimension-only queries:
-- `backend=:exact` uses exact `_rankQQ` directly.
-- `backend=:modular` first tries to certify full rank modulo a prime.
-- `backend=:auto` uses exact elimination for small matrices and tries modular
-  certificates otherwise.
-
-A modular rank is only a lower bound on rational rank. A full-rank reduction
-certifies the answer; every other outcome falls back to exact rank computation
-using the normal sparse/dense backend routing. No probabilistic answer is returned.
-
-At most `max_primes` entries of `primes` are attempted (zero skips probing).
-Primes that divide a denominator, or exceed the safe machine-integer range of
-the modular kernels, are skipped and count toward this budget. An attempted
-composite modulus raises `ArgumentError`.
-"""
-function _rankQQ_dim(A::AbstractMatrix{QQ};
-                    backend::Symbol=:auto,
-                    max_primes::Int=4,
-                    primes::Vector{Int}=DEFAULT_MODULAR_PRIMES,
-                    small_threshold::Int=RANKQQ_DIM_SMALL_THRESHOLD[])::Int
-    backend in (:auto, :exact, :modular) ||
-        throw(ArgumentError("_rankQQ_dim: unsupported backend $(backend)"))
-    max_primes >= 0 || throw(ArgumentError("_rankQQ_dim: max_primes must be nonnegative"))
-    small_threshold >= 0 || throw(ArgumentError("_rankQQ_dim: small_threshold must be nonnegative"))
+# A modular rank is a lower bound. Only full rank certifies an answer.
+function _rankQQ_dim(A::AbstractMatrix{QQ}; backend, max_primes, primes, small_threshold)::Int
+    max_primes >= 0 || throw(ArgumentError("rank_dim: max_primes must be nonnegative"))
+    small_threshold >= 0 || throw(ArgumentError("rank_dim: small_threshold must be nonnegative"))
 
     m, n = size(A)
     (m == 0 || n == 0) && return 0
@@ -1431,7 +1405,7 @@ function _rankQQ_dim(A::AbstractMatrix{QQ};
 
     # Even agreement at every chosen prime cannot certify a deficient rank:
     # all those primes might divide the same nonzero rational minor.
-    return rank(QQField(), A)
+    return rank(A)
 end
 
 function _rank_tiny_exact(A::AbstractMatrix{K}) where {K}

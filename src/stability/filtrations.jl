@@ -35,12 +35,11 @@ end
 _basis(A)=Matrix(FL.colspace(A))
 _contains(A,B)=size(B,2)==0 || FL.rank_dim(hcat(A,B))==size(A,2)
 function _subobject(M::PModule{K},bases) where K
-    F=M.field
     maps=Dict{Tuple{Int,Int},Matrix{K}}()
     for (u,v) in cover_edges(M.Q)
         maps[u,v]=Matrix{K}(FL.solve_fullcolumn(bases[v],M.edge_maps[u,v]*bases[u]))
     end
-    N=PModule{K}(M.Q,[size(A,2) for A in bases],maps;field=F)
+    N=PModule{K}(M.Q,[size(A,2) for A in bases],maps)
     N,PMorphism(N,M,copy.(bases))
 end
 

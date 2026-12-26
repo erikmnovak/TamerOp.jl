@@ -20,10 +20,9 @@ mutating it invalidates the snapshot's indexing contract. Use
 [`presentation_summary`](@ref) for cheap inspection and
 [`check_presentation_stalk`](@ref) to validate the stored algebra.
 """
-struct PresentationStalk{K,P<:AbstractPoset,F<:AbstractCoeffField,
-                         A<:AbstractMatrix{K},B<:Union{Nothing,Matrix{K}}}
+struct PresentationStalk{K,P<:AbstractPoset,
+                         A<:AbstractMatrix{K},B<:Union{Nothing,Matrix{K}}} <: _CoefficientObject{K}
     poset::P
-    field::F
     vertex::Int
     presentation_size::Tuple{Int,Int}
     rows::Vector{Int}
@@ -134,7 +133,6 @@ snapshots. It has target dimension rows and source dimension columns.
 """
 induced_map(m::PresentationMap) = m.matrix
 
-FiniteFringe.field(s::PresentationStalk) = s.field
 FiniteFringe.field(m::PresentationMap) = FiniteFringe.field(source_stalk(m))
 FiniteFringe.base_poset(s::PresentationStalk) = s.poset
 FiniteFringe.base_poset(m::PresentationMap) = FiniteFringe.base_poset(source_stalk(m))
@@ -158,7 +156,7 @@ end
 function _presentation_stalk_with_descriptor(H::FiniteFringe.FringeModule{K}, q::Int) where {K}
     rows, cols, coefficients = _presentation_active_data(H, q)
     desc = _build_fringe_fiber_descriptor(rows, view(H.phi, rows, cols))
-    stalk = PresentationStalk(H.P, H.field, q, size(H.phi), rows, cols,
+    stalk = PresentationStalk(H.P, q, size(H.phi), rows, cols,
                               coefficients, size(desc.basis, 2), desc.basis)
     return stalk, desc
 end
@@ -204,7 +202,7 @@ function presentation_stalk(H::FiniteFringe.FringeModule; vertex, basis::Bool=fa
     rows, cols, coefficients = _presentation_active_data(H, q)
     d = isempty(rows) || isempty(cols) ? 0 :
         FieldLinAlg.rank(view(H.phi, rows, cols))
-    return PresentationStalk(H.P, H.field, q, size(H.phi), rows, cols,
+    return PresentationStalk(H.P, q, size(H.phi), rows, cols,
                               coefficients, d, nothing)
 end
 

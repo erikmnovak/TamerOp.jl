@@ -9,7 +9,7 @@ using LinearAlgebra
 using SparseArrays
 import Base.Threads
 
-using ..CoreModules: _check_field, AbstractCoeffField, QQField, PrimeField, FpElem, QQ, coeff_type, field_from_eltype
+using ..CoreModules: _CoefficientObject, _coefficient_property, _check_field, QQ
 using ..Options: FiltrationSpec, ConstructionBudget, ConstructionOptions, DataFileOptions,
                  PipelineOptions, EncodingOptions, ResolutionOptions, InvariantOptions,
                  DerivedFunctorOptions, ModuleOptions, _option_describe
@@ -331,7 +331,7 @@ cohomology_dims(res::CohomologyDimsResult) = _cohomology_dims_payload(res)
 # Cochain complexes
 # ----------------------------
 
-struct CochainComplex{K,A}
+struct CochainComplex{K,A} <: _CoefficientObject{K}
     tmin::Int
     tmax::Int
     dims::Vector{Int}                         # dims[t - tmin + 1] = dim C^t
@@ -339,9 +339,8 @@ struct CochainComplex{K,A}
     labels::Vector{Vector{Int}}               # typed compute labels, per degree
     annotations::Union{Nothing,Vector{Vector{A}}}  # optional heterogeneous boundary metadata
 
-    function CochainComplex{K,A}(tmin, tmax, dims, d, labels, annotations,
-                                  field=field_from_eltype(K)) where {K,A}
-        _check_field(K, field)
+    function CochainComplex{K,A}(tmin, tmax, dims, d, labels, annotations) where {K,A}
+        _check_field(K)
         return new{K,A}(tmin, tmax, dims, d, labels, annotations)
     end
 end
@@ -358,7 +357,7 @@ end
 
 """
     CochainComplex(tmin, tmax, dims, d; labels=nothing)
-    CochainComplex{K}(tmin, tmax, dims, d; labels=nothing, field=field_from_eltype(K))
+    CochainComplex{K}(tmin, tmax, dims, d; labels=nothing)
 
 Construct a bounded cochain complex C with degrees tmin..tmax.
 
@@ -372,8 +371,7 @@ paths keep typed integer labels; heterogeneous user metadata is preserved in
 
 If labels is omitted, each degree stores an empty label list.
 The element type of the differentials determines the coefficient field,
-even when the vector of differentials is empty. Any explicit field must
-have scalar type `K`.
+even when the vector of differentials is empty.
 """
 function CochainComplex(tmin::Int, tmax::Int, dims::Vector{Int},
                         d::Vector{SparseMatrixCSC{K,Int}}; kwargs...) where {K}
@@ -384,8 +382,7 @@ function CochainComplex{K}(tmin::Int,
                            tmax::Int,
                            dims::Vector{Int},
                            d::Vector{SparseMatrixCSC{K,Int}};
-                           labels=nothing,
-                           field::AbstractCoeffField=field_from_eltype(K)) where {K}
+                           labels=nothing) where {K}
     if tmax < tmin
         error("CochainComplex: require tmax >= tmin.")
     end
@@ -448,7 +445,7 @@ function CochainComplex{K}(tmin::Int,
         end
     end
 
-    return CochainComplex{K,annT}(tmin, tmax, dims, d, labs, anns, field)
+    return CochainComplex{K,annT}(tmin, tmax, dims, d, labs, anns)
 end
 
 @inline function _check_zero_matrix(M::SparseMatrixCSC)
@@ -609,7 +606,7 @@ const CHAIN_DIFF_SUMMARIES_THREADS_MIN_WORK = Ref(0)
 @inline _concrete_mat(A::Matrix{K}) where {K} = A
 @inline _concrete_mat(A::AbstractMatrix{K}) where {K} = Matrix{K}(A)
 @inline _use_long_exact_precompute(::Type{K}, X::CochainComplex{K}) where {K} =
-    !(field_from_eltype(K) isa QQField)
+    K !== QQ
 
 function _diff_summary(d::AbstractMatrix{K}) where {K}
     m, n = size(d)
@@ -706,10 +703,7 @@ function cohomology_dims(C::CochainComplex{K};
     ranks = Vector{Int}(undef, max(0, ndeg - 1))
 
     for i in eachindex(ranks)
-        ranks[i] = FieldLinAlg.rank_dim(C.d[i];
-                                        backend=backend,
-                                        max_primes=max_primes,
-                                        small_threshold=small_threshold)
+        ranks[i] = FieldLinAlg.rank_dim(C.d[i]; backend, max_primes, small_threshold)
     end
 
     for i in 1:ndeg
@@ -964,7 +958,7 @@ A cochain map f : C -> D, stored on a chosen degree interval f.tmin..f.tmax.
 For degrees outside this interval, `f` is treated as the zero map.
 This makes mapping cones and triangles robust under differing degree ranges.
 """
-struct CochainMap{K}
+struct CochainMap{K} <: _CoefficientObject{K}
     C::CochainComplex{K}
     D::CochainComplex{K}
     tmin::Int
@@ -980,7 +974,6 @@ function _map_at(f::CochainMap{K}, t::Int) where {K}
 end
 
 function is_cochain_map(f::CochainMap{K})::Bool where {K}
-    f.C.field == f.D.field || return false
     for t in f.tmin:f.tmax
         # Compare as sparse, do not densify:
         lhs = _diff_at(f.D, t) * _map_at(f, t)
@@ -1004,8 +997,6 @@ function CochainMap(C::CochainComplex{K},
                     tmin::Union{Nothing,Int}=nothing,
                     tmax::Union{Nothing,Int}=nothing,
                     check::Bool=true) where {K}
-    C.field == D.field || throw(ArgumentError(
-        "CochainMap: source and target coefficient fields must agree"))
     tmin2 = tmin === nothing ? min(C.tmin, D.tmin) : tmin
     tmax2 = tmax === nothing ? max(C.tmax, D.tmax) : tmax
     if length(maps) != tmax2 - tmin2 + 1
@@ -1078,8 +1069,6 @@ tmin = min(D.tmin, C.tmin - 1), tmax = max(D.tmax, C.tmax - 1).
 """
 function mapping_cone(f::CochainMap{K}) where {K}
     C, D = f.C, f.D
-    C.field == D.field || throw(ArgumentError(
-        "mapping_cone: source and target coefficient fields must agree"))
     tmin = min(D.tmin, C.tmin - 1)
     tmax = max(D.tmax, C.tmax - 1)
 
@@ -1115,7 +1104,7 @@ function mapping_cone(f::CochainMap{K}) where {K}
     return CochainComplex{K}(tmin, tmax, dims, d; labels=labels)
 end
 
-struct DistinguishedTriangle{K}
+struct DistinguishedTriangle{K} <: _CoefficientObject{K}
     C::CochainComplex{K}
     D::CochainComplex{K}
     cone::CochainComplex{K}
@@ -1176,7 +1165,7 @@ and the induced maps `f`, `i`, `p`, and `delta`.
 Use `long_exact_sequence(...; output=:dims)` for a cheap summary and request
 `output=:maps` or `output=:full` only when those heavier objects are needed.
 """
-struct LongExactSequence{K}
+struct LongExactSequence{K} <: _CoefficientObject{K}
     triangle::DistinguishedTriangle{K}
     tmin::Int
     tmax::Int
@@ -1435,7 +1424,7 @@ Storage convention:
 The same coefficient field is
 used in total cohomology, spectral pages, quotient coordinates, and validation.
 """
-struct DoubleComplex{K}
+struct DoubleComplex{K} <: _CoefficientObject{K}
     amin::Int
     amax::Int
     bmin::Int
@@ -1445,28 +1434,16 @@ struct DoubleComplex{K}
     dh::Array{SparseMatrixCSC{K,Int},2}
 
     function DoubleComplex{K}(amin::Int, amax::Int, bmin::Int, bmax::Int,
-                               dims, dv, dh;
-                               field::AbstractCoeffField=field_from_eltype(K)) where {K}
-        _check_field(K, field)
+                               dims, dv, dh) where {K}
+        _check_field(K)
         return new{K}(amin, amax, bmin, bmax, dims, dv, dh)
     end
 end
 
-# Both complex types determine their coefficient field from K, even in
-# degrees without differentials. Keep the usual inspection property.
-@inline function Base.getproperty(C::Union{CochainComplex{K},DoubleComplex{K}}, name::Symbol) where {K}
-    name === :field && return field_from_eltype(K)
-    return getfield(C, name)
-end
-
-Base.propertynames(C::Union{CochainComplex,DoubleComplex}, private::Bool=false) =
-    (fieldnames(typeof(C))..., :field)
-
 function DoubleComplex(amin::Int, amax::Int, bmin::Int, bmax::Int,
                        dims, dv::Array{SparseMatrixCSC{K,Int},2},
-                       dh::Array{SparseMatrixCSC{K,Int},2};
-                       field::AbstractCoeffField=field_from_eltype(K)) where {K}
-    return DoubleComplex{K}(amin, amax, bmin, bmax, dims, dv, dh; field=field)
+                       dh::Array{SparseMatrixCSC{K,Int},2}) where {K}
+    return DoubleComplex{K}(amin, amax, bmin, bmax, dims, dv, dh)
 end
 
 """
@@ -1616,7 +1593,6 @@ object.
 
 """
     filtered_cochain_complex(::Type{K};
-        field=field_from_eltype(K),
         first=:vertical,
         pieces,
         d0=Dict(),
@@ -1642,7 +1618,6 @@ This constructor is the canonical user-facing path when the spectral input is
 known in filtration/degree coordinates rather than raw bicomplex indices.
 """
 function filtered_cochain_complex(::Type{K};
-                                  field::AbstractCoeffField=field_from_eltype(K),
                                   first::Symbol=:vertical,
                                   pieces,
                                   d0=Dict{Tuple{Int,Int},SparseMatrixCSC{K,Int}}(),
@@ -1721,7 +1696,7 @@ function filtered_cochain_complex(::Type{K};
         end
     end
 
-    DC = DoubleComplex{K}(amin, amax, bmin, bmax, dims, dv, dh; field=field)
+    DC = DoubleComplex{K}(amin, amax, bmin, bmax, dims, dv, dh)
     check && check_bicomplex(DC; throw=true)
     return DC
 end
@@ -1901,7 +1876,7 @@ Implementation note:
 the stored bicomplex axes are still indexed internally in matrix order, but the
 public-facing accessors use spectral notation `(p,q)`.
 """
-struct SpectralSequence{K}
+struct SpectralSequence{K} <: _CoefficientObject{K}
     DC::DoubleComplex{K}
     first::Symbol
 
@@ -2261,8 +2236,7 @@ function _ss_compute_page_term(DC::DoubleComplex{K}, Tot::CochainComplex{K},
                                blocks::Vector{Vector{NTuple{4,Int}}},
                                first::Symbol, r::Int, a::Int, b::Int,
                                ws::_SSPageWorkspace{K};
-                               restricted::Bool=DC.field isa QQField) where {K}
-    field = DC.field
+                               restricted::Bool=K === QQ) where {K}
     p = _ss_p(first, a, b)
     t = a + b
 
@@ -2297,7 +2271,7 @@ function _ss_compute_page_term(DC::DoubleComplex{K}, Tot::CochainComplex{K},
 
     # Preserve ambient pivot choices.
     deeper = FieldLinAlg.colspace(deeper)
-    den = field isa QQField ? hcat(B, deeper) :
+    den = K === QQ ? hcat(B, deeper) :
           FieldLinAlg.colspace(_ss_den_buf!(ws, B, deeper))
     return _subquotient_from_generators(_subspace(space.basis), den)
 end
@@ -2398,7 +2372,7 @@ function _ss_compute_differential_spaces(DC::DoubleComplex{K},
         end
 
         # The filtration and d^2 = 0 certify descent on this page.
-        restricted = DC.field isa QQField && _use_exact_diff_coords()
+        restricted = K === QQ && _use_exact_diff_coords()
         F = _InducedMap(src, tgt, _diff_at(Tot, a + b); restricted)
         dr[ai, bi] = sparse(_induced_matrix(F; certified=true))
     end
@@ -2567,7 +2541,7 @@ function _ss_exact_filtimg_cache_plan(fp_ranges::AbstractMatrix{UnitRange{Int}};
 end
 
 @inline function _exact_columnwise_filtimg_auto(ss::SpectralSequence{K}, tidx::Int) where {K}
-    if !(field_from_eltype(K) isa QQField)
+    if K !== QQ
         return false
     end
     plen = size(ss.fp_ranges, 1)
@@ -2580,7 +2554,7 @@ end
 end
 
 @inline function _use_exact_columnwise_filtimg_basis(ss::SpectralSequence{K}, tidx::Int) where {K}
-    if !(field_from_eltype(K) isa QQField)
+    if K !== QQ
         return false
     end
     mode = _spectral_exact_filtimg_basis_mode[]
@@ -2591,7 +2565,7 @@ end
 end
 
 @inline function _use_exact_columnwise_einf_basis(ss::SpectralSequence{K}, tidx::Int) where {K}
-    if !(field_from_eltype(K) isa QQField)
+    if K !== QQ
         return false
     end
     mode = _spectral_exact_filtimg_basis_mode[]
@@ -2867,7 +2841,6 @@ function _spectral_sequence_full(DC::DoubleComplex{K}; first::Symbol = :vertical
     Tot, blocks = _total_complex_with_blocks(DC)
     Htot = cohomology_data(Tot)
     Htot_dims = [H.dimH for H in Htot]
-    field = DC.field
 
     if first == :vertical
         pmin = DC.amin
@@ -2887,8 +2860,8 @@ function _spectral_sequence_full(DC::DoubleComplex{K}; first::Symbol = :vertical
     # The vertical exact filtered-image route remains canonical for QQ; the
     # horizontal exact lazy route was removed after staying off by default and
     # failing to justify itself in benchmarks.
-    use_lazy_exact_filtimg = field isa QQField && first == :vertical
-    prefer_exact_filtimg_cache = field isa QQField && first == :horizontal
+    use_lazy_exact_filtimg = K === QQ && first == :vertical
+    prefer_exact_filtimg_cache = K === QQ && first == :horizontal
     filt_img_summary_cache = _ss_filtimg_summary_cache(tlen)
 
     filt_img_dims, filt_img = if use_lazy_exact_filtimg
@@ -3075,7 +3048,7 @@ end
 function _ss_filt_img_bases!(ss::SpectralSequence{K}) where {K}
     bases = ss.filt_img.value
     bases !== nothing && return bases
-    prefer_cache = field_from_eltype(K) isa QQField && ss.first == :horizontal
+    prefer_cache = K === QQ && ss.first == :horizontal
     bases = _ss_build_filt_img_exact_bases(ss.Tot, ss.Htot, ss.Htot_dims, ss.fp_ranges;
                                            prefer_cache=prefer_cache,
                                            summary_cache=ss.filt_img_summary_cache)
@@ -3098,7 +3071,7 @@ function _ss_filt_img_basis_col!(ss::SpectralSequence{K}, tidx::Int) where {K}
     end
     col = ss.filt_img_cols[tidx].value
     col !== nothing && return col
-    prefer_cache = field_from_eltype(K) isa QQField && ss.first == :horizontal
+    prefer_cache = K === QQ && ss.first == :horizontal
     col = _ss_build_filt_img_exact_bases_t(ss.Tot, ss.Htot, ss.Htot_dims, ss.fp_ranges, tidx;
                                            prefer_cache=prefer_cache,
                                            summary_cache=ss.filt_img_summary_cache)
@@ -3277,7 +3250,7 @@ function differential(ss::SpectralSequence{K}, r::Int) where {K}
         elseif r == 2
             pagedata = _ss_compute_page2_data(ss)
             _, ss.diff_cache[r] = _ss_compute_page_and_differential(ss.DC, ss.Tot, ss.blocks, ss.first, r, pagedata)
-        elseif field_from_eltype(K) isa QQField && r >= 2
+        elseif K === QQ && r >= 2
             _, ss.diff_cache[r] = _ss_compute_page_and_differential(ss.DC, ss.Tot, ss.blocks, ss.first, r)
         else
             ss.page_cache[r] = _ss_compute_page_data(ss.DC, ss.Tot, ss.blocks, ss.first, r)
@@ -4199,7 +4172,7 @@ Fields:
 - `bases[p]` : a basis matrix for F^p H^t embedded in H^t (columns in H^t)
 - `graded[p]`: subquotient model for gr^p H^t = F^p/F^{p+1} as `SubquotientData`
 """
-struct FiltrationData{K}
+struct FiltrationData{K} <: _CoefficientObject{K}
     t::Int
     pmin::Int
     pmax::Int
@@ -4337,7 +4310,7 @@ Fields:
 - `Binv`   : inverse of B
 - `ranges` : column ranges in B corresponding to each diagonal piece
 """
-struct ExtensionProblem{K}
+struct ExtensionProblem{K} <: _CoefficientObject{K}
     t::Int
     pieces::Vector{NamedTuple{(:a,:b,:p,:term),Tuple{Int,Int,Int,SubquotientData{K}}}}
     B::Matrix{K}

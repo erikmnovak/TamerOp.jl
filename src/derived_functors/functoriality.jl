@@ -16,11 +16,11 @@ module Functoriality
     using SparseArrays
     using Base.Threads
 
-    using ...CoreModules: AbstractCoeffField, ResolutionCache,
+    using ...CoreModules: ResolutionCache,
                           ResolutionKey3, ResolutionKey5,
                           ExtDoubleComplexPayload, TorDoubleComplexPlanPayload, TorDoubleComplexPayload,
                           AbstractHomSystemCache,
-                          _resolution_key3, _resolution_key5, field_from_eltype
+                          _resolution_key3, _resolution_key5
     using ...Options: ResolutionOptions, DerivedFunctorOptions
     import ...CoreModules: _append_scaled_triplets!
     using ...FieldLinAlg
@@ -51,7 +51,7 @@ module Functoriality
 
     import ..ExtTorSpaces: _cochain_vector_from_morphism, split_cochain, _blockdiag_on_hom_cochains, _morphism_to_vector
 
-    @inline function _map_blocks_buffer(M::PModule{K,F,MatT}, n::Int) where {K,F,MatT<:AbstractMatrix{K}}
+    @inline function _map_blocks_buffer(M::PModule{K,MatT}, n::Int) where {K,MatT<:AbstractMatrix{K}}
         return Vector{MatT}(undef, n)
     end
 
@@ -108,22 +108,19 @@ module Functoriality
     const _HOM_BASIS_SOLVE_PLAN_CACHE = Dict{UInt,Any}()
     const _HOM_BASIS_SOLVE_PLAN_LOCK = ReentrantLock()
 
-    struct _HomSolveCacheEntry{F,E}
+    struct _HomSolveCacheEntry{E}
         basis::WeakRef
-        field::F
         value::E
     end
 
     # An objectid may be reused after its matrix is collected. Retain a weak
-    # identity witness and the field contract before reusing a plan or buffer;
-    # a bare integer key can otherwise return another field's old workspace.
+    # reference to the actual matrix. Its identity also fixes its element type.
     function _hom_solve_cache_entry(build, store, cache_lock, H::HomSpace)
         basis = H.basis_matrix
-        field = H.dom.field
         key = UInt(objectid(basis))
         cached = lock(cache_lock) do
             cached = get(store, key, nothing)
-            if cached !== nothing && cached.basis.value === basis && cached.field === field
+            if cached !== nothing && cached.basis.value === basis
                 return cached.value
             end
             return nothing
@@ -135,10 +132,10 @@ module Functoriality
         value = build()
         return lock(cache_lock) do
             cached = get(store, key, nothing)
-            if cached !== nothing && cached.basis.value === basis && cached.field === field
+            if cached !== nothing && cached.basis.value === basis
                 return cached.value
             end
-            store[key] = _HomSolveCacheEntry(WeakRef(basis), field, value)
+            store[key] = _HomSolveCacheEntry(WeakRef(basis), value)
             return value
         end
     end
@@ -250,14 +247,13 @@ module Functoriality
     @inline function _cached_particular_solve_plan(A::AbstractMatrix{K},
                                                    source::AbstractMatrix,
                                                    support::Union{Nothing,AbstractVector{<:Integer}}) where {K}
-        field = field_from_eltype(K)
         support_hash = support === nothing ? UInt(0) : _support_hash(support)
         key = _SupportSolvePlanKey(UInt(objectid(source)), support_hash, size(A, 1), size(A, 2))
         owners = (source,)
         valid = entry -> _identity_cache_matches(entry, owners) &&
-            entry.contract.field === field && entry.contract.support == support
+            entry.value isa ParticularSolvePlan{K} && entry.contract == support
         entry = _cached_functor_entry(valid, _SUPPORT_SOLVE_PLAN_CACHE, _SUPPORT_SOLVE_PLAN_LOCK, key) do
-            contract = (field=field, support=support === nothing ? nothing : collect(Int, support))
+            contract = support === nothing ? nothing : collect(Int, support)
             _identity_cache_entry(owners, contract, particular_solve_plan(A))
         end
         return entry.value::ParticularSolvePlan{K}

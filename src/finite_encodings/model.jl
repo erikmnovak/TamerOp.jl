@@ -71,10 +71,8 @@ end
 
 abstract type _Presentation end
 
-struct _Model{F,D,I} <: _Presentation
+struct _Model{D<:_CoefficientObject,I} <: _Presentation
     partition::_Partition{I}
-    field::F
-    diagram::Symbol
     data::D
 end
 
@@ -83,11 +81,13 @@ _model(m::_Model) = m
 # A presentation exposes the same inspectable fields whether it was
 # constructed in memory or read from an external representation.
 @inline function Base.getproperty(m::_Model, name::Symbol)
+    name === :field && return getfield(m, :data).field
+    name === :diagram && return _diagram_kind(getfield(m, :data))
     name in fieldnames(typeof(m)) && return getfield(m, name)
     return getfield(getfield(m, :partition), name)
 end
 Base.propertynames(m::_Model, private::Bool=false) =
-    (fieldnames(typeof(m))..., fieldnames(typeof(m.partition))...)
+    (fieldnames(typeof(m))..., :field, :diagram, fieldnames(typeof(m.partition))...)
 
 function _partition(; domain, source, target, order, classifier,
                     parameters=String[], names=String[], axes=_CutAxis[],
@@ -97,13 +97,14 @@ function _partition(; domain, source, target, order, classifier,
                       axes, assignments, cases, contractions, index, validated)
 end
 
-# A constant diagram needs only its dimension. Each other representation
-# defines its own kind, dimension and map operations next to the data.
-_diagram_kind(::Int) = :constant
-
-function _presentation(field, data; kwargs...)
-    return _Model(_partition(; kwargs...), field, _diagram_kind(data), data)
+# The diagram alone determines the field. A constant diagram has no
+# matrices, so its constructor records the chosen coefficient type.
+struct _ConstantDiagram{K} <: _CoefficientObject{K}
+    dimension::Int
 end
+_diagram_kind(::_ConstantDiagram) = :constant
+
+_presentation(data; kwargs...) = _Model(_partition(; kwargs...), data)
 
 field(d::_Presentation) = d.field
 _source_dimension(d) = d.domain === :finite ? nothing : length(d.parameters)

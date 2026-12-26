@@ -30,7 +30,7 @@ function _a48_module(P,vg,edges,eg,field)
         for (j,r) in enumerate(representatives[u]);A[component[v][r],j]=one(K);end
         maps[u,v]=A
     end
-    return MD.PModule{K}(P,length.(representatives),maps;field),component
+    return MD.PModule{K}(P,length.(representatives),maps),component
 end
 function _a48_check(P,vg,edges,eg,field;syzygies=false)
     HP=TamerOp.H0Presentations
@@ -53,8 +53,8 @@ function _a48_check(P,vg,edges,eg,field;syzygies=false)
         for (j,i) in enumerate(ids); A[components[v][p.original_vertices[i]],j]=one(K); end
         push!(comps,A)
         @test iszero(A*f.comps[v])
-        @test FL.rank(field,A)==M.dims[v]
-        @test FL.rank(field,f.comps[v])+M.dims[v]==length(ids)
+        @test FL.rank(A)==M.dims[v]
+        @test FL.rank(f.comps[v])+M.dims[v]==length(ids)
     end
     @test MD.check_morphism(MD.PMorphism(f.cod,M,comps)).valid
     @test HP.presentation_module(p).dims==M.dims
@@ -279,13 +279,13 @@ end
     end
     maps=vcat([res.aug],res.d_mor)
     for v in 1:FF.nvertices(res.M.Q)
-        @test FL.rank(field,res.aug.comps[v])==res.M.dims[v]
+        @test FL.rank(res.aug.comps[v])==res.M.dims[v]
         for i in 1:length(maps)-1
             A,C=maps[i].comps[v],maps[i+1].comps[v]
             @test iszero(A*C)
-            @test FL.rank(field,A)+FL.rank(field,C)==size(A,2)
+            @test FL.rank(A)+FL.rank(C)==size(A,2)
         end
-        @test FL.rank(field,last(maps).comps[v])==size(last(maps).comps[v],2)
+        @test FL.rank(last(maps).comps[v])==size(last(maps).comps[v],2)
     end
     cache=TamerOp.SessionCache()
     first_result=TamerOp.resolve(enc;cache)
@@ -301,7 +301,7 @@ end
     function dual(M,field)
         K=CM.coeff_type(field)
         maps=Dict((v,u)=>Matrix{K}(transpose(A)) for ((u,v),A) in M.edge_maps)
-        return MD.PModule{K}(Q,copy(M.dims),maps;field)
+        return MD.PModule{K}(Q,copy(M.dims),maps)
     end
     opts=OPT.ResolutionOptions(maxlen=3)
     dual_resolution=DF.injective_resolution(dual(res.M,field),opts;threads=false)

@@ -100,7 +100,7 @@ function RectilinearModule(cuts, dims, maps; field=QQField(), domain=:real,
            budget.max_matrix_entries,"module matrices")
     K=coeff_type(field)
     exact=Dict{Tuple{Int,Int},Matrix{K}}(e=>_exact_matrix(field,A) for (e,A) in maps)
-    M = PModule{K}(Q, Int[x for x in dims], exact; field)
+    M = PModule{K}(Q, Int[x for x in dims], exact)
     return RectilinearModule(M, c; domain, budget)
 end
 
@@ -237,7 +237,7 @@ function ambient_module(M::PModule{K}, pi::GridEncodingMap;
     _limit(sum(big(dims[u])*dims[v] for (u,v) in cover_edges(Q);init=big(0)),budget.max_matrix_entries,"extension matrices")
     maps = Dict{Tuple{Int,Int},Matrix{K}}((u,v) => (labels[u] == 0 || labels[v] == 0 ? zeros(K,dims[v],dims[u]) :
                 Matrix{K}(map_leq(M,labels[u],labels[v]))) for (u,v) in cover_edges(Q))
-    return RectilinearModule(PModule{K}(Q,dims,maps;field=M.field),c;budget,
+    return RectilinearModule(PModule{K}(Q,dims,maps),c;budget,
         origin=(; kind=:declared_extension, extension=:zero_below, upper=:constant_tail))
 end
 ambient_module(::PModule, pi; kwargs...) = throw(ArgumentError("Unsupported ambient encoding $(typeof(pi)); supply an exact global RectilinearModule."))

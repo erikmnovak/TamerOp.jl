@@ -38,7 +38,7 @@ function _state_model(x,scale,d,F)
     active=[[i for i in 1:c if any(g->g[1]<=scale,DataTypes.cell_grade_set(G,offsets[k]+i))] for (k,c) in enumerate(counts)]
     ids(k)=0<=k<length(active) ? active[k+1] : Int[]
     boundary(k)=1<=k<length(counts) ? K.(G.boundaries[k][ids(k-1),ids(k)]) : zeros(K,length(ids(k-1)),length(ids(k)))
-    H=ChainComplexes.homology_data(boundary(d+1),boundary(d),d;field=F)
+    H=ChainComplexes.homology_data(boundary(d+1),boundary(d),d)
     (;active,H,ids=ids(d))
 end
 function _inclusion(a,b,K)
@@ -135,7 +135,7 @@ Base.@constprop :none Base.@noinline Base.@nospecializeinfer function temporal_p
     dims=vec([model.H.dimH for model in models])
     estimate+=sum(length,values(edges);init=0);_bound(estimate,budget.max_matrix_entries,"retained module entries")
     Q=FiniteFringe.FinitePoset(BitMatrix([order[mod1(a,n),mod1(b,n)] && cld(a,n)<=cld(b,n) for a in 1:n*m,b in 1:n*m]);check=false)
-    M=Modules.PModule{K}(Q,dims,edges;field=F)
+    M=Modules.PModule{K}(Q,dims,edges)
     # Adjacent squares generate all relations of this product category.
     for j in 1:m-1,e in 1:n-1
         a,b=directions[e]===:forward ? (e,e+1) : (e+1,e)
@@ -145,12 +145,12 @@ Base.@constprop :none Base.@noinline Base.@nospecializeinfer function temporal_p
     zb=_zbudget(budget)
     bars=ZigzagPersistence.ZigzagResult[]
     for j in 1:m
-        maps=[directions[e]===:forward ? edges[(vid(e,j),vid(e+1,j))] : edges[(vid(e+1,j),vid(e,j))] for e in 1:n-1]
-        z=ZigzagPersistence.ZigzagModule(dims[(1:n).+(j-1)*n],maps;directions,field=F,times=ts,budget=zb)
+        maps=Matrix{K}[directions[e]===:forward ? edges[(vid(e,j),vid(e+1,j))] : edges[(vid(e+1,j),vid(e,j))] for e in 1:n-1]
+        z=ZigzagPersistence.ZigzagModule(dims[(1:n).+(j-1)*n],maps;directions,times=ts,budget=zb)
         push!(bars,ZigzagPersistence.zigzag_persistence(z;representatives,budget=zb))
     end
     hs=representatives ? Matrix{Any}([x.H for x in models]) : nothing
-    TemporalPersistenceResult(M,ts,ss,Symbol.(directions),owned,bars,hs,[copy(x.ids) for x in models],Int(degree),F,provenance,budget)
+    TemporalPersistenceResult(M,ts,ss,Symbol.(directions),owned,bars,hs,[copy(x.ids) for x in models],Int(degree),provenance,budget)
 end
 
 function _cloud_sources(clouds,point_ids,scales,degree,budget)

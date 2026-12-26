@@ -1,6 +1,6 @@
 """
 Exact linear algebra over rational and prime fields. A matrix determines
-the coefficient field. An explicit field is checked before routing or reuse.
+the coefficient field. The backend selects the algorithm for that field.
 """
 module FieldLinAlg
 
@@ -12,8 +12,7 @@ using TOML
 using Dates
 using Statistics
 
-using ..CoreModules: AbstractCoeffField, QQField, PrimeField, FpElem,
-                     BackendMatrix, coeff_type, field_from_eltype, _check_field, eye, QQ,
+using ..CoreModules: _CoefficientObject, PrimeField, FpElem, BackendMatrix, _check_field, QQ,
                      _unwrap_backend_matrix, _backend_kind, _backend_payload,
                      _set_backend_payload!
 

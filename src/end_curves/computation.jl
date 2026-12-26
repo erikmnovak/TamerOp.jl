@@ -56,7 +56,7 @@ function _diagonal(M::PModule{K},g) where {K}
     function copied(ls)
         ds=dims(ls)
         maps=Dict((u,v)=>(ls[u]==0 || ls[v]==0 ? zeros(K,ds[v],ds[u]) : Matrix(map_leq(M,ls[u],ls[v]))) for (u,v) in cover_edges(Q))
-        PModule{K}(Q,ds,maps;field=M.field)
+        PModule{K}(Q,ds,maps)
     end
     target=copied(labels);source=copied(shifted)
     maps=[labels[q]==0 || shifted[q]==0 ? zeros(K,target.dims[q],source.dims[q]) :
@@ -119,7 +119,7 @@ function end_curve_module(r::EndCurveResult;kind::Symbol,budget::EndCurveBudget=
     Q=ProductOfChainsPoset((a,b));K=coeff_type(r.field)
     active=[[(k,l) for (k,c) in enumerate(curves) if (r.origin[1]+i-1,r.origin[2]+j-1) in c.vertices for l in 1:c.multiplicity] for j in 1:b for i in 1:a]
     maps=Dict((u,v)=>K[s==t for t in active[v],s in active[u]] for (u,v) in cover_edges(Q))
-    PModule{K}(Q,length.(active),maps;field=r.field)
+    PModule{K}(Q,length.(active),maps)
 end
 
 function check_end_curves(r::EndCurveResult;throw::Bool=false,budget::EndCurveBudget=EndCurveBudget())

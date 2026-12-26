@@ -4,13 +4,13 @@
 function _a84_chain(field; composite_zero=true)
     K = CM.coeff_type(field)
     return MD.PModule{K}(chain_poset(3), [1,2,1],
-        Dict((1,2)=>reshape(K[1,0],2,1), (2,3)=>(composite_zero ? K[0 1] : K[1 0])); field)
+        Dict((1,2)=>reshape(K[1,0],2,1), (2,3)=>(composite_zero ? K[0 1] : K[1 0])))
 end
 
 function _a84_grid(; orientation=(1,1), coords=([0,2],[0,2]))
     P = FF.ProductOfChainsPoset((length(coords[1]),length(coords[2])))
     M = MD.PModule{QQ}(P, ones(Int, FF.nvertices(P)),
-        Dict(edge=>ones(QQ,1,1) for edge in FF.cover_edges(P)); field=FIELD_QQ)
+        Dict(edge=>ones(QQ,1,1) for edge in FF.cover_edges(P)))
     pi = EC.GridEncodingMap(P, coords; orientation)
     return RES.EncodingResult(P, M, EC.compile_encoding(P,pi))
 end
@@ -47,7 +47,7 @@ end
         @test backward.metadata.inspection.rank === nothing
         @test only(backward.metadata.rank_sections).ranks == [nothing,nothing,1]
         K=CM.coeff_type(field)
-        det2=MD.PModule{K}(chain_poset(2),[2,2],Dict((1,2)=>K[1 1; 1 -1]);field)
+        det2=MD.PModule{K}(chain_poset(2),[2,2],Dict((1,2)=>K[1 1; 1 -1]))
         r=V.visual_spec(det2;kind=:rank_section,source=1,vertex=2)
         @test only(r.metadata.rank_sections).ranks == [2, field isa CM.PrimeField && field.p == 2 ? 1 : 2]
         @test r.metadata.inspection.exact
@@ -283,7 +283,7 @@ end
         relation[u,v]=true
     end
     P=FF.FinitePoset(relation)
-    M=MD.PModule{QQ}(P,ones(Int,4),Dict(e=>ones(QQ,1,1) for e in FF.cover_edges(P));field=FIELD_QQ)
+    M=MD.PModule{QQ}(P,ones(Int,4),Dict(e=>ones(QQ,1,1) for e in FF.cover_edges(P)))
     s=V.visual_spec(M;kind=:rank_section,source=2,vertex=3)
     @test only(s.metadata.rank_sections).ranks == [1,1,nothing,nothing]
     @test !s.metadata.inspection.defined
@@ -301,7 +301,7 @@ end
     pi=PL.PLEncodingMap(2,[BitVector() for _ in regions],[BitVector() for _ in regions],
         regions,[(-1,0),(1//2,1//2),(2,1)])
     P=chain_poset(3)
-    M=MD.PModule{QQ}(P,[0,1,0],Dict((1,2)=>zeros(QQ,1,0),(2,3)=>zeros(QQ,0,1));field=FIELD_QQ)
+    M=MD.PModule{QQ}(P,[0,1,0],Dict((1,2)=>zeros(QQ,1,0),(2,3)=>zeros(QQ,0,1)))
     enc=RES.EncodingResult(P,M,EC.compile_encoding(P,pi))
     for (q,expected) in (((1//2,1//2),1),((1,1),0),((1//4,7//4),0))
         s=V.visual_spec(enc;kind=:rank_section,source=(0,0),point=q,box=((-1,-1),(3,3)))

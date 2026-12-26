@@ -23,5 +23,5 @@ representative_complex(A::TorAlgebra) = representative_complex(underlying_tor_sp
 function representative_complex(T::Union{TorSpace{K},TorSpaceSecond{K}}) where {K}
     n = length(T.dims)-1
     ChainComplexes.CochainComplex{K}(-n,0,reverse(T.dims),
-        [copy(b) for b in reverse(T.bd)]; field=provenance(T).field)
+        [copy(b) for b in reverse(T.bd)])
 end

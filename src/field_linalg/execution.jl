@@ -1,23 +1,29 @@
 # Input contracts, backend selection and reuse of exact factorizations.
-# The element type selects the field. A supplied field is an assertion,
-# never a request to reinterpret the matrix in a different characteristic.
-@inline _field(A::AbstractArray) = field_from_eltype(eltype(A))
 
-@inline function _check_input(field, A, backend)
+@inline _supports_nemo(::Type{K}) where {K} = K === QQ
+@inline _supports_nemo(::Type{FpElem{p}}) where {p} = p > 3
+
+@inline function _check_coefficients(expected, actual)
+    expected === actual || throw(ArgumentError(
+        "incompatible coefficient types: expected $expected, got $actual"))
+    return nothing
+end
+
+@inline function _check_input(A, backend)
     K = eltype(A)
-    _check_field(K, field)
+    _check_field(K)
     backend in (:auto, :julia_exact, :julia_sparse, :exact) && return nothing
     backend == :modular && K === QQ && return nothing
     backend == :f2_bit && K === FpElem{2} && return nothing
     backend == :f3_table && K === FpElem{3} && return nothing
     backend == :fp_sparse && K <: FpElem && return nothing
-    backend == :nemo && (K === QQ || field.p > 3) && return nothing
-    throw(ArgumentError("unsupported exact linear algebra backend $backend for $field"))
+    backend == :nemo && _supports_nemo(K) && return nothing
+    throw(ArgumentError("unsupported exact linear algebra backend $backend for $K"))
 end
 
-@inline function _check_system(field, A, B, backend)
-    _check_input(field, A, backend)
-    _check_field(eltype(B), field)
+@inline function _check_system(A, B, backend)
+    _check_input(A, backend)
+    _check_coefficients(eltype(A), eltype(B))
     size(A, 1) == size(B, 1) || throw(DimensionMismatch(
         "expected $(size(A, 1)) right hand side rows, got $(size(B, 1))"))
     return nothing
@@ -86,7 +92,7 @@ _kernel_image_summary(A::MatrixAnalysis) = _kernel_image_summary(A.summary)
 @inline _wrapped_factor_backend(factor::FullColumnSolveFactor) = factor.backend
 @inline _wrapped_factor_backend(analysis::MatrixAnalysis) = analysis.factor === nothing ? nothing : factor_backend(analysis.factor)
 
-@inline function _resolve_factor_backend(field::AbstractCoeffField, B;
+@inline function _resolve_factor_backend(B;
                                          backend::Symbol=:auto, factor=nothing,
                                          cache::Bool=true)
     fac_backend = _wrapped_factor_backend(factor)
@@ -95,8 +101,7 @@ _kernel_image_summary(A::MatrixAnalysis) = _kernel_image_summary(A.summary)
             error("solve_fullcolumn: explicit backend $backend does not match factor backend $fac_backend")
         return fac_backend
     end
-    return field isa QQField ? _choose_solve_backend(field, B; backend=backend, factor=factor, cache=cache) :
-                               _choose_linalg_backend(field, B; op=:solve, backend=backend)
+    return _choose_solve_backend(B; backend, factor, cache)
 end
 
 @inline function _factor_fullcolumnQQ_cached(B::AbstractMatrix{<:QQ};
@@ -135,10 +140,10 @@ _factor_scalar(::NemoFullColumnFactorFp{p}) where {p} = FpElem{p}
 
 # The gather kernels use unchecked row indices. Reject an incompatible
 # factor before a solve can reach one of those kernels.
-function _check_factor(field, B, factor)
+function _check_factor(B, factor)
     payload = _unwrap_factor(factor)
     payload === nothing && throw(ArgumentError("analysis does not carry a solve factor"))
-    _check_field(_factor_scalar(payload), field)
+    _check_coefficients(eltype(B), _factor_scalar(payload))
     rows = payload.rows
     length(rows) == size(B, 2) && checkbounds(Bool, B, rows, :) ||
         throw(DimensionMismatch("solve factor has incompatible pivot rows"))
@@ -155,21 +160,21 @@ function _reusable_factor(B::AbstractMatrix{<:FpElem}, backend, cache)
     elseif backend == :nemo
         if cache && _can_weak_cache_key(B)
             return get!(_NEMO_FULLCOLUMN_FACTOR_CACHE_FP, B) do
-                _factor_fullcolumn_nemo_fp(_field(B), B)
+                _factor_fullcolumn_nemo_fp(B)
             end
         end
-        return _factor_fullcolumn_nemo_fp(_field(B), B)
+        return _factor_fullcolumn_nemo_fp(B)
     end
     return native_factor(B)
 end
 
 # Modular solves certify individual answers, but have no reusable factor.
-function _reusable_backend(field, A, backend, op)
+function _reusable_backend(A, backend, op)
     be = if op == :solve
-        field isa QQField && backend == :auto && _use_nemo_QQ_factor(A) ? :nemo :
-            _choose_solve_backend(field, A; backend)
+        eltype(A) === QQ && backend == :auto && _use_nemo_QQ_factor(A) ? :nemo :
+            _choose_solve_backend(A; backend)
     else
-        _choose_linalg_backend(field, A; op, backend)
+        _choose_linalg_backend(A; op, backend)
     end
     be == :modular || return be
     return _have_nemo() ? :nemo : (_is_sparse_like(A) ? :julia_sparse : :julia_exact)
@@ -181,16 +186,14 @@ end
 Build a reusable factor and elimination summary for B. Pass the result as
 `factor` to `solve_fullcolumn` while B remains unchanged.
 """
-factor_fullcolumn(B::AbstractMatrix; kwargs...) = factor_fullcolumn(_field(B), B; kwargs...)
-
-function factor_fullcolumn(field::AbstractCoeffField, B::AbstractMatrix;
+function factor_fullcolumn(B::AbstractMatrix;
                            backend::Symbol=:auto, cache::Bool=true)
-    _check_input(field, B, backend)
-    return _build_solve_factor(field, B, backend, cache, nothing)
+    _check_input(B, backend)
+    return _build_solve_factor(B, backend, cache, nothing)
 end
 
-function _build_solve_factor(field, B, backend, cache, summary)
-    be = _reusable_backend(field, B, backend, :solve)
+function _build_solve_factor(B, backend, cache, summary)
+    be = _reusable_backend(B, backend, :solve)
     payload = _reusable_factor(B, be, cache)
     data = summary === nothing ? elimination_summary(B; backend=be) : summary
     return FullColumnSolveFactor(be, payload, data)
@@ -202,14 +205,12 @@ end
 Share a single reduction across rank, kernel and image queries. With
 `fullcolumn_factor=true`, also prepare a factor for repeated solves.
 """
-analyze_matrix(A::AbstractMatrix; kwargs...) = analyze_matrix(_field(A), A; kwargs...)
-
-function analyze_matrix(field::AbstractCoeffField, A::AbstractMatrix;
+function analyze_matrix(A::AbstractMatrix;
                         backend::Symbol=:auto, cache::Bool=true, fullcolumn_factor::Bool=false)
-    _check_input(field, A, backend)
-    be = _reusable_backend(field, A, backend, :rref)
+    _check_input(A, backend)
+    be = _reusable_backend(A, backend, :rref)
     summary = elimination_summary(A; backend=be)
-    factor = fullcolumn_factor ? _build_solve_factor(field, A, backend, cache, summary) : nothing
+    factor = fullcolumn_factor ? _build_solve_factor(A, backend, cache, summary) : nothing
     return MatrixAnalysis(be, summary, factor)
 end
 
@@ -226,7 +227,7 @@ function fullcolumn_factor!(B::AbstractMatrix{K}, slot::FactorSlot{K}) where {K}
     cached === nothing || return cached
     computed = if K === QQ
         _cached_fullcolumn_factorQQ(B; backend=:auto)
-    elseif K !== FpElem{2} && K !== FpElem{3} && _choose_linalg_backend(_field(B), B; op=:solve) != :nemo
+    elseif K !== FpElem{2} && K !== FpElem{3} && _choose_linalg_backend(B; op=:solve) != :nemo
         _factor_fullcolumn_fp(B)
     else
         # Packed and Nemo kernels maintain their own factors.

@@ -126,7 +126,7 @@ function _write_model(io, d::_Model)
         name(i) = isempty(d.names) ? i : d.names[i]
         _write_cover_maps(io, data.dims, edges, (a,b) -> data.maps[(a,b)], name)
     elseif d.diagram === :constant
-        println(io,"diagram constant ",d.data)
+        println(io,"diagram constant ",d.data.dimension)
     else
         _write_projected_fringe(io, d.data, d.names)
     end
@@ -320,7 +320,7 @@ function _fenc_write_finite_source(io,Q)
 end
 
 function _write_projected_fringe(io, data, names)
-    doc, spec = data.doc, data.spec
+    spec = data.spec
     vertex(i) = isempty(names) ? i : names[i]
     println(io,"diagram fringe")
     for (name,r) in zip(spec.names,spec.exprs)
@@ -330,5 +330,5 @@ function _write_projected_fringe(io, data, names)
     end
     _fenc_list(io,"columns",view(spec.names,spec.cols))
     _fenc_list(io,"rows",view(spec.names,spec.rows))
-    _fringe_write_matrix(io,doc.matrix,_fringe_storage(doc.matrix,:auto))
+    _fringe_write_matrix(io,data.matrix,_fringe_storage(data.matrix,:auto))
 end

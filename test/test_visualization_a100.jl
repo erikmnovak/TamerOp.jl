@@ -178,7 +178,7 @@ end
 @testset "A100 portable relative sources and changed objects" begin
     V=TamerOp.Visualization; S=TamerOp.Serialization; C=TamerOp.CoreModules
     P=TamerOp.FiniteFringe.FinitePoset(Bool[1 1;0 1])
-    M=TamerOp.Modules.PModule{TamerOp.QQ}(P,[2,1],Dict((1,2)=>TamerOp.QQ[1 3]);field=C.QQField())
+    M=TamerOp.Modules.PModule{TamerOp.QQ}(P,[2,1],Dict((1,2)=>TamerOp.QQ[1 3]))
     s=V.inspection_session(M)
     V.select_inspection!(s;pair=(1,2))
     frame=V.visual_state(s)
@@ -204,7 +204,7 @@ end
         @test_throws ArgumentError V.inspection_session(loaded)
         supplied=V.inspection_session(loaded;object=M)
         V.close_inspection!(supplied)
-        wrong=TamerOp.Modules.PModule{TamerOp.QQ}(P,[2,1],Dict((1,2)=>TamerOp.QQ[1 4]);field=C.QQField())
+        wrong=TamerOp.Modules.PModule{TamerOp.QQ}(P,[2,1],Dict((1,2)=>TamerOp.QQ[1 4]))
         @test_throws ArgumentError V.inspection_session(loaded;object=wrong)
         # Attaching a source that computes different selected matrix values fails.
         @test_throws ArgumentError V.save_visual_session(joinpath(moved,"wrong.json"),frame;object=wrong)

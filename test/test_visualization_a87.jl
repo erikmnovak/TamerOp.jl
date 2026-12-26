@@ -4,7 +4,7 @@ function _a87_fixture(;field=CM.QQField())
     supports=[[1,2,3,4],[2,4],[4],[4]]
     active=[findall(I->q in I,supports) for q in 1:4]
     maps=Dict(e=>K[i==j for i in active[e[2]],j in active[e[1]]] for e in FF.cover_edges(P))
-    M=MD.PModule{K}(P,length.(active),maps;field)
+    M=MD.PModule{K}(P,length.(active),maps)
     enc=TamerOp.EncodingResult(P,M,TamerOp.EncodingCore.GridEncodingMap(P,([-3,2],[1,5])))
     M,enc
 end
@@ -66,7 +66,7 @@ end
 @testset "A87 supplied general summands and certificate failures" begin
     V=TamerOp.Visualization;field=CM.QQField();K=Rational{BigInt}
     P=FF.FinitePoset(BitMatrix([i==j || i<4&&j==4 for i in 1:4,j in 1:4]))
-    N=MD.PModule{K}(P,[1,1,1,2],Dict((1,4)=>reshape(K[1,0],2,1),(2,4)=>reshape(K[0,1],2,1),(3,4)=>reshape(K[1,1],2,1));field)
+    N=MD.PModule{K}(P,[1,1,1,2],Dict((1,4)=>reshape(K[1,0],2,1),(2,4)=>reshape(K[0,1],2,1),(3,4)=>reshape(K[1,1],2,1)))
     # Identity gives a checked thick piece, with no indecomposability label inferred.
     c=V.summand_collection(N,[N];inclusions=[MD.id_morphism(N)],projections=[MD.id_morphism(N)],
         grades=[(;generators=[(0,1),(1,0)],relations=[(2,2)])])
@@ -244,7 +244,7 @@ end
     T=[Matrix{K}(LinearAlgebra.I,d,d) for d in M.dims]
     for A in T, i in 1:size(A,1)-1;A[i,i+1]=2;end
     U=inv.(T)
-    changed=MD.PModule{K}(M.Q,copy(M.dims),Dict((u,v)=>T[v]*M.edge_maps[u,v]*U[u] for (u,v) in FF.cover_edges(M.Q));field=M.field)
+    changed=MD.PModule{K}(M.Q,copy(M.dims),Dict((u,v)=>T[v]*M.edge_maps[u,v]*U[u] for (u,v) in FF.cover_edges(M.Q)))
     ins=[MD.PMorphism{K}(S,changed,[T[q]*c.inclusions[j].comps[q] for q in 1:4]) for (j,S) in enumerate(c.pieces)]
     outs=[MD.PMorphism{K}(changed,S,[c.projections[j].comps[q]*U[q] for q in 1:4]) for (j,S) in enumerate(c.pieces)]
     supplied=V.summand_collection(changed,c.pieces;inclusions=ins,projections=outs)
@@ -262,7 +262,7 @@ end
     field=CM.QQField();K=Rational{BigInt};P=FF.ProductOfChainsPoset((3,2))
     dims=[1,2,3,4,5,6]
     # Zero maps make a functor; the identity supplied split has known dimensions.
-    M=MD.PModule{K}(P,dims,Dict((u,v)=>zeros(K,dims[v],dims[u]) for (u,v) in FF.cover_edges(P));field)
+    M=MD.PModule{K}(P,dims,Dict((u,v)=>zeros(K,dims[v],dims[u]) for (u,v) in FF.cover_edges(P)))
     c=V.summand_collection(M,[M];inclusions=[MD.id_morphism(M)],projections=[MD.id_morphism(M)])
     enc=TamerOp.EncodingResult(P,M,EC.GridEncodingMap(P,([-5,-1,3],[2,7]);orientation=(-1,1)))
     s=V.summand_session(c;encoding=enc,box=([-6,0],[7,9]),shared_scale=false,scale=:log)

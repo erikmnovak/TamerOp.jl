@@ -58,7 +58,7 @@ function graphcode(rows::AbstractVector,maps::AbstractVector;x,y,field=F2(),budg
     xs=_coordinates(x,"x");ys=_coordinates(y,"y");_rows(rows,maps,xs,ys,F,budget)
     K=coeff_type(F);rr=[Tuple{Int,Int}[(Int(a),Int(b)) for (a,b) in row] for row in rows]
     aa=Matrix{K}[map(x->_coefficient(F,x),A) for A in maps]
-    Graphcode(F,xs,ys,rr,aa,nothing,nothing,reshape(collect(1:length(xs)*length(ys)),length(xs),length(ys)),:supplied_rows)
+    Graphcode(xs,ys,rr,aa,nothing,nothing,reshape(collect(1:length(xs)*length(ys)),length(xs),length(ys)),:supplied_rows)
 end
 
 function _grid(M,vertices,x,y,budget)
@@ -109,7 +109,7 @@ function graphcode(M::PModule;vertices=nothing,x=nothing,y=nothing,budget::Graph
     _bound(3entries+6big(d)^2,budget.max_entries,"source and row bases")
     # Reject malformed input diagrams before trusting an arbitrary path query.
     check_module_functoriality(M;throw=true)
-    source=PModule{K}(Q,dims,Dict((u,v)=>Matrix(map_leq(M,ids[u],ids[v])) for (u,v) in edges);field=F)
+    source=PModule{K}(Q,dims,Dict((u,v)=>Matrix(map_leq(M,ids[u],ids[v])) for (u,v) in edges))
     Z=ZigzagPersistence;b=Z.ZigzagBudget(max_vertices=budget.max_vertices,max_dimension=budget.max_dimension,
         max_matrix_entries=budget.max_entries,max_representative_entries=budget.max_entries)
     rows=Vector{Tuple{Int,Int}}[];bases=Vector{Matrix{K}}[];total=0
@@ -139,7 +139,7 @@ function graphcode(M::PModule;vertices=nothing,x=nothing,y=nothing,budget::Graph
         end
         push!(maps,C)
     end
-    g=Graphcode(F,xs,ys,rows,maps,bases,source,ids,scope)
+    g=Graphcode(xs,ys,rows,maps,bases,source,ids,scope)
     check_graphcode(g;throw=true,budget);g
 end
 graphcode(e::Results.EncodingResult;kwargs...)=graphcode(Results.encoding_module(e);kwargs...)

@@ -7,7 +7,7 @@ module OrdinaryPersistence
 
 using SparseArrays
 using LinearAlgebra: I
-using ..CoreModules: F2, PrimeField, FpElem, coeff_type, QQ
+using ..CoreModules: _CoefficientObject, F2, PrimeField, FpElem, coeff_type, QQ
 using ..ExactReals: AlgebraicReal, _binary_rational
 import ..SliceInvariants: bottleneck_distance, bottleneck_matching, wasserstein_distance,
     persistence_landscape, persistence_image, persistence_silhouette, barcode_entropy, barcode_summary

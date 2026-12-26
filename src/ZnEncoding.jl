@@ -2198,7 +2198,7 @@ ZE = TamerOp.ZnEncoding
 tau = FZ.Face(1, [false])
 F = FZ.IndFlat(tau, [0]; id=:F)
 E = FZ.IndInj(tau, [2]; id=:E)
-FG = FZ.Flange{TamerOp.CoreModules.QQ}(1, [F], [E], reshape([1//1], 1, 1); field=field)
+FG = FZ.Flange{TamerOp.CoreModules.QQ}(1, [F], [E], reshape([1//1], 1, 1))
 
 P, H, pi = ZE.encode_from_flange(FG)
 ZE.zn_encoding_summary(pi)

@@ -51,7 +51,7 @@ function zigzag_persistence(input::ZigzagModule; representatives::Bool=false,
                             budget::ZigzagBudget=ZigzagBudget())
     # Copy and validate before computation so subsequent caller mutation cannot
     # change either the input contract or the retained witness.
-    z=ZigzagModule(input.dims,input.maps;directions=input.directions,field=input.field,times=input.times,budget)
+    z=ZigzagModule(input.dims,input.maps;directions=input.directions,times=input.times,budget)
     _decompose(z,representatives,budget,nothing)
 end
 

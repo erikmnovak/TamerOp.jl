@@ -52,7 +52,7 @@ function approximation_module(r::IntervalApproximation;budget=IntervalApproximat
     _limit(sum(big(length(active[u]))*length(active[v]) for (u,v) in cover_edges(Q);init=big(0)),budget.max_matrix_entries,:max_matrix_entries)
     K=coeff_type(r.metadata.field)
     maps=Dict((u,v)=>K[i==j for i in active[v],j in active[u]] for (u,v) in cover_edges(Q))
-    RectilinearModule(PModule{K}(Q,length.(active),maps;field=r.metadata.field),cuts;
+    RectilinearModule(PModule{K}(Q,length.(active),maps),cuts;
         budget=InterleavingBudget(max_vertices=budget.max_vertices,max_matrix_entries=budget.max_matrix_entries),
         origin=(;kind=:candidate_interval_supports,source_splitting=false,window=r.window))
 end

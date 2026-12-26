@@ -16,8 +16,8 @@ function _split_primary(M::PModule{K}, comps, factors) where {K}
         proj = Matrix{K}[inverse[v][offsets[v]+1:offsets[v]+dims[v],:] for v in eachindex(dims)]
         offsets .+= dims
         N = PModule{K}(M.Q,dims,Dict((u,v) => proj[v]*M.edge_maps[u,v]*inc[u]
-            for (u,v) in cover_edges(M.Q));field=M.field)
-        push!(children,(N,PMorphism{K}(N,M,inc),PMorphism{K}(M,N,proj)))
+            for (u,v) in cover_edges(M.Q)))
+        push!(children,(N,PMorphism(N,M,inc),PMorphism(M,N,proj)))
     end
     return children
 end
@@ -135,9 +135,9 @@ function _solve!(M, inclusion, projection, pieces, ins, outs, certificates, budg
     end
     K = coeff_type(M.field)
     for (N,i,p) in answer
-        ni = inclusion === nothing ? nothing : PMorphism{K}(N,inclusion.cod,
+        ni = inclusion === nothing ? nothing : PMorphism(N,inclusion.cod,
             Matrix{K}[inclusion.comps[v]*i.comps[v] for v in eachindex(M.dims)])
-        np = projection === nothing ? nothing : PMorphism{K}(projection.dom,N,
+        np = projection === nothing ? nothing : PMorphism(projection.dom,N,
             Matrix{K}[p.comps[v]*projection.comps[v] for v in eachindex(M.dims)])
         _solve!(N,ni,np,pieces,ins,outs,certificates,budget,state,backend)
     end
@@ -261,12 +261,12 @@ function bipath_decomposition(M::PModule{K}; witnesses::Bool=false,
             push!(dims,copy(ds))
             if witnesses
                 N = PModule{K}(M.Q,copy(ds),Dict((u,v) => fill(one(K),ds[v],ds[u])
-                    for (u,v) in cover_edges(M.Q));field=M.field)
+                    for (u,v) in cover_edges(M.Q)))
                 inc = Matrix{K}[ds[v] == 0 ? zeros(K,M.dims[v],0) :
                     r.maps.inclusion.comps[v][:,offsets[v]+j:offsets[v]+j] for v in eachindex(ds)]
                 proj = Matrix{K}[ds[v] == 0 ? zeros(K,0,M.dims[v]) :
                     r.maps.projection.comps[v][offsets[v]+j:offsets[v]+j,:] for v in eachindex(ds)]
-                push!(pieces,N); push!(ins,PMorphism{K}(N,M,inc));push!(outs,PMorphism{K}(M,N,proj))
+                push!(pieces,N); push!(ins,PMorphism(N,M,inc));push!(outs,PMorphism(M,N,proj))
             end
         end
         offsets .+= multiplicity.*ds

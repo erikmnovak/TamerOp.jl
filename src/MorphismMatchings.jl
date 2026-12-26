@@ -114,8 +114,8 @@ function _restricted_map(f::PMorphism{K},ids,budget,check) where {K}
     entries+=sum(big(ds[i])*ds[i+1]+big(dt[i])*dt[i+1] for i in 1:n-1;init=big(0))
     _bound(entries,budget.max_entries,"input and persistence bases")
     Q=n==0 ? FinitePoset(falses(0,0)) : ProductOfChainsPoset((n,))
-    A=PModule{K}(Q,ds,Dict{Tuple{Int,Int},Matrix{K}}((i,i+1)=>Matrix(map_leq(f.dom,ids[i],ids[i+1])) for i in 1:n-1);field=F)
-    B=PModule{K}(Q,dt,Dict{Tuple{Int,Int},Matrix{K}}((i,i+1)=>Matrix(map_leq(f.cod,ids[i],ids[i+1])) for i in 1:n-1);field=F)
+    A=PModule{K}(Q,ds,Dict{Tuple{Int,Int},Matrix{K}}((i,i+1)=>Matrix(map_leq(f.dom,ids[i],ids[i+1])) for i in 1:n-1))
+    B=PModule{K}(Q,dt,Dict{Tuple{Int,Int},Matrix{K}}((i,i+1)=>Matrix(map_leq(f.cod,ids[i],ids[i+1])) for i in 1:n-1))
     PMorphism(A,B,Matrix{K}[Matrix(f.comps[q]) for q in ids])
 end
 

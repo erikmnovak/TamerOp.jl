@@ -114,7 +114,7 @@ function _simplicial_algebra(simplices,F,w)
         tables[(p,q)]=_quotient_coordinates(C,values,p+q)
     end
     unit=vec(_quotient_coordinates(C,ones(K,ns[1],1),0))
-    A=CohomologyAlgebra(dims,tables,unit,F,C)
+    A=CohomologyAlgebra(dims,tables,unit,C)
     _cup_report(_algebra_issues(A,w),true);A
 end
 

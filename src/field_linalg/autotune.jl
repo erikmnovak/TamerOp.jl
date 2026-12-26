@@ -581,16 +581,15 @@ function _qq_case(op::Symbol, m::Int, n::Int, rng::Random.AbstractRNG;
 end
 
 function _bench_qq_probe(op::Symbol, probe, backend::Symbol; reps::Int=1)
-    F = QQField()
     try
         if op == :rank
             A = probe::AbstractMatrix{QQ}
             exact_backend = _is_sparse_like(A) ? :julia_sparse : :julia_exact
             if backend == :julia_exact
-                return _bench_elapsed(() -> rank(F, A; backend=exact_backend); reps=reps)
+                return _bench_elapsed(() -> rank(A; backend=exact_backend); reps=reps)
             elseif backend == :nemo
                 _have_nemo() || return Inf
-                return _bench_elapsed(() -> rank(F, A; backend=:nemo); reps=reps)
+                return _bench_elapsed(() -> rank(A; backend=:nemo); reps=reps)
             elseif backend == :modular
                 return Inf
             end
@@ -598,25 +597,25 @@ function _bench_qq_probe(op::Symbol, probe, backend::Symbol; reps::Int=1)
             A = probe::AbstractMatrix{QQ}
             exact_backend = _is_sparse_like(A) ? :julia_sparse : :julia_exact
             if backend == :julia_exact
-                return _bench_elapsed(() -> nullspace(F, A; backend=exact_backend); reps=reps)
+                return _bench_elapsed(() -> nullspace(A; backend=exact_backend); reps=reps)
             elseif backend == :nemo
                 _have_nemo() || return Inf
-                return _bench_elapsed(() -> nullspace(F, A; backend=:nemo); reps=reps)
+                return _bench_elapsed(() -> nullspace(A; backend=:nemo); reps=reps)
             elseif backend == :modular
                 _is_sparse_like(A) && return Inf
-                return _bench_elapsed(() -> nullspace(F, A; backend=:modular); reps=reps)
+                return _bench_elapsed(() -> nullspace(A; backend=:modular); reps=reps)
             end
         elseif op == :solve
             B, Y = probe::Tuple{AbstractMatrix{QQ},Matrix{QQ}}
             exact_backend = _is_sparse_like(B) ? :julia_sparse : :julia_exact
             if backend == :julia_exact
-                return _bench_elapsed(() -> solve_fullcolumn(F, B, Y; backend=exact_backend, check_rhs=false, cache=false); reps=reps)
+                return _bench_elapsed(() -> solve_fullcolumn(B, Y; backend=exact_backend, check_rhs=false, cache=false); reps=reps)
             elseif backend == :nemo
                 _have_nemo() || return Inf
-                return _bench_elapsed(() -> solve_fullcolumn(F, B, Y; backend=:nemo, check_rhs=false, cache=false); reps=reps)
+                return _bench_elapsed(() -> solve_fullcolumn(B, Y; backend=:nemo, check_rhs=false, cache=false); reps=reps)
             elseif backend == :modular
                 _is_sparse_like(B) && return Inf
-                return _bench_elapsed(() -> solve_fullcolumn(F, B, Y; backend=:modular, check_rhs=false, cache=false); reps=reps)
+                return _bench_elapsed(() -> solve_fullcolumn(B, Y; backend=:modular, check_rhs=false, cache=false); reps=reps)
             end
         end
     catch
@@ -1089,12 +1088,12 @@ function _autotune_fp_thresholds!(profile::Symbol=:full, progress_step::Function
         push!(rank_cases, A)
         push!(wr, m * n)
         push!(trj, _bench_elapsed(() -> _rank_fp(A); reps=2))
-        push!(trn, _bench_elapsed(() -> _nemo_rank(F, A); reps=2))
+        push!(trn, _bench_elapsed(() -> _nemo_rank(A); reps=2))
         progress_step("fp-rank threshold probe $(k)/$(length(rank_shapes))")
     end
     _refine_crossover_boundary!(wr, trj, trn,
         (i, reps) -> (_bench_elapsed(() -> _rank_fp(rank_cases[i]); reps=reps),
-                      _bench_elapsed(() -> _nemo_rank(F, rank_cases[i]); reps=reps));
+                      _bench_elapsed(() -> _nemo_rank(rank_cases[i]); reps=reps));
         extra_reps=(profile == :full ? 4 : 3),
         window=(profile == :full ? 2 : 1))
     FP_NEMO_RANK_THRESHOLD[] = _pick_crossover_threshold(wr, trj, trn, FP_NEMO_RANK_THRESHOLD[])
@@ -1108,12 +1107,12 @@ function _autotune_fp_thresholds!(profile::Symbol=:full, progress_step::Function
         push!(ns_cases, A)
         push!(wn, m * n)
         push!(tnj, _bench_elapsed(() -> _nullspace_fp(A); reps=1))
-        push!(tnn, _bench_elapsed(() -> _nemo_nullspace(F, A); reps=1))
+        push!(tnn, _bench_elapsed(() -> _nemo_nullspace(A); reps=1))
         progress_step("fp-nullspace threshold probe $(k)/$(length(ns_shapes))")
     end
     _refine_crossover_boundary!(wn, tnj, tnn,
         (i, reps) -> (_bench_elapsed(() -> _nullspace_fp(ns_cases[i]); reps=reps),
-                      _bench_elapsed(() -> _nemo_nullspace(F, ns_cases[i]); reps=reps));
+                      _bench_elapsed(() -> _nemo_nullspace(ns_cases[i]); reps=reps));
         extra_reps=(profile == :full ? 3 : 2),
         window=(profile == :full ? 2 : 1))
     FP_NEMO_NULLSPACE_THRESHOLD[] = _pick_crossover_threshold(wn, tnj, tnn, FP_NEMO_NULLSPACE_THRESHOLD[])
@@ -1132,14 +1131,14 @@ function _autotune_fp_thresholds!(profile::Symbol=:full, progress_step::Function
         push!(solve_cases, (B, Y))
         push!(ws, m * n)
         push!(tsj, _bench_elapsed(() -> _solve_fullcolumn_fp(B, Y; check_rhs=false); reps=1))
-        push!(tsn, _bench_elapsed(() -> _solve_fullcolumn_nemo_fp(F, B, Y; check_rhs=false, cache=false); reps=1))
+        push!(tsn, _bench_elapsed(() -> _solve_fullcolumn_nemo_fp(B, Y; check_rhs=false, cache=false); reps=1))
         progress_step("fp-solve threshold probe $(k)/$(length(solve_shapes))")
     end
     _refine_crossover_boundary!(ws, tsj, tsn,
         (i, reps) -> begin
             B, Y = solve_cases[i]
             return (_bench_elapsed(() -> _solve_fullcolumn_fp(B, Y; check_rhs=false); reps=reps),
-                    _bench_elapsed(() -> _solve_fullcolumn_nemo_fp(F, B, Y; check_rhs=false, cache=false); reps=reps))
+                    _bench_elapsed(() -> _solve_fullcolumn_nemo_fp(B, Y; check_rhs=false, cache=false); reps=reps))
         end;
         extra_reps=(profile == :full ? 3 : 2),
         window=(profile == :full ? 2 : 1))
@@ -1159,11 +1158,11 @@ function _autotune_modular_thresholds!(profile::Symbol=:full, progress_step::Fun
         ok = true
         ttot = 0.0
         for (k, (A, rex)) in enumerate(zip(rank_mats, rank_exact))
-            rr = _rankQQ_dim(A; backend=:modular,
+            rr = rank_dim(A; backend=:modular,
                             max_primes=maxp,
                             primes=DEFAULT_MODULAR_PRIMES,
                             small_threshold=1)
-            ttot += _bench_elapsed(() -> _rankQQ_dim(A; backend=:modular,
+            ttot += _bench_elapsed(() -> rank_dim(A; backend=:modular,
                                                     max_primes=maxp,
                                                     primes=DEFAULT_MODULAR_PRIMES,
                                                     small_threshold=1); reps=1)
@@ -1307,7 +1306,7 @@ function _autotune_modular_thresholds!(profile::Symbol=:full, progress_step::Fun
         push!(rank_cases, A)
         push!(wr, m * n)
         push!(tre, _bench_elapsed(() -> _rankQQ(A); reps=1))
-        push!(trm, _bench_elapsed(() -> _rankQQ_dim(A; backend=:modular,
+        push!(trm, _bench_elapsed(() -> rank_dim(A; backend=:modular,
                                                    max_primes=MODULAR_MAX_PRIMES[],
                                                    primes=DEFAULT_MODULAR_PRIMES,
                                                    small_threshold=1); reps=1))
@@ -1317,7 +1316,7 @@ function _autotune_modular_thresholds!(profile::Symbol=:full, progress_step::Fun
         (i, reps) -> begin
             A = rank_cases[i]
             return (_bench_elapsed(() -> _rankQQ(A); reps=reps),
-                    _bench_elapsed(() -> _rankQQ_dim(A; backend=:modular,
+                    _bench_elapsed(() -> rank_dim(A; backend=:modular,
                                                     max_primes=MODULAR_MAX_PRIMES[],
                                                     primes=DEFAULT_MODULAR_PRIMES,
                                                     small_threshold=1); reps=reps))
@@ -1349,7 +1348,7 @@ function _zn_dimat_fixture_friendly(fz, cm, field; ncuts::Int, rng::Random.Abstr
         injectives[i] = fz.IndInj(tau, (t + 1, 0); id=Symbol(:E, i))
     end
     Phi = _zn_rand_phi(cm, field, length(injectives), length(flats), rng)
-    FG = fz.Flange{cm.coeff_type(field)}(n, flats, injectives, Phi; field=field)
+    FG = fz.Flange(n, flats, injectives, Phi)
     return FG, (-2 * ncuts, -2 * ncuts), (2 * ncuts, 2 * ncuts)
 end
 
@@ -1368,7 +1367,7 @@ function _zn_dimat_fixture_adversarial(fz, cm, field; ncuts::Int, rng::Random.Ab
         injectives[i] = fz.IndInj(tau, (rand(rng, lo:hi), rand(rng, lo:hi)); id=Symbol(:E, i))
     end
     Phi = _zn_rand_phi(cm, field, m, m, rng)
-    FG = fz.Flange{cm.coeff_type(field)}(n, flats, injectives, Phi; field=field)
+    FG = fz.Flange(n, flats, injectives, Phi)
     return FG, (lo, lo), (hi, hi)
 end
 
@@ -1398,7 +1397,7 @@ function _rank_words_fixture(fz, cm, field; nflats::Int, ninj::Int, seed::UInt)
     @inbounds for i in 1:ninj, j in 1:nflats
         phi[i, j] = cm.coerce(field, rand(rng, -2:2))
     end
-    return fz.Flange{K}(2, flats, injectives, phi; field=field)
+    return fz.Flange(2, flats, injectives, phi)
 end
 
 function _rank_words_probe_states(fz, FG, nx::Int)
@@ -1445,7 +1444,7 @@ function _autotune_rank_words_threshold!(profile::Symbol=:full, progress_step::F
 
     FG0 = probes[1].FG
     for (row_words, col_words, nr, nc) in Iterators.take(probes[1].states, min(length(probes[1].states), 8))
-        rank_restricted_words(FG0.field, FG0.phi, row_words, col_words, nr, nc;
+        rank_restricted_words(FG0.phi, row_words, col_words, nr, nc;
                               nrows=size(FG0.phi, 1), ncols=size(FG0.phi, 2), backend=:auto)
     end
 
@@ -1461,7 +1460,7 @@ function _autotune_rank_words_threshold!(profile::Symbol=:full, progress_step::F
             ttot += _bench_elapsed_median(() -> begin
                 s = 0
                 @inbounds for (row_words, col_words, nr, nc) in probe.states
-                    s += rank_restricted_words(FG.field, FG.phi, row_words, col_words, nr, nc;
+                    s += rank_restricted_words(FG.phi, row_words, col_words, nr, nc;
                                                nrows=size(FG.phi, 1), ncols=size(FG.phi, 2),
                                                backend=:auto)
                 end

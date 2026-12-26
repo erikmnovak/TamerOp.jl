@@ -17,7 +17,7 @@ module SyntheticData
 using Random
 using LinearAlgebra
 
-using ..CoreModules: QQField, QQ, AbstractCoeffField, coeff_type, coerce
+using ..CoreModules: _CoefficientObject, QQField, QQ, AbstractCoeffField, coeff_type, coerce
 using ..Options: EncodingOptions
 using ..DataTypes: PointCloud, ImageNd, EmbeddedPlanarGraph2D
 using ..FiniteFringe: FinitePoset, principal_upset, principal_downset, FringeModule
@@ -55,8 +55,7 @@ Typed wrapper for axis-aligned synthetic box-fringe data.
 This object stores the box upsets, box downsets, and coefficient matrix needed
 by `PLBackend.encode_fringe_boxes(...)`, while avoiding raw tuple archaeology.
 """
-struct SyntheticBoxFringe{K,F<:AbstractCoeffField}
-    field::F
+struct SyntheticBoxFringe{K} <: _CoefficientObject{K}
     upsets::Vector{BoxUpset}
     downsets::Vector{BoxDownset}
     phi::Matrix{K}
@@ -73,7 +72,6 @@ end
 @inline birth_upsets(B::SyntheticBoxFringe) = B.upsets
 @inline death_downsets(B::SyntheticBoxFringe) = B.downsets
 @inline coefficient_matrix(B::SyntheticBoxFringe) = B.phi
-@inline field(B::SyntheticBoxFringe) = B.field
 
 Base.length(fam::SyntheticFamily) = length(fam.items)
 Base.size(fam::SyntheticFamily) = (length(fam),)
@@ -552,7 +550,7 @@ function chain_bar_fringe(; bars=[(2, 4)],
     D = [principal_downset(P, d) for (_, d) in barvec]
     vals = _normalize_scalars(scalars, length(barvec), field)
     Phi = _diag_matrix(vals)
-    return FringeModule{coeff_type(field)}(P, U, D, Phi; field=field)
+    return FringeModule{coeff_type(field)}(P, U, D, Phi)
 end
 
 """
@@ -579,7 +577,7 @@ function coupled_chain_fringe(; bars=[(1, 4), (2, 5), (3, 6)],
     Phi = phi === nothing ?
         _upper_bidiagonal_matrix(field, length(barvec)) :
         _coerce_matrix(field, phi, length(D), length(U); context="coupled_chain_fringe")
-    return FringeModule{coeff_type(field)}(P, U, D, Phi; field=field)
+    return FringeModule{coeff_type(field)}(P, U, D, Phi)
 end
 
 """
@@ -608,7 +606,7 @@ function diamond_fringe(; phi=nothing,
     Phi = phi === nothing ?
         _coerce_matrix(field, [1 -1], 1, 2; context="diamond_fringe") :
         _coerce_matrix(field, phi, length(D), length(U); context="diamond_fringe")
-    return FringeModule{coeff_type(field)}(P, U, D, Phi; field=field)
+    return FringeModule{coeff_type(field)}(P, U, D, Phi)
 end
 
 """
@@ -624,7 +622,7 @@ function box_bar_fringe(; bars=[([0.0, 0.0], [1.0, 1.0])],
     D = [BoxDownset(hi) for hi in upper]
     vals = _normalize_scalars(scalars, length(lower), field)
     Phi = _diag_matrix(vals)
-    B = SyntheticBoxFringe(field, U, D, Phi)
+    B = SyntheticBoxFringe(U, D, Phi)
     check_synthetic_box_fringe(B; throw=true)
     return B
 end
@@ -649,7 +647,7 @@ function staircase_box_fringe(; bars=[([0.0, 0.0], [1.5, 1.0]),
     Phi = phi === nothing ?
         _upper_bidiagonal_matrix(field, length(lower)) :
         _coerce_matrix(field, phi, length(D), length(U); context="staircase_box_fringe")
-    B = SyntheticBoxFringe(field, U, D, Phi)
+    B = SyntheticBoxFringe(U, D, Phi)
     check_synthetic_box_fringe(B; throw=true)
     return B
 end
@@ -712,7 +710,7 @@ function orthant_bar_flange(; bars=[([0, 0], [1, 1])],
     injectives = [IndInj(tau, Int[round(Int, x) for x in hi]; id=Symbol(:E, i)) for (i, hi) in enumerate(upper)]
     vals = _normalize_scalars(scalars, length(lower), field)
     Phi = _diag_matrix(vals)
-    return Flange{coeff_type(field)}(dim, flats, injectives, Phi; field=field)
+    return Flange{coeff_type(field)}(dim, flats, injectives, Phi)
 end
 
 """
@@ -747,7 +745,7 @@ function mixed_face_flange(; phi=nothing,
                        length(flats);
                        context="mixed_face_flange") :
         _coerce_matrix(field, phi, length(injectives), length(flats); context="mixed_face_flange")
-    return Flange{coeff_type(field)}(n, flats, injectives, Phi; field=field)
+    return Flange{coeff_type(field)}(n, flats, injectives, Phi)
 end
 
 """

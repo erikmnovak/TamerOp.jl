@@ -38,22 +38,19 @@ nullspace(S::EliminationSummary{K,_SparseRREF{K}}) where {K} =
     _nullspace_from_pivots(S.rref, S.rref.nvars)
 colspace(S::EliminationSummary) = S.image_basis
 _kernel_image_summary(S::EliminationSummary) = (rank=rank(S), ker=nullspace(S), img=colspace(S))
-_kernel_image_summary(A::AbstractMatrix; kwargs...) = _kernel_image_summary(elimination_summary(A; kwargs...))
-_kernel_image_summary(field::AbstractCoeffField, A; kwargs...) =
-    _kernel_image_summary(elimination_summary(field, A; kwargs...))
+_kernel_image_summary(A::AbstractMatrix; kwargs...) =
+    _kernel_image_summary(elimination_summary(A; kwargs...))
 
 """Return a matrix whose columns form a basis for the kernel of A."""
-nullspace(A::AbstractMatrix; kwargs...) = nullspace(_field(A), A; kwargs...)
-
-function nullspace(field::AbstractCoeffField, A::AbstractMatrix; backend::Symbol=:auto)
-    _check_input(field, A, backend)
-    return _nullspace(field, A; backend)
+function nullspace(A::AbstractMatrix; backend::Symbol=:auto)
+    _check_input(A, backend)
+    return _nullspace(A; backend)
 end
 
-function _nullspace(field, A; backend)
-    be = _choose_linalg_backend(field, A; op=:nullspace, backend)
-    be == :nemo && return _nemo_nullspace(field, A)
-    if be == :modular && field isa QQField && !(A isa SparseMatrixCSC)
+function _nullspace(A; backend)
+    be = _choose_linalg_backend(A; op=:nullspace, backend)
+    be == :nemo && return _nemo_nullspace(A)
+    if be == :modular && eltype(A) === QQ && !(A isa SparseMatrixCSC)
         N = _nullspace_modularQQ(A)
         N === nothing || return N
     end
@@ -66,25 +63,23 @@ _native_nullspace(A::AbstractMatrix{FpElem{3}}) = _nullspace_f3(A)
 _native_nullspace(A::AbstractMatrix{<:FpElem}) = _nullspace_fp(A)
 
 """Return the first independent columns of A in input order."""
-colspace(A::AbstractMatrix; kwargs...) = colspace(_field(A), A; kwargs...)
-
-function colspace(field::AbstractCoeffField, A::AbstractMatrix; backend::Symbol=:auto)
-    _check_input(field, A, backend)
-    return _colspace(field, A; backend)
+function colspace(A::AbstractMatrix; backend::Symbol=:auto)
+    _check_input(A, backend)
+    return _colspace(A; backend)
 end
 
-_colspace(field, A; backend) = first(_colspace_with_pivots(field, A; backend))
+_colspace(A; backend) = first(_colspace_with_pivots(A; backend))
 
-function _colspace_with_pivots(field, A; backend=:auto)
-    pivots = pivot_columns(field, A; backend)
-    basis = field isa QQField ? _img_from_pivots(QQ, A, pivots) : A[:, pivots]
+function _colspace_with_pivots(A; backend=:auto)
+    pivots = pivot_columns(A; backend)
+    basis = eltype(A) === QQ ? _img_from_pivots(QQ, A, pivots) : A[:, pivots]
     return basis, pivots
 end
 
 # For a basis C in K^n, pivot rows of C span its dual. Standard vectors
 # indexed by the other rows complete C to a basis of K^n. A quotient can
 # also use the reduced relations to project coordinates without a solve.
-struct BasisSelection{K}
+struct BasisSelection{K} <: _CoefficientObject{K}
     columns::Vector{Int}
     pivots::Vector{Int}
     relations::Union{Nothing,Matrix{K}}
@@ -136,17 +131,16 @@ function extend_by_coordinates(C::Matrix{K}, columns::Vector{Int}) where {K}
 end
 
 """Complete an independent column basis with standard vectors at nonpivot rows."""
-function extend_to_basis_from_basis(C::Matrix{K}; field=_field(C)) where {K}
-    _check_field(K, field)
+function extend_to_basis_from_basis(C::Matrix{K}) where {K}
     return extend_by_coordinates(C, basis_selection(C).columns)
 end
 
 """Retain the independent columns of C and complete them to an ambient basis."""
-function extend_to_basis(C::Matrix{K}; field=_field(C)) where {K}
-    return extend_to_basis_from_basis(convert(Matrix{K}, colspace(field, C)))
+function extend_to_basis(C::Matrix{K}) where {K}
+    return extend_to_basis_from_basis(convert(Matrix{K}, colspace(C)))
 end
 
-struct BasisCompletion{K}
+struct BasisCompletion{K} <: _CoefficientObject{K}
     full::Matrix{K}
     complement::Matrix{K}
     columns::Vector{Int}

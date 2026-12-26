@@ -6,7 +6,7 @@ function _a100_boundary_module(; last_entry=3)
     A = TamerOp.QQ[1 0 0; 0 1 0; 0 0 1]
     B = TamerOp.QQ[1 0 0; 0 2 0; 0 0 last_entry]
     return TamerOp.Modules.PModule{TamerOp.QQ}(P, [3, 3, 3],
-        Dict((1, 2)=>A, (2, 3)=>B); field=TamerOp.CoreModules.QQField())
+        Dict((1, 2)=>A, (2, 3)=>B))
 end
 
 @testset "A100 malformed typed session records fail at the load boundary" begin

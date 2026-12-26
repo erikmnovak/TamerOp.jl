@@ -1,6 +1,6 @@
 # A planar presentation keeps one sparse column per relation, even for zero
 # columns. The classifier uses the grades of the zero columns as well.
-struct _QuotientPresentation{K}
+struct _QuotientPresentation{K} <: _CoefficientObject{K}
     births::Vector{_Cell}
     relations::Vector{_Cell}
     columns::SparseMatrixCSC{K,Int}
@@ -192,7 +192,7 @@ function _quotient_map(q::_QuotientPresentation{K},a,b) where K
     end
     return sparse(I,J,V,m,n)
 end
-function _inverse_map(F,M)
+function _inverse_map(M::AbstractMatrix{K}) where {K}
     n,m = size(M)
     n==m || _encoding_error("contracted map changes dimension")
     n==0 && return zeros(eltype(M),0,0)
@@ -200,7 +200,7 @@ function _inverse_map(F,M)
         return M
     end
     FieldLinAlg.rank(M)==n || _encoding_error("singular contracted map")
-    return FieldLinAlg.solve_fullcolumn(Matrix(M), Matrix(_identity_map(F,n));cache=false)
+    return FieldLinAlg.solve_fullcolumn(Matrix(M), Matrix{K}(I,n,n);cache=false)
 end
 
 # At each threshold the vectors with weight at most that threshold form a

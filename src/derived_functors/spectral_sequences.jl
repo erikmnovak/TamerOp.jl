@@ -13,10 +13,10 @@ module SpectralSequences
     using LinearAlgebra
     using SparseArrays
 
-    using ...CoreModules: AbstractCoeffField, ResolutionCache,
+    using ...CoreModules: ResolutionCache,
                           ResolutionKey3, ResolutionKey5,
                           ExtDoubleComplexPayload, TorDoubleComplexPlanPayload, TorDoubleComplexPayload,
-                          _resolution_key3, _resolution_key5, field_from_eltype
+                          _resolution_key3, _resolution_key5
     using ...Options: ResolutionOptions
     import ...CoreModules: _append_scaled_triplets!
 
@@ -37,7 +37,7 @@ module SpectralSequences
                                check_ext_spectral_sequence, check_tor_spectral_sequence,
                                _derived_validation_report, _throw_invalid_derived_functor
 
-    @inline function _map_blocks_buffer(M::PModule{K,F,MatT}, n::Int) where {K,F,MatT<:AbstractMatrix{K}}
+    @inline function _map_blocks_buffer(M::PModule{K,MatT}, n::Int) where {K,MatT<:AbstractMatrix{K}}
         return Vector{MatT}(undef, n)
     end
 
@@ -217,11 +217,11 @@ module SpectralSequences
     end
 
     function _tor_horizontal_tensor_matrix!(ws::_TorBicomplexTripletWorkspace{K},
-                                            Qb::PModule{K,F,MatT},
+                                            Qb::PModule{K,MatT},
                                             plan::_TorCoeffPlan{K},
                                             offs_cod::AbstractVector{<:Integer},
                                             offs_dom::AbstractVector{<:Integer},
-                                            out_dim::Int, in_dim::Int) where {K,F,MatT<:AbstractMatrix{K}}
+                                            out_dim::Int, in_dim::Int) where {K,MatT<:AbstractMatrix{K}}
         empty!(ws.I)
         empty!(ws.J)
         empty!(ws.V)
@@ -268,7 +268,6 @@ module SpectralSequences
                               maxlen::Union{Nothing,Int}=nothing,
                               threads::Bool = (Threads.nthreads() > 1),
                               cache::Union{Nothing,ResolutionCache}=nothing) where {K}
-        M.field == N.field || throw(ArgumentError("ExtDoubleComplex requires the same coefficient field."))
         maxlen === nothing || maxlen >= 0 || throw(ArgumentError("maxlen must be nonnegative."))
         cache_key = (cache === nothing || maxlen === nothing) ? nothing : _ext_doublecomplex_cache_key(M, N, maxlen)
         if cache_key !== nothing
@@ -277,7 +276,7 @@ module SpectralSequences
         end
         F, dF = IndicatorResolutions.upset_resolution(M; maxlen=maxlen, threads=threads)
         E, dE = IndicatorResolutions.downset_resolution(N; maxlen=maxlen, threads=threads)
-        DC = ExtDoubleComplex(F, dF, E, dE; field=M.field, threads=threads, cache=cache)
+        DC = ExtDoubleComplex(F, dF, E, dE; threads, cache)
         return cache_key === nothing ? DC : _cache_ext_doublecomplex_store!(cache, cache_key, DC)
     end
 
@@ -295,26 +294,12 @@ module SpectralSequences
                               dF::Vector{SparseMatrixCSC{K,Int}},
                               E::AbstractVector{<:DownsetCopresentation{K}},
                               dE::Vector{SparseMatrixCSC{K,Int}};
-                              field::Union{Nothing,AbstractCoeffField}=nothing,
                               threads::Bool = (Threads.nthreads() > 1),
                               cache::Union{Nothing,ResolutionCache}=nothing) where {K}
-        # Attached modules carry the field. Bare indicator terms
-        # have only a scalar type, so callers may supply their field explicitly.
-        for terms in (F, E), presentation in terms
-            presentation.H === nothing && continue
-            attached_field = presentation.H.field
-            if field === nothing
-                field = attached_field
-            else
-                field == attached_field || throw(ArgumentError(
-                    "ExtDoubleComplex requires indicator terms over the same coefficient field."))
-            end
-        end
-        field === nothing && (field = field_from_eltype(K))
         dims, dv, dh = build_hom_bicomplex_data(F, dF, E, dE; threads=threads, cache=cache)
         A = length(F) - 1
         B = length(E) - 1
-        return ChainComplexes.DoubleComplex{K}(0, A, 0, B, dims, dv, dh; field=field)
+        return ChainComplexes.DoubleComplex{K}(0, A, 0, B, dims, dv, dh)
     end
 
     """
@@ -357,7 +342,6 @@ module SpectralSequences
                                 maxlen::Union{Nothing,Int}=nothing,
                                 threads::Bool = (Threads.nthreads() > 1),
                                 cache::Union{Nothing,ResolutionCache}=nothing) where {K}
-        M.field == N.field || throw(ArgumentError("ExtSpectralSequence requires the same coefficient field."))
         maxlen === nothing || maxlen >= 0 || throw(ArgumentError("maxlen must be nonnegative."))
         # Certified entries use negative keys, disjoint from raw capped
         # ExtDoubleComplex entries (nonnegative). Never let a cached truncated
@@ -375,7 +359,7 @@ module SpectralSequences
             throw(ArgumentError("maxlen truncates an unfinished resolution. Increase maxlen or omit it for a complete Ext spectral sequence; for the explicitly truncated complex use spectral_sequence(ExtDoubleComplex(...))."))
         F, dF = up
         E, dE = down
-        DC = ExtDoubleComplex(F, dF, E, dE; field=M.field, threads=threads, cache=cache)
+        DC = ExtDoubleComplex(F, dF, E, dE; threads, cache)
         cache_key === nothing || _cache_ext_doublecomplex_store!(cache, cache_key, DC)
         return ChainComplexes.spectral_sequence(DC; output=:full, first=first)
     end
@@ -572,7 +556,7 @@ module SpectralSequences
             end
         end
 
-        return ChainComplexes.DoubleComplex{K}(amin, amax, bmin, bmax, dims, dv, dh; field=Rop.field)
+        return ChainComplexes.DoubleComplex{K}(amin, amax, bmin, bmax, dims, dv, dh)
     end
 
     """

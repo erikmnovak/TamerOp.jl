@@ -13,7 +13,7 @@ function _exact_poly_volume(hp,a,b,work,max_states,max_entries)
     verts===nothing && throw(ArgumentError("exact polyhedral vertex storage budget exceeded"))
     length(verts)>=n+1 || return zero(QQ)
     V=reduce(hcat,collect.(sort!(collect(verts))))
-    _VolumeLinAlg.rank(QQField(),V[:,2:end].-V[:,1])==n || return zero(QQ)
+    _VolumeLinAlg.rank(V[:,2:end].-V[:,1])==n || return zero(QQ)
     A=vcat(hp.A,Matrix{QQ}(I,n,n),-Matrix{QQ}(I,n,n));rhs=vcat(_relaxed_b(hp),b,-a)
     big(length(V))+big(size(A,1))*size(V,2)<=max_entries ||
         throw(ArgumentError("exact polyhedral face storage budget exceeded"))
@@ -30,7 +30,7 @@ function _exact_poly_volume(hp,a,b,work,max_states,max_entries)
             (apex in sub || length(sub)<d || length(sub)==length(ids)) && continue
             key=Tuple(sub);key in seen && continue;push!(seen,key)
             work[]+=1;work[]<=max_states || throw(ArgumentError("exact polyhedral face budget exceeded"))
-            _VolumeLinAlg.rank(QQField(),V[:,sub[2:end]].-V[:,first(sub)])==d-1 || continue
+            _VolumeLinAlg.rank(V[:,sub[2:end]].-V[:,first(sub)])==d-1 || continue
             volume+=triangulate(sub,d-1,vcat(prefix,apex))
         end
         volume

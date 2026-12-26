@@ -146,9 +146,8 @@ region. `limit_basis` uses the direct sum of stalks in `selected_vertices` order
 `colimit_projection` maps that direct sum onto quotient coordinates.
 Witness bases are coordinate choices, not canonical bases.
 """
-struct GeneralizedRankResult{K,P,F}
+struct GeneralizedRankResult{K,P} <: _CoefficientObject{K}
     Q::P
-    field::F
     vertices::Vector{Int}
     dims::Vector{Int}
     rank::Int
@@ -201,7 +200,7 @@ function _gr_diagram(M::_QueryDiagram, labels, edges, budget; witnesses=false)
     comparison = Q[:,anchor] * L[anchor,:]
     rank = FieldLinAlg.rank_dim(comparison)
     witnesses || return rank
-    return GeneralizedRankResult(_query_poset(M), _coefficient_field(M), copy(labels), dims, rank, L, Q, comparison)
+    return GeneralizedRankResult(_query_poset(M), copy(labels), dims, rank, L, Q, comparison)
 end
 
 function _gr_presentations(M, labels, edges, dims, nr, nc, d)

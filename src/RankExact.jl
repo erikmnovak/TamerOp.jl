@@ -72,7 +72,7 @@ end
 # Bauer--Brustle--Scoccola, Appendix A.1, Theorem A.2:
 # https://arxiv.org/html/2604.07022v1#A1.SS1
 function _kernel_diagram(M::PModule{K},budget) where {K}
-    Q=M.Q;n=nvertices(Q);F=M.field;pairs=Tuple{Int,Int}[]
+    Q=M.Q;n=nvertices(Q);pairs=Tuple{Int,Int}[]
     for a in 1:n+1,b in 1:n+1
         _extended_leq(Q,n,a,b) || continue
         _bound(length(pairs)+1,budget.max_intervals,"interval vertices")
@@ -101,7 +101,7 @@ function _kernel_diagram(M::PModule{K},budget) where {K}
             FieldLinAlg.solve_fullcolumn(bases[v],map_leq(M,a,c)*bases[u])
         end
     end
-    PModule{K}(IP,dims,maps;field=F),pairs,bases
+    PModule{K}(IP,dims,maps),pairs,bases
 end
 
 function _hook_sum(Q,hooks,ids,F,budget)
@@ -120,7 +120,7 @@ function _hook_sum(Q,hooks,ids,F,budget)
         end
         maps[(u,v)]=sparse(rows,cols,ones(K,length(rows)),dims[v],dims[u])
     end
-    PModule{K}(Q,dims,maps;field=F),active
+    PModule{K}(Q,dims,maps),active
 end
 
 """The lower hook with support {v : birth <= v and death <= v is false}.

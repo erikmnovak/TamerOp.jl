@@ -16,7 +16,7 @@ function _ji_chain(F,n,intervals)
     for v in 1:n-1
         maps[v,v+1]=[K(i==j) for i in active[v+1],j in active[v]]
     end
-    return MD.PModule{K}(Q,length.(active),maps;field=F)
+    return MD.PModule{K}(Q,length.(active),maps)
 end
 function _ji_dense(M,slices)
     K=CM.coeff_type(M.field);labels=reduce(vcat,sort.(collect.(slices));init=Int[])
@@ -53,7 +53,7 @@ function _ji_basis_change(M,rng)
         push!(B,X);push!(Bi,Xi)
     end
     maps=Dict{Tuple{Int,Int},Matrix{K}}((u,v)=>B[v]*M.edge_maps[u,v]*Bi[u] for (u,v) in FF.cover_edges(M.Q))
-    return MD.PModule{K}(M.Q,copy(M.dims),maps;field=M.field)
+    return MD.PModule{K}(M.Q,copy(M.dims),maps)
 end
 
 @testset "Jordan type and multirank" begin
@@ -82,8 +82,8 @@ end
             # Proposition 18's fork, with zero at the fourth grid vertex:
             # two independent functionals versus two equal functionals.
             maps=Dict((1,2)=>K[1 0],(1,3)=>K[0 1],(2,4)=>zeros(K,0,1),(3,4)=>zeros(K,0,1))
-            X=MD.PModule{K}(Q,[2,1,1,0],maps;field=F)
-            same=copy(maps);same[1,3]=K[1 0];Y=MD.PModule{K}(Q,[2,1,1,0],same;field=F)
+            X=MD.PModule{K}(Q,[2,1,1,0],maps)
+            same=copy(maps);same[1,3]=K[1 0];Y=MD.PModule{K}(Q,[2,1,1,0],same)
             for u in 1:4,v in 1:4
                 FF.leq(Q,u,v) || continue
                 @test _ji_rank(MD.map_leq(X,u,v))==_ji_rank(MD.map_leq(Y,u,v))
@@ -93,7 +93,7 @@ end
             @test JI.jordan_multiplicities(_ji_assert(X,([1],[2,3],[4])))==[0,2,0]
             @test JI.jordan_multiplicities(_ji_assert(Y,([1],[2,3],[4])))==[2,1,0]
             # A commuting diamond has two paths in T^2; their sum vanishes in F2.
-            constant=MD.PModule{K}(Q,ones(Int,4),Dict(e=>ones(K,1,1) for e in FF.cover_edges(Q));field=F)
+            constant=MD.PModule{K}(Q,ones(Int,4),Dict(e=>ones(K,1,1) for e in FF.cover_edges(Q)))
             r=_ji_assert(constant,([1],[2,3],[4]))
             @test JI.jordan_multiplicities(r)==(F==CM.F2() ? [0,2,0] : [1,0,1])
             @test JI.multirank(constant;sources=[1],targets=[4])==1
@@ -101,7 +101,7 @@ end
             # A three-way merge cancels in characteristic three.
             leqmat=Matrix{Bool}(I,5,5);leqmat[1,:].=true;leqmat[:,5].=true
             P=FF.FinitePoset(leqmat)
-            three=MD.PModule{K}(P,ones(Int,5),Dict(e=>ones(K,1,1) for e in FF.cover_edges(P));field=F)
+            three=MD.PModule{K}(P,ones(Int,5),Dict(e=>ones(K,1,1) for e in FF.cover_edges(P)))
             r3=_ji_assert(three,([1],[2,3,4],[5]))
             @test JI.jordan_multiplicities(r3)==(F==CM.F3() ? [1,2,0] : [2,0,1])
         end
@@ -113,7 +113,7 @@ end
             for trial in 1:12
                 ds=rand(rng,0:3,5)
                 maps=Dict(e=>K.(rand(rng,-2:2,ds[e[2]],ds[e[1]])) for e in FF.cover_edges(P))
-                M=MD.PModule{K}(P,ds,maps;field=F)
+                M=MD.PModule{K}(P,ds,maps)
                 for slices in (([1,2,3],[4,5]),([1,4],[2],[3,5]),([4,5],[1,2,3]))
                     r=_ji_assert(M,slices)
                     @test JI.jordan_multiplicities(JI.jordan_type(_ji_basis_change(M,rng);slices))==JI.jordan_multiplicities(r)
@@ -166,7 +166,7 @@ end
         @test_throws ArgumentError JI.JordanBudget(max_entries=true)
         Q=FF.ProductOfChainsPoset((2,2));K=CM.coeff_type(F)
         maps=Dict(e=>ones(K,1,1) for e in FF.cover_edges(Q));maps[1,2].=0
-        broken=MD.PModule{K}(Q,ones(Int,4),maps;field=F)
+        broken=MD.PModule{K}(Q,ones(Int,4),maps)
         @test_throws ArgumentError JI.jordan_type(broken;slices=([1],[2,3],[4]))
         Z=_ji_chain(F,2,Tuple{Int,Int}[])
         @test JI.jordan_multiplicities(_ji_assert(Z,([1],[2])))==[0,0]
@@ -218,7 +218,7 @@ function _jt_fork(F)
     ds=zeros(Int,16);ds[6]=2;ds[7]=1;ds[10]=1
     maps=Dict(e=>zeros(K,ds[e[2]],ds[e[1]]) for e in FF.cover_edges(Q))
     maps[6,7]=K[1 0];maps[6,10]=K[0 1]
-    M=MD.PModule{K}(Q,ds,maps;field=F)
+    M=MD.PModule{K}(Q,ds,maps)
     TamerOp.Interleavings.RectilinearModule(M,([0,1,2],[0,1,2]);domain=:integer)
 end
 
@@ -494,7 +494,7 @@ end
     points=vec(collect(Iterators.product(-1:1,-1:1,-1:1)))
     dims=[Int(all(>=(0),x)) for x in points]
     maps=Dict(e=>ones(K,dims[e[2]],dims[e[1]]) for e in FF.cover_edges(Q))
-    M=IL.RectilinearModule(MD.PModule{K}(Q,dims,maps;field=F),([0],[0],[0]))
+    M=IL.RectilinearModule(MD.PModule{K}(Q,dims,maps),([0],[0],[0]))
     pattern=([(0,0,0)],[(1,1,1)])
     f=JI.jordan_filtration(M;slices=pattern)
     r=JI.jordan_module(f;power=1,witness=true)

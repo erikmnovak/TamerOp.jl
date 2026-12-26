@@ -216,9 +216,9 @@ function _split(M::PModule{K}, labels, C, incoming, outgoing) where {K}
                    reduce(hcat, [incoming[j].comps[v] for j in cols]) for v in eachindex(M.dims)]
     proj = Matrix{K}[S.dims[v] == 0 ? zeros(K,0,M.dims[v]) :
                     Dinv * reduce(vcat, [outgoing[j].comps[v] for j in rows]) for v in eachindex(M.dims)]
-    i, p = PMorphism{K}(S,M,inc), PMorphism{K}(M,S,proj)
+    i, p = PMorphism(S,M,inc), PMorphism(M,S,proj)
     R, j = kernel_with_inclusion(p)
-    q = PMorphism{K}(M,R,Matrix{K}[
+    q = PMorphism(M,R,Matrix{K}[
         FieldLinAlg.solve_fullcolumn(j.comps[v],
             eye(M.field,M.dims[v])-inc[v]*proj[v]) for v in eachindex(M.dims)])
     return (; summand=S, inclusion=i, projection=p, residual=R,
@@ -280,8 +280,8 @@ function interval_decomposition(M::PModule{K}; family=:all, witnesses::Bool=fals
             push!(terms,w.summand)
             push!(inclusions,Matrix{K}[U.comps[v]*w.inclusion.comps[v] for v in eachindex(M.dims)])
             push!(projections,Matrix{K}[w.projection.comps[v]*V.comps[v] for v in eachindex(M.dims)])
-            U = PMorphism{K}(w.residual,M,Matrix{K}[U.comps[v]*w.residual_inclusion.comps[v] for v in eachindex(M.dims)])
-            V = PMorphism{K}(M,w.residual,Matrix{K}[w.residual_projection.comps[v]*V.comps[v] for v in eachindex(M.dims)])
+            U = PMorphism(w.residual,M,Matrix{K}[U.comps[v]*w.residual_inclusion.comps[v] for v in eachindex(M.dims)])
+            V = PMorphism(M,w.residual,Matrix{K}[w.residual_projection.comps[v]*V.comps[v] for v in eachindex(M.dims)])
             residual = w.residual
         end
     end
@@ -292,7 +292,7 @@ function interval_decomposition(M::PModule{K}; family=:all, witnesses::Bool=fals
                        reduce(hcat,[a[v] for a in inclusions]) for v in eachindex(M.dims)]
         proj = Matrix{K}[isempty(projections) ? zeros(K,0,M.dims[v]) :
                         reduce(vcat,[a[v] for a in projections]) for v in eachindex(M.dims)]
-        maps = (; summand=S, inclusion=PMorphism{K}(S,M,inc), projection=PMorphism{K}(M,S,proj),
+        maps = (; summand=S, inclusion=PMorphism(S,M,inc), projection=PMorphism(M,S,proj),
                   residual, residual_inclusion=U, residual_projection=V)
     end
     return IntervalDecompositionResult(M,supports,multiplicities,remainder,exhaustive,

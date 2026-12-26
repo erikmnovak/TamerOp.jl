@@ -217,7 +217,8 @@ field_from_eltype(::Type{K}) where {K} =
 # A field selects the storage type at construction. Once coefficients are
 # stored, K determines the field, even for empty arrays. Inferring a field
 # for conversion (e.g. from Rational{Int}) does not certify canonical storage.
-@inline function _check_field(::Type{K}, field::AbstractCoeffField=field_from_eltype(K)) where {K}
+@inline function _check_field(::Type{K}) where {K}
+    field = field_from_eltype(K)
     expected = coeff_type(field)
     K === expected || throw(ArgumentError(
         "coefficient field $field requires $expected, got $K"))

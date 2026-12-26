@@ -14,12 +14,11 @@ evaluate source chains. Use `describe` to inspect retained counts, the field
 and retraction availability, and `check_source_correspondence` to validate the
 maps. Treat retained arrays as read only.
 """
-struct SourceCorrespondence{C,S,K,F}
+struct SourceCorrespondence{C,S,K} <: _CoefficientObject{K}
     computed::C
     source::S
     lift::Vector{SparseMatrixCSC{K,Int}}
     retraction::Union{Nothing,Vector{SparseMatrixCSC{K,Int}}}
-    field::F
     certificate::Symbol
 end
 
@@ -38,12 +37,11 @@ boundaries.
 identities and geometry. `visualize` draws that retained geometry without
 computing a new homology basis.
 """
-struct SourceChain{S,K,F,P,M}
+struct SourceChain{S,K,P,M} <: _CoefficientObject{K}
     source::S
     coefficients::Vector{K}
     dimension::Int
     parameter::P
-    field::F
     kind::Symbol
     metadata::M
 end
@@ -190,7 +188,7 @@ function source_correspondence(computed::FilteredComplex,source::FilteredComplex
     end
     retract=automatic && computed===source ? copy(maps) : automatic ? _source_relative_retraction(computed,source,maps,K) :
         retraction===nothing ? nothing : SparseMatrixCSC{K,Int}[SparseMatrixCSC{K,Int}(M) for M in retraction]
-    c=SourceCorrespondence(computed,source,maps,retract,field,
+    c=SourceCorrespondence(computed,source,maps,retract,
         automatic ? :equal_grade_contraction : :supplied_filtered_chain_map)
     check_source_correspondence(c;throw=true)
     return c
@@ -259,7 +257,7 @@ function source_correspondence(data,filtration::AbstractFiltration;field=PrimeFi
                     provenance=merge(x.provenance,(;source_vertex_ids=ids,sampled=true,landmarks=selection)))
             end
             computed,source=remap(c.computed),remap(c.source)
-            result=SourceCorrespondence(computed,source,c.lift,c.retraction,c.field,c.certificate)
+            result=SourceCorrespondence(computed,source,c.lift,c.retraction,c.certificate)
             check_source_correspondence(result;throw=true)
             return result
         end
@@ -380,7 +378,7 @@ function propagation_source_chain(r::AbelianCategories.VectorPropagation;
     h=length(active)-FieldLinAlg.rank(_source_boundary(x,d,K)[:,active])-rb
     length(basis)==h && FieldLinAlg.rank(hcat(B,Z))==rb+h ||
         throw(ArgumentError("The supplied cycles are not a complete independent homology basis."))
-    out=SourceChain(x,collect(Z*A[:,column]),d,b.parameter,field,:cycle,
+    out=SourceChain(x,collect(Z*A[:,column]),d,b.parameter,:cycle,
         (;choice=:selected_propagated_column,source_vertex=r.source,target_vertex=Int(target),
           column=Int(column),basis_identification=:supplied_by_caller,
           homology_basis=:verified,source_equation=:checked,optimization=:none))
@@ -418,7 +416,7 @@ function lift_source_chain(c::SourceCorrespondence;dim,coefficients,parameter,ki
         all(a->a isa Integer || (c.field isa QQField && a isa Rational) || a isa K,coefficients) ||
         throw(ArgumentError("coefficients must be a dimension-local vector in the declared exact field (integers, matching field elements, or rationals over QQ)."))
     v=K.(collect(coefficients))
-    input=SourceChain(c.computed,v,dim,p,c.field,kind,(;))
+    input=SourceChain(c.computed,v,dim,p,kind,(;))
     check_source_chain(input;throw=true)
     if kind==:cocycle
         c.retraction===nothing && throw(ArgumentError("Cocycle lifting needs a retained verified retraction."))
@@ -428,7 +426,7 @@ function lift_source_chain(c::SourceCorrespondence;dim,coefficients,parameter,ki
     else
         w=c.lift[dim+1]*v
     end
-    out=SourceChain(c.source,collect(w),dim,p,c.field,kind,
+    out=SourceChain(c.source,collect(w),dim,p,kind,
         (;correspondence=:verified_chain_map,certificate=c.certificate,choice=:supplied_coordinates,
           equation=:checked_on_source,optimization=:none))
     check_source_chain(out;throw=true)
@@ -486,7 +484,7 @@ function optimize_representative(c::SourceChain;weights=nothing,max_candidates=1
     metadata=merge(c.metadata,(;optimization=:exact_weighted_support,objective=cost,weights=Tuple(exact),
         candidates=Int(candidates),admissible_chains=:active_source_complex,nonzero_class=true,
         boundary_adjustment=Tuple(getfield.(witness,:val)),original_coefficients=Tuple(getfield.(c.coefficients,:val))))
-    out=SourceChain(x,best,d,c.parameter,c.field,:cycle,metadata)
+    out=SourceChain(x,best,d,c.parameter,:cycle,metadata)
     check_source_chain(out;throw=true)
     return out
 end

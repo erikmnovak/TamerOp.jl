@@ -51,8 +51,8 @@ if phase == "core"
         for field in (OP.CoreModules.QQField(), OP.CoreModules.F3())
             K = OP.CoreModules.coeff_type(field)
             P = OP.Advanced.FinitePoset(Bool[1 1; 0 1])
-            S1 = OP.Advanced.PModule(P, [1, 0], Dict((1, 2) => zeros(K, 0, 1)); field=field)
-            S2 = OP.Advanced.PModule(P, [0, 1], Dict((1, 2) => zeros(K, 1, 0)); field=field)
+            S1 = OP.Advanced.PModule(P, [1, 0], Dict((1, 2) => zeros(K, 0, 1)))
+            S2 = OP.Advanced.PModule(P, [0, 1], Dict((1, 2) => zeros(K, 1, 0)))
             cross = OP.ext(S1, S2; maxdeg=1)
             self = OP.ext(S1, S1; maxdeg=1)
             @test OP.Advanced.dim(cross, 0) == 0

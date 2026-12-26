@@ -5,7 +5,7 @@ import Base.Threads
 
 _a131_dims_total(dims::AbstractVector; scale=1) = scale * sum(dims)
 _a131_module_rank(M::MD.PModule; source, target) =
-    FL.rank(M.field, MD.structure_map(M; source=source, target=target))
+    FL.rank(MD.structure_map(M; source=source, target=target))
 const _a131_failed_query_calls = Ref(0)
 function _a131_failed_query(dims::AbstractVector)
     _a131_failed_query_calls[] += 1
@@ -37,8 +37,7 @@ end
 @testset "A79 rank invariant dictionary key contract" begin
     P = chain_poset(2)
     M = MD.PModule{QQ}(P, [1, 1],
-        Dict{Tuple{Int,Int},Matrix{QQ}}((1, 2) => ones(QQ, 1, 1));
-        field=CM.QQField())
+        Dict{Tuple{Int,Int},Matrix{QQ}}((1, 2) => ones(QQ, 1, 1)))
     result = TamerOp.rank_invariant(M)
     reference = Dict(result)
     @test reference[(1, 2)] == 1
@@ -521,7 +520,7 @@ end
         maps = Dict((a,b) => (sparse_maps ? sparse : identity)(
             K[CM.coerce(field, s == t) for s in labels[b], t in labels[a]])
             for (a,b) in FF.cover_edges(P))
-        M = MD.PModule{K}(P, length.(labels), maps; field=field)
+        M = MD.PModule{K}(P, length.(labels), maps)
         for threaded in (false, true), zeros_stored in (false, true)
             want = zeros_stored ? expected : filter(p -> last(p) > 0, expected)
             MD._clear_cover_cache!(P)
@@ -1859,7 +1858,7 @@ end
     Phi[1, 1] = 1
     Phi[2, 2] = 1
 
-    Hsum = FF.FringeModule{K}(P, [U1, U2], [D1, D2], Phi; field=field)
+    Hsum = FF.FringeModule{K}(P, [U1, U2], [D1, D2], Phi)
     Msum = IR.pmodule_from_fringe(Hsum)
 
     slice = (chain=[1, 2, 3], values=[0.0, 1.0, 2.0], weight=1.0)
@@ -2547,7 +2546,7 @@ end
                 FF.leq(Mloc.Q, a, b) || error("direct oracle: located regions are not comparable")
                 FF.build_cache!(Mloc.Q; cover=true, updown=false)
                 A = MD.map_leq(Mloc, a, b)
-                return TamerOp.FieldLinAlg.rank(Mloc.field, A)
+                return TamerOp.FieldLinAlg.rank(A)
             end
 
             codensity_pts = Float64[
@@ -5912,7 +5911,7 @@ end
     P = chain_poset(n)
     dims = [3 <= i <= 61 ? 1 : 0 for i in 1:n]
     M = MD.PModule{K}(P, dims,
-        Dict((i,i+1) => fill(one(K), dims[i+1], dims[i]) for i in 1:n-1); field=field)
+        Dict((i,i+1) => fill(one(K), dims[i+1], dims[i]) for i in 1:n-1))
     expected_rank = Dict((a,b) => (3 <= a <= b <= 61 ? 1 : 0)
         for a in 1:n for b in a:n)
     rank_task() = Dict(Inv.rank_invariant(M, TO.InvariantOptions(threads=true); store_zeros=true))
@@ -5982,11 +5981,11 @@ end
     flats = [FZ.IndFlat(tau, (i, 0)) for i in 0:3]
     append!(flats, [FZ.IndFlat(tau, (0, i)) for i in 1:3])
     flange = FZ.Flange{K}(2, flats, [FZ.IndInj(tau, (3, 3))],
-        fill(one(K), 1, length(flats)); field=field)
+        fill(one(K), 1, length(flats)))
     P, pi = TO.ZnEncoding.encode_poset_from_flanges((flange,),
         TO.EncodingOptions(backend=:zn, max_regions=1000))
     M = MD.PModule{K}(P, ones(Int, FF.nvertices(P)),
-        Dict((a,b) => fill(one(K), 1, 1) for (a,b) in FF.cover_edges(P)); field=field)
+        Dict((a,b) => fill(one(K), 1, 1) for (a,b) in FF.cover_edges(P)))
     axes = (collect(0:3), collect(0:3))
     opts = TO.InvariantOptions(axes=axes, axes_policy=:as_given)
     expected = [Int(p1 <= q1 && p2 <= q2) for p1 in 1:4, p2 in 1:4, q1 in 1:4, q2 in 1:4]
@@ -6832,7 +6831,7 @@ end
     flats = [FZ.IndFlat(tau, (i,0)) for i in 0:3]
     append!(flats, [FZ.IndFlat(tau, (0,i)) for i in 1:3])
     flange = FZ.Flange{K}(2, flats, [FZ.IndInj(tau,(3,3))],
-        fill(one(K),1,length(flats));field)
+        fill(one(K),1,length(flats)))
     _, pi = TO.ZnEncoding.encode_poset_from_flanges((flange,),
         OPT.EncodingOptions(backend=:zn,max_regions=1000))
     for layout in (:linear,:dict), threaded in (false,true)
@@ -6937,7 +6936,7 @@ end
         flats = [FZ.IndFlat(tau,ntuple(k->k==j ? i : 0,N))
                  for j in 1:N for i in 0:side-1]
         flange = FZ.Flange{K}(N,flats,[FZ.IndInj(tau,ntuple(_->side-1,N))],
-            fill(one(K),1,length(flats));field)
+            fill(one(K),1,length(flats)))
         P,pi = TO.ZnEncoding.encode_poset_from_flanges((flange,),
             OPT.EncodingOptions(backend=:zn,max_regions=1000))
         lo = [ntuple(_->0,N),ntuple(_->0,N),ntuple(_->1,N)]
@@ -6946,7 +6945,7 @@ end
         active = [[j for j in 1:3 if supports(x,j)] for x in pi.reps]
         maps = Dict((a,b)=>[u==v ? one(K) : zero(K) for u in active[b],v in active[a]]
                     for (a,b) in FF.cover_edges(P))
-        M = MD.PModule{K}(P,length.(active),maps;field)
+        M = MD.PModule{K}(P,length.(active),maps)
         axes = ntuple(_->collect(0:side-1),N)
         dims = ntuple(_->side,N)
         oracle(p,q) = all(k->p[k]<=q[k],1:N) ?
@@ -7064,9 +7063,9 @@ function _a54_interval_sum(P, supports, field; sparse_maps=false)
         maps[a,b] = K[i == j for i in active[b], j in active[a]]
     end
     if sparse_maps
-        return MD.PModule{K}(P,length.(active),Dict(e=>sparse(A) for (e,A) in maps);field=field)
+        return MD.PModule{K}(P,length.(active),Dict(e=>sparse(A) for (e,A) in maps))
     end
-    return MD.PModule{K}(P,length.(active),maps;field=field)
+    return MD.PModule{K}(P,length.(active),maps)
 end
 
 @testset "A54 exact generalized rank and independent canonical-map oracles" begin
@@ -7074,9 +7073,9 @@ end
     for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(5),CM.Fp(101))
         K = CM.coeff_type(field)
         parallel = MD.PModule{K}(fork,[1,1,2],Dict((1,3)=>reshape(K[1,0],2,1),
-                         (2,3)=>reshape(K[1,0],2,1));field=field)
+                         (2,3)=>reshape(K[1,0],2,1)))
         transverse = MD.PModule{K}(fork,[1,1,2],Dict((1,3)=>reshape(K[1,0],2,1),
-                         (2,3)=>reshape(K[0,1],2,1));field=field)
+                         (2,3)=>reshape(K[0,1],2,1)))
         @test Dict(Inv.rank_invariant(parallel)) == Dict(Inv.rank_invariant(transverse))
         @test Inv.generalized_rank(parallel;vertices=1:3) == 1
         @test Inv.generalized_rank(transverse;vertices=1:3) == 0
@@ -7108,7 +7107,7 @@ end
         # Three nonzero arrows into a 2D stalk give a negative Mobius coefficient.
         P = FF.FinitePoset(Bool[1 0 0 1; 0 1 0 1; 0 0 1 1; 0 0 0 1])
         M = MD.PModule{K}(P,[1,1,1,2],Dict((1,4)=>reshape(K[1,0],2,1),
-             (2,4)=>reshape(K[0,1],2,1),(3,4)=>reshape(K[1,1],2,1));field=field)
+             (2,4)=>reshape(K[0,1],2,1),(3,4)=>reshape(K[1,1],2,1)))
         summary = Inv.interval_rank_summary(M;family=[[4],[1,4],[2,4],[3,4]])
         @test Inv.interval_coefficients(summary) == [-1,1,1,1]
         @test [Inv.reconstruct_rank(summary;vertices=I) for I in Inv.interval_family(summary)] == [2,1,1,1]
@@ -7128,7 +7127,7 @@ end
     for p in (2,3,5), field in (CM.QQField(),CM.Fp(p))
         K = CM.coeff_type(field)
         M = MD.PModule{K}(fork,[1,1,2],Dict((1,3)=>reshape(K[1,0],2,1),
-                          (2,3)=>reshape(K[1,p],2,1));field=field)
+                          (2,3)=>reshape(K[1,p],2,1)))
         @test Inv.generalized_rank(M;vertices=1:3) == (field isa CM.QQField ? 0 : 1)
     end
     # Interval-sum oracle, including zero-dimensional stalks and sparse storage.
@@ -7283,11 +7282,11 @@ end
             push!(bases,B); push!(inverses,inverse)
         end
         changed = MD.PModule{K}(P,M.dims,Dict((a,b)=>bases[b]*MD.map_leq(M,a,b)*inverses[a]
-                                  for (a,b) in FF.cover_edges(P));field=field)
+                                  for (a,b) in FF.cover_edges(P)))
         permutation = [4,2,1,3]
         relabeledP = FF.FinitePoset([FF.leq(P,a,b) for a in permutation,b in permutation])
         relabeled = MD.PModule{K}(relabeledP,M.dims[permutation],Dict((a,b)=>Matrix(MD.map_leq(M,permutation[a],permutation[b]))
-                                      for (a,b) in FF.cover_edges(relabeledP));field=field)
+                                      for (a,b) in FF.cover_edges(relabeledP)))
         for labels in ([1,2,3,4],[2,3,4],[1,2,3],[2,4],[3],[4])
             expected = _a54_comparison_oracle(M,labels)
             @test Inv.generalized_rank(changed;vertices=labels) == expected
@@ -7354,7 +7353,7 @@ end
         labels = [searchsortedlast(ax[1],x)+3*(searchsortedlast(ax[2],y)-1) for y in finer[2] for x in finer[1]]
         K = CM.coeff_type(field)
         N = MD.PModule{K}(Q,M.dims[labels],Dict((a,b)=>Matrix(MD.map_leq(M,labels[a],labels[b]))
-                             for (a,b) in FF.cover_edges(Q));field=field)
+                             for (a,b) in FF.cover_edges(Q)))
         @test Inv.gril_values(Inv.gril(N,pi;centers=points,levels=1:4,lengths=lengths)) == expected
         for p in points,ell in lengths,delta in (1//8,1//4,3//8)
             @test Inv.worm_rank(M,grid;center=p,width=delta,length=ell) ==
@@ -7378,11 +7377,11 @@ end
         E=[FF.principal_downset(P,v) for v in (9,8,6)]
         for sparse_input in (false,true)
             A=K[CM.coerce(field,rand(rng,-2:2)) for i in 1:3,j in 1:3]
-            H=FF.FringeModule{K}(P,U,E,sparse_input ? sparse(A) : A;field)
+            H=FF.FringeModule{K}(P,U,E,sparse_input ? sparse(A) : A)
             M=IR.pmodule_from_fringe(H)
             for a in 1:9,b in 1:9
                 FF.leq(P,a,b) || continue
-                expected=FL.rank(field,MD.map_leq(M,a,b))
+                expected=FL.rank(MD.map_leq(M,a,b))
                 @test TamerOp.rank_map(H,a,b)==expected
                 @test IC.rank_map(H,a,b;memo=Dict())==expected
             end

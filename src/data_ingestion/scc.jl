@@ -95,7 +95,7 @@ function encode(S::Serialization.SCC2020; classifier::Symbol=:grid, degree::Unio
         q = FiniteEncodings._QuotientPresentation(_birth_indices(grades[k+1],coords,orientation),
                                         _birth_indices(grades[k+2],coords,orientation),
                                         dropzeros!(copy(boundaries[k+1])))
-        FiniteEncodings._window_quotient(pi.pi,S.field,q,max_regions)
+        FiniteEncodings._window_quotient(pi.pi,q,max_regions)
     else
         L = _lazy_cochain_complex_from_grades_and_boundaries(grades, boundaries, P, coords; field=S.field)
         _lazy_encoded_module_from_lazy(L, k)

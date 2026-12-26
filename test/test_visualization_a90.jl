@@ -1,7 +1,7 @@
 # Independent finite categories: the diamond relation and matrix multiplication.
 function _a90_simple(P,v,field)
     K=CM.coeff_type(field);ds=[Int(i==v) for i in 1:FF.nvertices(P)]
-    MD.PModule{K}(P,ds,Dict((a,b)=>zeros(K,ds[b],ds[a]) for (a,b) in FF.cover_edges(P));field)
+    MD.PModule{K}(P,ds,Dict((a,b)=>zeros(K,ds[b],ds[a]) for (a,b) in FF.cover_edges(P)))
 end
 function _a90_ext_fixture(field)
     P=diamond_poset();S=[_a90_simple(P,i,field) for i in 1:4]
@@ -10,8 +10,8 @@ function _a90_ext_fixture(field)
 end
 function _a90_matrix_algebra(field)
     K=CM.coeff_type(field);P=chain_poset(1)
-    R=MD.PModule{K}(P,[1],Dict{Tuple{Int,Int},Matrix{K}}();field)
-    L=MD.PModule{K}(P,[4],Dict{Tuple{Int,Int},Matrix{K}}();field)
+    R=MD.PModule{K}(P,[1],Dict{Tuple{Int,Int},Matrix{K}}())
+    L=MD.PModule{K}(P,[4],Dict{Tuple{Int,Int},Matrix{K}}())
     T=TamerOp.tor(R,L;maxdeg=1)
     mu=zeros(K,4,16)
     for i in 1:4,j in 1:4
@@ -95,7 +95,7 @@ end
     with_fields(FIELDS_FULL) do field
         K=CM.coeff_type(field);P=diamond_poset()
         # Direct sum of the four vertex simples: Ext dimensions 4,4,1.
-        M=MD.PModule{K}(P,ones(Int,4),Dict(e=>zeros(K,1,1) for e in FF.cover_edges(P));field)
+        M=MD.PModule{K}(P,ones(Int,4),Dict(e=>zeros(K,1,1) for e in FF.cover_edges(P)))
         A=DF.ExtAlgebra(M,OPT.DerivedFunctorOptions(maxdeg=2))
         @test isempty(DF.cached_product_degrees(A))
         @test V.visual_spec(A).metadata.dimensions==[4,4,1]
@@ -151,7 +151,7 @@ end
     # A boundary multiplied into a non-boundary cannot define a quotient product.
     field=CM.QQField();K=CM.coeff_type(field);P=chain_poset(2);Pop=FF.FinitePoset(transpose(FF.leq_matrix(P)))
     R=_a90_simple(Pop,2,field)
-    L=MD.PModule{K}(P,[1,2],Dict((1,2)=>reshape(K[1,0],2,1));field)
+    L=MD.PModule{K}(P,[1,2],Dict((1,2)=>reshape(K[1,0],2,1)))
     T=TamerOp.tor(R,L;maxdeg=1)
     A=DF.TorAlgebra(T;mu_chain=Dict((0,0)=>sparse(K[0 0 0 0;1 0 0 0])))
     @test_throws Exception V.visual_spec(A;kind=:product_table)
@@ -165,9 +165,9 @@ end
         # Integral gauges mix the two across every field without singularity.
         gauges=[K[1 v;0 1] for v in 1:4]
         inverses=[K[1 -v;0 1] for v in 1:4]
-        base=MD.PModule{K}(P,fill(2,4),Dict(e=>K[0 0;0 1] for e in FF.cover_edges(P));field)
+        base=MD.PModule{K}(P,fill(2,4),Dict(e=>K[0 0;0 1] for e in FF.cover_edges(P)))
         mixed=MD.PModule{K}(P,fill(2,4),Dict((u,v)=>gauges[v]*K[0 0;0 1]*inverses[u]
-            for (u,v) in FF.cover_edges(P));field)
+            for (u,v) in FF.cover_edges(P)))
         E=TamerOp.ext(base,base;maxdeg=2);F=TamerOp.ext(mixed,mixed;maxdeg=2)
         iso=MD.PMorphism(base,mixed,gauges);back=MD.PMorphism(mixed,base,inverses)
         middle=TamerOp.ext(base,mixed;maxdeg=2)

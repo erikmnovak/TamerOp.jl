@@ -117,7 +117,7 @@ function _component_module(P, labels, reps, field)
         rows = labels[reps[u],v]
         maps[u,v] = _component_matrix(K, rows, length(reps[v]))
     end
-    return PModule{K}(P, length.(reps), maps; field)
+    return PModule{K}(P, length.(reps), maps)
 end
 
 function _component_build(metric, periods, scores, sample, field, edge_limit)

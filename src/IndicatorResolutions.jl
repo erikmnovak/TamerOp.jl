@@ -19,7 +19,7 @@ using ..FiniteFringe
 using ..IndicatorTypes: UpsetPresentation, DownsetCopresentation,
                         check_upset_presentation, check_downset_copresentation
 import ..IndicatorTypes: presentation_matrix
-using ..CoreModules: _foreach_workchunk, AbstractCoeffField, QQField, PrimeField,
+using ..CoreModules: _CoefficientObject, _foreach_workchunk, AbstractCoeffField, QQField, PrimeField,
                      ResolutionCache, ResolutionKey3, _resolution_key3,
                      IndicatorResolutionPayload, coeff_type, eye, field_from_eltype
 using ..FieldLinAlg
@@ -424,7 +424,6 @@ end
 end
 
 @inline function _indicator_use_downset_transport_reuse(
-    field::AbstractCoeffField,
     n::Int,
     total_dims::Int,
     maxlen::Union{Nothing,Int},
@@ -442,7 +441,7 @@ end
     field = M.field
     n = nvertices(M.Q)
     total_dims = sum(M.dims)
-    transport_reuse = _indicator_use_downset_transport_reuse(field, n, total_dims, maxlen)
+    transport_reuse = _indicator_use_downset_transport_reuse(n, total_dims, maxlen)
     return (
         n=n,
         total_dims=total_dims,
@@ -3070,7 +3069,7 @@ function _fringe_image(H::FiniteFringe.FringeModule{K}; embeddings=nothing) wher
         end
     end
     store = CoverEdgeMapStore{K,Matrix{K}}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-    return PModule{K}(Q, dims, store)
+    return PModule(Q, dims, store)
 end
 
 include("indicator_resolutions/presentation_inspection.jl")
@@ -3414,7 +3413,7 @@ function projective_cover(M::PModule{K};
             comps[i] = cols
         end
     end
-    pi0 = PMorphism{K}(F0, M, comps)
+    pi0 = PMorphism(F0, M, comps)
     gens = materialize_gens ? _projective_generators_view(plan) : plan
     result = ProjectiveCoverResult(F0, pi0, gens, false, false)
     return _indicator_resolution_with_output(:projective_cover, result, cover_summary, output)
@@ -3989,7 +3988,7 @@ function _injective_hull(M::PModule{K};
         end
     end
     store = CoverEdgeMapStore{K,SparseMatrixCSC{K,Int}}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-    E = PModule{K}(Q, Edims, store)
+    E = PModule(Q, Edims, store)
 
     # iota : M -> E
     Linv = Vector{Matrix{K}}(undef, n)
@@ -4135,7 +4134,7 @@ function _injective_hull(M::PModule{K};
             @assert r == Edims[i] + 1
         end
     end
-    iota = PMorphism{K}(M, E, comps)
+    iota = PMorphism(M, E, comps)
 
     return E, iota, materialize_gens ? _injective_generators_view(plan) : plan
 end
@@ -4200,7 +4199,7 @@ function upset_presentation_one_step(H::FiniteFringe.FringeModule{K}) where {K}
     F1, pi1, gens_at_F1 = projective_cover(K1; cache=cc)
     # Differential d1 = i1 \circ pi1 : F1 \to F0
     comps = [i1.comps[i] * pi1.comps[i] for i in 1:length(M.dims)]
-    d1 = PMorphism{K}(F1, F0, comps)
+    d1 = PMorphism(F1, F0, comps)
 
     # Build indicator wrapper:
     # U0: list of principal upsets, one per generator in gens_at_F0[p]
@@ -4349,7 +4348,7 @@ function downset_copresentation_one_step(H::FiniteFringe.FringeModule{K}) where 
 
     # Compose to get rho0 : E0 \to E1 (at each vertex i: rho0[i] = j[i] * q[i])
     comps_rho0 = [ j.comps[i] * q.comps[i] for i in 1:n ]
-    rho0 = PMorphism{K}(E0, E1, comps_rho0)
+    rho0 = PMorphism(E0, E1, comps_rho0)
 
     # (4) Assemble the indicator wrapper: labels D0, D1 and the scalar block rho.
     # D0/D1 each contain one principal downset for every generator (u,j) chosen above.
@@ -4688,7 +4687,7 @@ function _fringe_presentation_scalar(M::PModule{K}; with_embedding::Bool=false) 
     for i in 1:nvertices(P)
         comps[i] = iota0.comps[i] * pi0.comps[i]
     end
-    f = PMorphism{K}(F0, E0, comps)
+    f = PMorphism(F0, E0, comps)
 
     U = _principal_upsets_from_gens(P, gens_at_F0)
     D = _principal_downsets_from_gens(P, gens_at_E0)
@@ -5231,7 +5230,6 @@ function downset_resolution(M::PModule{K};
                             map_memo_pool::Union{Nothing,IdDict{Any,Vector{Union{Nothing,Matrix{K}}}}}=nothing,
                             workspace::Union{Nothing,_ResolutionWorkspace{K}}=nothing,
                             threads::Bool = (Threads.nthreads() > 1)) where {K}
-    field = M.field
     P = M.Q
     n = nvertices(P)
     build_cache!(P; cover=true, updown=true)
@@ -5247,7 +5245,7 @@ function downset_resolution(M::PModule{K};
     initial_support_vertices = _nonzero_dim_vertices(M.dims)
     initial_support_mask = _vertex_mask(n, initial_support_vertices)
     total_dims = sum(M.dims)
-    use_transport_reuse = _indicator_use_downset_transport_reuse(field, n, total_dims, maxlen)
+    use_transport_reuse = _indicator_use_downset_transport_reuse(n, total_dims, maxlen)
     transport_cache = use_transport_reuse ? _new_downset_cokernel_transport_cache(K, n) : nothing
     # Socle reuse requires the transport cache's changed-map/frontier metadata.
     # Equal stalk dimensions alone do not mean the outgoing maps are unchanged.

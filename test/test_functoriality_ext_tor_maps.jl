@@ -41,7 +41,7 @@ function _chain_module(P, dims::Vector{Int}, edge_map::AbstractMatrix{K}, field:
     end
     @assert length(edges) == 1
     D[first(edges)] = edge_map
-    return MD.PModule{K}(P, dims, D; field=field)
+    return MD.PModule{K}(P, dims, D)
 end
 
 @testset "A74 rationally transported Tor products and natural maps" begin
@@ -71,7 +71,7 @@ end
         kron(inv(bases[p+1]), inv(bases[q+1]))) for (p, q) in ((0, 0), (0, 1), (1, 0)))
     u, v, h, z = B0[:, 1], B0[:, 2], bases[2][:, 1], bases[2][:, 2]
     AQ = DF.TorAlgebra(TQ; mu_chain=productsQ, unit_coords=DF.coordinates(TQ, 0, u))
-    @test FL.rank(fieldQ, D) == 1
+    @test FL.rank(D) == 1
     unit_class = DF.coordinates(TQ, 0, u)
     positive_class = DF.coordinates(TQ, 1, z)
     @test DF.check_tor_algebra(AQ; algebraic=true).valid
@@ -122,9 +122,9 @@ end
 Base.size(A::_A10CallbackMatrix) = size(A.data)
 Base.getindex(A::_A10CallbackMatrix, i::Int, j::Int) = (A.callback(); A.data[i, j])
 
-function _a10_callback_morphism(M::MD.PModule{K,F}, matrices, callback) where {K,F}
+function _a10_callback_morphism(M::MD.PModule{K}, matrices, callback) where {K}
     blocks = [_A10CallbackMatrix(Matrix(A), callback) for A in matrices]
-    return MD.PMorphism{K,F,eltype(blocks)}(M, M, blocks)
+    return MD.PMorphism{K,eltype(blocks)}(M, M, blocks)
 end
 
 function _a10_spawn(f, job::Int)
@@ -142,7 +142,7 @@ end
         with_fields(FIELDS_FULL) do field
             K = CM.coeff_type(field)
             P = chain_poset(1)
-            M = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
+            M = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}())
             cache = DF.HomSystemCache(K)
             # Tensor/complex consumers attach their memo stores to this owner
             # through weak keys; distinct empty caches must retain identities.
@@ -255,7 +255,7 @@ end
             F._clear_functoriality_caches!()
             K = CM.coeff_type(field)
             P = chain_poset(1)
-            M = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
+            M = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}())
             cache = DF.HomSystemCache(K)
             H = DF.hom_with_cache(M, M; cache=cache)
             identity = CM.eye(field, 2)
@@ -537,7 +537,7 @@ end
         # An independent noncommutative oracle: Ext^0(K^2,K^2)=Mat_2(K).
         # The Yoneda product is ordinary composition F*G, in any Ext basis.
         Q = chain_poset(1)
-        V = MD.PModule{K}(Q, [2], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
+        V = MD.PModule{K}(Q, [2], Dict{Tuple{Int,Int},Matrix{K}}())
         B = DF.ExtAlgebra(V, TO.DerivedFunctorOptions(maxdeg=0))
         function endomorphism_coordinates(F)
             aug = B.E.res.aug
@@ -817,8 +817,8 @@ end
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
         P = chain_poset(1)
-        U = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}(); field)
-        V = MD.PModule{K}(P, [4], Dict{Tuple{Int,Int},Matrix{K}}(); field)
+        U = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}())
+        V = MD.PModule{K}(P, [4], Dict{Tuple{Int,Int},Matrix{K}}())
         matrix_basis = [reshape(CM.eye(field, 4)[:, i], 2, 2) for i in 1:4]
         mu = zeros(K, 4, 16)
         for i in 1:4, j in 1:4
@@ -851,7 +851,7 @@ end
 
         # A bilinear operation always descends on a complex concentrated at 0,
         # but need not be associative: (e*e)*e=e, e*(e*e)=0.
-        W = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}(); field)
+        W = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}())
         T = DF.Tor(U, W, TO.DerivedFunctorOptions(maxdeg=0))
         nonassoc = sparse(K[0 0 1 0; 1 0 0 0])
         A = DF.TorAlgebra(T; mu_chain=Dict((0, 0) => nonassoc))
@@ -866,7 +866,7 @@ end
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
         P = chain_poset(1)
-        U = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}(); field)
+        U = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}())
         T = DF.Tor(U, U, OPT.DerivedFunctorOptions(maxdeg=0))
         mu = sparse(ones(K, 1, 1))
         @test_throws ArgumentError DF.TorAlgebra(T; mu_chain=Dict((-1, 0) => mu))
@@ -909,8 +909,8 @@ end
         A = K[s 0; s s; 0 0]
         X = K[1 -1; -1 1]
         Y = A * X
-        plan = FL.particular_solve_plan(field, A)
-        for solve in (B -> FL.solve_particular(field, A, B),
+        plan = FL.particular_solve_plan(A)
+        for solve in (B -> FL.solve_particular(A, B),
                       B -> FL.solve_particular(plan, B))
             @test solve(Y) == X
             @test solve(zeros(K, 3, 2)) == zeros(K, 2, 2)
@@ -924,9 +924,9 @@ end
         # column norm. Both direct and cached-plan routes solve all RHS columns.
         U = K[s 1 0; 0 0 0]
         B = K[1 -1; 0 0]
-        Xdirect = FL.solve_particular(field, U, B)
+        Xdirect = FL.solve_particular(U, B)
         Xplanned = FL.solve_particular(
-            FL.particular_solve_plan(field, U), B)
+            FL.particular_solve_plan(U), B)
         @test U * Xdirect == B
         @test Xplanned == Xdirect
         @test iszero(Xdirect[3, :])
@@ -1263,7 +1263,7 @@ end
     # In this toy example it is nonzero (this is the standard non-split SES).
     @test size(les2.delta[1], 1) == 0
     @test size(les2.delta[2]) == (TO.dim(les2.TorA, 0), TO.dim(les2.TorC, 1))
-    @test FL.rank(field, les2.delta[2]) == 1
+    @test FL.rank(les2.delta[2]) == 1
 
     # Short exact sequence in the first variable: 0 -> S1op -> P2op -> S2op -> 0
     i1 = MD.PMorphism(S1op, P2op, [CM.ones(field, 1, 1), CM.zeros(field, 1, 0)])
@@ -1272,7 +1272,7 @@ end
     les1 = TO.TorLongExactSequenceFirst(S1, i1, p1, TO.DerivedFunctorOptions(maxdeg=1))
 
     @test size(les1.delta[2]) == (TO.dim(les1.TorA, 0), TO.dim(les1.TorC, 1))
-    @test FL.rank(field, les1.delta[2]) == 1
+    @test FL.rank(les1.delta[2]) == 1
 
     # Ext action on Tor via the resolve-second model:
     # The Ext^0 unit should act as identity on Tor_1.
@@ -1350,10 +1350,10 @@ end
         P = FF.FinitePoset(Bool[1 1 1 1; 0 1 0 1; 0 0 1 1; 0 0 0 1])
         Pop = FF.FinitePoset(transpose(FF.leq_matrix(P)))
         M = MD.PModule{K}(P, ones(Int, 4),
-            Dict((u, v) => zeros(K, 1, 1) for (u, v) in FF.cover_edges(P)); field=field)
+            Dict((u, v) => zeros(K, 1, 1) for (u, v) in FF.cover_edges(P)))
         rdims = [0, 0, 0, 1]
         R = MD.PModule{K}(Pop, rdims,
-            Dict((u, v) => zeros(K, rdims[v], rdims[u]) for (u, v) in FF.cover_edges(Pop)); field=field)
+            Dict((u, v) => zeros(K, rdims[v], rdims[u]) for (u, v) in FF.cover_edges(Pop)))
         A = DF.ExtAlgebra(M, TO.DerivedFunctorOptions(maxdeg=2))
         T = DF.Tor(R, M, TO.DerivedFunctorOptions(model=:second, maxdeg=2); res=A.E.res)
         @test [DF.dim(A, t) for t in 0:2] == [4, 4, 1]
@@ -1427,7 +1427,7 @@ end
         P = chain_poset(2)
         simple_copies = function (vertex, multiplicity)
             dims = vertex == 1 ? [multiplicity, 0] : [0, multiplicity]
-            MD.PModule{K}(P, dims, Dict((1, 2) => zeros(K, dims[2], dims[1])); field=field)
+            MD.PModule{K}(P, dims, Dict((1, 2) => zeros(K, dims[2], dims[1])))
         end
         M, Mp = simple_copies(1, 2), simple_copies(1, 3)
         N, Np = simple_copies(2, 2), simple_copies(2, 1)
@@ -1469,7 +1469,7 @@ end
                 @test size(proj.complex.d[1], 1) == dim
                 transport = hcat((DF.coordinates(space, 1,
                     Matrix{K}(I, dim, dim)[:, j]; model=:projective) for j in 1:dim)...)
-                @test TamerOp.FieldLinAlg.rank(field, transport) == dim
+                @test TamerOp.FieldLinAlg.rank(transport) == dim
                 transport
             end
             JE, JF, JG, JH = transports
@@ -1529,7 +1529,7 @@ end
         simple_copies = function (Q, vertex, multiplicity)
             dims = vertex == 1 ? [multiplicity, 0] : [0, multiplicity]
             u, v = only(FF.cover_edges(Q))
-            MD.PModule{K}(Q, dims, Dict((u, v) => zeros(K, dims[v], dims[u])); field=field)
+            MD.PModule{K}(Q, dims, Dict((u, v) => zeros(K, dims[v], dims[u])))
         end
         M, N, Np = simple_copies(P, 1, 2), simple_copies(P, 2, 2), simple_copies(P, 2, 1)
         R, Rp = simple_copies(Pop, 2, 2), simple_copies(Pop, 2, 1)
@@ -1593,7 +1593,7 @@ end
             edge = CM.eye(field,dimension)
             edge[1,dimension] = one(K)
             M = MD.PModule{K}(P,fill(dimension,5),
-                Dict((i,i+1)=>copy(edge) for i in 1:4);field=field)
+                Dict((i,i+1)=>copy(edge) for i in 1:4))
             # 32 independent projective summands activate the actual direct
             # coefficient assembly. N^2=0 gives (I+N)^r=I+rN by hand.
             generators(v) = fill(v,32)

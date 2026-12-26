@@ -115,7 +115,7 @@ function _atlas_source_model(x,p,degree,field)
     boundary(d)=d==0 || d>=length(counts) ? zeros(K,length(ids(d-1)),length(ids(d))) :
         Matrix{K}(map(v->CoreModules.coerce(field,v),Matrix(DataTypes.boundary_map(G;dim=d)[ids(d-1),ids(d)])))
     current,next=boundary(degree),boundary(degree+1)
-    H=ChainComplexes.homology_data(next,current,degree;field)
+    H=ChainComplexes.homology_data(next,current,degree)
     (;active,ids=ids(degree),next_ids=ids(degree+1),next,H,
       global_ids=sort(vcat([offsets[d].+a for (d,a) in enumerate(active)]...)))
 end
@@ -140,7 +140,7 @@ function _atlas_source_chain(x,p,field,degree,ids,coefficients,kind)
     counts=DataTypes.cell_counts(DataIngestion.graded_complex(x))
     full=zeros(CoreModules.coeff_type(field),degree<length(counts) ? counts[degree+1] : 0)
     full[ids]=coefficients
-    c=DataIngestion.SourceChain(x,full,degree,p,field,kind,(;choice=:homology_quotient,optimization=:none))
+    c=DataIngestion.SourceChain(x,full,degree,p,kind,(;choice=:homology_quotient,optimization=:none))
     DataIngestion.check_source_chain(c;throw=true)
     c
 end

@@ -1077,7 +1077,7 @@ function load_pmodule_json(path::AbstractString; field::Union{Nothing,AbstractCo
         end
         edge_maps[(src, dst)] = M
     end
-    return PModule{K}(P, dims, edge_maps; field=target_field)
+    return PModule{K}(P, dims, edge_maps)
 end
 
 # -----------------------------------------------------------------------------

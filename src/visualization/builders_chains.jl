@@ -87,7 +87,7 @@ function _chain_stalk(C::ModuleComplexes.ModuleCochainComplex,q)
     end
     dims=[Modules.dim_at(ModuleComplexes.component(C,t),q) for t in degrees]
     ds=SparseMatrixCSC{K,Int}[sparse(Modules.component(ModuleComplexes.differential(C,t),q)) for t in first(degrees):last(degrees)-1]
-    return ChainComplexes.CochainComplex{K}(first(degrees),last(degrees),dims,ds;field)
+    return ChainComplexes.CochainComplex{K}(first(degrees),last(degrees),dims,ds)
 end
 function _chain_model(x,o)
     base=_chain_base(x)
@@ -103,10 +103,10 @@ function _chain_model(x,o)
     boundaries=SparseMatrixCSC{K,Int}[sparse(K.(DataTypes.boundary_map(G;dim=d)[active[d],active[d+1]])) for d in 1:n]
     if o.convention==:homological
         C=ChainComplexes.CochainComplex{K}(-n,0,reverse(length.(active)),reverse(boundaries);
-            labels=reverse(active),field=o.field)
+            labels=reverse(active))
         sign=-1
     else
-        C=ChainComplexes.CochainComplex{K}(0,n,length.(active),SparseMatrixCSC{K,Int}[sparse(transpose(b)) for b in boundaries];labels=active,field=o.field)
+        C=ChainComplexes.CochainComplex{K}(0,n,length.(active),SparseMatrixCSC{K,Int}[sparse(transpose(b)) for b in boundaries];labels=active)
         sign=1
     end
     ChainComplexes.check_complex(C;throw=true)
@@ -208,7 +208,7 @@ function _chain_source_overlay(model,o,z;kind=:chain,degree=o.degree)
     degree<=2 || return nothing
     counts=DataTypes.cell_counts(model.source.complex);K=CoreModules.coeff_type(o.field)
     full=zeros(K,counts[degree+1]);full[model.active_ids[degree+1]]=z
-    c=DataIngestion.SourceChain(model.source,full,degree,model.parameter,o.field,kind,(;choice=:supplied_coordinates))
+    c=DataIngestion.SourceChain(model.source,full,degree,model.parameter,kind,(;choice=:supplied_coordinates))
     DataIngestion.check_source_chain(c;throw=true)
     return first(_visual_spec(c,:source_chain;view_dims=o.view_dims,max_cells=o.max_cells).panels)
 end
@@ -228,7 +228,7 @@ function _chain_map_data(x,model,o,local_data)
     t=o.degree
     if !(t in ChainComplexes.degree_range(D))
         K=CoreModules.coeff_type(o.field)
-        D=ChainComplexes.CochainComplex{K}(t,t,[0],SparseMatrixCSC{K,Int}[];field=o.field)
+        D=ChainComplexes.CochainComplex{K}(t,t,[0],SparseMatrixCSC{K,Int}[])
     end
     s=local_data.selected
     image=s===nothing ? nothing : F*s.vector

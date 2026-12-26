@@ -39,7 +39,7 @@ function slice_explorer(source::DataIngestion.FilteredComplex;degree=0,field=Cor
     K=CoreModules.coeff_type(field)
     maps=Dict((a,b)=>ChainComplexes.induced_map_on_homology(models[a].H,models[b].H,
         _atlas_inclusion(models[a],models[b],K)) for (a,b) in FiniteFringe.cover_edges(P))
-    M=Modules.PModule{K}(P,[m.H.dimH for m in models],maps;field)
+    M=Modules.PModule{K}(P,[m.H.dimH for m in models],maps)
     pi=GridEncodingMap(P,axes)
     enc=Results.EncodingResult(P,M,pi)
     bases=map(models) do model
@@ -139,7 +139,7 @@ Base.@constprop :none Base.@noinline Base.@nospecializeinfer function _slice_sel
         else
             DataIngestion._slice_source_map(source,canonical,I)
         end
-        cycle=DataIngestion._slice_source_cycle(prepared.source_basis,source,c.coordinates,F)
+        cycle=DataIngestion._slice_source_cycle(prepared.source_basis,source,c.coordinates)
         _,last=result.classes.supports[c.id]
         if last<length(result.chain)
             target=result.classes.bases[last+1]
@@ -192,9 +192,9 @@ Base.@constprop :none Base.@noinline Base.@nospecializeinfer function _slice_cla
         upper=_slice_basis_at(obj,prepared,result,joinpoint,j)
         DataIngestion._slice_source_map(old,upper,A)
         DataIngestion._slice_source_map(new,upper,B)
-        source_cycle=DataIngestion._slice_source_cycle(prepared.source_basis,old,anchor.coordinates,F)
+        source_cycle=DataIngestion._slice_source_cycle(prepared.source_basis,old,anchor.coordinates)
         if coefficients!==nothing
-            target_cycle=DataIngestion._slice_source_cycle(prepared.source_basis,new,basis*coefficients,F)
+            target_cycle=DataIngestion._slice_source_cycle(prepared.source_basis,new,basis*coefficients)
             filling=DataIngestion._slice_source_filling(prepared.source_basis,upper,
                 source_cycle.coefficients-target_cycle.coefficients,F)
         end

@@ -2,12 +2,10 @@
 # arrive in equation order, which need not be the order of their pivots.
 
 """Return the reduced row echelon form and, by default, its increasing pivot columns."""
-rref(A::AbstractMatrix; kwargs...) = rref(_field(A), A; kwargs...)
-
-function rref(field::AbstractCoeffField, A::AbstractMatrix; pivots::Bool=true, backend::Symbol=:auto)
-    _check_input(field, A, backend)
-    be = _choose_linalg_backend(field, A; op=:rref, backend)
-    return be == :nemo ? _nemo_rref(field, A; pivots) : _native_rref(A, pivots)
+function rref(A::AbstractMatrix; pivots::Bool=true, backend::Symbol=:auto)
+    _check_input(A, backend)
+    be = _choose_linalg_backend(A; op=:rref, backend)
+    return be == :nemo ? _nemo_rref(A; pivots) : _native_rref(A, pivots)
 end
 
 _native_rref(A::AbstractMatrix{QQ}, pivots) = _rrefQQ(A; pivots)
@@ -16,22 +14,15 @@ _native_rref(A::AbstractMatrix{FpElem{3}}, pivots) = _rref_f3(A; pivots)
 _native_rref(A::AbstractMatrix{<:FpElem}, pivots) = _rref_fp(A; pivots)
 
 """Compute exact rank over the field determined by the coefficients of A."""
-rank(A::AbstractMatrix; kwargs...) = rank(_field(A), A; kwargs...)
-
-# Explicit rational rank accepts Float64 data. Convert before any arithmetic,
-# including the small matrix shortcut, to preserve the exact binary values.
-rank(field::QQField, A::AbstractMatrix{Float64}; kwargs...) =
-    rank(field, Matrix{QQ}(A); kwargs...)
-
-function rank(field::AbstractCoeffField, A::AbstractMatrix; backend::Symbol=:auto)
-    _check_input(field, A, backend)
-    return _rank(field, A; backend)
+function rank(A::AbstractMatrix; backend::Symbol=:auto)
+    _check_input(A, backend)
+    return _rank(A; backend)
 end
 
-function _rank(field, A; backend)
+function _rank(A; backend)
     backend == :auto && _is_tiny_matrix(A) && return _rank_tiny_exact(A)
-    be = _choose_linalg_backend(field, A; op=:rank, backend)
-    return be == :nemo ? _nemo_rank(field, A) : _native_rank(A)
+    be = _choose_linalg_backend(A; op=:rank, backend)
+    return be == :nemo ? _nemo_rank(A) : _native_rank(A)
 end
 
 _native_rank(A::AbstractMatrix{QQ}) = _rankQQ(A)
@@ -40,30 +31,27 @@ _native_rank(A::AbstractMatrix{FpElem{3}}) = _rank_f3(A)
 _native_rank(A::AbstractMatrix{<:FpElem}) = _rank_fp(A)
 
 """
-    rank_dim(A; backend=:auto, kwargs...) -> Int
+    rank_dim(A; backend=:auto, max_primes=4, primes=DEFAULT_MODULAR_PRIMES,
+             small_threshold=RANKQQ_DIM_SMALL_THRESHOLD[]) -> Int
 
-Return the matrix rank for a dimension-only query. Over `QQField()`, the result
-is exact: modular reductions can certify full rank, and otherwise exact
-elimination determines the answer. The rational backends are `:auto`, `:exact`,
-and `:modular`; the latter still falls back to exact elimination when needed.
+Compute the exact rank for a dimension query. For rational matrices,
+`backend=:modular` tries to certify full rank by reduction modulo primes.
+Any inconclusive result falls back to exact elimination. The default
+`:auto` skips these probes for matrices with at most `small_threshold`
+entries. Other backends and prime fields use the ordinary rank algorithm.
 
-Rational queries also accept `max_primes=4` (a nonnegative probe-attempt budget),
-`primes=DEFAULT_MODULAR_PRIMES`, and
-`small_threshold=RANKQQ_DIM_SMALL_THRESHOLD[]`. Primes dividing a denominator
-or exceeding the modular kernels' safe integer range are skipped; attempted
-composite moduli raise `ArgumentError`. An empty
-prime list or `max_primes=0` selects exact fallback.
+At most `max_primes` entries of `primes` are tried. Primes that divide a
+denominator or exceed the safe integer range are skipped and count toward
+the budget. A composite modulus raises `ArgumentError` when tried.
 """
-rank_dim(A::AbstractMatrix; kwargs...) = rank_dim(_field(A), A; kwargs...)
-
-function rank_dim(field::AbstractCoeffField, A::AbstractMatrix; backend::Symbol=:auto, kwargs...)
-    _check_input(field, A, backend)
-    return _rank_dim(field, A; backend, kwargs...)
-end
-
-function _rank_dim(field, A; backend, kwargs...)
-    field isa QQField && return _rankQQ_dim(A; backend, kwargs...)
-    return _rank(field, A; backend)
+function rank_dim(A::AbstractMatrix; backend::Symbol=:auto,
+                  max_primes::Int=4, primes::Vector{Int}=DEFAULT_MODULAR_PRIMES,
+                  small_threshold::Int=RANKQQ_DIM_SMALL_THRESHOLD[])
+    _check_input(A, backend)
+    if eltype(A) === QQ && backend in (:auto, :exact, :modular)
+        return _rankQQ_dim(A; backend, max_primes, primes, small_threshold)
+    end
+    return _rank(A; backend)
 end
 
 function _sparse_elimination(A::SparseMatrixCSC{K,Int}) where {K}
@@ -95,12 +83,10 @@ _native_pivots(A::SparseMatrixCSC{<:FpElem,Int}) = sort!(_sparse_elimination(A).
 
 Indices of the first independent columns, in input order.
 """
-pivot_columns(A::AbstractMatrix; kwargs...) = pivot_columns(_field(A), A; kwargs...)
-
-function pivot_columns(field::AbstractCoeffField, A::AbstractMatrix; backend::Symbol=:auto)
-    _check_input(field, A, backend)
-    be = _choose_linalg_backend(field, A; op=:colspace, backend)
-    pivots = be == :nemo ? _nemo_pivots_mat(_nemo_matrix(field, A)) : _native_pivots(A)
+function pivot_columns(A::AbstractMatrix; backend::Symbol=:auto)
+    _check_input(A, backend)
+    be = _choose_linalg_backend(A; op=:colspace, backend)
+    pivots = be == :nemo ? _nemo_pivots_mat(_nemo_matrix(A)) : _native_pivots(A)
     return collect(Int, pivots)
 end
 
@@ -120,7 +106,7 @@ end
 end
 
 """A reduction, its ordered pivots and the corresponding columns of the input."""
-struct EliminationSummary{K,R}
+struct EliminationSummary{K,R} <: _CoefficientObject{K}
     rref::R
     pivots::Vector{Int}
     image_basis::Matrix{K}
@@ -132,16 +118,14 @@ end
 Reduce once and retain the original pivot columns. Rank, kernel and image
 queries on this object use the same reduction over any supported field.
 """
-elimination_summary(A::AbstractMatrix; kwargs...) = elimination_summary(_field(A), A; kwargs...)
-
-function elimination_summary(field::AbstractCoeffField, A::AbstractMatrix{K};
+function elimination_summary(A::AbstractMatrix{K};
                              backend::Symbol=:auto) where {K}
-    _check_input(field, A, backend)
+    _check_input(A, backend)
     if A isa SparseMatrixCSC{K,Int} && backend != :nemo
         R = _sparse_elimination(A)
         pivots = sort(R.pivot_cols)
     else
-        R, indices = rref(field, A; backend)
+        R, indices = rref(A; backend)
         pivots = collect(Int, indices)
     end
     return EliminationSummary(R, pivots, _img_from_pivots(K, A, pivots))

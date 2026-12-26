@@ -76,7 +76,7 @@ function _same_diagram(d,e,limit)
     end
     a.spec.names == b.spec.names && a.spec.rows == b.spec.rows &&
         a.spec.cols == b.spec.cols &&
-        _same_map(a.doc.matrix,b.doc.matrix) || return false
+        _same_map(a.matrix,b.matrix) || return false
     A,B = a.spec.definitions,b.spec.definitions
     keys(A)==keys(B) || return false
     return all(_same_region(a.spec.order,x,B[k],limit) for (k,x) in A)

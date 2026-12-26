@@ -2,8 +2,7 @@
 # followed by a certified Wong sequence on tensor blowups (Fersztand--Jendrysiak,
 # arXiv:2603.23560, Section 4). Commuting poset paths need only one structure map.
 # Randomness proposes a matrix; containment, descent and optimality are exact.
-struct _WeightSpace{K,F}
-    field::F
+struct _WeightSpace{K} <: _CoefficientObject{K}
     source_dims::Vector{Int}
     target_dims::Vector{Int}
     source_copies::Vector{Int}
@@ -239,7 +238,7 @@ function _maximum_weight_submodule(M::PModule{K},theta,b,w) where K
         single_bases,value
     else
         _bound(6*total^2,b.max_entries,"matrix-space workspace entries")
-        S=_WeightSpace(M.field,M.dims[pos],M.dims[neg],Int.(weights[pos]),Int.(-weights[neg]),maps)
+        S=_WeightSpace(M.dims[pos],M.dims[neg],Int.(weights[pos]),Int.(-weights[neg]),maps)
         _minimum_shrunk(S,b,w)
     end
     for (i,v) in enumerate(pos);bases[v]=chosen[i];end

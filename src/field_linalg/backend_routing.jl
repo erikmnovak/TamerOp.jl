@@ -17,9 +17,9 @@
 #   - later engine files for the kernels selected here.
 # -----------------------------------------------------------------------------
 
-function _choose_linalg_backend(field::AbstractCoeffField, A; op::Symbol=:rank, backend::Symbol=:auto)
+function _choose_linalg_backend(A; op::Symbol=:rank, backend::Symbol=:auto)
     backend == :auto || return backend
-    if field isa QQField
+    if eltype(A) === QQ
         m, n = size(A)
         shape = _qq_shape_bucket(m, n)
         work = m * n
@@ -86,13 +86,13 @@ function _choose_linalg_backend(field::AbstractCoeffField, A; op::Symbol=:rank, 
         end
         return :julia_exact
     end
-    if field isa PrimeField && field.p == 2
+    if eltype(A) === FpElem{2}
         return :f2_bit
     end
-    if field isa PrimeField && field.p == 3
+    if eltype(A) === FpElem{3}
         return :f3_table
     end
-    if field isa PrimeField && field.p > 3
+    if eltype(A) <: FpElem
         if _is_sparse_like(A)
             return :fp_sparse
         end
@@ -112,7 +112,7 @@ function _choose_linalg_backend(field::AbstractCoeffField, A; op::Symbol=:rank, 
 end
 
 """
-    _explain_backend_choice(field, A; op=:rank, backend=:auto, cache=true)
+    _explain_backend_choice(A; op=:rank, backend=:auto, cache=true)
 
 Internal debugging helper for FieldLinAlg backend selection.
 
@@ -123,19 +123,20 @@ Returns a compact named tuple describing:
 - thresholds consulted,
 - a human-readable reason for the choice.
 """
-function _explain_backend_choice(field::AbstractCoeffField, A; op::Symbol=:rank,
+function _explain_backend_choice(A; op::Symbol=:rank,
                                  backend::Symbol=:auto, cache::Bool=true)
-    chosen = field isa QQField && op == :solve ?
-        _choose_solve_backend(field, A; backend=backend, cache=cache) :
-        _choose_linalg_backend(field, A; op=op, backend=backend)
+    _check_input(A, backend)
+    chosen = eltype(A) === QQ && op == :solve ?
+        _choose_solve_backend(A; backend=backend, cache=cache) :
+        _choose_linalg_backend(A; op=op, backend=backend)
     m, n = size(A)
     work = m * n
     sparse_like = _is_sparse_like(A)
     nnzA = sparse_like ? _sparse_nnz(A) : nothing
     density = sparse_like && work > 0 ? nnzA / work : nothing
-    fill = sparse_like && field isa QQField ? _qq_sparse_solve_fill(A) : nothing
-    shape_bucket = field isa QQField ? _qq_shape_bucket(m, n) : nothing
-    density_bucket = sparse_like && field isa QQField ? _qq_sparse_density_bucket(fill) : nothing
+    fill = sparse_like && eltype(A) === QQ ? _qq_sparse_solve_fill(A) : nothing
+    shape_bucket = eltype(A) === QQ ? _qq_shape_bucket(m, n) : nothing
+    density_bucket = sparse_like && eltype(A) === QQ ? _qq_sparse_density_bucket(fill) : nothing
     thresholds = NamedTuple[]
     reason = "default exact backend"
 
@@ -149,7 +150,7 @@ function _explain_backend_choice(field::AbstractCoeffField, A; op::Symbol=:rank,
         )
     end
 
-    if field isa QQField
+    if eltype(A) === QQ
         if sparse_like
             if op == :colspace
                 push!(thresholds, (name=:qq_sparse_colspace_rule, value=:heuristic))
@@ -197,11 +198,11 @@ function _explain_backend_choice(field::AbstractCoeffField, A; op::Symbol=:rank,
                     "QQ dense rank stayed on Julia exact path"
             end
         end
-    elseif field isa PrimeField && field.p == 2
+    elseif eltype(A) === FpElem{2}
         reason = "F2 uses the dedicated bit-packed engine"
-    elseif field isa PrimeField && field.p == 3
+    elseif eltype(A) === FpElem{3}
         reason = "F3 uses the dedicated table-based engine"
-    elseif field isa PrimeField
+    elseif eltype(A) <: FpElem
         if sparse_like
             reason = "generic prime-field sparse input stays on the Julia sparse exact path"
         else
@@ -310,110 +311,43 @@ function _from_fmpq_mat(M)
     return A
 end
 
-# Nemo-backed implementations for QQ.
-function _nemo_rref_qq_mat(M; pivots::Bool=true)
-    _, R = Nemo.rref(M)
-    Rq = _from_fmpq_mat(R)
+# Only the conversion to and from Nemo depends on the coefficient type.
+@inline _nemo_matrix(A::AbstractMatrix{QQ}) = _to_fmpq_mat(A)
+@inline function _nemo_matrix(A::AbstractMatrix{FpElem{p}}) where {p}
+    p > 3 || throw(ArgumentError("Nemo requires a prime greater than three"))
+    return _to_nemo_fp_mat(A)
+end
 
-    pivs = Int[]
-    m, n = size(Rq)
-    @inbounds for i in 1:m
-        for j in 1:n
-            if Rq[i, j] != 0
-                push!(pivs, j)
+_from_nemo_matrix(::Type{QQ}, M) = _from_fmpq_mat(M)
+_from_nemo_matrix(::Type{FpElem{p}}, M) where {p} = _from_nemo_fp_mat(M, Val(p))
+
+function _rref_pivots(R)
+    pivots = Int[]
+    @inbounds for i in 1:size(R, 1)
+        for j in 1:size(R, 2)
+            if !iszero(R[i, j])
+                push!(pivots, j)
                 break
             end
         end
     end
-
-    return pivots ? (Rq, Tuple(pivs)) : Rq
+    return Tuple(pivots)
 end
-
-_nemo_rank_qq_mat(M) = Nemo.rank(M)
 
 function _nemo_pivots_mat(M)
     _, R = Nemo.rref(M)
-    pivs = Int[]
-    m, n = size(R)
-    @inbounds for i in 1:m
-        for j in 1:n
-            if !iszero(R[i, j])
-                push!(pivs, j)
-                break
-            end
-        end
-    end
-    return Tuple(pivs)
+    return _rref_pivots(R)
 end
 
-function _nemo_nullspace_qq_mat(M)
-    _, N = Nemo.nullspace(M)
-    return _from_fmpq_mat(N)
+function _nemo_rref(A::AbstractMatrix{K}; pivots::Bool=true) where {K}
+    _, R = Nemo.rref(_nemo_matrix(A))
+    reduced = _from_nemo_matrix(K, R)
+    return pivots ? (reduced, _rref_pivots(reduced)) : reduced
 end
 
-function _nemo_rref(::QQField, A::AbstractMatrix{QQ}; pivots::Bool=true)
-    return _nemo_rref_qq_mat(_to_fmpq_mat(A); pivots=pivots)
-end
+_nemo_rank(A::AbstractMatrix) = Nemo.rank(_nemo_matrix(A))
 
-_nemo_rank(::QQField, A::AbstractMatrix{QQ}) = _nemo_rank_qq_mat(_to_fmpq_mat(A))
-
-function _nemo_nullspace(::QQField, A::AbstractMatrix{QQ})
-    return _nemo_nullspace_qq_mat(_to_fmpq_mat(A))
-end
-
-# Nemo-backed implementations for Fp (p > 3).
-function _nemo_rref_fp_mat(F::PrimeField, M; pivots::Bool=true)
-    p = F.p
-    p > 3 || error("nemo_rref: only for p > 3")
-    _, R = Nemo.rref(M)
-    Rf = _from_nemo_fp_mat(R, Val(p))
-
-    pivs = Int[]
-    m, n = size(Rf)
-    @inbounds for i in 1:m
-        for j in 1:n
-            if Rf[i, j].val != 0
-                push!(pivs, j)
-                break
-            end
-        end
-    end
-    return pivots ? (Rf, Tuple(pivs)) : Rf
-end
-
-function _nemo_rref(F::PrimeField, A::AbstractMatrix{FpElem{p}}; pivots::Bool=true) where {p}
-    p > 3 || error("nemo_rref: only for p > 3")
-    F.p == p || error("nemo_rref: field mismatch")
-    return _nemo_rref_fp_mat(F, _to_nemo_fp_mat(A); pivots=pivots)
-end
-
-function _nemo_rank_fp_mat(F::PrimeField, M)
-    p = F.p
-    p > 3 || error("nemo_rank: only for p > 3")
-    return Nemo.rank(M)
-end
-
-_nemo_rank(F::PrimeField, A::AbstractMatrix{FpElem{p}}) where {p} =
-    (p > 3 ? (F.p == p ? _nemo_rank_fp_mat(F, _to_nemo_fp_mat(A)) : error("nemo_rank: field mismatch")) :
-     error("nemo_rank: only for p > 3"))
-
-function _nemo_nullspace_fp_mat(F::PrimeField, M)
-    p = F.p
-    p > 3 || error("nemo_nullspace: only for p > 3")
-    _, N = Nemo.nullspace(M)
-    return _from_nemo_fp_mat(N, Val(p))
-end
-
-function _nemo_nullspace(F::PrimeField, A::AbstractMatrix{FpElem{p}}) where {p}
-    p > 3 || error("nemo_nullspace: only for p > 3")
-    F.p == p || error("nemo_nullspace: field mismatch")
-    M = _to_nemo_fp_mat(A)
-    return _nemo_nullspace_fp_mat(F, M)
-end
-
-@inline _nemo_matrix(::QQField, A::AbstractMatrix{QQ}) = _to_fmpq_mat(A)
-@inline function _nemo_matrix(F::PrimeField, A::AbstractMatrix{FpElem{p}}) where {p}
-    p > 3 || error("Nemo backend matrix conversion is only defined for p > 3")
-    F.p == p || error("Field mismatch for Nemo backend matrix conversion")
-    return _to_nemo_fp_mat(A)
+function _nemo_nullspace(A::AbstractMatrix{K}) where {K}
+    _, N = Nemo.nullspace(_nemo_matrix(A))
+    return _from_nemo_matrix(K, N)
 end

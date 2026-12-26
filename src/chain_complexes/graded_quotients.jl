@@ -1,6 +1,6 @@
 # Chain and cochain complexes supply the degree and select the two adjacent
 # differentials. Both use the same quotient once incoming and outgoing are known.
-abstract type _GradedQuotient{K} end
+abstract type _GradedQuotient{K} <: _CoefficientObject{K} end
 
 """
     HomologyData{K}
@@ -72,9 +72,8 @@ end
 Return homology in degree `s`. The two matrices are the incoming boundary
 from degree `s+1` and the outgoing boundary to degree `s-1`, respectively.
 """
-function homology_data(bd_next::AbstractMatrix{K}, bd_curr::AbstractMatrix{K}, s::Int;
-                       field::AbstractCoeffField=field_from_eltype(K)) where {K}
-    _check_field(K, field)
+function homology_data(bd_next::AbstractMatrix{K}, bd_curr::AbstractMatrix{K}, s::Int) where {K}
+    _check_field(K)
     return HomologyData(s, _differential_quotient(bd_next, bd_curr))
 end
 
@@ -123,8 +122,8 @@ goes from degree `s` to degree `s-1`. The boundary out of degree zero is
 zero. The last supplied matrix gives the boundaries in the last result.
 """
 function homology_data(boundaries::AbstractVector{<:AbstractMatrix{K}};
-                       field::AbstractCoeffField=field_from_eltype(K), threads::Bool=true) where {K}
-    _check_field(K, field)
+                       threads::Bool=true) where {K}
+    _check_field(K)
     dims = [size(d, 1) for d in boundaries]
     return _graded_range(HomologyData{K}, boundaries, dims, 1:length(boundaries), 0; threads)
 end

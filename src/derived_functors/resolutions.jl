@@ -17,11 +17,11 @@ module Resolutions
     using SparseArrays
     import Base.Threads
 
-    using ...CoreModules: AbstractCoeffField, ResolutionCache, ResolutionKey2, _resolution_key2,
-                          field_from_eltype, coeff_type,
+    using ...CoreModules: ResolutionCache, ResolutionKey2, _resolution_key2,
+                          _CoefficientObject,
                           ProjectiveResolutionPayload, InjectiveResolutionPayload
     using ...Options: ResolutionOptions
-    using ...Modules: PModule, PMorphism, _get_cover_cache
+    using ...Modules: PModule, PMorphism, zero_pmodule, _get_cover_cache
     using ...FiniteFringe: AbstractPoset, FinitePoset, FringeModule, Upset, cover_edges, is_subset,
                            leq, nvertices, poset_equal, upset_indices, downset_indices
     using ...AbelianCategories: kernel_with_inclusion, _KernelIncrementalEntry, _CokernelIncrementalEntry,
@@ -239,12 +239,9 @@ module Resolutions
     # Projective resolution (explicit summands + coefficient matrices)
     # ----------------------------
 
-    struct ProjectiveResolution{K}
+    struct ProjectiveResolution{K} <: _CoefficientObject{K}
         M::PModule{K}
-        # NOTE: PModule{K} is a UnionAll type (PModule{K,F,MatT} where
-        # F<:AbstractCoeffField and MatT<:AbstractMatrix{K}).
-        # Vector{PModule{K}} would reject natural vectors like Vector{PModule{K,field,Matrix{K}}}.
-        # Using Vector{<:PModule{K}} makes those natural vectors the canonical API.
+        # Accept vectors with concrete matrix storage and poset types.
         Pmods::Vector{<:PModule{K}}                  # P_0 .. P_L
         gens::Vector{Vector{Int}}                    # base vertex per summand (same order as summands)
         d_mor::Vector{<:PMorphism{K}}                # d_a : P_a -> P_{a-1}, a=1..L
@@ -295,7 +292,7 @@ module Resolutions
             kind=:projective_resolution,
             provenance=provenance(res),
             side=:projective,
-            field=res.M.field,
+            field=res.field,
             nvertices=nvertices(res.M.Q),
             degree_range=0:resolution_length(res),
             resolution_length=resolution_length(res),
@@ -1112,7 +1109,7 @@ module Resolutions
     This makes it possible to extract Bass-type multiplicity data (injective summands
     by vertex and cohomological degree) in a canonical, user-facing way.
     """
-    struct InjectiveResolution{K}
+    struct InjectiveResolution{K} <: _CoefficientObject{K}
         N::PModule{K}
         # Same UnionAll issue as ProjectiveResolution.Pmods.
         Emods::Vector{<:PModule{K}}       # E^0, E^1, ...
@@ -1190,7 +1187,7 @@ module Resolutions
             kind=:injective_resolution,
             provenance=provenance(res),
             side=:injective,
-            field=res.N.field,
+            field=res.field,
             nvertices=nvertices(res.N.Q),
             degree_range=0:resolution_length(res),
             resolution_length=resolution_length(res),
@@ -1622,7 +1619,7 @@ module Resolutions
             :projective_resolution,
             isempty(issues);
             side=:projective,
-            field=res.M.field,
+            field=res.field,
             nvertices=nverts,
             resolution_length=resolution_length(res),
             generator_counts=Tuple(length(g) for g in res.gens),
@@ -1695,7 +1692,7 @@ module Resolutions
             :injective_resolution,
             isempty(issues);
             side=:injective,
-            field=res.N.field,
+            field=res.field,
             nvertices=nverts,
             resolution_length=resolution_length(res),
             generator_counts=Tuple(length(g) for g in res.gens),
@@ -1889,7 +1886,7 @@ module Resolutions
             cols = act_dom[u]
             comps[u] = _gather_component_matrix(C, rows, cols)
         end
-        return PMorphism{K}(E, Ep, comps)
+        return PMorphism(E, Ep, comps)
     end
 
     # Solve for C (coefficients) such that Phi(C) o f = g, where Phi(C) is a morphism between
@@ -2010,7 +2007,7 @@ module Resolutions
         structure0 = _cached_downset_hom_structure(Q, dom_bases0, cod_bases0)
 
         rhs0_comps = [res_cod.iota0.comps[u] * g.comps[u] for u in 1:nvertices(Q)]
-        rhs0 = PMorphism{K}(g.dom, res_cod.Emods[1], rhs0_comps)
+        rhs0 = PMorphism(g.dom, res_cod.Emods[1], rhs0_comps)
 
         C0 = _solve_downset_postcompose_coeff(res_dom.iota0, rhs0,
                                             dom_bases0, cod_bases0,
@@ -2026,7 +2023,7 @@ module Resolutions
             structure = _cached_downset_hom_structure(Q, dom_bases, cod_bases)
 
             rhs_comps = [res_cod.d_mor[k].comps[u] * phis[k].comps[u] for u in 1:nvertices(Q)]
-            rhs = PMorphism{K}(res_dom.Emods[k], res_cod.Emods[k+1], rhs_comps)
+            rhs = PMorphism(res_dom.Emods[k], res_cod.Emods[k+1], rhs_comps)
 
             Ck = _solve_downset_postcompose_coeff(res_dom.d_mor[k], rhs,
                                                 dom_bases, cod_bases,
@@ -2056,15 +2053,6 @@ module Resolutions
     end
 
     # Pad a projective resolution with zeros so Ext(M,N; maxdeg=d) always has tmax=d.
-    function _zero_pmodule(Q::AbstractPoset, field::AbstractCoeffField)
-        K = coeff_type(field)
-        edge = Dict{Tuple{Int,Int},Matrix{K}}()
-        for (u,v) in cover_edges(Q)
-            edge[(u,v)] = zeros(K, 0, 0)
-        end
-        return PModule{K}(Q, zeros(Int, nvertices(Q)), edge)
-    end
-
     function _pad_projective_resolution!(res::ProjectiveResolution{K}, maxdeg::Int) where {K}
         L = length(res.Pmods) - 1
         if L >= maxdeg
@@ -2075,14 +2063,14 @@ module Resolutions
 
         for a in (L+1):maxdeg
             # Add P_a = 0 and an empty generator list.
-            push!(res.Pmods, _zero_pmodule(Q, res.M.field))
+            push!(res.Pmods, zero_pmodule(Q; field=res.field))
             push!(res.gens, Int[])
 
             # Add the zero differential d_a : P_a -> P_{a-1} as a PMorphism.
             dom = res.Pmods[a+1]   # P_a
             cod = res.Pmods[a]     # P_{a-1}
             comps = [zeros(K, cod.dims[v], dom.dims[v]) for v in 1:nvertices(Q)]
-            push!(res.d_mor, PMorphism{K}(dom, cod, comps))
+            push!(res.d_mor, PMorphism(dom, cod, comps))
 
             # Also pad the matrix-on-generators representation.
             cod_summands = length(res.gens[a])     # summands of P_{a-1}

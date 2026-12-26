@@ -43,7 +43,7 @@ function _slice_source_basis(b::SourceHomologyBasis,label,point,dimension,field,
         throw(ArgumentError("Source basis coefficients must belong to the declared exact field."))
     Z=K.(raw)
     for j in axes(Z,2)
-        check_source_chain(SourceChain(x,Z[:,j],d,p,field,:cycle,(;));throw=true)
+        check_source_chain(SourceChain(x,Z[:,j],d,p,:cycle,(;));throw=true)
     end
     active=[i for i in 1:counts[d+1] if _source_active(x,off[d+1]+i,p)]
     next=d+2>length(counts) ? Int[] : [i for i in 1:counts[d+2] if _source_active(x,off[d+2]+i,p)]
@@ -63,8 +63,8 @@ function _slice_source_map(a,b,A)
     nothing
 end
 
-function _slice_source_cycle(b::SourceHomologyBasis,data,coordinates,field)
-    c=SourceChain(b.source,vec(data.basis*coordinates),b.degree,data.point,field,:cycle,
+function _slice_source_cycle(b::SourceHomologyBasis,data,coordinates)
+    c=SourceChain(b.source,vec(data.basis*coordinates),b.degree,data.point,:cycle,
         (;choice=:slice_interval_basis,homology_basis=:verified,basis_identification=:supplied,
           source_equation=:checked,optimization=:none))
     check_source_chain(c;throw=true)
@@ -77,7 +77,7 @@ function _slice_source_filling(b::SourceHomologyBasis,data,difference,field)
     d<length(counts) || return nothing
     v=zeros(K,counts[d+1]);v[data.next]=coordinates
     _source_boundary(b.source,d,K)*v==difference || error("Source filling failed its boundary equation.")
-    c=SourceChain(b.source,v,d,data.point,field,:chain,(;choice=:verified_boundary_filling))
+    c=SourceChain(b.source,v,d,data.point,:chain,(;choice=:verified_boundary_filling))
     check_source_chain(c;throw=true)
     c
 end

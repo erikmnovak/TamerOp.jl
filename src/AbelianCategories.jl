@@ -891,9 +891,9 @@ function _kernel_with_inclusion_cached(
     end
 
     storeK = CoverEdgeMapStore{K,OutMatT}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-    Kmod = PModule{K}(M.Q, K_dims, storeK)
+    Kmod = PModule(M.Q, K_dims, storeK)
 
-    iota = PMorphism{K}(Kmod, M, [basisK[i] for i in 1:n])
+    iota = PMorphism(Kmod, M, [basisK[i] for i in 1:n])
     return Kmod, iota
 end
 
@@ -1093,7 +1093,7 @@ function _image_with_inclusion_cached(f::PMorphism{K}, cc::CoverCache) where {K}
     end
 
     storeIm = CoverEdgeMapStore{K,OutMatT}(preds, succs, maps_from_pred, maps_to_succ, storeN.nedges)
-    Im = PModule{K}(Q, dims, storeIm)
+    Im = PModule(Q, dims, storeIm)
 
     iota = PMorphism(Im, N, [bases[i] for i in 1:n])
     return Im, iota
@@ -1511,7 +1511,7 @@ function _cokernel_module_cached(
     end
 
     storeC = CoverEdgeMapStore{K,OutMatT}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-    Cmod = PModule{K}(Q, Cdims, storeC)
+    Cmod = PModule(Q, Cdims, storeC)
     q = PMorphism(E, Cmod, qcomps)
     return Cmod, q
 end
@@ -1718,7 +1718,7 @@ function _difference_morphism(f::PMorphism{K}, g::PMorphism{K}) where {K}
         error("need parallel morphisms with the same domain and codomain")
     end
     comps = Matrix{K}[f.comps[i] - g.comps[i] for i in 1:nvertices(f.dom.Q)]
-    return PMorphism{K}(f.dom, f.cod, comps)
+    return PMorphism(f.dom, f.cod, comps)
 end
 
 """
@@ -1926,8 +1926,7 @@ Best practice:
 - use this predicate for contract checks and algorithm guards,
 - do not infer anything stronger than pointwise zero from it.
 """
-function is_zero_morphism(f::PMorphism{K}) where {K}
-    field = f.dom.field
+function is_zero_morphism(f::PMorphism)
     for A in f.comps
         iszero(A) || return false
     end
@@ -2357,7 +2356,6 @@ function _pushout_same_map(
     phi_comps = Vector{Matrix{K}}(undef, n)
     in1_comps = Vector{Matrix{K}}(undef, n)
     in2_comps = Vector{Matrix{K}}(undef, n)
-    field = B.field
     @inbounds for u in 1:n
         b = B.dims[u]
         c = Cok.dims[u]
@@ -2375,10 +2373,10 @@ function _pushout_same_map(
         in2_comps[u] = copy(view(qu, :, b + 1:2b))
     end
 
-    q = PMorphism{K}(S, P, q_comps)
-    phi = PMorphism{K}(A, S, phi_comps)
-    in1 = PMorphism{K}(B, P, in1_comps)
-    in2 = PMorphism{K}(B, P, in2_comps)
+    q = PMorphism(S, P, q_comps)
+    phi = PMorphism(A, S, phi_comps)
+    in1 = PMorphism(B, P, in1_comps)
+    in2 = PMorphism(B, P, in2_comps)
     return P, in1, in2, q, phi
 end
 
@@ -2422,10 +2420,10 @@ function _pullback_same_map(
         pr2_comps[u] = copy(view(iu, a + 1:2a, :))
     end
 
-    iota = PMorphism{K}(P, S, iota_comps)
-    psi = PMorphism{K}(S, B, psi_comps)
-    pr1 = PMorphism{K}(P, A, pr1_comps)
-    pr2 = PMorphism{K}(P, A, pr2_comps)
+    iota = PMorphism(P, S, iota_comps)
+    psi = PMorphism(S, B, psi_comps)
+    pr1 = PMorphism(P, A, pr1_comps)
+    pr2 = PMorphism(P, A, pr2_comps)
     return P, pr1, pr2, iota, psi
 end
 
@@ -2457,8 +2455,8 @@ User code should call `pushout`.
         inB_comps[u] = copy(view(qu, :, 1:b))
         inC_comps[u] = copy(view(qu, :, (b + 1):(b + c)))
     end
-    inB = PMorphism{K}(B, P, inB_comps)
-    inC = PMorphism{K}(C, P, inC_comps)
+    inB = PMorphism(B, P, inB_comps)
+    inC = PMorphism(C, P, inC_comps)
     return P, inB, inC, q, phi
 end
 
@@ -2490,8 +2488,8 @@ User code should call `pullback`.
         prB_comps[u] = copy(view(iu, 1:b, :))
         prC_comps[u] = copy(view(iu, (b + 1):(b + c), :))
     end
-    prB = PMorphism{K}(P, B, prB_comps)
-    prC = PMorphism{K}(P, C, prC_comps)
+    prB = PMorphism(P, B, prB_comps)
+    prC = PMorphism(P, C, prC_comps)
     return P, prB, prC, iota, psi
 end
 
@@ -2739,9 +2737,9 @@ function _pushout_cokernel_module(
     end
 
     storeC = CoverEdgeMapStore{K,OutMatT}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-    Cmod = PModule{K}(Q, Cdims, storeC)
+    Cmod = PModule(Q, Cdims, storeC)
     q = PMorphism(S, Cmod, qcomps)
-    phi = PMorphism{K}(A, S, phi_comps)
+    phi = PMorphism(A, S, phi_comps)
     return S, Cmod, q, phi
 end
 
@@ -2881,9 +2879,9 @@ function _pullback_kernel_with_inclusion(
     end
 
     storeK = CoverEdgeMapStore{K,OutMatT}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-    Kmod = PModule{K}(Q, K_dims, storeK)
-    iota = PMorphism{K}(Kmod, S, basisK)
-    psi = PMorphism{K}(S, D, psi_comps)
+    Kmod = PModule(Q, K_dims, storeK)
+    iota = PMorphism(Kmod, S, basisK)
+    psi = PMorphism(S, D, psi_comps)
     return S, Kmod, iota, psi
 end
 
@@ -3430,7 +3428,7 @@ function _induced_map_to_kernel(g::PMorphism{K},
         rhs = g.comps[u] * kA.comps[u]  # B_u x dim kerA_u
         comps[u] = FieldLinAlg.solve_fullcolumn(kB.comps[u], rhs)  # dim kerB_u x dim kerA_u
     end
-    return PMorphism{K}(Kdom, Kcod, comps)
+    return PMorphism(Kdom, Kcod, comps)
 end
 
 """
@@ -3461,7 +3459,7 @@ function _induced_map_from_cokernel(h::PMorphism{K},
         rhs = qB.comps[u] * h.comps[u]  # cokerB_u x A_u
         comps[u] = rhs * rinv           # cokerB_u x cokerA_u
     end
-    return PMorphism{K}(Cdom, Ccod, comps)
+    return PMorphism(Cdom, Ccod, comps)
 end
 
 """
@@ -3655,7 +3653,6 @@ function _check_commutative_square(g1::PMorphism{K}, f1::PMorphism{K},
     @assert f2.cod === g2.dom
     @assert f1.dom === f2.dom
     @assert g1.cod === g2.cod
-    field = f1.dom.field
     for u in 1:nvertices(Q)
         left = g1.comps[u] * f1.comps[u]
         right = g2.comps[u] * f2.comps[u]
@@ -3778,7 +3775,7 @@ function snake_lemma(top::ShortExactSequence{K},
         # Project to coker(fA): qA : A' -> CokA
         delta_comps[u] = qA.comps[u] * Ap  # CokA_u x kdim
     end
-    delta = PMorphism{K}(KerC, CokA, delta_comps)
+    delta = PMorphism(KerC, CokA, delta_comps)
 
     return SnakeLemmaResult{K}(kerA, kerB, kerC, cokA, cokB, cokC, k1, k2, delta, c1, c2)
 end
@@ -4001,7 +3998,7 @@ function _direct_sum_many_with_maps(mods::AbstractVector{<:PModule{K}}) where {K
         end
 
         store = CoverEdgeMapStore{K,Matrix{K}}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-        S = PModule{K}(Q, Sdims, store)
+        S = PModule(Q, Sdims, store)
     else
         # Fallback: keyed access (still O(|E|), but slower).
         edge_maps = Dict{Tuple{Int,Int}, Matrix{K}}()
@@ -4048,8 +4045,8 @@ function _direct_sum_many_with_maps(mods::AbstractVector{<:PModule{K}}) where {K
             inj_comps[u] = Iu
             proj_comps[u] = Pu
         end
-        push!(injections, PMorphism{K}(mods[i], S, inj_comps))
-        push!(projections, PMorphism{K}(S, mods[i], proj_comps))
+        push!(injections, PMorphism(mods[i], S, inj_comps))
+        push!(projections, PMorphism(S, mods[i], proj_comps))
     end
 
     return S, injections, projections

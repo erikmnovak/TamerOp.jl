@@ -206,6 +206,19 @@ using .CoeffFields: AbstractCoeffField, QQ, QQField, PrimeField,
     F2, F3, Fp, coeff_type, coerce, FpElem, field_from_eltype, _check_field, _scalar_field,
     eye, zeros, ones, rand
 
+# K is the single source of coefficient information, including for objects
+# with no entries. Keep field inspection independent of the storage layout.
+abstract type _CoefficientObject{K} end
+
+@inline _coefficient_property(x, name::Symbol, ::Type{K}) where {K} =
+    name === :field ? field_from_eltype(K) : getfield(x, name)
+
+@inline Base.getproperty(x::_CoefficientObject{K}, name::Symbol) where {K} =
+    _coefficient_property(x, name, K)
+
+Base.propertynames(x::_CoefficientObject, private::Bool=false) =
+    (fieldnames(typeof(x))..., :field)
+
 """
     BackendMatrix{K}
 

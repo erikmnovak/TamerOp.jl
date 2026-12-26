@@ -1017,12 +1017,12 @@ function _cover_store_layout(Q::AbstractPoset)
 end
 
 function _build_product_projection_pair_dense(
-    M1::PModule{K,F1,MatT1},
-    M2::PModule{K,F2,MatT2},
+    M1::PModule{K,MatT1},
+    M2::PModule{K,MatT2},
     Pprod::FinitePoset,
     P1::FinitePoset,
     P2::FinitePoset,
-) where {K,F1,F2,MatT1<:AbstractMatrix{K},MatT2<:AbstractMatrix{K}}
+) where {K,MatT1<:AbstractMatrix{K},MatT2<:AbstractMatrix{K}}
     n1, n2 = P1.n, P2.n
     n = n1 * n2
     dims1 = Vector{Int}(undef, n)
@@ -1077,16 +1077,16 @@ function _build_product_projection_pair_dense(
     store1 = CoverEdgeMapStore{K,MatT1}(preds, succs, maps_from_pred1, maps_to_succ1, nedges)
     store2 = CoverEdgeMapStore{K,MatT2}(preds, succs, maps_from_pred2, maps_to_succ2, nedges)
     return (
-        PModule{K}(Pprod, dims1, store1),
-        PModule{K}(Pprod, dims2, store2),
+        PModule(Pprod, dims1, store1),
+        PModule(Pprod, dims2, store2),
     )
 end
 
 function _build_product_projection_pair_structured(
-    M1::PModule{K,F1,MatT1},
-    M2::PModule{K,F2,MatT2},
+    M1::PModule{K,MatT1},
+    M2::PModule{K,MatT2},
     Pprod::ProductPoset,
-) where {K,F1,F2,MatT1<:AbstractMatrix{K},MatT2<:AbstractMatrix{K}}
+) where {K,MatT1<:AbstractMatrix{K},MatT2<:AbstractMatrix{K}}
     P1 = Pprod.P1
     P2 = Pprod.P2
     n1, n2 = nvertices(P1), nvertices(P2)
@@ -1143,18 +1143,18 @@ function _build_product_projection_pair_structured(
     store1 = CoverEdgeMapStore{K,MatT1}(preds, succs, maps_from_pred1, maps_to_succ1, nedges)
     store2 = CoverEdgeMapStore{K,MatT2}(preds, succs, maps_from_pred2, maps_to_succ2, nedges)
     return (
-        PModule{K}(Pprod, dims1, store1),
-        PModule{K}(Pprod, dims2, store2),
+        PModule(Pprod, dims1, store1),
+        PModule(Pprod, dims2, store2),
     )
 end
 
 function _pullback_product_projection_dense(
-    M::PModule{K,F,MatT},
+    M::PModule{K,MatT},
     Pprod::FinitePoset,
     P1::FinitePoset,
     P2::FinitePoset,
     kind::Int,
-) where {K,F,MatT<:AbstractMatrix{K}}
+) where {K,MatT<:AbstractMatrix{K}}
     n1, n2 = P1.n, P2.n
     n = n1 * n2
     dims_out = Vector{Int}(undef, n)
@@ -1199,28 +1199,28 @@ function _pullback_product_projection_dense(
     end
     nedges = sum(length, succs; init=0)
     store = CoverEdgeMapStore{K,MatT}(preds, succs, maps_from_pred, maps_to_succ, nedges)
-    return PModule{K}(Pprod, dims_out, store)
+    return PModule(Pprod, dims_out, store)
 end
 
 function _pullback_to_product_pr1(
-    M::PModule{K,F,MatT},
+    M::PModule{K,MatT},
     Pprod::FinitePoset,
     P1::FinitePoset,
     P2::FinitePoset,
     C1,
     C2,
-) where {K,F,MatT<:AbstractMatrix{K}}
+) where {K,MatT<:AbstractMatrix{K}}
     return _pullback_product_projection_dense(M, Pprod, P1, P2, 1)
 end
 
 function _pullback_to_product_pr2(
-    M::PModule{K,F,MatT},
+    M::PModule{K,MatT},
     Pprod::FinitePoset,
     P1::FinitePoset,
     P2::FinitePoset,
     C1,
     C2,
-) where {K,F,MatT<:AbstractMatrix{K}}
+) where {K,MatT<:AbstractMatrix{K}}
     return _pullback_product_projection_dense(M, Pprod, P1, P2, 2)
 end
 
@@ -1245,9 +1245,9 @@ end
 
 function _pullback_product_projection_structured(
     pi::EncodingMap,
-    M::PModule{K,F,MatT},
+    M::PModule{K,MatT},
     kind::Int,
-) where {K,F,MatT<:AbstractMatrix{K}}
+) where {K,MatT<:AbstractMatrix{K}}
     Q = pi.Q::ProductPoset
     n1 = nvertices(Q.P1)
     n2 = nvertices(Q.P2)
@@ -1294,7 +1294,7 @@ function _pullback_product_projection_structured(
     end
     nedges = sum(length, succs; init=0)
     store = CoverEdgeMapStore{K,MatT}(preds, succs, maps_from_pred, maps_to_succ, nedges)
-    return PModule{K}(Q, dims_out, store)
+    return PModule(Q, dims_out, store)
 end
 
 """
@@ -1416,7 +1416,7 @@ end
 # The order and vertex numbering have already been compared.
 function _rebase_translation(M::PModule{K}, P) where {K}
     M.Q === P && return M
-    return PModule{K}(P, M.dims, M.edge_maps)
+    return PModule(P, M.dims, M.edge_maps)
 end
 
 function _has_product_kernel(P, P1, P2)
@@ -1626,13 +1626,13 @@ function _densify_module_if_needed(M::PModule{K}) where {K}
         return M
     end
     Pd = FinitePoset(leq_matrix(P); check=false)
-    return PModule{K}(Pd, M.dims, M.edge_maps)
+    return PModule(Pd, M.dims, M.edge_maps)
 end
 
 function _coerce_hom_modules_to_same_poset(M::PModule{K}, N::PModule{K}) where {K}
     M.Q === N.Q && return M, N
     poset_equal(M.Q, N.Q) || error("hom_common_refinement: translated modules landed on non-equal posets.")
-    return M, PModule{K}(M.Q, N.dims, N.edge_maps)
+    return M, PModule(M.Q, N.dims, N.edge_maps)
 end
 
 function _ensure_common_refinement_translation!(H::CommonRefinementHomSpace{K}) where {K}
@@ -2066,7 +2066,7 @@ function hom_common_refinement(
     end
     if nvertices(P1) == nvertices(P2) && poset_equal(P1, P2)
         M1d = _densify_module_if_needed(M1)
-        M2b = PModule{K}(M1d.Q, M2.dims, M2.edge_maps)
+        M2b = PModule(M1d.Q, M2.dims, M2.edge_maps)
         return Hom(M1d, M2b)
     end
     method == :product || error("hom_common_refinement: only method=:product is implemented.")
@@ -2109,7 +2109,7 @@ function hom_dim_common_refinement(
     end
     if nvertices(P1) == nvertices(P2) && poset_equal(P1, P2)
         M1d = _densify_module_if_needed(M1)
-        M2b = PModule{K}(M1d.Q, M2.dims, M2.edge_maps)
+        M2b = PModule(M1d.Q, M2.dims, M2.edge_maps)
         return DerivedFunctors.dim(Hom(M1d, M2b))
     end
     method == :product || error("hom_dim_common_refinement: only method=:product is implemented.")
@@ -2908,7 +2908,7 @@ function _left_kan_data(pi::EncodingMap, M::PModule{K};
     end
 
     store_out = _cover_store_from_succ_maps(K, plan.predsP, plan.succsP, plan.pred_slotsP, maps_to_succP)
-    Mout = PModule{K}(P, dimV, store_out)
+    Mout = PModule(P, dimV, store_out)
     data = LeftKanData(offsets, dimS, W, L, dimV)
     return _translation_cache_set!(cache, cache_key, (Mout, data))
 end
@@ -3540,7 +3540,7 @@ function _right_kan_data(pi::EncodingMap, M::PModule{K};
     end
 
     store_out = _cover_store_from_succ_maps(K, plan.predsP, plan.succsP, plan.pred_slotsP, maps_to_succP)
-    Mout = PModule{K}(P, dimV, store_out)
+    Mout = PModule(P, dimV, store_out)
     data = RightKanData(offsets, dimS, Ksec, L, dimV)
     return _translation_cache_set!(cache, cache_key, (Mout, data))
 end

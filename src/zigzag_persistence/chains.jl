@@ -1,12 +1,11 @@
 # Homological chain complexes and checked simplicial additions/deletions.
-struct ZigzagComplex{K,F}
+struct ZigzagComplex{K} <: _CoefficientObject{K}
     dims::Vector{Int}
     boundaries::Vector{Matrix{K}}
     labels::Vector{Vector{Int}}
-    field::F
 end
 
-function ZigzagComplex(dims,boundaries;field=F2(),labels=nothing,
+function ZigzagComplex(dims,boundaries;field=_matrix_field(boundaries),labels=nothing,
                        budget::ZigzagBudget=ZigzagBudget())
     _exact_field(field)
     isempty(dims) && throw(ArgumentError("a chain complex must include degree zero"))
@@ -34,15 +33,14 @@ function ZigzagComplex(dims,boundaries;field=F2(),labels=nothing,
     for d in 2:length(bs)
         all(iszero,bs[d-1]*bs[d]) || throw(ArgumentError("consecutive boundaries do not compose to zero in degree $d"))
     end
-    ZigzagComplex{K,typeof(field)}(dd,bs,labs,field)
+    ZigzagComplex{K}(dd,bs,labs)
 end
 dimensions(C::ZigzagComplex)=copy(C.dims)
-field(C::ZigzagComplex)=C.field
 describe(C::ZigzagComplex)=(kind=:zigzag_chain_complex,dimensions=Tuple(C.dims),field=C.field,grading=:homological)
 Base.show(io::IO,C::ZigzagComplex)=print(io,"ZigzagComplex(",Tuple(C.dims),", ",C.field,")")
 function check_zigzag(C::ZigzagComplex;throw::Bool=false,budget::ZigzagBudget=ZigzagBudget())
     _validation(throw) do
-        ZigzagComplex(C.dims,C.boundaries;field=C.field,labels=C.labels,budget)
+        ZigzagComplex(C.dims,C.boundaries;labels=C.labels,budget)
     end
 end
 _dim(C::ZigzagComplex,d)=0<=d<length(C.dims) ? C.dims[d+1] : 0
@@ -72,14 +70,14 @@ function _chain_persistence(complexes,maps,directions,degree,times,reps,budget,s
     length(maps)==n-1 || throw(ArgumentError("one chain map is required per adjacent pair"))
     F=field(first(complexes)); K=coeff_type(F)
     all(C->field(C)==F,complexes) || throw(ArgumentError("all chain complexes must use the same field"))
-    cs=ZigzagComplex{K,typeof(F)}[]
+    cs=ZigzagComplex{K}[]
     entries=big(0); cells=big(0)
     for C in complexes
         cells+=sum(big,C.dims)
         _bound(cells,budget.max_cells,"total chain cells")
         entries+=sum((big(length(B)) for B in C.boundaries);init=big(0))
         _bound(entries,budget.max_matrix_entries,"retained chain entries")
-        push!(cs,ZigzagComplex(C.dims,C.boundaries;field=F,labels=C.labels,budget))
+        push!(cs,ZigzagComplex(C.dims,C.boundaries;labels=C.labels,budget))
     end
     ms=Vector{Matrix{K}}[]
     for e in eachindex(maps)
@@ -109,7 +107,7 @@ function _chain_persistence(complexes,maps,directions,degree,times,reps,budget,s
         A=degree<length(ms[e]) ? ms[e][degree+1] : zeros(K,_dim(cs[t],degree),_dim(cs[s],degree))
         push!(induced,ChainComplexes.induced_map_on_homology(hs[s],hs[t],A))
     end
-    z=ZigzagModule([H.dimH for H in hs],induced;directions=dirs,field=F,times=ts,budget)
+    z=ZigzagModule([H.dimH for H in hs],induced;directions=dirs,times=ts,budget)
     # Chain data and source identities are opt-in together with representatives.
     source=reps ? _ChainSource(cs,ms,hs,degree,simplices) : (degree=degree,)
     _decompose(z,reps,budget,source)
@@ -209,7 +207,7 @@ function zigzag_persistence(events::AbstractVector{<:ZigzagEvent};initial=Vector
     grouped=[[[collect(s) for s in state if length(s)==d+1] for d in 0:maxdegree] for state in states]
     allcells=sort!(unique([s for state in states for s in state]);by=s->(length(s),s))
     ids=Dict(s=>i for (i,s) in enumerate(allcells)); K=coeff_type(field)
-    cs=ZigzagComplex{K,typeof(field)}[]; entries=big(0)
+    cs=ZigzagComplex{K}[]; entries=big(0)
     for groups in grouped
         dims=length.(groups); bs=Matrix{K}[]
         _bound(maximum(dims),budget.max_dimension,"chain dimension")
@@ -223,7 +221,7 @@ function zigzag_persistence(events::AbstractVector{<:ZigzagEvent};initial=Vector
             push!(bs,B)
         end
         labels=[[ids[Tuple(s)] for s in group] for group in groups]
-        push!(cs,ZigzagComplex(dims,bs;field,labels,budget))
+        push!(cs,ZigzagComplex(dims,bs;labels,budget))
     end
     maps=Vector{Matrix{K}}[]
     for e in eachindex(events)

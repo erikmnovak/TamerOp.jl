@@ -3,7 +3,7 @@ function _a54_visual_sum(nx,ny,supports;field=CM.QQField(),axes=(collect(0:nx-1)
     P=FF.ProductOfChainsPoset((nx,ny));K=CM.coeff_type(field)
     active=[findall(s->q in s,supports) for q in 1:nx*ny]
     maps=Dict{Tuple{Int,Int},Matrix{K}}(e=>K[i==j for i in active[e[2]],j in active[e[1]]] for e in FF.cover_edges(P))
-    M=MD.PModule{K}(P,length.(active),maps;field)
+    M=MD.PModule{K}(P,length.(active),maps)
     grid=TamerOp.EncodingCore.GridEncodingMap(P,axes)
     TamerOp.EncodingResult(P,M,grid)
 end
@@ -66,7 +66,7 @@ end
         K=CM.coeff_type(field);p=field isa CM.QQField ? 3 : field.p
         P=FF.ProductOfChainsPoset((2,2))
         N=MD.PModule{K}(P,[0,1,1,2],Dict((1,2)=>zeros(K,1,0),(1,3)=>zeros(K,1,0),
-            (2,4)=>reshape(K[1,0],2,1),(3,4)=>reshape(K[1,p],2,1));field)
+            (2,4)=>reshape(K[1,0],2,1),(3,4)=>reshape(K[1,p],2,1)))
         r=I.boundary_zigzag(N,EC.GridEncodingMap(P,([0,1],[0,1]));vertices=[2,3,4])
         @test I.generalized_rank(r)==(field isa CM.QQField ? 0 : 1)
     end
@@ -80,7 +80,7 @@ end
         maps[5,6]=maps[5,8]=reshape(K[0,1],2,1)
         maps[7,8]=reshape(K[1,1],2,1)
         maps[6,9]=maps[8,9]=Matrix{K}(LinearAlgebra.I,2,2)
-        M=MD.PModule{K}(P,dims,maps;field)
+        M=MD.PModule{K}(P,dims,maps)
         witness=I.boundary_zigzag(M,EC.GridEncodingMap(P,([0,1,2],[0,1,2]));vertices=[3,5,6,7,8,9])
         @test I.boundary_path(witness).vertices==[3,6,5,8,7,9]
         @test I.boundary_bars(witness)==[(1,2,1),(2,4,1),(4,6,1),(6,6,1)]

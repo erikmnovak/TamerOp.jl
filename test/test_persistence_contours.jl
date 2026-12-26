@@ -131,7 +131,7 @@ end
         coords=collect(Iterators.product(0:2,0:2))[:]
         supports=[[(0<=x<2 && 1<=y<3),(1<=x<3 && 0<=y<2)] for (x,y) in coords]
         active=[findall(s) for s in supports]
-        M=MD.PModule{K}(Q,length.(active),Dict((u,v)=>K[i==j for i in active[v],j in active[u]] for (u,v) in FF.cover_edges(Q));field=F)
+        M=MD.PModule{K}(Q,length.(active),Dict((u,v)=>K[i==j for i in active[v],j in active[u]] for (u,v) in FF.cover_edges(Q)))
         A=PC.BivariateInterval([(0,1)],[(2,1),(0,3)];field=F)
         B=PC.BivariateInterval([(1,0)],[(3,0),(1,2)];field=F)
         @test PC.shift_dimension(A;shift=(1,1)).value+PC.shift_dimension(B;shift=(1,1)).value==2
@@ -163,7 +163,7 @@ end
         @test_throws ArgumentError PC.BivariateInterval(M;axes=([0,1,2,3],[0,1,2,3]))
         @test_throws ArgumentError TamerOp.stable_rank([A,B])
         dims=Int[s[1] for s in supports]
-        N=MD.PModule{K}(Q,dims,Dict((u,v)=>ones(K,dims[v],dims[u]) for (u,v) in FF.cover_edges(Q));field=F)
+        N=MD.PModule{K}(Q,dims,Dict((u,v)=>ones(K,dims[v],dims[u]) for (u,v) in FF.cover_edges(Q)))
         enc=TamerOp.Results.EncodingResult(Q,N,nothing)
         curve=TamerOp.stable_rank(enc;axes=([0,1,2,3],[0,1,2,3]),contour=PC.LinearContour((1,0)))
         # One-parameter interval of length 2: one generator until death at 2.

@@ -9,7 +9,7 @@ function _a85_rectangles(;field=FIELD_QQ)
     modules=map(rectangles) do (lo,hi)
         active=[lo[1]<=x<hi[1] && lo[2]<=y<hi[2] for y in xs for x in xs]
         dims=Int.(active)
-        MD.PModule{K}(P,dims,Dict((a,b)=>fill(one(K),dims[b],dims[a]) for (a,b) in FF.cover_edges(P));field)
+        MD.PModule{K}(P,dims,Dict((a,b)=>fill(one(K),dims[b],dims[a]) for (a,b) in FF.cover_edges(P)))
     end
     M,N=MD.direct_sum(modules[1],modules[2]),modules[3]
     return RES.EncodingResult(P,M,pi),RES.EncodingResult(P,N,pi)

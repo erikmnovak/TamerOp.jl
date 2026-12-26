@@ -123,7 +123,7 @@ function _input(M,b)
     check_module_functoriality(M;throw=true)
 end
 function _snapshot(M::PModule{K}) where K
-    PModule{K}(M.Q,copy(M.dims),Dict(e=>Matrix{K}(A) for (e,A) in M.edge_maps);field=M.field)
+    PModule{K}(M.Q,copy(M.dims),Dict(e=>Matrix{K}(A) for (e,A) in M.edge_maps))
 end
 _mass(z,d)=sum((a*x for (a,x) in zip(z.mass,d));init=zero(QQ))
 _degree(z,d)=sum((a*x for (a,x) in zip(z.degree,d));init=zero(QQ))

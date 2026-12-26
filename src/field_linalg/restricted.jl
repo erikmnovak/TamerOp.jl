@@ -1,32 +1,18 @@
 # Restricted operations share the ordinary field checks, including when
 # row or column selections are empty. Keep sparse restrictions sparse.
-rank_restricted(A::AbstractMatrix, rows, cols; kwargs...) =
-    rank_restricted(_field(A), A, rows, cols; kwargs...)
-nullspace_restricted(A::AbstractMatrix, rows, cols; kwargs...) =
-    nullspace_restricted(_field(A), A, rows, cols; kwargs...)
-solve_fullcolumn_restricted(A::AbstractMatrix, rows, cols, Y; kwargs...) =
-    solve_fullcolumn_restricted(_field(A), A, rows, cols, Y; kwargs...)
-
-rank_restricted_words(A::AbstractMatrix, rows, cols, nr, nc; kwargs...) =
-    rank_restricted_words(_field(A), A, rows, cols, nr, nc; kwargs...)
-colspace_restricted_words(A::AbstractMatrix, rows, cols, nr, nc; kwargs...) =
-    colspace_restricted_words(_field(A), A, rows, cols, nr, nc; kwargs...)
-solve_fullcolumn_restricted_words(B::AbstractMatrix, Y, rows, cols, nr, nc; kwargs...) =
-    solve_fullcolumn_restricted_words(_field(B), B, Y, rows, cols, nr, nc; kwargs...)
-
-function rank_restricted(field::AbstractCoeffField, A::AbstractMatrix,
+function rank_restricted(A::AbstractMatrix,
                          rows::AbstractVector{Int}, cols::AbstractVector{Int};
-                         backend::Symbol=:auto, kwargs...)
-    _check_input(field, A, backend)
-    return _rank_restricted(field, A, rows, cols; backend, kwargs...)
+                         backend::Symbol=:auto, check::Bool=false)
+    _check_input(A, backend)
+    return _rank_restricted(A, rows, cols; backend, check)
 end
 
-function _rank_restricted(field::AbstractCoeffField, A::SparseMatrixCSC{K,Int},
+function _rank_restricted(A::SparseMatrixCSC{K,Int},
                           rows::AbstractVector{Int}, cols::AbstractVector{Int};
                           backend::Symbol=:auto, check::Bool=false) where {K}
     nr, nc = length(rows), length(cols)
     (nr == 0 || nc == 0) && return 0
-    if _is_tiny_matrix_dims(nr, nc) && !(field isa PrimeField && field.p > 3)
+    if _is_tiny_matrix_dims(nr, nc) && (K === QQ || K === FpElem{2} || K === FpElem{3})
         return rank(Matrix(_sparse_extract_restricted(A, rows, cols; check)); backend)
     end
     K === FpElem{2} && return _rank_restricted_f2(A, rows, cols; check)
@@ -67,7 +53,7 @@ function _sparse_extract_restricted(A::SparseMatrixCSC{K,Int}, rows, cols; check
     return sparse(I, J, V, nr, nc)
 end
 
-function _rank_restricted(field::AbstractCoeffField, A::AbstractMatrix,
+function _rank_restricted(A::AbstractMatrix,
                           rows::AbstractVector{Int}, cols::AbstractVector{Int};
                           backend::Symbol=:auto, check::Bool=false)
     nr = length(rows)
@@ -75,7 +61,7 @@ function _rank_restricted(field::AbstractCoeffField, A::AbstractMatrix,
     if nr == 0 || nc == 0
         return 0
     end
-    return rank(field, view(A, rows, cols); backend)
+    return rank(view(A, rows, cols); backend)
 end
 
 @inline function _active_words_nonempty(words::AbstractVector{UInt64})::Bool
@@ -139,8 +125,7 @@ function _decode_selected_cols_from_words(col_words::AbstractVector{UInt64},
     return out
 end
 
-function _rank_restricted_words_small_dense(field::AbstractCoeffField,
-                                            A::AbstractMatrix,
+function _rank_restricted_words_small_dense(A::AbstractMatrix,
                                             row_words::AbstractVector{UInt64},
                                             col_words::AbstractVector{UInt64},
                                             nr::Int,
@@ -148,10 +133,10 @@ function _rank_restricted_words_small_dense(field::AbstractCoeffField,
                                             nrows::Int,
                                             ncols::Int;
                                             backend::Symbol=:auto,
-                                            kwargs...)
+                                            check::Bool=false)
     rows = _decode_words_to_indices_small(row_words, nrows, nr)
     cols = _decode_words_to_indices_small(col_words, ncols, nc)
-    return rank_restricted(field, A, rows, cols; backend=backend, kwargs...)
+    return rank_restricted(A, rows, cols; backend, check)
 end
 
 function _materialize_restricted_dense_from_words(A::AbstractMatrix{T},
@@ -235,7 +220,7 @@ function _rank_restricted_words_nemo_qq(A::AbstractMatrix{QQ},
             w &= w - 1
         end
     end
-    return _nemo_rank_qq_mat(M)
+    return Nemo.rank(M)
 end
 
 function _build_row_locator_from_words(row_words::AbstractVector{UInt64},
@@ -312,7 +297,7 @@ function _rank_restricted_sparse_words_nemo_qq(A::SparseMatrixCSC{QQ,Int},
             w &= w - UInt64(1)
         end
     end
-    return _nemo_rank_qq_mat(M)
+    return Nemo.rank(M)
 end
 
 function _decode_words_to_indices(words::AbstractVector{UInt64}, nmax::Int)
@@ -330,8 +315,7 @@ function _decode_words_to_indices(words::AbstractVector{UInt64}, nmax::Int)
     return out
 end
 
-function rank_restricted_words(field::AbstractCoeffField,
-                               A::AbstractMatrix,
+function rank_restricted_words(A::AbstractMatrix,
                                row_words::AbstractVector{UInt64},
                                col_words::AbstractVector{UInt64},
                                nr::Int,
@@ -339,29 +323,26 @@ function rank_restricted_words(field::AbstractCoeffField,
                                nrows::Int=size(A, 1),
                                ncols::Int=size(A, 2),
                                backend::Symbol=:auto,
-                               kwargs...)
-    _check_input(field, A, backend)
+                               check::Bool=false)
+    _check_input(A, backend)
     if nr == 0 || nc == 0 || !_active_words_nonempty(row_words) || !_active_words_nonempty(col_words)
         return 0
     end
     if A isa SparseMatrixCSC
         rows = _decode_words_to_indices(row_words, nrows)
         cols = _decode_words_to_indices(col_words, ncols)
-        return rank_restricted(field, A, rows, cols; backend=backend, kwargs...)
+        return rank_restricted(A, rows, cols; backend, check)
     end
     if _small_words_mask_regime(row_words, col_words, nr, nc)
-        return _rank_restricted_words_small_dense(field, A, row_words, col_words,
+        return _rank_restricted_words_small_dense(A, row_words, col_words,
                                                   nr, nc, nrows, ncols;
-                                                  backend=backend, kwargs...)
+                                                  backend, check)
     end
-    check = haskey(kwargs, :check) ? kwargs[:check] : false
     B = _materialize_restricted_dense_from_words(A, row_words, col_words, nr, nc, nrows, ncols; check=check)
-    dense_kwargs = _drop_check_kw(kwargs)
-    return rank(field, B; backend=backend, dense_kwargs...)
+    return rank(B; backend)
 end
 
-function rank_restricted_words(field::QQField,
-                               A::AbstractMatrix{QQ},
+function rank_restricted_words(A::AbstractMatrix{QQ},
                                row_words::AbstractVector{UInt64},
                                col_words::AbstractVector{UInt64},
                                nr::Int,
@@ -369,19 +350,18 @@ function rank_restricted_words(field::QQField,
                                nrows::Int=size(A, 1),
                                ncols::Int=size(A, 2),
                                backend::Symbol=:auto,
-                               kwargs...)
-    _check_input(field, A, backend)
+                               check::Bool=false)
+    _check_input(A, backend)
     if nr == 0 || nc == 0 || !_active_words_nonempty(row_words) || !_active_words_nonempty(col_words)
         return 0
     end
-    check = haskey(kwargs, :check) ? kwargs[:check] : false
     shape = _qq_shape_bucket(nr, nc)
     work = nr * nc
 
     if !(A isa SparseMatrixCSC{QQ,Int}) && _small_words_mask_regime(row_words, col_words, nr, nc)
-        return _rank_restricted_words_small_dense(field, A, row_words, col_words,
+        return _rank_restricted_words_small_dense(A, row_words, col_words,
                                                   nr, nc, nrows, ncols;
-                                                  backend=backend, kwargs...)
+                                                  backend, check)
     end
 
     if A isa SparseMatrixCSC{QQ,Int}
@@ -400,16 +380,10 @@ function rank_restricted_words(field::QQField,
     end
 
     B = _materialize_restricted_dense_from_words(A, row_words, col_words, nr, nc, nrows, ncols; check=check)
-    dim_backend = backend == :julia_exact ? :exact : backend
-    if dim_backend == :auto || dim_backend == :exact || dim_backend == :modular
-        return _rankQQ_dim(B; backend=dim_backend)
-    end
-    dense_kwargs = _drop_check_kw(kwargs)
-    return rank(field, B; backend=backend, dense_kwargs...)
+    return rank_dim(B; backend)
 end
 
-function colspace_restricted_words(field::AbstractCoeffField,
-                                   A::AbstractMatrix,
+function colspace_restricted_words(A::AbstractMatrix,
                                    row_words::AbstractVector{UInt64},
                                    col_words::AbstractVector{UInt64},
                                    nr::Int,
@@ -418,14 +392,13 @@ function colspace_restricted_words(field::AbstractCoeffField,
                                    ncols::Int=size(A, 2),
                                    backend::Symbol=:auto,
                                    pivots::Bool=false,
-                                   kwargs...)
-    _check_input(field, A, backend)
+                                   check::Bool=false)
+    _check_input(A, backend)
     K = eltype(A)
     if nr == 0 || nc == 0 || !_active_words_nonempty(row_words) || !_active_words_nonempty(col_words)
         Z = zeros(K, nr, 0)
         return pivots ? (Z, Int[]) : Z
     end
-    check = haskey(kwargs, :check) ? kwargs[:check] : false
     localA = if A isa SparseMatrixCSC
         rows = _decode_words_to_indices_small(row_words, nrows, nr)
         cols = _decode_words_to_indices_small(col_words, ncols, nc)
@@ -433,7 +406,7 @@ function colspace_restricted_words(field::AbstractCoeffField,
     else
         _materialize_restricted_dense_from_words(A, row_words, col_words, nr, nc, nrows, ncols; check=check)
     end
-    C, local_pivs = _colspace_with_pivots(field, localA; backend=backend)
+    C, local_pivs = _colspace_with_pivots(localA; backend=backend)
     basis_cols = _decode_selected_cols_from_words(col_words, ncols, local_pivs)
     return pivots ? (C, basis_cols) : C
 end
@@ -446,39 +419,33 @@ end
     return view(Y, rows, :)
 end
 
-@inline function _drop_check_kw(kwargs::NamedTuple)
-    return (; (k => v for (k, v) in pairs(kwargs) if k != :check)...)
-end
-@inline _drop_check_kw(kwargs::Base.Pairs) = _drop_check_kw(values(kwargs))
-
 function _restricted_matrix(A::SparseMatrixCSC, rows, cols; check=false)
     return _sparse_extract_restricted(A, rows, cols; check)
 end
 
 _restricted_matrix(A::AbstractMatrix, rows, cols; check=false) = view(A, rows, cols)
 
-function nullspace_restricted(field::AbstractCoeffField, A::AbstractMatrix,
+function nullspace_restricted(A::AbstractMatrix,
                               rows::AbstractVector{Int}, cols::AbstractVector{Int};
                               backend::Symbol=:auto, check::Bool=false)
-    _check_input(field, A, backend)
+    _check_input(A, backend)
     isempty(cols) && return zeros(eltype(A), 0, 0)
-    isempty(rows) && return eye(field, length(cols))
+    isempty(rows) && return Matrix{eltype(A)}(I, length(cols), length(cols))
     return nullspace(_restricted_matrix(A, rows, cols; check); backend)
 end
 
-function solve_fullcolumn_restricted(field::AbstractCoeffField, B::AbstractMatrix,
+function solve_fullcolumn_restricted(B::AbstractMatrix,
                                      rows::AbstractVector{Int}, cols::AbstractVector{Int},
                                      Y::AbstractVecOrMat;
                                      check_rhs::Bool=true, backend::Symbol=:auto,
                                      check::Bool=false, kwargs...)
-    _check_system(field, B, Y, backend)
+    _check_system(B, Y, backend)
     Bsub = _restricted_matrix(B, rows, cols; check)
     Ysub = _restricted_rhs_view(Y, rows)
     return solve_fullcolumn(Bsub, Ysub; check_rhs, backend, kwargs...)
 end
 
-function solve_fullcolumn_restricted_words(field::AbstractCoeffField,
-                                           B::AbstractMatrix,
+function solve_fullcolumn_restricted_words(B::AbstractMatrix,
                                            Y::AbstractMatrix,
                                            row_words::AbstractVector{UInt64},
                                            col_words::AbstractVector{UInt64},
@@ -488,16 +455,15 @@ function solve_fullcolumn_restricted_words(field::AbstractCoeffField,
                                            ncols::Int=size(Y, 2),
                                            check_rhs::Bool=true,
                                            backend::Symbol=:auto,
-                                           kwargs...)
-    _check_input(field, B, backend)
-    _check_field(eltype(Y), field)
+                                           check::Bool=false, kwargs...)
+    _check_input(B, backend)
+    _check_coefficients(eltype(B), eltype(Y))
     K = eltype(B)
     size(B, 1) == nr || error("solve_fullcolumn_restricted_words: expected size(B,1) == nr")
     if nc == 0 || !_active_words_nonempty(col_words)
         return zeros(K, size(B, 2), 0)
     end
     nr == 0 && error("solve_fullcolumn_restricted_words: cannot solve with zero selected rows and nonzero columns")
-    check = haskey(kwargs, :check) ? kwargs[:check] : false
     Ysub = if Y isa SparseMatrixCSC
         rows = _decode_words_to_indices_small(row_words, nrows, nr)
         cols = _decode_words_to_indices_small(col_words, ncols, nc)
@@ -505,6 +471,5 @@ function solve_fullcolumn_restricted_words(field::AbstractCoeffField,
     else
         _materialize_restricted_dense_from_words(Y, row_words, col_words, nr, nc, nrows, ncols; check=check)
     end
-    kws = _drop_check_kw(kwargs)
-    return solve_fullcolumn(field, B, Ysub; check_rhs=check_rhs, backend=backend, kws...)
+    return solve_fullcolumn(B, Ysub; check_rhs, backend, kwargs...)
 end

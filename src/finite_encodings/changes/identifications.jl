@@ -214,9 +214,9 @@ function Base.inv(t::EncodingIdentification)
     return EncodingIdentification(root,path)
 end
 
-function _transport_inverse(F,C)
+function _transport_inverse(C)
     C isa _FringeMatrix && C.form === :identity && return C
-    return _inverse_map(F,C)
+    return _inverse_map(C)
 end
 
 function _cell_coordinates(d,x)
@@ -224,19 +224,19 @@ function _cell_coordinates(d,x)
     return ntuple(i -> _cell_index(d,i,p[i]),2)
 end
 
-function _step_matrix(a,b,s,x,field)
+function _step_matrix(a,b,s,x)
     w = s.witness
     if s.mode === :quotient
         d,e = _original_model(a),_original_model(b)
         lo = cell_transport(d,_cell_coordinates(d,x)).matrix
         hi = cell_transport(e,_cell_coordinates(e,x)).matrix
-        return _multiply_maps(hi,_transport_inverse(field,lo))
+        return _multiply_maps(hi,_transport_inverse(lo))
     end
     if haskey(w,:grades)
         return w.grades[_fringe_grade(_refinement_partition(a).source,x)]
     end
     if !haskey(w,:bases)
-        return _identity_map(field,Modules.dim_at(a,x))
+        return _identity_map(Results._coefficient_field(a),Modules.dim_at(a,x))
     end
     if haskey(w,:refinement)
         R = _auxiliary(w,nothing)
@@ -247,12 +247,12 @@ function _step_matrix(a,b,s,x,field)
     return w.bases[i]
 end
 
-function _apply_identification(t,x,field,C)
+function _apply_identification(t,x,C)
     for e in t.path
         s = e.link
         a,b = s.reversed ? (e,s.previous) : (s.previous,e)
-        B = _step_matrix(a,b,s,x,field)
-        s.reversed && (B = _transport_inverse(field,B))
+        B = _step_matrix(a,b,s,x)
+        s.reversed && (B = _transport_inverse(B))
         C = C isa AbstractVector ? _apply_change(B,C) : _multiply_maps(B,C)
     end
     return C
@@ -262,7 +262,7 @@ end
 function identification_matrix(t::EncodingIdentification,x)
     F = Results._coefficient_field(t.source)
     C = _identity_map(F,Modules.dim_at(t.source,x))
-    result = _apply_identification(t,x,F,C)
+    result = _apply_identification(t,x,C)
     return result isa _FringeMatrix ? result : copy(result)
 end
 
@@ -276,7 +276,7 @@ function transport(t::EncodingIdentification,x,v::AbstractVector)
     n = Modules.dim_at(t.source,x)
     length(v)==n || throw(DimensionMismatch("expected $n coordinates"))
     u = coeff_type(F)[_checked_coefficient(F,w) for w in v]
-    return _apply_identification(t,x,F,u)
+    return _apply_identification(t,x,u)
 end
 
 function _retained_path(a,b,limit;records=true)

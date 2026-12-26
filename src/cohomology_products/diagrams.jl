@@ -5,16 +5,14 @@ cohomology restricts from v to u. Construct with `persistent_cup_products`;
 `cup_poset` returns the original indexing order. Chain inputs also retain their
 scalar event parameters. General finite diagrams assert no extension outside
 their indexing poset."""
-struct PersistentCupProducts{K,F,T}
+struct PersistentCupProducts{K,T} <: _CoefficientObject{K}
     poset::FinitePoset
-    algebras::Vector{CohomologyAlgebra{K,F}}
+    algebras::Vector{CohomologyAlgebra{K}}
     restrictions::Dict{Tuple{Int,Int},Vector{Matrix{K}}}
     parameters::T
     order::Symbol
-    field::F
     origin::Symbol
 end
-field(R::PersistentCupProducts)=R.field
 """An owned copy of the indexing poset, before reversing cohomology arrows."""
 cup_poset(R::PersistentCupProducts)=deepcopy(R.poset)
 """Recorded scalar or grid parameters; `nothing` for an unparameterized poset."""
@@ -38,7 +36,7 @@ end
 function _diagram_module(P,F,dims,maps)
     n=nvertices(P)
     opposite=FinitePoset([leq(P,j,i) for i in 1:n,j in 1:n])
-    PModule{coeff_type(F)}(opposite,copy(dims),maps;field=F)
+    PModule{coeff_type(F)}(opposite,copy(dims),maps)
 end
 
 function _restriction_issues(P,As,maps,w)
@@ -96,7 +94,7 @@ function persistent_cup_products(P::AbstractPoset,algebras::AbstractVector{<:Coh
         _spend!(w;entries=sum(big(length(M)) for M in values(A.products);init=big(0)))
         _cup_report(_algebra_issues(A,w),true)
     end
-    As=CohomologyAlgebra{K,typeof(F)}[deepcopy(A) for A in algebras]
+    As=CohomologyAlgebra{K}[deepcopy(A) for A in algebras]
     D=maximum(length(A.dims) for A in As)-1;maps=Dict{Tuple{Int,Int},Vector{Matrix{K}}}()
     for (s,t) in expected
         input=restrictions[s,t]
@@ -112,7 +110,7 @@ function persistent_cup_products(P::AbstractPoset,algebras::AbstractVector{<:Coh
         maps[s,t]=ms
     end
     _cup_report(_restriction_issues(Q,As,maps,w),true)
-    PersistentCupProducts(Q,As,maps,nothing,:poset,F,:supplied_algebra_diagram)
+    PersistentCupProducts(Q,As,maps,nothing,:poset,:supplied_algebra_diagram)
 end
 
 """
@@ -132,7 +130,7 @@ function persistent_cup_products(algebras::AbstractVector{<:CohomologyAlgebra};
     n<=budget.max_stages && big(n)^2<=budget.max_entries || throw(ArgumentError("cup chain exceeds budget"))
     P=FinitePoset([i<=j for i in 1:n,j in 1:n])
     R=persistent_cup_products(P,algebras;restrictions=Dict((i+1,i)=>r for (i,r) in enumerate(restrictions)),budget)
-    PersistentCupProducts(R.poset,R.algebras,R.restrictions,ts,order,R.field,R.origin)
+    PersistentCupProducts(R.poset,R.algebras,R.restrictions,ts,order,R.origin)
 end
 
 """Compose the cohomology restriction from `source` to `target`, requiring

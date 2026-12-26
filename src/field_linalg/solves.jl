@@ -8,7 +8,7 @@ end
 InconsistentSystem() = InconsistentSystem("solve_particular: inconsistent system")
 Base.showerror(io::IO, e::InconsistentSystem) = print(io, e.message)
 
-struct ParticularSolvePlan{K}
+struct ParticularSolvePlan{K} <: _CoefficientObject{K}
     transform::Matrix{K}
     pivots::Vector{Int}
     nvars::Int
@@ -20,11 +20,9 @@ end
 Reduce [A I] once for repeated solves with a fixed matrix. The right block
 records row operations, including the equations testing membership in im(A).
 """
-particular_solve_plan(A::AbstractMatrix; kwargs...) = particular_solve_plan(_field(A), A; kwargs...)
-
-function particular_solve_plan(field::AbstractCoeffField, A::AbstractMatrix{K};
+function particular_solve_plan(A::AbstractMatrix{K};
                                backend::Symbol=:auto) where {K}
-    _check_input(field, A, backend)
+    _check_input(A, backend)
     m, n = size(A)
     R, pivots = rref(hcat(A, Matrix{K}(I, m, m)); backend)
     return ParticularSolvePlan(R[:, n+1:end], Int[p for p in pivots if p <= n], n)
@@ -54,19 +52,13 @@ are zero. Throw InconsistentSystem if any column is outside the image of A.
 solve_particular(A::Union{AbstractMatrix,ParticularSolvePlan}, B::AbstractVecOrMat; kwargs...) =
     _require_solution(try_solve_particular(A, B; kwargs...))
 
-solve_particular(field::AbstractCoeffField, A::AbstractMatrix, B::AbstractVecOrMat; kwargs...) =
-    _require_solution(try_solve_particular(field, A, B; kwargs...))
-
 _require_solution(::Nothing) = throw(InconsistentSystem())
 _require_solution(X::AbstractVecOrMat) = X
 
 """Return nothing only when the exact system is inconsistent."""
-try_solve_particular(A::AbstractMatrix, B::AbstractVecOrMat; kwargs...) =
-    try_solve_particular(_field(A), A, B; kwargs...)
-
-function try_solve_particular(field::AbstractCoeffField, A::AbstractMatrix, B::AbstractVecOrMat;
+function try_solve_particular(A::AbstractMatrix, B::AbstractVecOrMat;
                               backend::Symbol=:auto)
-    _check_system(field, A, B, backend)
+    _check_system(A, B, backend)
     X = if A isa SparseMatrixCSC{<:Any,Int} && backend != :nemo
         _solve_sparse_rows!(_sparse_rows(A), size(A, 2), _as_columns(B))
     else
@@ -76,7 +68,7 @@ function try_solve_particular(field::AbstractCoeffField, A::AbstractMatrix, B::A
 end
 
 function try_solve_particular(plan::ParticularSolvePlan, B::AbstractVecOrMat)
-    _check_system(_field(plan.transform), plan.transform, B, :auto)
+    _check_system(plan.transform, B, :auto)
     Y = _matmul(plan.transform, _as_columns(B))
     # Rows beyond the last pivot test membership in the image.
     r = length(plan.pivots)
@@ -147,12 +139,9 @@ Use `factor_fullcolumn` or `analyze_matrix` to share an elimination summary
 across solves and subspace queries. For a single rational solve, `cache=false`
 allows the native solver to skip constructing an inverse.
 """
-solve_fullcolumn(B::AbstractMatrix, Y::AbstractVecOrMat; kwargs...) =
-    solve_fullcolumn(_field(B), B, Y; kwargs...)
-
 function solve_fullcolumn(B::AbstractMatrix{K}, Y::AbstractVecOrMat,
                           slot::FactorSlot{K}; check_rhs::Bool=true) where {K}
-    _check_system(_field(B), B, Y, :auto)
+    _check_system(B, Y, :auto)
     factor = fullcolumn_factor!(B, slot)
     if K === QQ && factor !== nothing
         return _solve_fullcolumn_factorQQ(B, factor, Y; check_rhs, backend=:auto)
@@ -160,25 +149,25 @@ function solve_fullcolumn(B::AbstractMatrix{K}, Y::AbstractVecOrMat,
     return solve_fullcolumn(B, Y; check_rhs, factor)
 end
 
-function solve_fullcolumn(field::AbstractCoeffField, B::AbstractMatrix, Y::AbstractVecOrMat;
+function solve_fullcolumn(B::AbstractMatrix, Y::AbstractVecOrMat;
                           check_rhs::Bool=true, backend::Symbol=:auto,
                           cache::Bool=true, factor=nothing, analysis=nothing)
-    _check_system(field, B, Y, backend)
+    _check_system(B, Y, backend)
     if analysis !== nothing
         factor === nothing || error("solve_fullcolumn: pass either factor=... or analysis=..., not both")
         fullcolumn_factor(analysis) === nothing &&
             error("solve_fullcolumn: analysis object does not carry a full-column factor; build it with fullcolumn_factor=true")
         factor = analysis
     end
-    factor === nothing || _check_factor(field, B, factor)
-    return _solve_fullcolumn(field, B, Y; check_rhs, backend, cache, factor)
+    factor === nothing || _check_factor(B, factor)
+    return _solve_fullcolumn(B, Y; check_rhs, backend, cache, factor)
 end
 
-function _solve_fullcolumn(field, B, Y; check_rhs, backend, cache, factor)
+function _solve_fullcolumn(B, Y; check_rhs, backend, cache, factor)
     if factor === nothing && backend == :auto && _is_tiny_solve(B, Y)
         return _solve_fullcolumn_tiny(B, Y; check_rhs)
     end
-    be = _resolve_factor_backend(field, B; backend, factor, cache)
+    be = _resolve_factor_backend(B; backend, factor, cache)
     return _solve_backend(B, Y, be, _unwrap_factor(factor); check_rhs, cache)
 end
 
@@ -199,7 +188,7 @@ function _solve_backend(B::AbstractMatrix{K}, Y, be, factor; check_rhs, cache) w
     if factor isa FullColumnFactor{K}
         return _solve_fullcolumn_factor_fp(B, factor, Y; check_rhs)
     elseif be == :nemo
-        return _solve_fullcolumn_nemo_fp(_field(B), B, Y; check_rhs, cache, factor)
+        return _solve_fullcolumn_nemo_fp(B, Y; check_rhs, cache, factor)
     end
     return _solve_fullcolumn_fp(B, Y; check_rhs)
 end

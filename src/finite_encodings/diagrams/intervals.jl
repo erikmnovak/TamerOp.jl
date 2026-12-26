@@ -1,12 +1,16 @@
 # A nonzero diagonal entry on a chain contributes one independent interval.
 # Store its endpoints. Dimensions and ranks then need no matrices of maps.
-mutable struct _FringeIntervals{K,F,P} <: Modules._ImplicitDiagram
-    field::F
+mutable struct _FringeIntervals{K,P} <: Modules._ImplicitDiagram
     Q::P
     intervals::Vector{UnitRange{Int}}
     dims::Vector{Int}
     cached_module::Union{Nothing,PModule{K}}
 end
+
+@inline Base.getproperty(M::_FringeIntervals{K}, name::Symbol) where {K} =
+    _coefficient_property(M, name, K)
+Base.propertynames(M::_FringeIntervals, private::Bool=false) =
+    (fieldnames(typeof(M))..., :field)
 
 _result_payload_poset(M::_FringeIntervals) = M.Q
 _module_materialized(M::_FringeIntervals) = !isnothing(M.cached_module)
@@ -40,8 +44,8 @@ function _fringe_intervals(d, spec, P)
     end
     pop!(changes)
     cumsum!(changes, changes)
-    return _FringeIntervals{eltype(d.matrix),typeof(d.field),typeof(P)}(
-        d.field, P, intervals, changes, nothing)
+    return _FringeIntervals{eltype(d.matrix),typeof(P)}(
+        P, intervals, changes, nothing)
 end
 
 # Each ordered basis lists the original summand IDs, including repetitions

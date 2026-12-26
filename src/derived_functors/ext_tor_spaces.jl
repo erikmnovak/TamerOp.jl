@@ -13,10 +13,10 @@ module ExtTorSpaces
     using LinearAlgebra: rank, I, mul!
     using SparseArrays
 
-    using ...CoreModules: AbstractCoeffField, QQ, ResolutionCache, ResolutionKey3, ResolutionKey4,
+    using ...CoreModules: _CoefficientObject, _coefficient_property, QQ, ResolutionCache, ResolutionKey3, ResolutionKey4,
                           ExtProjectivePayload, ExtInjectivePayload, ExtUnifiedPayload,
                           TorFirstPayload, TorSecondPayload,
-                          _resolution_key3, _resolution_key4, field_from_eltype
+                          _resolution_key3, _resolution_key4
     using ...Options: ResolutionOptions, DerivedFunctorOptions
     import ...CoreModules: _append_scaled_triplets!, _foreach_workchunk
     import ...FieldLinAlg
@@ -54,7 +54,7 @@ module ExtTorSpaces
     # objects (DerivedFunctors.GradedSpaces.*) rather than creating unrelated functions.
     import ..GradedSpaces: degree_range, dim, basis, representative, coordinates, cycles, boundaries
 
-    @inline function _map_blocks_buffer(M::PModule{K,F,MatT}, n::Int) where {K,F,MatT<:AbstractMatrix{K}}
+    @inline function _map_blocks_buffer(M::PModule{K,MatT}, n::Int) where {K,MatT<:AbstractMatrix{K}}
         return Vector{MatT}(undef, n)
     end
 
@@ -231,7 +231,7 @@ module ExtTorSpaces
     # Hom space with explicit basis
     # ----------------------------
 
-    mutable struct HomSpace{K}
+    mutable struct HomSpace{K} <: _CoefficientObject{K}
         dom::PModule{K}
         cod::PModule{K}
         basis::Union{Nothing,Vector{PMorphism{K}}}
@@ -245,7 +245,7 @@ module ExtTorSpaces
         if s === :basis
             return _ensure_hom_basis!(H)
         end
-        return getfield(H, s)
+        return _coefficient_property(H, s, K)
     end
 
     function _hom_offsets(M::PModule{K}, N::PModule{K}) where {K}
@@ -291,7 +291,7 @@ module ExtTorSpaces
             t = offs[i+1]
             comps[i] = reshape(x[s:t], di, ei)
         end
-        return PMorphism{K}(dom, cod, comps)
+        return PMorphism(dom, cod, comps)
     end
 
     """
@@ -317,7 +317,6 @@ module ExtTorSpaces
     function Hom(M::PModule{K}, N::PModule{K}) where {K}
         Q = M.Q
         @assert N.Q === Q
-        M.field == N.field || throw(ArgumentError("Hom: coefficient fields must agree"))
 
         offs = _hom_offsets(M, N)
         nvars = offs[end]
@@ -501,7 +500,7 @@ module ExtTorSpaces
     # Ext via projective resolution: explicit cochains, cycles, boundaries, basis
     # ----------------------------
 
-    struct ExtSpaceProjective{K,QT<:AbstractPoset}
+    struct ExtSpaceProjective{K,QT<:AbstractPoset} <: _CoefficientObject{K}
         # Underlying poset/module data.
         #
         # NOTE: We store these as explicit fields (rather than via Base.getproperty shims)
@@ -595,12 +594,12 @@ module ExtTorSpaces
 
     function _build_hom_differential(
         res::ProjectiveResolution{K},
-        N::PModule{K,F,MatT,QT},
+        N::PModule{K,MatT,QT},
         a::Int,
         offs_cod::Vector{Int},
         offs_dom::Vector{Int};
         workspace::Union{Nothing,_HomDiffWorkspace{K,MatT}}=nothing,
-    ) where {K,F,MatT<:AbstractMatrix{K},QT}
+    ) where {K,MatT<:AbstractMatrix{K},QT}
         # a is the chain degree of the projective differential d_a: P_a -> P_{a-1}
         # On cochains: d^{a-1} : Hom(P_{a-1}, N) -> Hom(P_a, N)
         dom_gens = res.gens[a+1]      # summands of P_a
@@ -694,10 +693,10 @@ module ExtTorSpaces
 
     function _projective_ext_cochain_complex(
         res::ProjectiveResolution{K},
-        N::PModule{K,F,MatT,QT};
+        N::PModule{K,MatT,QT};
         maxlen::Int=length(res.Pmods) - 1,
         threads::Bool=(Threads.nthreads() > 1),
-    ) where {K,F,MatT<:AbstractMatrix{K},QT}
+    ) where {K,MatT<:AbstractMatrix{K},QT}
         L = maxlen
         0 <= L < length(res.Pmods) || throw(ArgumentError("maxlen exceeds the supplied projective resolution"))
         dimsC = Vector{Int}(undef, L + 1)
@@ -816,9 +815,9 @@ module ExtTorSpaces
     all degrees strictly below the last supplied resolution term. A resolution
     containing only degree zero is insufficient, even for Ext^0.
     """
-    function Ext(res::ProjectiveResolution{K}, N::PModule{K,F,MatT,QT};
+    function Ext(res::ProjectiveResolution{K}, N::PModule{K,MatT,QT};
                  maxdeg::Int=length(res.Pmods) - 2,
-                 threads::Bool=(Threads.nthreads() > 1)) where {K,F,MatT<:AbstractMatrix{K},QT}
+                 threads::Bool=(Threads.nthreads() > 1)) where {K,MatT<:AbstractMatrix{K},QT}
         maxlen = _check_resolution_length(maxdeg, length(res.Pmods) - 1)
         C, offs = _projective_ext_cochain_complex(res, N; maxlen=maxlen, threads=threads)
         cohom = ChainComplexes.cohomology_data(C; degrees=0:maxdeg)
@@ -934,7 +933,7 @@ module ExtTorSpaces
         return out
     end
 
-    struct ExtSpaceInjective{K}
+    struct ExtSpaceInjective{K} <: _CoefficientObject{K}
         # Underlying modules.
         M::PModule{K}
         N::PModule{K}
@@ -1301,7 +1300,7 @@ module ExtTorSpaces
             end
         end
 
-        DC = ChainComplexes.DoubleComplex{K}(0, amax, 0, bmax, dims_blocks, dv, dh; field=Eproj.M.field)
+        DC = ChainComplexes.DoubleComplex{K}(0, amax, 0, bmax, dims_blocks, dv, dh)
         Tot = ChainComplexes.total_complex(DC)
         tot_offsets, tot_tmin, _ = _total_offsets(DC)
         basesP0 = resP.gens[1]
@@ -1469,7 +1468,7 @@ module ExtTorSpaces
         complete::Bool
     end
 
-    mutable struct ExtSpace{K,QT<:AbstractPoset}
+    mutable struct ExtSpace{K,QT<:AbstractPoset} <: _CoefficientObject{K}
         M::PModule{K}
         N::PModule{K}
         Eproj::Union{Nothing,ExtSpaceProjective{K,QT}}
@@ -1800,7 +1799,7 @@ module ExtTorSpaces
     # Tor for right module (as left module over opposite poset) vs left module
     # ----------------------------
 
-    struct TorSpace{K}
+    struct TorSpace{K} <: _CoefficientObject{K}
         resRop::ProjectiveResolution{K}    # projective resolution computed on P^op
         L::PModule{K}                      # left module on P
         bd::Vector{SparseMatrixCSC{K, Int}}  # includes bd_{maxdeg+1}
@@ -1837,7 +1836,7 @@ module ExtTorSpaces
     - functoriality and long exact sequences in the *first* argument (Rop),
     - cap/actions of Ext(L,L) on Tor(Rop,L), where chain-level maps live on the L-resolution.
     """
-    struct TorSpaceSecond{K}
+    struct TorSpaceSecond{K} <: _CoefficientObject{K}
         resL::ProjectiveResolution{K}
         Rop::PModule{K}
         bd::Vector{SparseMatrixCSC{K, Int64}}
@@ -1884,7 +1883,7 @@ module ExtTorSpaces
         batch::MapLeqQueryBatch
     end
 
-    @inline function _tor_boundary_workspace(M::PModule{K,F,MatT}) where {K,F,MatT<:AbstractMatrix{K}}
+    @inline function _tor_boundary_workspace(M::PModule{K,MatT}) where {K,MatT<:AbstractMatrix{K}}
         return _TorBoundaryWorkspace{K,MatT}(Tuple{Int,Int}[], Vector{MatT}(), Int[], Int[], K[])
     end
 
@@ -1961,11 +1960,11 @@ module ExtTorSpaces
     end
 
     function _tor_boundary_triplets!(ws::_TorBoundaryWorkspace{K,MatT},
-                                     Mmod::PModule{K,F,MatT},
+                                     Mmod::PModule{K,MatT},
                                      plan::_TorCoeffPlan{K},
                                      cod_offs::AbstractVector{<:Integer},
                                      dom_offs::AbstractVector{<:Integer},
-                                     out_dim::Int, in_dim::Int) where {K,F,MatT<:AbstractMatrix{K}}
+                                     out_dim::Int, in_dim::Int) where {K,MatT<:AbstractMatrix{K}}
         nnz_delta = length(plan.rows)
         nnz_delta == 0 && return spzeros(K, out_dim, in_dim)
 
@@ -1993,12 +1992,12 @@ module ExtTorSpaces
         return sparse(ws.I, ws.J, ws.V, out_dim, in_dim)
     end
 
-    function _tor_boundary_matrix(Mmod::PModule{K,F,MatT},
+    function _tor_boundary_matrix(Mmod::PModule{K,MatT},
                                   plan::_TorCoeffPlan{K},
                                   cod_offs::AbstractVector{<:Integer},
                                   dom_offs::AbstractVector{<:Integer},
                                   out_dim::Int, in_dim::Int,
-                                  ws::_TorBoundaryWorkspace{K,MatT}) where {K,F,MatT<:AbstractMatrix{K}}
+                                  ws::_TorBoundaryWorkspace{K,MatT}) where {K,MatT<:AbstractMatrix{K}}
         if _TOR_USE_TRIPLET_BOUNDARY_ASSEMBLY[]
             return _tor_boundary_triplets!(ws, Mmod, plan, cod_offs, dom_offs, out_dim, in_dim)
         end

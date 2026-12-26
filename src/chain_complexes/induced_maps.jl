@@ -6,8 +6,6 @@ struct _InducedMap{K,A}
     apply::A
 
     function _InducedMap(apply::A, S::SubquotientData{K}, T::SubquotientData{K}) where {K,A}
-        S.field == T.field || throw(ArgumentError(
-            "source and target must use the same coefficient field"))
         return new{K,A}(S, T, apply)
     end
 end

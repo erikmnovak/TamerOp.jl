@@ -64,7 +64,7 @@ end
         inverse_gauge = [K[1 -c(v); 0 1] for v in 1:4]
         edges = Dict((u, v) => gauge[v] * K[0 0; 0 1] * inverse_gauge[u]
                      for (u, v) in FF.cover_edges(P))
-        M = MD.PModule{K}(P, fill(2, 4), edges; field=field)
+        M = MD.PModule{K}(P, fill(2, 4), edges)
         A = DF.ExtAlgebra(M, OPT.DerivedFunctorOptions(maxdeg=2, model=:projective))
         E = DF.underlying_ext_space(A)
         @test [DF.dim(E, t) for t in 0:2] == [7, 4, 1]
@@ -105,8 +105,8 @@ end
         for t in 0:2
             first = Matrix(DF.ext_map_first(E, E, projection; t))
             second = Matrix(DF.ext_map_second(E, E, projection; t))
-            @test FL.rank(field, first) == (1, 2, 1)[t + 1]
-            @test FL.rank(field, second) == (2, 0, 0)[t + 1]
+            @test FL.rank(first) == (1, 2, 1)[t + 1]
+            @test FL.rank(second) == (2, 0, 0)[t + 1]
             @test first * first == first
             @test second * second == second
             @test first * second == second * first
@@ -117,7 +117,7 @@ end
         I1 = Matrix{K}(I, 4, 4)
         products = hcat([DF.multiply(A, 1, I1[:, i], 1, I1[:, j])
                          for i in 1:4 for j in 1:4]...)
-        @test FL.rank(field, products) == 1
+        @test FL.rank(products) == 1
         @test first_maps[3] * products == products * kron(I1, first_maps[2])
         @test second_maps[3] * products == products * kron(second_maps[2], I1)
         @test products * kron(first_maps[2], I1) ==
@@ -162,7 +162,7 @@ end
                 end
                 edges = Dict((u, v) => gauge[v] * K[0 0; 0 1] * inverse_gauge[u]
                              for (u, v) in FF.cover_edges(P))
-                M = MD.PModule{K}(P, fill(2, P.n), edges; field)
+                M = MD.PModule{K}(P, fill(2, P.n), edges)
                 @test MD.check_module(M).valid
                 top_degree = length(expected) - 1
                 E = DF.Ext(M, M, OPT.DerivedFunctorOptions(
@@ -212,10 +212,10 @@ end
                     bottom_second = Matrix(DF.ext_map_second(E, E, bottom; t))
                     constant_first = Matrix(DF.ext_map_first(E, E, constant; t))
                     constant_second = Matrix(DF.ext_map_second(E, E, constant; t))
-                    @test FL.rank(field, bottom_first) == bottom_source_ranks[t + 1]
-                    @test FL.rank(field, bottom_second) == (t == 0 ? 2 : 0)
-                    @test FL.rank(field, constant_first) == (t == 0 ? 2 : 0)
-                    @test FL.rank(field, constant_second) == (t == 0 ? 2 : 0)
+                    @test FL.rank(bottom_first) == bottom_source_ranks[t + 1]
+                    @test FL.rank(bottom_second) == (t == 0 ? 2 : 0)
+                    @test FL.rank(constant_first) == (t == 0 ? 2 : 0)
+                    @test FL.rank(constant_second) == (t == 0 ? 2 : 0)
                     for projection in (bottom_first, bottom_second,
                                        constant_first, constant_second)
                         @test projection * projection == projection
@@ -234,7 +234,7 @@ end
                             @test Matrix(DF.ext_map_second(E, E, all_simples; t)) == identity
                         end
                     else
-                        @test FL.rank(field, constant_first * constant_second) == 1
+                        @test FL.rank( constant_first * constant_second) == 1
                     end
                 end
                 # Compute and check the first vanishing degree, rather than
@@ -258,7 +258,7 @@ end
         inverse_gauge = [K[1 -CM.coerce(field, v); 0 1] for v in 1:4]
         edges = Dict((u, v) => gauge[v] * K[0 0; 0 1] * inverse_gauge[u]
                      for (u, v) in FF.cover_edges(P))
-        M = MD.PModule{K}(P, fill(2, 4), edges; field)
+        M = MD.PModule{K}(P, fill(2, 4), edges)
         components = [zeros(K, 2, 2) for _ in 1:4]
         components[1] = gauge[1] * K[1 0; 0 0] * inverse_gauge[1]
         projection = MD.PMorphism(M, M, components)
@@ -309,7 +309,7 @@ end
                                                   (DF.ext_map_second, (2, 0, 0)[t + 1]))
                     a = Matrix(operation(E, E, projection; t, backend=:projective))
                     b = Matrix(operation(E, E, projection; t, backend=:injective))
-                    @test FL.rank(field, a) == expected_rank
+                    @test FL.rank(a) == expected_rank
                     @test a == b
                     @test a * a == a
                 end
@@ -321,7 +321,7 @@ end
             x = [DF.coordinates(Ep, 1, z) for z in DF.basis(E, 1; model=:projective)]
             products = hcat([last(DF.yoneda_product(Ep, 1, a, Ep, 1, b; ELN=Ep))
                              for a in x for b in x]...)
-            @test FL.rank(field, products) == 1
+            @test FL.rank(products) == 1
             @test_throws ErrorException DF.basis(E, 0; model=:unsupported)
             @test_throws AssertionError DF.basis(E, -1)
             @test_throws AssertionError DF.basis(E, 3)
@@ -497,7 +497,7 @@ end
                 @test entry(Hother) === entry(Hother)
                 # A dead weak identity witness must invalidate even a value
                 # whose coefficient type and field happen to be correct.
-                write_payload(keyr, functor._HomSolveCacheEntry(WeakRef(nothing), rational, rational_entry))
+                write_payload(keyr, functor._HomSolveCacheEntry(WeakRef(nothing), rational_entry))
                 rebuilt = entry(Hr)
                 @test rebuilt !== rational_entry
                 @test entry(Hr) === rebuilt
@@ -541,7 +541,7 @@ end
                 @test DF.degree_range(les.EA) == DF.degree_range(les.EC) == 0:(d + 1)
                 @test [DF.dim(les.EB, t) for t in 0:(d + 1)] == zeros(Int, d + 2)
                 @test size(les.delta[1]) == (1, 1)
-                @test FL.rank(field, les.delta[1]) == 1
+                @test FL.rank(les.delta[1]) == 1
                 @test all(iszero, les.iH[1]) && all(iszero, les.pH[1])
             end
             @test [DF.dim(second.EA, t) for t in 0:(d + 1)] == [Int(t == 1) for t in 0:(d + 1)]
@@ -559,7 +559,7 @@ end
                 @test size(les.delta[1], 1) == 0
                 if d == 1
                     @test size(les.delta[2]) == (1, 1)
-                    @test FL.rank(field, les.delta[2]) == 1
+                    @test FL.rank(les.delta[2]) == 1
                 end
             end
         end
@@ -606,7 +606,7 @@ end
         (2, 4) => K[-2//57 10//57; -4//19 20//19],
         (3, 4) => K[-5//174 5//29; -5//29 30//29],
     )
-    M = MD.PModule{K}(P, fill(2, 4), edges; field=field)
+    M = MD.PModule{K}(P, fill(2, 4), edges)
     for pass in 1:2
         maps = DF.basis(DF.Hom(M, M))
         @test length(maps) == 7
@@ -788,7 +788,7 @@ end
     # Zero structure maps with stalk dimensions repeating 0,1,2,3 give a
     # valid representation with known total 6144 and identity morphism.
     stalks = [mod(i - 1, 4) for i in 1:n]
-    M = MD.PModule{K}(P, stalks, Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
+    M = MD.PModule{K}(P, stalks, Dict{Tuple{Int,Int},Matrix{K}}())
     f = MD.id_morphism(M)
     cache_counts = module_object -> Tuple(
         (name, length(getfield(module_object, name).values))
@@ -836,7 +836,7 @@ end
     K = CM.coeff_type(field)
     P = chain_poset(2)
     edge = Dict((1, 2) => sparse([1], [1], [one(K)], 1, 1))
-    M = MD.PModule{K}(P, [1, 1], edge; field=field)
+    M = MD.PModule{K}(P, [1, 1], edge)
     f = MD.PMorphism(M, M, [sparse([1], [1], [one(K)], 1, 1), sparse([1], [1], [one(K)], 1, 1)])
 
     @test MD.check_module(M).valid
@@ -879,7 +879,7 @@ end
     @test occursin("PModule", sprint(show, MIME"text/plain"(), M))
     @test occursin("PMorphism", sprint(show, MIME"text/plain"(), f))
 
-    Mbad = MD.PModule{K}(P, [1, 1], Dict((1, 2) => spzeros(K, 2, 1)); check_sizes=false, field=field)
+    Mbad = MD.PModule{K}(P, [1, 1], Dict((1, 2) => spzeros(K, 2, 1)); check_sizes=false)
     mreport = MD.check_module(Mbad)
     @test !mreport.valid
     @test any(occursin("expected map 1 <= 2", msg) for msg in mreport.issues)
@@ -889,7 +889,7 @@ end
     @test any(occursin("expected map 1 <= 2", msg) for msg in mdata_bad.issues)
     @test_throws ErrorException MD.check_module_data(P, [1, 1], Dict((1, 2) => spzeros(K, 2, 1)); throw=true)
 
-    fbad = MD.PMorphism{K,typeof(field),SparseMatrixCSC{K,Int}}(
+    fbad = MD.PMorphism{K,SparseMatrixCSC{K,Int}}(
         M, M, [spzeros(K, 1, 1), sparse([1], [1], [one(K)], 2, 1)]
     )
     freport = MD.check_morphism(fbad)
@@ -909,7 +909,7 @@ end
         K = CM.coeff_type(field)
         sc = CM.SessionCache()
         for P in (FF.FinitePoset(Bool[1 1; 0 1]), FF.ProductOfChainsPoset((2,)))
-            M = MD.PModule{K}(P, [2,2], Dict((1,2) => zeros(K,2,2)); field=field)
+            M = MD.PModule{K}(P, [2,2], Dict((1,2) => zeros(K,2,2)))
             for cache in (nothing, :auto, sc)
                 H = TamerOp.hom(M, M; cache=cache)
                 maps = DF.basis(H)
@@ -1257,7 +1257,7 @@ end
     @test_throws MethodError TO.ext(enc, encN.M; maxdeg=2, model=:projective, cache=sc)
 
     C0 = TO.ModuleCochainComplex([enc.M], TO.PMorphism[]; tmin=0, check=true)
-    encC0 = RES.EncodedComplexResult(P, C0, nothing; field=field)
+    encC0 = RES.EncodedComplexResult(P, C0, nothing)
     RH1 = TO.rhom(C0, encN.M; cache=sc)
     RH2 = TO.rhom(C0, encN.M; cache=sc)
     RH3 = TO.rhom(encC0, encN.M; cache=sc)
@@ -1356,7 +1356,7 @@ end
     for field in (CM.QQField(), CM.F2(), CM.F3(), CM.Fp(5))
         K = CM.coeff_type(field)
         P = FF.FinitePoset(reshape(Bool[1], 1, 1))
-        M = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
+        M = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}())
         enc = RES.EncodingResult(P, M, nothing; backend=:test)
         @test RES.result_summary(enc).field == field
         @test RES.encoding_poset(enc) === P
@@ -1411,7 +1411,7 @@ end
         @test CM.change_field(dims, field) === dims
         @test_throws ArgumentError CM.change_field(dims, field == CM.F2() ? CM.QQField() : CM.F2())
     end
-    M = MD.PModule{QQ}(P, [1], Dict{Tuple{Int,Int},Matrix{QQ}}(); field=CM.QQField())
+    M = MD.PModule{QQ}(P, [1], Dict{Tuple{Int,Int},Matrix{QQ}}())
     enc = RES.EncodingResult(P, M, nothing)
     changed = CM.change_field(enc, CM.F3())
     @test changed.opts.field == CM.F3()
@@ -1428,7 +1428,7 @@ end
     left = EN.EncodingMap(Q, P, [1, 1, 2])
     right = EN.EncodingMap(Q, P, [1, 2, 2])
     joint = CO.joint_encoding(left, right)
-    M = MD.PModule{QQ}(P, [1, 1], Dict((1, 2) => QQ[2;;]); field=CM.QQField())
+    M = MD.PModule{QQ}(P, [1, 1], Dict((1, 2) => QQ[2;;]))
     A = RES.EncodingResult(P, M, left)
     B = RES.EncodingResult(P, M, right)
     unclassified = RES.EncodingResult(P, M, nothing)
@@ -1448,7 +1448,7 @@ end
     end
     FZ = TamerOp.FlangeZn
     face = FZ.face(1, [false])
-    flange = FZ.Flange{QQ}(1, [FZ.IndFlat(face, [0])], [FZ.IndInj(face, [1])], ones(QQ, 1, 1); field=CM.QQField())
+    flange = FZ.Flange{QQ}(1, [FZ.IndFlat(face, [0])], [FZ.IndInj(face, [1])], ones(QQ, 1, 1))
     native = TamerOp.encode(flange)
     coarse = TamerOp.coarsen(native)
     @test RES.result_summary(coarse).field == RES.result_summary(native).field
@@ -1467,15 +1467,13 @@ end
         P,
         [FF.principal_upset(P, 1), FF.principal_upset(P, 2)],
         [FF.principal_downset(P, 2), FF.principal_downset(P, 3)],
-        sparse([1, 2, 1], [1, 1, 2], [oneK, oneK, oneK], 2, 2);
-        field=field,
+        sparse([1, 2, 1], [1, 1, 2], [oneK, oneK, oneK], 2, 2)
     )
     HRop = FF.FringeModule{K}(
         Pop,
         [FF.principal_upset(Pop, 2), FF.principal_upset(Pop, 3)],
         [FF.principal_downset(Pop, 1), FF.principal_downset(Pop, 2)],
-        sparse([1, 2, 2], [1, 1, 2], [oneK, oneK, oneK], 2, 2);
-        field=field,
+        sparse([1, 2, 2], [1, 1, 2], [oneK, oneK, oneK], 2, 2)
     )
 
     L = IR.pmodule_from_fringe(HL)
@@ -1602,7 +1600,7 @@ end
             v == 0 && (v = 1)
             phi[j, i] = CM.coerce(field, v)
         end
-        return FF.FringeModule{Kloc}(Q, U, D, phi; field=field)
+        return FF.FringeModule{Kloc}(Q, U, D, phi)
     end
 
     Pm = _grid_poset(4, 4)
@@ -1745,7 +1743,7 @@ function direct_sum_with_split_sequence(A::MD.PModule{K}, C::MD.PModule{K}) wher
         edge_mapsB[(i,j)] = vcat(top, bottom)
     end
 
-    B = MD.PModule{K}(Q, dimsB, edge_mapsB; field=field)
+    B = MD.PModule{K}(Q, dimsB, edge_mapsB)
 
     # Inclusion i: A -> A oplus C (first summand)
     comps_i = Vector{Matrix{K}}(undef, Q.n)
@@ -1895,8 +1893,8 @@ end
 
     Aext = DF.ExtAlgebra(S1, TO.DerivedFunctorOptions(maxdeg=1))
     Ator = DF.TorAlgebra(Tsecond)
-    @test DF.algebra_field(Aext) == field
-    @test DF.algebra_field(Ator) == field
+    @test DF.algebra_field(Aext) == FF.field(Aext) == field
+    @test DF.algebra_field(Ator) == FF.field(Ator) == field
     @test DF.nonzero_degrees(Aext) == [t for t in DF.degree_range(Aext) if DF.dim(Aext, t) != 0]
     @test DF.nonzero_degrees(Ator) == [t for t in DF.degree_range(Ator) if DF.dim(Ator.T, t) != 0]
     @test length(DF.generator_degrees(Aext)) == sum(DF.dim(Aext, t) for t in DF.degree_range(Aext))
@@ -2041,8 +2039,8 @@ end
     DF.precompute!(Aext)
     coverP = only(FF.cover_edges(P))
     coverPop = only(FF.cover_edges(Pop))
-    S2alg = MD.PModule{K}(P, [0, 1], Dict{Tuple{Int,Int},Matrix{K}}(coverP => CM.zeros(field, 1, 0)); field=field)
-    P2op = MD.PModule{K}(Pop, [1, 1], Dict{Tuple{Int,Int},Matrix{K}}(coverPop => CM.ones(field, 1, 1)); field=field)
+    S2alg = MD.PModule{K}(P, [0, 1], Dict{Tuple{Int,Int},Matrix{K}}(coverP => CM.zeros(field, 1, 0)))
+    P2op = MD.PModule{K}(Pop, [1, 1], Dict{Tuple{Int,Int},Matrix{K}}(coverPop => CM.ones(field, 1, 1)))
     T0 = DF.Tor(P2op, S2alg, TO.DerivedFunctorOptions(maxdeg=0))
     Ator = DF.TorAlgebra(T0)
     DF.set_chain_product!(Ator, 0, 0, sparse(CM.ones(field, 1, 1)))
@@ -2416,7 +2414,7 @@ end
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
         P = chain_poset(1)
-        M = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}(); field)
+        M = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}())
         A = DF.ExtAlgebra(M, OPT.DerivedFunctorOptions(maxdeg=0))
         E = DF.underlying_ext_space(A)
         @test DF.dim(A, 0) == 4
@@ -2939,7 +2937,7 @@ end
         Q = FF.FinitePoset(order); P = chain_poset(1)
         pi = TO.Encoding.EncodingMap(Q,P,ones(Int,6))
         N = MD.PModule{K}(Q,fill(2,6),
-            Dict((u,v)=>Matrix{K}(I,2,2) for (u,v) in FF.cover_edges(Q));field)
+            Dict((u,v)=>Matrix{K}(I,2,2) for (u,v) in FF.cover_edges(Q)))
         opts = OPT.DerivedFunctorOptions(maxdeg=2)
         res = DF.injective_resolution(N,OPT.ResolutionOptions(maxlen=3,check=true);threads=false)
         for A in (CM.coerce(field,2)*Matrix{K}(I,2,2), K[0 1;0 0]), threads in (false,true)
@@ -2959,7 +2957,7 @@ end
                     if iszero(A[1,2])
                         @test B == A
                     else
-                        @test FL.rank(field,B)==1
+                        @test FL.rank(B)==1
                         @test iszero(B*B)
                     end
                 end
@@ -3139,8 +3137,8 @@ end
 
         # The packaged long exact sequence should expose the same delta^0.
         les = TO.ExtLongExactSequenceSecond(S1, S2, I12, S1, i, p, TO.DerivedFunctorOptions(maxdeg=0))
-        @test FL.rank(field, delta0) == 1
-        @test FL.rank(field, les.delta[1]) == 1
+        @test FL.rank(delta0) == 1
+        @test FL.rank(les.delta[1]) == 1
         @test les.delta[1] == delta0
     end
 end
@@ -3264,7 +3262,7 @@ end
         edge_maps[(1,2)] = A12
         edge_maps[(2,3)] = A23
 
-        M = MD.PModule{K}(P, dims, edge_maps; field=field)
+        M = MD.PModule{K}(P, dims, edge_maps)
 
         # 1) _coeff_matrix_upsets: new sparse assembly equals old dense->sparse reference
         let
@@ -3308,7 +3306,7 @@ end
             edge_maps = Dict{Tuple{Int,Int}, Matrix{K}}()
             edge_maps[(1,2)] = CM.zeros(field, 1, 1)
             edge_maps[(2,3)] = CM.zeros(field, 1, 1)
-            M = MD.PModule{K}(P, dims, edge_maps; field=field)
+            M = MD.PModule{K}(P, dims, edge_maps)
 
             P0, pi0, gens0 = IR.projective_cover(M)
             Ker, iota = TO.kernel_with_inclusion(pi0)
@@ -3446,8 +3444,8 @@ end
         (1, 2) => CM.zeros(field, 1, 1),
         (2, 3) => CM.zeros(field, 1, 1),
     )
-    M = MD.PModule{K}(P, dims, edge_zero; field=field)
-    N = MD.PModule{K}(P, dims, edge_zero; field=field)
+    M = MD.PModule{K}(P, dims, edge_zero)
+    N = MD.PModule{K}(P, dims, edge_zero)
 
     H = DF.Hom(M, N)
     @test getfield(H, :basis) === nothing
@@ -3497,7 +3495,7 @@ end
         (2, 3) => CM.zeros(field, 0, 1),
         (3, 4) => CM.zeros(field, 1, 0),
     )
-    M = MD.PModule{K}(P, [0, 1, 0, 1], edge; field=field)
+    M = MD.PModule{K}(P, [0, 1, 0, 1], edge)
     res = TO.ResolutionOptions(maxlen=2, minimal=false, check=false)
 
     function _manual_injective_resolution_fullsupport(M::MD.PModule{K}, maxlen::Int) where {K}
@@ -3634,9 +3632,9 @@ end
         c(x) = CM.coerce(field, x)
 
         # X(u) has dimension 3, E(u) has 3 downset summands, Ep(u) has 2 downset summands.
-        X  = MD.PModule{K}(Q, [3], Dict{Tuple{Int, Int}, Matrix{K}}(); field=field)
-        E  = MD.PModule{K}(Q, [3], Dict{Tuple{Int, Int}, Matrix{K}}(); field=field)
-        Ep = MD.PModule{K}(Q, [2], Dict{Tuple{Int, Int}, Matrix{K}}(); field=field)
+        X  = MD.PModule{K}(Q, [3], Dict{Tuple{Int, Int}, Matrix{K}}())
+        E  = MD.PModule{K}(Q, [3], Dict{Tuple{Int, Int}, Matrix{K}}())
+        Ep = MD.PModule{K}(Q, [2], Dict{Tuple{Int, Int}, Matrix{K}}())
 
         F1 = CM.eye(field, 3)
         G1 = [c(1) c(2) c(3);
@@ -3669,8 +3667,8 @@ end
         CC = TO.ChainComplexes
         P = chain_poset(2)
         Pop = FF.FinitePoset(transpose(FF.leq_matrix(P)))
-        M = MD.PModule{K}(P, [1, 1], Dict((1, 2) => ones(K, 1, 1)); field)
-        R = MD.PModule{K}(Pop, [1, 1], Dict((2, 1) => ones(K, 1, 1)); field)
+        M = MD.PModule{K}(P, [1, 1], Dict((1, 2) => ones(K, 1, 1)))
+        R = MD.PModule{K}(Pop, [1, 1], Dict((2, 1) => ones(K, 1, 1)))
         H = DF.Hom(M, M)
         before = getfield(H, :basis)
         pH = RSL.provenance(H)
@@ -3752,7 +3750,7 @@ end
     PL = TO.PLPolyhedra
     CC = TO.ChainComplexes
     face = FZ.face(1, [false])
-    flange = FZ.Flange{K}(1, [FZ.IndFlat(face, [0])], [FZ.IndInj(face, [0])], ones(K, 1, 1); field)
+    flange = FZ.Flange{K}(1, [FZ.IndFlat(face, [0])], [FZ.IndInj(face, [0])], ones(K, 1, 1))
     enc = OPT.EncodingOptions(backend=:zn, field=field)
     cache = CM.ResolutionCache()
     # On {0<1}, the singleton interval at 0 is not projective. Its degree-zero
@@ -3792,8 +3790,8 @@ end
         (CM.QQField(), 1 // big(10)^20, false),
     )
         K = CM.coeff_type(field)
-        one_term = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
-        two_term = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
+        one_term = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}())
+        two_term = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}())
         zero_term = MD.zero_pmodule(P; field=field)
         d = MD.PMorphism(two_term, one_term, [reshape(K[1, -1 + delta], 1, 2)])
         inclusion = MD.PMorphism(one_term, two_term, [reshape(K[1, 1], 2, 1)])
@@ -3819,11 +3817,11 @@ end
         end
     end
     field = CM.QQField()
-    M = MD.PModule{QQ}(P, [1], Dict{Tuple{Int,Int},Matrix{QQ}}(); field)
+    M = MD.PModule{QQ}(P, [1], Dict{Tuple{Int,Int},Matrix{QQ}}())
     I = MD.id_morphism(M)
     C = MC.ModuleCochainComplex([M, M], [I])
     other_poset = chain_poset(1)
-    other_module = MD.PModule{QQ}(other_poset, [1], Dict{Tuple{Int,Int},Matrix{QQ}}(); field)
+    other_module = MD.PModule{QQ}(other_poset, [1], Dict{Tuple{Int,Int},Matrix{QQ}}())
     other_complex = MC.ModuleCochainComplex([other_module, other_module], [MD.id_morphism(other_module)])
     unchecked = MC.ModuleCochainMap(C, other_complex, [I, I]; check=false)
     @test !MC.check_module_complex_map(unchecked).valid
@@ -3873,7 +3871,7 @@ end
         # On a point, Hom and Ext^0 are k and every positive derived group is
         # zero. Inspection must not compute their representatives or products.
         point = chain_poset(1)
-        M = MD.PModule{K}(point, [1], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
+        M = MD.PModule{K}(point, [1], Dict{Tuple{Int,Int},Matrix{K}}())
         hom = DF.Hom(M, M)
         @test getfield(hom, :basis) === nothing
         ext_algebra = DF.ExtAlgebra(M, OPT.DerivedFunctorOptions(maxdeg=1))
@@ -3916,8 +3914,8 @@ end
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
         P = chain_poset(1)
-        M = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
-        larger = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
+        M = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}())
+        larger = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}())
         checked = OPT.ResolutionOptions(maxlen=1, minimal=false, check=true)
         unchecked = OPT.ResolutionOptions(maxlen=1, minimal=false, check=false)
         for (builder, terms, validator) in (
@@ -3999,7 +3997,7 @@ end
             OPT.DerivedFunctorOptions(maxdeg=1, canon=:projective); cache=cache)
 
         point = chain_poset(1)
-        M = MD.PModule{K}(point, [1], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
+        M = MD.PModule{K}(point, [1], Dict{Tuple{Int,Int},Matrix{K}}())
         B, i, _, _, p = MD.direct_sum_with_maps(M, M)
         for (constructor, model, arguments) in (
             (DF.ExtLongExactSequenceSecond, :projective, (M, M, B, M, i, p)),
@@ -4011,7 +4009,7 @@ end
             @test canonical.iH == les.iH && canonical.pH == les.pH && canonical.delta == les.delta
             @test size(les.iH[1]) == (2, 1) || size(les.pH[1]) == (2, 1)
             @test size(les.iH[1], 1) + size(les.pH[1], 1) == 3
-            @test FL.rank(field, les.iH[1]) == FL.rank(field, les.pH[1]) == 1
+            @test FL.rank(les.iH[1]) == FL.rank(les.pH[1]) == 1
             @test all(iszero, les.pH[1] * les.iH[1]) || all(iszero, les.iH[1] * les.pH[1])
             @test all(iszero, les.delta[1])
             @test_throws ArgumentError constructor(arguments...,
@@ -4095,7 +4093,7 @@ end
         for (j, h) in enumerate(maps)
             flat[:, j] = vcat([vec(Matrix(MD.component(h, v))) for v in 1:M.Q.n]...)
         end
-        @test FL.rank(field, flat) == expected[1]
+        @test FL.rank(flat) == expected[1]
         projective = nothing
         for model in (:projective, :injective)
             E = DF.Ext(M, N, OPT.DerivedFunctorOptions(maxdeg=length(expected)-1, model=model))
@@ -4153,7 +4151,7 @@ end
             for v in 1:4
                 i, p = Matrix(MD.component(inclusion, v)), Matrix(MD.component(projection, v))
                 @test all(iszero, p * i)
-                @test FL.rank(field, i) + FL.rank(field, p) == I12.dims[v]
+                @test FL.rank(i) + FL.rank(p) == I12.dims[v]
             end
             # S1 has minimal terms P1, P2+P3, P4: the diamond relation gives
             # a single degree-two extension to S4 in every characteristic.
@@ -4168,10 +4166,10 @@ end
             C = MD.PModule{K}(fork, [1, 1, 1, 2], Dict(
                 (1, 4) => reshape(K[-1, -1], 2, 1),
                 (2, 4) => reshape(K[1, 0], 2, 1),
-                (3, 4) => reshape(K[0, 1], 2, 1)); field)
+                (3, 4) => reshape(K[0, 1], 2, 1)))
             sink = interval(fork, 4, 4)
             sources = MD.PModule{K}(fork, [1, 1, 1, 0], Dict(
-                (v, 4) => zeros(K, 0, 1) for v in 1:3); field)
+                (v, 4) => zeros(K, 0, 1) for v in 1:3))
             check_pair(C, sink, [0, 1, 0])
             check_pair(sources, C, [0, 3, 0])
             # An endomorphism preserving these three distinct lines in k^2
@@ -4187,7 +4185,7 @@ end
             D = MD.PModule{K}(fork, [1, 1, 0, topdim], Dict(
                 (1, 4) => ones(K, topdim, 1),
                 (2, 4) => ones(K, topdim, 1),
-                (3, 4) => zeros(K, topdim, 0)); field)
+                (3, 4) => zeros(K, topdim, 0)))
             check_pair(D, sink, [0, is_two ? 1 : 2, 0])
         end
     end
@@ -4198,7 +4196,7 @@ end
         C = MD.PModule{K}(fork, [1, 1, 1, 2], Dict(
             (1, 4) => reshape(K[-1, -1], 2, 1),
             (2, 4) => reshape(K[1, 0], 2, 1),
-            (3, 4) => reshape(K[0, 1], 2, 1)); field)
+            (3, 4) => reshape(K[0, 1], 2, 1)))
         sink = _derived_window_interval(fork, 4, 4, field)
         M, N = MD.direct_sum(C, C), MD.direct_sum(sink, sink)
         base = check_pair(M, N, [0, 4, 0])
@@ -4215,7 +4213,7 @@ end
             inverses[4][1:2, 3:4] .= -a .* K[1 2; 3 5]
             maps = Dict((u, v) => gauges[v] * Matrix(MD.map_leq(M, u, v)) * inverses[u]
                         for (u, v) in FF.cover_edges(fork))
-            changed = MD.PModule{K}(fork, copy(M.dims), maps; field)
+            changed = MD.PModule{K}(fork, copy(M.dims), maps)
             to_changed = MD.PMorphism(M, changed, gauges)
             to_original = MD.PMorphism(changed, M, inverses)
             @test MD.check_morphism(to_changed).valid && MD.check_morphism(to_original).valid
@@ -4287,19 +4285,19 @@ end
         B = A * expected
         beforeA, beforeB = copy(A), copy(B)
         for a in (A, sparse(A), view(A, :, :)), b in (B, sparse(B), view(B, :, :))
-            actual = FL.solve_particular(field, a, b)
+            actual = FL.solve_particular(a, b)
             @test actual == expected
             @test a * actual == b
-            @test FL.solve_particular(field, a, zeros(K, 4, 0)) == zeros(K, 5, 0)
+            @test FL.solve_particular(a, zeros(K, 4, 0)) == zeros(K, 5, 0)
         end
         for i in (3, 4)
             bad = copy(B); bad[i, end] += one(K)
-            @test_throws FL.InconsistentSystem FL.solve_particular(field, A, bad)
+            @test_throws FL.InconsistentSystem FL.solve_particular(A, bad)
         end
-        @test FL.solve_particular(field, zeros(K, 0, 3), zeros(K, 0, 2)) == zeros(K, 3, 2)
-        @test FL.solve_particular(field, zeros(K, 2, 0), zeros(K, 2, 3)) == zeros(K, 0, 3)
-        @test_throws FL.InconsistentSystem FL.solve_particular(field, zeros(K, 2, 0), ones(K, 2, 1))
-        @test_throws DimensionMismatch FL.solve_particular(field, A, zeros(K, 3, 1))
+        @test FL.solve_particular(zeros(K, 0, 3), zeros(K, 0, 2)) == zeros(K, 3, 2)
+        @test FL.solve_particular(zeros(K, 2, 0), zeros(K, 2, 3)) == zeros(K, 0, 3)
+        @test_throws FL.InconsistentSystem FL.solve_particular(zeros(K, 2, 0), ones(K, 2, 1))
+        @test_throws DimensionMismatch FL.solve_particular(A, zeros(K, 3, 1))
         @test A == beforeA && B == beforeB
     end
 end
@@ -4309,7 +4307,7 @@ end
 function _a48_composition_resolutions(field, A, B)
     K = CM.coeff_type(field)
     P = chain_poset(1)
-    mods = [MD.PModule{K}(P,[d],Dict{Tuple{Int,Int},Matrix{K}}();field)
+    mods = [MD.PModule{K}(P,[d],Dict{Tuple{Int,Int},Matrix{K}}())
             for d in (0,size(A,1),size(A,2),size(B,2))]
     Z, X, Y, W = mods
     g, f = MD.PMorphism(Y,X,[A]), MD.PMorphism(W,Y,[B])
@@ -4365,7 +4363,7 @@ function _a47_dense_oracle(M, N)
         push!(blocks, A)
     end
     equations = isempty(blocks) ? zeros(K, 0, offsets[end]) : reduce(vcat, blocks)
-    return equations, Matrix(FL.nullspace(M.field, equations))
+    return equations, Matrix(FL.nullspace(equations))
 end
 
 # Convex intervals guarantee commutative diagrams. Independent local gauges
@@ -4379,14 +4377,14 @@ function _a47_interval_sum(P, field, intervals, rng; sparse_maps=false)
     for v in eachindex(dims), i in 1:dims[v], j in i+1:dims[v]
         gauges[v][i,j] = CM.coerce(field, rand(rng, -2:2))
     end
-    inverses = [FL.solve_fullcolumn(field, g, Matrix{K}(I,size(g,1),size(g,1))) for g in gauges]
+    inverses = [FL.solve_fullcolumn(g, Matrix{K}(I,size(g,1),size(g,1))) for g in gauges]
     edges = Dict{Tuple{Int,Int},Matrix{K}}()
     for (u,v) in FF.cover_edges(P)
         A = K[one(K) * (i == j) for i in active[v], j in active[u]]
         edges[u,v] = gauges[v] * A * inverses[u]
     end
     maps = sparse_maps ? Dict(e => sparse(A) for (e,A) in edges) : edges
-    return MD.PModule{K}(P,dims,maps;field)
+    return MD.PModule{K}(P,dims,maps)
 end
 
 @testset "A47 generator Hom matches independent naturality kernels" begin
@@ -4411,15 +4409,15 @@ end
                     incoming = M.edge_maps.maps_from_pred[v]
                     image = isempty(incoming) ? zeros(K,M.dims[v],0) : reduce(hcat,incoming)
                     @test plan.offsets[v+1]-plan.offsets[v] ==
-                        (M.dims[v]-FL.rank(field,image))*N.dims[v]
+                        (M.dims[v]-FL.rank(image))*N.dims[v]
                 end
                 B = ES._hom_generator_basis(M,N,offsets,plan)
                 @test iszero(A * B)
                 @test size(B,2) == size(oracle,2)
-                @test FL.rank(field,B) == size(B,2)
-                @test FL.rank(field,hcat(B,oracle)) == size(B,2)
+                @test FL.rank(B) == size(B,2)
+                @test FL.rank(hcat(B,oracle)) == size(B,2)
                 direct = ES._hom_naturality_basis(M,N,offsets)
-                @test FL.rank(field,hcat(B,direct)) == size(B,2)
+                @test FL.rank(hcat(B,direct)) == size(B,2)
                 H = DF.Hom(M,N)
                 @test getfield(H,:basis) === nothing || size(B,1) == 0
                 @test DF.dim(H) == size(B,2)
@@ -4433,7 +4431,7 @@ end
         A,B = _a47_dense_oracle(M,N)
         plan = ES._hom_generator_plan(M,N)
         reduced = ES._hom_generator_basis(M,N,ES._hom_offsets(M,N),plan)
-        @test iszero(A*reduced) && FL.rank(field,hcat(B,reduced)) == size(B,2) == size(reduced,2)
+        @test iszero(A*reduced) && FL.rank(hcat(B,reduced)) == size(B,2) == size(reduced,2)
     end
 end
 
@@ -4495,14 +4493,14 @@ end
             @test isempty(DF.basis(H))
         end
         zero_maps = MD.PModule{K}(P,fill(3,32),
-            Dict(e => zeros(K,3,3) for e in FF.cover_edges(P));field)
+            Dict(e => zeros(K,3,3) for e in FF.cover_edges(P)))
         @test !ES._hom_generator_candidate(zero_maps,zero_maps,288)
         @test DF.Hom(zero_maps,zero_maps).algorithm == :naturality
         @test DF.dim(DF.Hom(zero_maps,zero_maps)) == 288
         # A cheap structural bound can overestimate the ranks. The exact
         # generator count must still reject the candidate after preparation.
         rank_one = MD.PModule{K}(P,fill(3,32),
-            Dict(e => ones(K,3,3) for e in FF.cover_edges(P));field)
+            Dict(e => ones(K,3,3) for e in FF.cover_edges(P)))
         @test ES._hom_generator_candidate(rank_one,full,288)
         plan = ES._hom_generator_plan(rank_one,full)
         @test plan.offsets[end] == 195
@@ -4538,12 +4536,12 @@ end
         Id, Z = Matrix{K}(I,2,2), zeros(K,2,2)
         maps = Dict(e => (e[2] != n ? Id : e[1] == 10 ? vcat(Id,Z) :
                          e[1] == 20 ? vcat(Z,Id) : vcat(Id,Id)) for e in FF.cover_edges(Q))
-        X = MD.PModule{K}(Q,vcat(fill(2,30),4),maps;field)
+        X = MD.PModule{K}(Q,vcat(fill(2,30),4),maps)
         H = DF.Hom(X,X)
         @test H.algorithm == :generators
         @test H.variables == 12
         @test DF.dim(H) == 4
-        @test FL.rank(field,H.basis_matrix) == 4
+        @test FL.rank(H.basis_matrix) == 4
         @test all(f -> MD.check_morphism(f).valid,DF.basis(H))
         # A projective source may acquire new generators along the chain;
         # its target can have births and deaths. No target injectivity is used.
@@ -4554,7 +4552,7 @@ end
         plan = ES._hom_generator_plan(M,N)
         B = ES._hom_forest_basis(M,N,ES._hom_offsets(M,N),plan)
         @test iszero(A*B)
-        @test size(B,2) == size(oracle,2) == FL.rank(field,hcat(B,oracle))
+        @test size(B,2) == size(oracle,2) == FL.rank(hcat(B,oracle))
         @test ES._hom_projective_forest(M,plan) == (field isa CM.QQField)
         # An outward fork has independent target maps and no merge. Relabel
         # its root to 3 to exercise topological processing in the forest route.
@@ -4566,16 +4564,16 @@ end
         for v in 1:4, j in 1:dm[v]-1
             gauges[v][j,j+1] = CM.coerce(field,j+v)
         end
-        root_inverse = FL.solve_fullcolumn(field,gauges[3],Matrix{K}(I,3,3))
+        root_inverse = FL.solve_fullcolumn(gauges[3],Matrix{K}(I,3,3))
         source_edges = Dict((3,v) => gauges[v]*vcat(Matrix{K}(I,3,3),zeros(K,2,3))*root_inverse for v in (1,2,4))
         target_edges = Dict((3,v) => K[CM.coerce(field,rand(rng,-2:2)) for i in 1:dn[v],j in 1:2] for v in (1,2,4))
-        X = MD.PModule{K}(fork,dm,source_edges;field)
-        Y = MD.PModule{K}(fork,dn,target_edges;field)
+        X = MD.PModule{K}(fork,dm,source_edges)
+        Y = MD.PModule{K}(fork,dn,target_edges)
         A,oracle = _a47_dense_oracle(X,Y)
         plan = ES._hom_generator_plan(X,Y)
         B = ES._hom_forest_basis(X,Y,ES._hom_offsets(X,Y),plan)
         @test iszero(A*B)
-        @test size(B,2) == 14 == size(oracle,2) == FL.rank(field,hcat(B,oracle))
+        @test size(B,2) == 14 == size(oracle,2) == FL.rank(hcat(B,oracle))
         # The rational specialization must reject merges, even if all
         # individual edge maps are injective.
         Q = diamond_poset()
@@ -4598,7 +4596,7 @@ function _a31_boxes(P, boxes, field)
     end
     K=CM.coeff_type(field)
     maps=Dict((u,v)=>K[a==b for a in active[v],b in active[u]] for (u,v) in FF.cover_edges(P))
-    M=MD.PModule{K}(P,length.(active),maps;field)
+    M=MD.PModule{K}(P,length.(active),maps)
     expected=zeros(Int,length(sizes)+1,FF.nvertices(P))
     for (lo,hi) in boxes
         finite=[i for i in eachindex(sizes) if hi[i]<sizes[i]]
@@ -4647,7 +4645,7 @@ end
             if P isa FF.ProductOfChainsPoset && P.orientation==(1,1)
                 badmaps=Dict((u,v)=>ones(K,1,1) for (u,v) in FF.cover_edges(P))
                 badmaps[(1,2)]=zeros(K,1,1)
-                bad=MD.PModule{K}(P,ones(Int,9),badmaps;field)
+                bad=MD.PModule{K}(P,ones(Int,9),badmaps)
                 @test_throws ArgumentError DF.betti_table(bad;vertices=[5])
             end
         end
@@ -4659,7 +4657,7 @@ end
         @test DF.betti_table(DF.projective_resolution(M,OPT.ResolutionOptions(maxlen=3));pad_to=3)==expected
         # Arbitrary finite-poset dispatch preserves the full-resolution oracle.
         Q=FF.FinitePoset([FF.leq(P,i,j) for i in 1:8,j in 1:8])
-        N=MD.PModule{CM.coeff_type(field)}(Q,copy(M.dims),Dict((u,v)=>copy(MD.map_leq(M,u,v)) for (u,v) in FF.cover_edges(Q));field)
+        N=MD.PModule{CM.coeff_type(field)}(Q,copy(M.dims),Dict((u,v)=>copy(MD.map_leq(M,u,v)) for (u,v) in FF.cover_edges(Q)))
         @test DF.betti_table(N;vertices=[8,3,1,3],pad_to=3)==expected[:,[8,3,1,3]]
     end
 end
@@ -4671,7 +4669,7 @@ end
         # Nonprincipal source supports, a zero column and overlapping rows.
         U=[FF.Upset(P,BitVector([v!=1 for v in 1:9])), FF.principal_upset(P,1),FF.principal_upset(P,5)]
         E=[FF.principal_downset(P,9),FF.principal_downset(P,8),FF.principal_downset(P,6)]
-        H=FF.FringeModule{K}(P,U,E,sparse(K[1 2 0;1 1 0;0 1 0]);field)
+        H=FF.FringeModule{K}(P,U,E,sparse(K[1 2 0;1 1 0;0 1 0]))
         M=IR.pmodule_from_fringe(H)
         expected=DF.betti_table(DF.projective_resolution(M,OPT.ResolutionOptions(maxlen=3));pad_to=3)
         @test DF.betti_table(H;vertices=collect(1:9),pad_to=3)==expected

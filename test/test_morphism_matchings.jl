@@ -59,7 +59,7 @@ function _mm_fixture(ss,tt,C,F;n=maximum(vcat(last.(ss),last.(tt));init=1),scram
             push!(Bs,B);push!(Is,Bi)
         end
         maps=Dict{Tuple{Int,Int},Matrix{K}}((t,t+1)=>Bs[t+1]*K[i==j for i in active[t+1],j in active[t]]*Is[t] for t in 1:n-1)
-        MD.PModule{K}(Q,length.(active),maps;field=F),active,Bs,Is
+        MD.PModule{K}(Q,length.(active),maps),active,Bs,Is
     end
     A,ai,ab,ax=diagram(ss);B,bi,bb,bx=diagram(tt)
     for j in eachindex(ss),i in eachindex(tt)
@@ -189,18 +189,18 @@ end
         for (ss,tt,C) in ((Tuple{Int,Int}[],[(1,3)],zeros(Int,1,0)), ([(1,3)],Tuple{Int,Int}[],zeros(Int,0,1)))
             @test isempty(MM.matched_intervals(MM.additive_matching(_mm_fixture(ss,tt,C,F;n=3))))
         end
-        Q=FF.ProductOfChainsPoset((2,2));M=MD.PModule{K}(Q,ones(Int,4),Dict(e=>ones(K,1,1) for e in FF.cover_edges(Q));field=F)
+        Q=FF.ProductOfChainsPoset((2,2));M=MD.PModule{K}(Q,ones(Int,4),Dict(e=>ones(K,1,1) for e in FF.cover_edges(Q)))
         g=MD.PMorphism(M,M,[ones(K,1,1) for _ in 1:4])
         @test_throws ArgumentError MM.additive_matching(g)
         rr=MM.additive_matching(g;chain=[1,4])
         @test MM.additive_matching_summary(rr).matched==1
         @test MM.check_additive_matching(rr).valid
         @test_throws ArgumentError MM.additive_matching(g;chain=[2,3])
-        Q0=FF.FinitePoset(falses(0,0));M0=MD.PModule{K}(Q0,Int[],Dict{Tuple{Int,Int},Matrix{K}}();field=F)
+        Q0=FF.FinitePoset(falses(0,0));M0=MD.PModule{K}(Q0,Int[],Dict{Tuple{Int,Int},Matrix{K}}())
         @test MM.check_additive_matching(MM.additive_matching(MD.PMorphism(M0,M0,Matrix{K}[]))).valid
         # Relabel a chain: order is recovered from covers, not vertex numbering.
         L=Bool[1 0 1;1 1 1;0 0 1];Qp=FF.FinitePoset(L)
-        Mp=MD.PModule{K}(Qp,ones(Int,3),Dict(e=>ones(K,1,1) for e in FF.cover_edges(Qp));field=F)
+        Mp=MD.PModule{K}(Qp,ones(Int,3),Dict(e=>ones(K,1,1) for e in FF.cover_edges(Qp)))
         @test MM.matching_chain(MM.additive_matching(MD.PMorphism(Mp,Mp,[ones(K,1,1) for _ in 1:3])))==[2,1,3]
         bad=deepcopy(f);bad.comps[1][1,1]=0
         @test_throws Exception MM.additive_matching(bad)

@@ -173,7 +173,7 @@ function _spectral_local_homology(ss,r,p,dims,next_dims,field)
     equation.valid || throw(ArgumentError("Consecutive page differentials do not compose to zero at $p."))
     kernel=FieldLinAlg.nullspace(A)
     image=FieldLinAlg.colspace(B)
-    quotient=ChainComplexes.subquotient_data(kernel,image;field)
+    quotient=ChainComplexes.subquotient_data(kernel,image)
     result=dimensions(quotient).quotient
     result==next_dims[p] || throw(ArgumentError("Kernel/image quotient at $p disagrees with the next page."))
     return (;bidegree=p,matrix=A,incoming_matrix=B,incoming,kernel,incoming_image=image,

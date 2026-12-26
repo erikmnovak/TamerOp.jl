@@ -410,7 +410,7 @@ function update_persistence!(s::PersistenceState{T,K};append=nothing,insert=noth
             after=witnesses ? _PersistenceSnapshot{T,K}(copy(s.ids),copy(s.dims),copy(target),deepcopy(s.boundary)) : nothing
             method=retained ? :reuse_order : :endpoint_regrade
             u=PersistenceUpdate{T,K}(kind,s.revision,s.revision+1,Int[],Int[],VineyardEvent[],
-                Pair{Int,T}[],Pair{Int,T}[],before,after,s.field,s.order,s.budget,0,0,method,0,retained)
+                Pair{Int,T}[],Pair{Int,T}[],before,after,s.order,s.budget,0,0,method,0,retained)
             retained || _incremental_drop_reduction!(s)
             s.grades=target;s.permutation=final;s.rank=rank;s.revision+=1
             return u
@@ -447,7 +447,7 @@ function update_persistence!(s::PersistenceState{T,K};append=nothing,insert=noth
         finish=continuation ? Pair{Int,T}[s.ids[j]=>s.grades[j] for j in eachindex(s.ids)] : Pair{Int,T}[]
         old=s.revision;s.revision+=1
         PersistenceUpdate{T,K}(kind,old,s.revision,added,removed,events,start,finish,
-            before,after,s.field,s.order,s.budget,tx.additions,tx.columns,method,builds,s.retained)
+            before,after,s.order,s.budget,tx.additions,tx.columns,method,builds,s.retained)
     end
 end
 
@@ -473,6 +473,6 @@ function transpose_persistence!(s::PersistenceState{T,K};position,witnesses=fals
         catch;_incremental_rollback!(s,tx);rethrow();end
         after=witnesses ? _incremental_snapshot(s) : nothing;old=s.revision;s.revision+=1
         PersistenceUpdate{T,K}(:transpose,old,s.revision,Int[],Int[],[event],Pair{Int,T}[],Pair{Int,T}[],
-            before,after,s.field,s.order,s.budget,tx.additions,tx.columns,:vineyard,builds,s.retained)
+            before,after,s.order,s.budget,tx.additions,tx.columns,:vineyard,builds,s.retained)
     end
 end

@@ -11,7 +11,7 @@ let FE = TamerOp.FiniteEncodings
         axis = FE._GradeAxis()
         cut = FE._cut_axis(axis, "x", CM.QQ[0], falses(1))
         outside = FE._QuotientPresentation([(3,1)], [(3,1)], spzeros(CM.QQ, 1, 1))
-        @test_throws ArgumentError FE._quotient_model(CM.QQField(), :real,
+        @test_throws ArgumentError FE._quotient_model(:real,
             ["x","y"], [axis,axis], [cut,cut], outside, :joins)
     end
 
@@ -29,7 +29,7 @@ let FE = TamerOp.FiniteEncodings
         cuts = [FE._cut_axis(axis, "x$i", CM.QQ[0,1], falses(2))
                 for (i,axis) in enumerate(source)]
         q = FE._QuotientPresentation([(3,2),(2,2)], [(3,2)], sparse(reshape(CM.QQ[-2,1],2,1)))
-        model = FE._quotient_model(CM.QQField(), :real, ["x","y"], source, cuts, q, :cuts)
+        model = FE._quotient_model(:real, ["x","y"], source, cuts, q, :cuts)
         cells = encode(model; max_regions=1)
         @test which(TOA.encoding_requirements, (typeof(cells),)).module === FE
         joins = TOA.reclassify(cells; classifier=:joins)
@@ -56,7 +56,7 @@ let FE = TamerOp.FiniteEncodings
         function halfline(strict)
             axis = FE._GradeAxis()
             cut = FE._cut_axis(axis, "t", CM.QQ[0], BitVector([strict]))
-            model = FE._presentation(CM.QQField(), 1; domain=:real, parameters=["t"],
+            model = FE._presentation(FE._ConstantDiagram{CM.QQ}(1); domain=:real, parameters=["t"],
                 source=[axis], target=:cells, order=FE._product_order([2]),
                 classifier=:cuts, axes=[cut])
             return encode(model)
@@ -115,7 +115,7 @@ let FE = TamerOp.FiniteEncodings
         @test FF.nvertices(smaller.P) == 2
         @test smaller.presentation isa FE._Model
         @test !hasproperty(smaller.presentation, :bytes)
-        @test smaller.M.model.data.doc.matrix === enc.M.model.data.doc.matrix
+        @test smaller.M.model.data.matrix === enc.M.model.data.matrix
         write_fenc(io, smaller)
         saved = String(take!(io))
         @test !occursin("Preserve this comment", saved)

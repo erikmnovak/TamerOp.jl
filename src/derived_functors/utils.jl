@@ -18,6 +18,6 @@ module Utils
         for i in 1:nvertices(Q)
             comps[i] = FieldLinAlg._matmul(g.comps[i], f.comps[i])
         end
-        return PMorphism{K}(f.dom, g.cod, comps)
+        return PMorphism(f.dom, g.cod, comps)
     end
 end

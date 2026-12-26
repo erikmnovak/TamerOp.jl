@@ -30,11 +30,10 @@ across dimensions. Inspect with `reduction_step`, `reduction_cells`,
 `reduction_pairs` and `reduction_witness`. This trace does not describe the
 operations of the optimized ordinary, cubical, cohomology or Rips reducers.
 Treat its internal arrays as read-only; public accessors return copies."""
-struct PersistenceReduction{T,K,S}
+struct PersistenceReduction{T,K,S} <: _CoefficientObject{K}
     boundary::Matrix{K}
     cells::Vector{@NamedTuple{index::Int,source_index::Int,dimension::Int,local_index::Int,label::Int,grade::T}}
     operations::Vector{_ReductionOperation{K}}
-    field::PrimeField
     order::Symbol
     source::S
     budget::ReductionBudget
@@ -114,7 +113,7 @@ function persistence_reduction(G::GradedComplex{N,T};field=F2(),order=:sublevel,
         p=_reduction_pivot(R,j);p==0 || (owners[p]=j)
         record(:finish,j)
     end
-    PersistenceReduction(D,C[c for c in cells],operations,field,order,nothing,budget)
+    PersistenceReduction(D,C[c for c in cells],operations,order,nothing,budget)
 end
 function persistence_reduction(x::DataIngestion.FilteredComplex;field=F2(),order=:sublevel,budget=ReductionBudget())
     budget isa ReductionBudget || throw(ArgumentError("Use a ReductionBudget."))
@@ -123,7 +122,7 @@ function persistence_reduction(x::DataIngestion.FilteredComplex;field=F2(),order
     DataIngestion.grade_orientation(x)==(order===:sublevel ? 1 : -1,) ||
         throw(ArgumentError("Source orientation must agree with the reduction order."))
     r=persistence_reduction(DataIngestion.graded_complex(x);field,order,budget)
-    PersistenceReduction(r.boundary,r.cells,r.operations,r.field,r.order,deepcopy(x),r.budget)
+    PersistenceReduction(r.boundary,r.cells,r.operations,r.order,deepcopy(x),r.budget)
 end
 
 function reduction_summary(r::PersistenceReduction)
@@ -134,7 +133,6 @@ function reduction_summary(r::PersistenceReduction)
 end
 describe(r::PersistenceReduction)=reduction_summary(r)
 Base.show(io::IO,r::PersistenceReduction)=print(io,"PersistenceReduction(",length(r.cells)," cells, ",length(r.operations)," reference operations over F",r.field.p,")")
-field(r::PersistenceReduction)=r.field
 filtration_order(r::PersistenceReduction)=r.order
 """Cell identities in reduction order. `source_index` refers to the original
 dimension-grouped complex; `index` is the matrix row/column, starting at one."""

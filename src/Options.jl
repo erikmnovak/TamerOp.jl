@@ -380,6 +380,10 @@ EncodingOptions(; backend::Symbol=:auto,
         field,
     )
 
+function _check_resolution_length(maxlen)
+    maxlen === nothing || maxlen >= 0 || throw(ArgumentError("maxlen must be nonnegative."))
+end
+
 """
     ResolutionOptions(; maxlen=3, minimal=false, check=true)
 
@@ -396,12 +400,15 @@ struct ResolutionOptions
     maxlen::Int
     minimal::Bool
     check::Bool
+
+    function ResolutionOptions(maxlen, minimal, check)
+        _check_resolution_length(maxlen)
+        return new(maxlen, minimal, check)
+    end
 end
 
-function ResolutionOptions(; maxlen::Int=3, minimal::Bool=false, check::Bool=true)
-    maxlen >= 0 || throw(ArgumentError("ResolutionOptions: maxlen must be nonnegative."))
-    return ResolutionOptions(maxlen, minimal, check)
-end
+ResolutionOptions(; maxlen::Int=3, minimal::Bool=false, check::Bool=true) =
+    ResolutionOptions(maxlen, minimal, check)
 
 @inline function validate_pl_mode(mode::Symbol)::Symbol
     if mode === :fast

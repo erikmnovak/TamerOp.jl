@@ -1,14 +1,6 @@
-# resolutions.jl -- projective/injective resolution builders
-
 """
-Resolutions: projective/injective resolution builders and diagnostics.
-
-This submodule should own:
-- resolution constructors (projective, injective, minimal variants)
-- minimality diagnostics and reports
-- any caching structures tied to resolution construction
-
-It is expected to be the main consumer of IndicatorResolutions machinery.
+Explicit resolutions, minimality checks and lifts of morphisms. IndicatorResolutions
+constructs the successive covers and hulls and supplies their generator coordinates.
 """
 module Resolutions
     import ..DerivedFunctors: provenance
@@ -21,17 +13,14 @@ module Resolutions
                           _CoefficientObject,
                           ProjectiveResolutionPayload, InjectiveResolutionPayload
     using ...Options: ResolutionOptions
-    using ...Modules: PModule, PMorphism, zero_pmodule, _get_cover_cache
-    using ...FiniteFringe: AbstractPoset, FinitePoset, FringeModule, Upset, cover_edges, is_subset,
+    using ...Modules: PModule, PMorphism, zero_pmodule, zero_morphism, _get_cover_cache
+    using ...FiniteFringe: AbstractPoset, FringeModule, Upset, cover_edges, is_subset,
                            leq, nvertices, poset_equal, upset_indices, downset_indices
-    using ...AbelianCategories: kernel_with_inclusion, cokernel_with_projection, _VertexIncrementalCacheEntry,
-                                 _zero_composition
-    using ...IndicatorResolutions: projective_cover, pmodule_from_fringe,
-                                  _incoming_image_basis, _socle_basis
-    using  ...IndicatorResolutions: _injective_hull, _nonzero_dim_vertices,
-                                    _indicator_new_array_memo, _new_resolution_workspace
+    using ...AbelianCategories: _zero_composition
+    using ...IndicatorResolutions: pmodule_from_fringe, _incoming_image_basis, _socle_basis,
+                                  _resolution_work, _start_resolution, _extend_resolution!,
+                                  _generator_bases, _generator_matrix
     import ...IndicatorResolutions: resolution_length
-    using ...FiniteFringe: AbstractPoset
     import ...FieldLinAlg
     using ...FieldLinAlg: particular_solve_plan, solve_particular
 
@@ -51,11 +40,6 @@ module Resolutions
 
     function _same_poset(Q1::AbstractPoset, Q2::AbstractPoset)::Bool
         return poset_equal(Q1, Q2)
-    end
-
-    @inline function _reset_indicator_memo!(memo::AbstractVector)
-        fill!(memo, nothing)
-        return memo
     end
 
     # Internal A/B knobs for cache-only microbenchmarks. Keep enabled in normal runs.
@@ -301,16 +285,6 @@ module Resolutions
         )
     end
 
-
-    function _flatten_gens_at(gens_at)
-        out = Int[]
-        for u in 1:length(gens_at)
-            for tup in gens_at[u]
-                push!(out, tup[1])
-            end
-        end
-        return out
-    end
 
     struct _PackedActiveIndexPlan
         data::Vector{Int}
@@ -652,82 +626,31 @@ module Resolutions
     end
 
 
-    # Build through `maxlen`; complete-resolution callers avoid allocating
-    # padded zero modules after the first vanishing kernel.
+    # The explicit representation keeps every morphism. The maps already
+    # contain the terms, with their exact objects and their original bases.
+    function _explicit_resolution(side, M::PModule{K}, maxlen, threads) where {K}
+        work = _resolution_work(M, side, maxlen, threads)
+        state = _start_resolution(side, M, work, PMorphism{K})
+        _extend_resolution!(state, work, maxlen) do _, step, _
+            compose(step.left, step.right)
+        end
+        return state, work.ws
+    end
+
     function _projective_resolution_impl(M::PModule{K}, maxlen::Int;
                                          threads::Bool = (Threads.nthreads() > 1),
                                          pad::Bool = true) where {K}
-        maxlen >= 0 || error("_projective_resolution_impl: maxlen must be >= 0")
-        n = nvertices(M.Q)
-        cc = _get_cover_cache(M.Q)
-        map_memo = _indicator_new_array_memo(K, n)
-        ws = _new_resolution_workspace(K, n)
-        kernel_cache = Vector{_VertexIncrementalCacheEntry{K}}(undef, n)
-        fill!(kernel_cache, nothing)
-        # Step 0
-        P0, pi0, gens0 = projective_cover(
-            M;
-            cache=cc,
-            map_memo=map_memo,
-            workspace=ws,
-            threads=threads,
-        )
-        bases0 = _flatten_gens_at(gens0)
-
-        Pmods = PModule{K}[]
-        push!(Pmods, P0)
-        gens = Vector{Int}[bases0]
-        d_mor = PMorphism{K}[]
-        d_mat = SparseMatrixCSC{K, Int}[]
-
-        # kernel K1 -> P0
-        Kmod, iota = kernel_with_inclusion(
-            pi0;
-            cache=cc,
-            incremental_cache=kernel_cache,
-        )
-
-        prevBases = bases0
-        prevK = Kmod
-        prevIota = iota
-
-        for step in 1:maxlen
-            # stop if kernel is zero
-            if sum(prevK.dims) == 0
-                break
-            end
-
-            _reset_indicator_memo!(map_memo)
-            Pn, pin, gensn = projective_cover(
-                prevK;
-                cache=cc,
-                map_memo=map_memo,
-                workspace=ws,
-                threads=threads,
-            )
-            basesn = _flatten_gens_at(gensn)
-
-            # differential d_step = prevIota circ pin : Pn -> previous P
-            d = compose(prevIota, pin)
-            push!(Pmods, Pn)
-            push!(gens, basesn)
-            push!(d_mor, d)
-            push!(d_mat, _coeff_matrix_upsets(M.Q, basesn, prevBases, d))
-
-            # next kernel
-            Kn, iotan = kernel_with_inclusion(
-                pin;
-                cache=cc,
-                incremental_cache=kernel_cache,
-            )
-
-            prevBases = basesn
-            prevK = Kn
-            prevIota = iotan
-        end
-
-        res = ProjectiveResolution{K}(M, Pmods, gens, d_mor, d_mat, pi0)
-        pad && _pad_projective_resolution!(res, maxlen)
+        state, ws = _explicit_resolution(Val(:upset), M, maxlen, threads)
+        ds = state.differentials
+        terms = PModule{K}[state.initial.dom]
+        append!(terms, (d.dom for d in ds))
+        gens = _generator_bases.(state.plans)
+        # A projective matrix has rows in the previous term, unlike delta.
+        matrices = SparseMatrixCSC{K,Int}[
+            _generator_matrix(state.plans[i+1], state.plans[i], ds[i], ws; transpose_result=true)
+            for i in eachindex(ds)]
+        res = ProjectiveResolution{K}(M, terms, gens, ds, matrices, state.initial)
+        pad && _pad_resolution!(res, maxlen)
         return res
     end
 
@@ -1233,79 +1156,14 @@ module Resolutions
     end
 
 
-    """
-        injective_resolution(N::PModule{K}, res::ResolutionOptions) -> InjectiveResolution{K}
-
-    Build an injective resolution
-        0 -> N -> E^0 -> E^1 -> ... -> E^maxlen
-
-    Implementation notes:
-    - `injective_hull` is computed degreewise via `_injective_hull`.
-    - The differentials are obtained by extending the map N^b -> E^b to E^b -> E^{b+1}.
-
-    The resulting resolution is intended to be suitable for Ext computations and
-    Bass-number extraction (multiplicity of injective indecomposables).
-    """
     function _injective_resolution_impl(N::PModule{K}, maxlen::Int;
                                         threads::Bool = (Threads.nthreads() > 1)) where {K}
-        maxlen >= 0 || error("_injective_resolution_impl: maxlen must be >= 0")
-        n = nvertices(N.Q)
-        cc = _get_cover_cache(N.Q)
-        map_memo = _indicator_new_array_memo(K, n)
-        ws = _new_resolution_workspace(K, n)
-        cokernel_cache = Vector{_VertexIncrementalCacheEntry{K}}(undef, n)
-        fill!(cokernel_cache, nothing)
-        support_vertices = _nonzero_dim_vertices(N.dims)
-
-        E0, iota0, gens0 = _injective_hull(
-            N;
-            cache=cc,
-            map_memo=map_memo,
-            workspace=ws,
-            support_vertices=support_vertices,
-            threads=threads,
-        )
-        Emods = PModule{K}[]
-        push!(Emods, E0)
-        gens  = [_flatten_gens_at(gens0)]
-        d_mor = PMorphism{K}[]
-
-        C0, pi0 = cokernel_with_projection(
-            iota0;
-            cache=cc,
-            incremental_cache=cokernel_cache,
-        )
-        prevC  = C0
-        prevPi = pi0
-        support_vertices = _nonzero_dim_vertices(C0.dims)
-
-        for step in 1:maxlen
-            _reset_indicator_memo!(map_memo)
-            En, iotan, gensn = _injective_hull(
-                prevC;
-                cache=cc,
-                map_memo=map_memo,
-                workspace=ws,
-                support_vertices=support_vertices,
-                threads=threads,
-            )
-            push!(Emods, En)
-            push!(gens, _flatten_gens_at(gensn))
-
-            dn = compose(iotan, prevPi)   # E^{step-1} -> E^{step}
-            push!(d_mor, dn)
-
-            Cn, pin = cokernel_with_projection(
-                iotan;
-                cache=cc,
-                incremental_cache=cokernel_cache,
-            )
-            prevC  = Cn
-            prevPi = pin
-            support_vertices = _nonzero_dim_vertices(Cn.dims)
-        end
-
-        return InjectiveResolution{K}(N, Emods, gens, d_mor, iota0)
+        state, _ = _explicit_resolution(Val(:downset), N, maxlen, threads)
+        terms = PModule{K}[state.initial.cod]
+        append!(terms, (d.cod for d in state.differentials))
+        gens = _generator_bases.(state.plans)
+        res = InjectiveResolution{K}(N, terms, gens, state.differentials, state.initial)
+        return _pad_resolution!(res, maxlen)
     end
 
     # Convenience overload for fringe modules.
@@ -1350,7 +1208,6 @@ module Resolutions
     - Use `check_injective_resolution(resolution)` when validating a hand-built
       or externally cross-checked resolution.
     """
-    #Pubic entrypoint API:
     function injective_resolution(N::PModule{K}, res::ResolutionOptions;
                                   threads::Bool = (Threads.nthreads() > 1),
                                   cache::Union{Nothing,ResolutionCache}=nothing) where {K}
@@ -2050,35 +1907,23 @@ module Resolutions
         return (res_dom=res_dom, res_cod=res_cod, phis=phis)
     end
 
-    # Pad a projective resolution with zeros so Ext(M,N; maxdeg=d) always has tmax=d.
-    function _pad_projective_resolution!(res::ProjectiveResolution{K}, maxdeg::Int) where {K}
-        L = length(res.Pmods) - 1
-        if L >= maxdeg
-            return
-        end
-
-        Q = res.M.Q
-
-        for a in (L+1):maxdeg
-            # Add P_a = 0 and an empty generator list.
-            push!(res.Pmods, zero_pmodule(Q; field=res.field))
+    # Only bounded explicit resolutions have a prescribed zero tail. No
+    # further covers or hulls are needed once the remainder vanishes.
+    function _pad_resolution!(res::Union{ProjectiveResolution{K},InjectiveResolution{K}}, maxdeg::Int) where {K}
+        terms = res isa ProjectiveResolution ? res.Pmods : res.Emods
+        while length(res.d_mor) < maxdeg
+            previous = last(terms)
+            term = zero_pmodule(previous.Q; field=res.field)
+            if res isa ProjectiveResolution
+                push!(res.d_mor, zero_morphism(term, previous))
+                push!(res.d_mat, spzeros(K, length(last(res.gens)), 0))
+            else
+                push!(res.d_mor, zero_morphism(previous, term))
+            end
+            push!(terms, term)
             push!(res.gens, Int[])
-
-            # Add the zero differential d_a : P_a -> P_{a-1} as a PMorphism.
-            dom = res.Pmods[a+1]   # P_a
-            cod = res.Pmods[a]     # P_{a-1}
-            comps = [zeros(K, cod.dims[v], dom.dims[v]) for v in 1:nvertices(Q)]
-            push!(res.d_mor, PMorphism(dom, cod, comps))
-
-            # Also pad the matrix-on-generators representation.
-            cod_summands = length(res.gens[a])     # summands of P_{a-1}
-            dom_summands = length(res.gens[a+1])   # summands of P_a (0)
-            push!(res.d_mat, spzeros(K, cod_summands, dom_summands))
         end
-
-        @assert length(res.d_mor) == length(res.Pmods) - 1
-        @assert length(res.d_mat) == length(res.Pmods) - 1
-        return
+        return res
     end
 
 import ...CoreModules: _register_runtime_cache!

@@ -17,7 +17,6 @@ import .Resolutions:
     is_minimal, assert_minimal,
     lift_injective_chainmap,
     _coeff_matrix_upsets,
-    _flatten_gens_at,
     _solve_downset_postcompose_coeff
 
 import .ExtTorSpaces:

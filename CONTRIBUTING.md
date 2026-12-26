@@ -30,8 +30,10 @@ the implementation. Small corrections can arrive directly as pull requests.
 
 ## Work from a fork
 
-Fork this repository on GitHub, then run the following in a terminal, replacing
-`YOUR-USERNAME` with your GitHub username:
+Development takes place on `main`. Start each change from its current tip
+and open a pull request back to `main`. Fork this repository on GitHub,
+then run the following commands with your GitHub username in place of
+`YOUR-USERNAME`.
 
 ```sh
 git clone https://github.com/YOUR-USERNAME/TamerOp.jl.git
@@ -59,7 +61,8 @@ check for a new algorithm or a regression: for a persistence module, check its
 maps as well as dimensions; for approximate results, explain the tolerance.
 Keep required tests in the public repository. Report the commands you ran and
 their results, including any failures or skipped checks. A focused contribution
-needs the relevant checks; full release verification is a maintainer task.
+needs the relevant checks. The maintainer starts [release verification](RELEASING.md#2-verify-before-registration)
+manually when preparing a release.
 
 For a performance improvement, provide a reproducible comparison on the same
 mathematical task. Explain the requested output, inputs, software versions,

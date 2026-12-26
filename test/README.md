@@ -408,12 +408,11 @@ julia --project=. -e 'using Pkg; Pkg.test()'
 julia --project=. test/runtests.jl
 ```
 
-The CI `workflow_dispatch` input `full_suite=true` enables it across the configured
-platform/thread matrix. Record the tested source snapshot,
-resolved versions, raw results and exclusions; configuring these jobs does not
-establish that they have passed. Historical audit drivers that extracted the old
-bootstrap now fail explicitly on current source; reproduce them with their
-recorded source archives, or use the maintained runner for current tests.
+For a release, use the [release matrix](#release-candidate-verification).
+Record the tested source snapshot, resolved versions, raw results and
+exclusions. Historical audit drivers that extracted the old bootstrap now
+fail explicitly on current source. Use their recorded source archives to
+reproduce those runs.
 
 ## Core-only and ordinary persistence checks
 
@@ -524,26 +523,32 @@ combination of optional packages, backends and dependency versions has been
 tested. Linear-algebra owner tests explicitly exercise supported backend routes;
 other owners retain their automatic or fixture-specific backend selection.
 
-The workflow runs on `release/**` branches or by manual dispatch. Verification
-workflows use [per-workflow, per-branch concurrency groups](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency)
-to cancel superseded candidate runs when a new commit is pushed. Each group
-uploads its source commit/tree, resolved Project/Manifest, Julia/platform/thread
-settings, initial seed, threshold-profile hash, commands, per-owner exit codes
-and raw logs, including assertion totals and skipped tests. A passing release
-requires every group and the separate installed-package workflow to pass on the
-same candidate. A later source change requires revalidating affected checks and
-a final unchanged candidate; a configured workflow alone is not evidence.
+The maintainer starts [Release verification](../RELEASING.md#2-verify-before-registration)
+manually on `main`. Pushes and pull requests run ordinary CI and installation
+checks. Only a second manual run on the same branch supersedes a verification
+run in progress.
 
-Some owner suites include timing guards. The integer-grid box-cache and
-polyhedral batch-cache comparisons warm both variants, alternate their order,
-collect unused objects before each paired sample, and record the raw samples.
-Both polyhedral cache guards share a measurement helper: nine pairs of sixteen
-calls, with the complete timing wrapper warmed first. They retain elapsed time,
-allocation, collection and compilation counters, and require samples without
-compilation. Collections within a batch remain measured. These checks compare
-repeated queries with preparation retained; cache construction is outside the
-timer. Interpret these bounds within the recorded machine, Julia version
-and thread configuration; retain and investigate timing failures alongside
+Each group uploads the commit and tree, resolved project and manifest,
+Julia version, platform, thread settings, initial seed, threshold profile
+hash, commands and exit codes for each owner. Raw logs include assertion
+totals and skipped tests. All groups, ordinary CI and the installation
+workflow must pass on the same candidate.
+
+The timing guards for the integer grid box cache, box lookup and polyhedral
+batch queries warm both variants, alternate their order, collect unused
+objects before each pair and record the raw samples.
+
+For box lookup, the tests compare the labels returned by `:fast` and
+`:verified` at every point. For polyhedral batches, they compare results
+with and without a retained cache. Both comparisons use nine pairs of
+sixteen scans after warming the complete timing wrapper. They record
+elapsed time, allocations, garbage collection and compilation, and require
+samples without compilation. The tests compare median times per point.
+Cache construction and checks of the returned labels run outside the timer.
+Collections during a scan count toward its time.
+
+Interpret the bounds in the context of the recorded machine, Julia version
+and thread configuration. Retain and investigate timing failures alongside
 mathematical assertions.
 
 To reproduce a complete core run locally, use a clean candidate checkout and

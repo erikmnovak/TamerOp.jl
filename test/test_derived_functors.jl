@@ -1698,13 +1698,23 @@ end
     left = EN.EncodingMap(Q, P, [1, 1, 2])
     right = EN.EncodingMap(Q, P, [1, 2, 2])
     joint = CO.joint_encoding(left, right)
-    M = MD.PModule{QQ}(P, [1, 1], Dict((1, 2) => ones(QQ, 1, 1)); field=CM.QQField())
-    enc = RES.EncodingResult(P, M, nothing)
+    M = MD.PModule{QQ}(P, [1, 1], Dict((1, 2) => QQ[2;;]); field=CM.QQField())
+    A = RES.EncodingResult(P, M, left)
+    B = RES.EncodingResult(P, M, right)
+    unclassified = RES.EncodingResult(P, M, nothing)
+    @test_throws ArgumentError TamerOp.common_refinement(unclassified, B, joint)
+    @test_throws ArgumentError TamerOp.common_refinement(A, unclassified, joint)
     for cache in (nothing, CM.SessionCache())
-        tr = TamerOp.common_refinement(enc, enc, joint; cache=cache)
+        tr = TamerOp.common_refinement(A, B, joint; cache=cache)
         @test RES.provenance(tr).refinement == :realized_joint_image
         @test FF.nvertices(CO.common_poset(tr)) == 3
-        @test CO.translated_modules(tr).left.dims == [1, 1, 1]
+        pair = CO.translated_modules(tr)
+        @test pair.left.dims == pair.right.dims == [1, 1, 1]
+        # A repeated label gives the identity. The other cover acts by 2.
+        @test MD.structure_map(pair.left; source=1, target=2) == QQ[1;;]
+        @test MD.structure_map(pair.left; source=2, target=3) == QQ[2;;]
+        @test MD.structure_map(pair.right; source=1, target=2) == QQ[2;;]
+        @test MD.structure_map(pair.right; source=2, target=3) == QQ[1;;]
     end
     FZ = TamerOp.FlangeZn
     face = FZ.face(1, [false])

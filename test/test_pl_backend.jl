@@ -1880,14 +1880,6 @@ end
 
 @testset "PL runtime budget guards (deterministic, QQ)" begin
     if field isa CM.QQField
-        @inline function _median_elapsed(f::Function; reps::Int=5)
-            ts = Vector{Float64}(undef, reps)
-            for i in 1:reps
-                ts[i] = @elapsed f()
-            end
-            return sort(ts)[cld(reps, 2)]
-        end
-        @inline _ns_per_item(t::Float64, n::Int) = (t * 1.0e9) / max(1, n)
         strict_ci = get(ENV, "TAMER_STRICT_PERF_CI", "1") == "1"
 
         # PLBackend hot locate loop: fixed workload + conservative budget.
@@ -1895,30 +1887,7 @@ end
         Downs = [PLB.BoxDownset([2.0])]
         enc_axis = TO.encode(Ups, Downs; backend=:pl_backend, output=:result, cache=:auto)
         xs = range(-2.0, 7.0; length=20_000)
-        EC.locate(enc_axis.pi, (0.5,); mode=:fast) # warmup
-        EC.locate(enc_axis.pi, (0.5,); mode=:verified) # warmup
-        axis_fast = _median_elapsed() do
-            s = 0
-            @inbounds for x in xs
-                s += EC.locate(enc_axis.pi, (x,); mode=:fast)
-            end
-            @test s > 0
-        end
-        axis_verified = _median_elapsed() do
-            s = 0
-            @inbounds for x in xs
-                s += EC.locate(enc_axis.pi, (x,); mode=:verified)
-            end
-            @test s > 0
-        end
-        # Platform-normalized envelope (ns/query): strict in CI, looser local fallback.
-        axis_fast_ns = _ns_per_item(axis_fast, length(xs))
-        axis_verified_ns = _ns_per_item(axis_verified, length(xs))
-        if strict_ci
-            @test axis_fast_ns <= 1.15 * axis_verified_ns + 10.0
-        else
-            @test axis_fast_ns <= 1.3 * axis_verified_ns + 20.0
-        end
+        _check_box_locate_budget(enc_axis.pi, xs; strict_ci)
 
         # PLPolyhedra cached-vs-uncached locate_many! guard on fixed points.
         A1 = QQ[1 0; 0 1; -1 0; 0 -1]
@@ -1950,11 +1919,7 @@ end
             () -> PLP.locate_many!(dest_cached, cache, X; threaded=false, mode=:fast))
         println("PL batch cache timing guard: ", samples)
         @test dest_cached == dest_uncached
-        @test all(s -> s.compile_seconds == 0 && s.recompile_seconds == 0, samples.left)
-        @test all(s -> s.compile_seconds == 0 && s.recompile_seconds == 0, samples.right)
-        middle = cld(length(samples.left), 2)
-        many_uncached_ns = _ns_per_item(sort([s.seconds for s in samples.left])[middle], npts * samples.evals)
-        many_cached_ns = _ns_per_item(sort([s.seconds for s in samples.right])[middle], npts * samples.evals)
+        many_uncached_ns, many_cached_ns = _paired_query_ns(samples, npts)
         # Platform-normalized envelope: caching must not penalize a tiny batch.
         if strict_ci
             @test many_cached_ns <= 1.10 * many_uncached_ns + 20.0

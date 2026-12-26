@@ -1,8 +1,6 @@
 name: Release verification
 
 on:
-  push:
-    branches: ['release/**']
   workflow_dispatch:
 
 concurrency:
@@ -46,7 +44,7 @@ jobs:
           git rev-parse HEAD > "$RUNNER_TEMP/tamerop-setup/commit.txt"
           git rev-parse 'HEAD^{tree}' > "$RUNNER_TEMP/tamerop-setup/tree.txt"
           julia --startup-file=no test/release_environment.jl "$RUNNER_TEMP/tamerop-environment" core 2>&1 | tee "$RUNNER_TEMP/tamerop-setup/setup.log"
-      - name: Full owner suites, all five fields
+      - name: Run every test owner in this group
         run: julia --startup-file=no --project="$RUNNER_TEMP/tamerop-environment" test/release.jl --group=${{ matrix.group }} --output="$RUNNER_TEMP/tamerop-evidence"
       - name: Preserve results, versions, commands and raw failures
         if: always()

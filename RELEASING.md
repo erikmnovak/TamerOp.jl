@@ -2,25 +2,23 @@
 
 Use this guide to prepare and verify a release candidate, register that exact
 commit, and confirm that users can install the registered release. It is for the
-package maintainer; library users should follow
+package maintainer. Library users should follow
 [the installation walkthrough](https://tamerop.com/start/install.html).
 
 Performance claims in release notes should link to the relevant
 [benchmark report](https://tamerop.com/benchmarks/index.html) and its reproducible
 study in [TamerOp-benchmarks](https://github.com/erikmnovak/TamerOp-benchmarks/blob/main/README.md).
 Use that project's [protocol](https://github.com/erikmnovak/TamerOp-benchmarks/blob/main/PROTOCOL.md)
-when preparing new measurements. Erik Novak approves releases; a contribution
-or passing test run does not initiate this procedure.
+when preparing new measurements. Erik Novak approves releases.
 
 TamerOp is registered in
 [Julia's General registry](https://github.com/JuliaRegistries/General/tree/master/T/TamerOp),
-so ordinary installation uses `Pkg.add("TamerOp")`. A GitHub repository, a Git tag,
-and a General registry entry serve different purposes: pushing changes to
-`main` does not update the registered release. Each new version needs its own
-registration. TagBot creates tags and GitHub releases after registration; it
-does not register the package.
-[General registration](https://github.com/JuliaRegistries/General#registering-a-package-in-general),
-[TagBot](https://github.com/JuliaRegistries/TagBot).
+so ordinary installation uses `Pkg.add("TamerOp")`. Develop on `main` through
+pull requests. Prepare each release there too, without a separate branch for
+collecting changes. Merging a pull request leaves the published package
+unchanged. [General](https://github.com/JuliaRegistries/General#registering-a-package-in-general)
+records the source tree for each version. [TagBot](https://github.com/JuliaRegistries/TagBot)
+creates the tag and GitHub release after registration.
 
 ## 1. Prepare one release candidate
 
@@ -33,7 +31,9 @@ Keep these package identifiers unchanged:
 | Package UUID | `40830518-3340-46e0-bdcb-56edef4036ff` |
 | License | MIT, in the root `LICENSE` file |
 
-Select a new version in `Project.toml`; do not reuse a version already listed in
+Compare the changes since the last registered tag with the entries in
+`CHANGELOG.md`. Keep subsequent changes under an unreleased heading.
+Choose a version in `Project.toml` that is absent from
 [General's release entries](https://github.com/JuliaRegistries/General/blob/master/T/TamerOp/Versions.toml).
 Review `Project.toml`, the beginner instructions, and `CHANGELOG.md` together.
 For each new required or optional dependency, update its UUID, compatibility
@@ -49,34 +49,42 @@ The following **terminal** command should print nothing:
 git ls-files -- AGENTS.md examples audit benchmark
 ```
 
-Commit and push the candidate, then record its full commit and tree identifiers:
+Merge the release preparation pull request into `main`. Record the resulting
+commit and its tree from a clean checkout.
 
 ```sh
+git switch main
+git pull --ff-only origin main
 git status --short
 git rev-parse HEAD
 git rev-parse 'HEAD^{tree}'
 ```
 
-The first command should show a clean tracked working tree. Record the other
-two outputs with the test evidence. A changed candidate requires a new record
-and checks appropriate to that change. Keep unrelated projects outside this
-repository and outside the release test inputs.
+Check that the working tree is clean and `HEAD` is the intended candidate.
+Keep both identifiers with the test results.
 
 ## 2. Verify before registration
 
-For 0.2.3 and subsequent releases, require all twenty
+In [Release verification](https://github.com/erikmnovak/TamerOp.jl/actions/workflows/Release.yml),
+choose **Run workflow** on `main`. Confirm that the run uses the commit you
+recorded. This manual run starts the [complete matrix](test/README.md#release-candidate-verification).
+Ordinary CI and installation checks run automatically on pushes and pull
+requests. Check their results for the same commit.
+
+If `main` advances during verification, the run still covers the recorded
+commit. Register that exact commit after it passes, or repeat verification
+for a new candidate.
+
+Require all twenty
 [finite encoding workflows](test/README.md#finite-encoding-release-requirements)
 to pass on the candidate, including the check in a fresh Julia process.
 Run them with the data pipeline owner in the release groups. Record a
 skipped workflow or a resource failure in a required computation as an
 incomplete check.
 
-Run the maintained [release checks](test/README.md#release-candidate-verification) on that same candidate and keep
-the environment versions, commands, complete logs, skips and exclusions.
-Ordinary focused CI passing is not evidence that the full suite passed. Include
-the mathematical oracles and the supported field/thread/backend/extension
-combinations in the declared release matrix. Resolve failures before publishing
-the release; a skipped optional integration is not a passing integration test.
+Keep the environment versions, commands, complete logs, skips and exclusions.
+Require every group and both extension jobs to pass. Resolve failures before
+registration and repeat verification for any replacement commit.
 
 The [Installed package workflow](.github/workflows/Installation.yml)
 separately installs the published commit with

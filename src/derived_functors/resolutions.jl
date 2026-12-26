@@ -13,7 +13,7 @@ module Resolutions
                           _CoefficientObject,
                           ProjectiveResolutionPayload, InjectiveResolutionPayload
     using ...Options: ResolutionOptions
-    using ...Modules: PModule, PMorphism, zero_pmodule, zero_morphism, _get_cover_cache
+    using ...Modules: PModule, PMorphism, zero_pmodule, zero_morphism, id_morphism, _get_cover_cache
     using ...FiniteFringe: AbstractPoset, FringeModule, Upset, cover_edges, is_subset,
                            leq, nvertices, poset_equal, upset_indices, downset_indices
     using ...AbelianCategories: _zero_composition
@@ -1806,6 +1806,10 @@ module Resolutions
 
 
 
+    # The identity on a chosen resolution lifts the identity on its module.
+    # Distinct resolutions of the same module may use different coordinates.
+    _identity_lift(dom, cod, f) = dom === cod && f.dom === f.cod && all(isone, f.comps)
+
     """
         lift_injective_chainmap(g, res_dom, res_cod; upto=nothing, check=true)
 
@@ -1825,8 +1829,9 @@ module Resolutions
         phis[1] o res_dom.iota0 = res_cod.iota0 o g
         phis[k+1] o res_dom.d_mor[k] = res_cod.d_mor[k] o phis[k]   for k = 1..upto
 
-    The lift exists because the `F_k` are injective. The choice is deterministic: linear
-    systems are solved via `FieldLinAlg.solve_particular` with free variables set to 0.
+    The lift exists because the `F_k` are injective. The identity on a module
+    lifts to the identity when both arguments use the same resolution.
+    Otherwise `FieldLinAlg.solve_particular` sets free variables to zero.
 
     Speed tip: reuse `res_dom` and `res_cod` when lifting many maps between the same modules.
     """
@@ -1851,6 +1856,9 @@ module Resolutions
             @assert L <= Lcod
         end
 
+        if _identity_lift(res_dom, res_cod, g)
+            return PMorphism{K}[id_morphism(res_dom.Emods[i]) for i in 1:L+1]
+        end
         phis = Vector{PMorphism{K}}(undef, L + 1)
 
         # Degree 0: solve phi0 o iota0_dom = iota0_cod o g.
@@ -1899,7 +1907,7 @@ module Resolutions
     """
     function lift_injective_chainmap(g::PMorphism{K}; maxlen::Int = 3, check::Bool = true) where {K}
         res_dom = injective_resolution(g.dom, ResolutionOptions(maxlen=maxlen))
-        res_cod = injective_resolution(g.cod, ResolutionOptions(maxlen=maxlen))
+        res_cod = g.dom === g.cod ? res_dom : injective_resolution(g.cod, ResolutionOptions(maxlen=maxlen))
         phis = lift_injective_chainmap(g, res_dom, res_cod; upto=maxlen, check=check)
         return (res_dom=res_dom, res_cod=res_cod, phis=phis)
     end

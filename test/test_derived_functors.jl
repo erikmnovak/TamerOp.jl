@@ -2760,6 +2760,7 @@ end
     res = DF.projective_resolution(S, OPT.ResolutionOptions(maxlen=2); threads=false)
     res_alt = DF.projective_resolution(S, OPT.ResolutionOptions(maxlen=2); threads=false)
 
+    @test_throws AssertionError DF.Functoriality.lift_chainmap(res, res, idS; maxlen=3)
     lift = DF.Functoriality.lift_chainmap(res, res, idS; maxlen=2)
     @test length(lift) == 3
     @test all(size(lift[k]) == (length(res.gens[k]), length(res.gens[k])) for k in eachindex(lift))

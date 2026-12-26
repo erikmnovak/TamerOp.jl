@@ -6616,11 +6616,13 @@ end
             G = DI.graded_complex(DI.build_graded_complex(square, filt))
             expected_counts = d == 2 ? [5, 6, 4] :
                               mode == :none ? [5, 6, 4, 1] : [5, 5, 2, 0]
-            @test length.(G.cells_by_dim) == expected_counts
+            counts = length.(G.cells_by_dim)
+            @test counts == expected_counts
             @test all(g -> g[1] <= 1.5, G.grades)
             for field in FIELDS_FULL
-                counts = length.(G.cells_by_dim)
-                ranks = [FL.rank(CM.coerce.(Ref(field), Matrix(B))) for B in G.boundaries]
+                # After collapse the last boundary can have no columns.
+                K = CM.coeff_type(field)
+                ranks = [FL.rank(Matrix{K}(B)) for B in G.boundaries]
                 betti = [counts[q + 1] - (q == 0 ? 0 : ranks[q]) -
                          (q == d ? 0 : ranks[q + 1]) for q in 0:d]
                 @test betti == (d == 2 ? [2, 0, 1] : [2, 0, 0, 0])

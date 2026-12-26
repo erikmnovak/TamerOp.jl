@@ -1,9 +1,6 @@
 # Space, map and rank queries in the label coordinates of the diagram.
 function _fringe_diagram_rank(data,a,b)
-    spec = data.spec
-    source = _fringe_bits(spec,a)
-    target = a == b ? source : _fringe_bits(spec,b)
-    return _fringe_selected_rank(data.doc,source[spec.cols],target[spec.rows])
+    return _fringe_selected_rank(data.doc, _fringe_selection(data.spec, a, b)...)
 end
 
 # Use the first independent columns in file order. In reduced echelon
@@ -157,4 +154,20 @@ end
 
 function _vertex_rank(M::_CompactDiagram, a::Int, b::Int)
     return _target_rank(M.model, _endpoint_labels(M,a,b)...)
+end
+
+# A retained fringe can use different bases. Verify the dimensions and
+# ranks on covers without materializing the encoded module.
+function _check_retained_fringe(enc, data::_FringeDiagram)
+    FiniteFringe._result_posets_equal(enc.P,_fringe_poset(data.spec.order)) ||
+        throw(ArgumentError("the retained presentation and diagram have different labelled orders"))
+    for v in 1:nvertices(enc.P)
+        _fringe_diagram_rank(data,v,v) == Modules.dim_at(enc.M,v) ||
+            throw(ArgumentError("retained presentation disagrees with the dimension at vertex $v"))
+    end
+    for (u,v) in FiniteFringe.cover_edges(enc.P)
+        _fringe_diagram_rank(data,u,v) == _vertex_rank(enc.M, u, v) ||
+            throw(ArgumentError("retained presentation disagrees with the rank on cover $u to $v"))
+    end
+    return nothing
 end

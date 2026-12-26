@@ -18,6 +18,12 @@
             doc = read_fenc(IOBuffer(inputs[name*".fenc"]))
             @test describe(doc).vertices == e["size"]
             @test TOA.check_fenc(doc).valid
+            # Force the writer to reconstruct the records from the components.
+            # Writing the document itself would only replay the original bytes.
+            records = IOBuffer()
+            write_fenc(records, TamerOp.FiniteEncodings._model(doc))
+            reopened = read_fenc(seekstart(records))
+            @test describe(reopened) == describe(doc)
             enc = encode(doc)
             @test !describe(enc).materialized
             @test TOA.check_encoding_result(enc).valid
@@ -37,13 +43,16 @@
             for (x,v,n) in e["at"]
                 p = grade(x)
                 @test TOA.locate(doc,p) == grade(v)
+                @test TOA.locate(reopened,p) == grade(v)
                 @test TOA.dim_at(doc,grade(v)) == n
+                @test TOA.dim_at(reopened,grade(v)) == n
                 @test TOA.dim_at(enc,p) == TOA.dim_at(enc;vertex=TOA.locate(pi,p)) == n
                 @test rank_map(enc,p,p) == n
             end
             for (u,v,r,rows) in e["maps"]
                 a,b = grade(u),grade(v)
                 M = TOA.structure_map(doc; source=a, target=b)
+                @test TOA.structure_map(reopened; source=a, target=b) == M
                 @test size(M) == (TOA.dim_at(doc,b),TOA.dim_at(doc,a))
                 @test all(M[i,j] == CM.coerce(TOA.field(doc),scalar(rows[i][j])) for i in axes(M,1), j in axes(M,2))
                 @test rank_map(doc; source=a,target=b) == r

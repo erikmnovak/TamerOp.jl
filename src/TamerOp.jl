@@ -96,6 +96,7 @@ include("Interleavings.jl")
 include("Pruning.jl")
 
 # 11) Finite encodings, then file formats and external adapters
+include("FringePresentations.jl")
 include("FiniteEncodings.jl")
 include("Serialization.jl")
 
@@ -312,7 +313,7 @@ _bind_api_bindings!(@__MODULE__, ADVANCED_ONLY_API_BINDINGS)
 @doc (@doc FiniteEncodings.EncodingIdentification) EncodingIdentification
 @doc (@doc FiniteEncodings.UnsupportedFenc) UnsupportedFenc
 @doc (@doc Serialization.FringeDocument) FringeDocument
-@doc (@doc FiniteEncodings.UnsupportedFringe) UnsupportedFringe
+@doc (@doc Serialization.UnsupportedFringe) UnsupportedFringe
 @doc (@doc Serialization.SCC2020) SCC2020
 _assert_api_list_defined!(@__MODULE__, ADVANCED_API; label="ADVANCED_API")
 

@@ -181,7 +181,7 @@ import ..EncodingCore: _grid_classifier, _source_precedes, _ordered_labels, _ran
                       check_encoding_map, check_query_point, locate, dimension, representatives, axes_from_encoding, _grid_strides,
                       GridEncodingMap
 import ..Serialization
-import ..FiniteEncodings
+import ..FiniteEncodings, ..FringePresentations
 using ..FiniteEncodings: _FiniteFringeMap, _FringeEncodingMap
 import ..Serialization: TAMER_FEATURE_SCHEMA_VERSION, feature_schema_header, validate_feature_metadata_schema
 
@@ -921,7 +921,7 @@ function encode(d::Serialization.FringeDocument;
     session_cache = _resolve_workflow_session_cache(cache)
     if d.domain === :lattice
         spec = Serialization._fringe_checked(d)
-        fg = Serialization._fringe_flange(d, spec)
+        fg = FringePresentations._fringe_flange(d, spec)
         native = encode(fg; max_regions, cache=session_cache)
         res = EncodingResult(native.P, native.M, native.pi; H=native.H,
             presentation=d, opts=native.opts, backend=native.backend, meta=native.meta)
@@ -929,15 +929,15 @@ function encode(d::Serialization.FringeDocument;
     elseif d.domain === :finite
         spec = Serialization._fringe_checked(d)
         max_regions !== nothing && spec.order.n > max_regions &&
-            FiniteEncodings._fringe_unsupported("encoding exceeds max_regions=$max_regions")
-        P = FiniteEncodings._fringe_poset(spec.order)
+            FringePresentations._fringe_unsupported("encoding exceeds max_regions=$max_regions")
+        P = FringePresentations._fringe_poset(spec.order)
         pi = _compile_encoding_cached(P, _FiniteFringeMap(spec.order), session_cache)
         if normalized === :result && spec.order.n > 0 && length(spec.order.sizes) == 1 &&
-           d.matrix isa FiniteEncodings._FringeMatrix
+           d.matrix isa FringePresentations._FringeMatrix
             H = nothing
             M = FiniteEncodings._fringe_intervals(d, spec, P)
         else
-            H = Serialization._fringe_native(d, spec, P)
+            H = FringePresentations._fringe_native(d, spec, P)
             normalized === :raw && return (P, H, pi)
             M = pmodule_from_fringe(H)
         end
@@ -947,14 +947,14 @@ function encode(d::Serialization.FringeDocument;
     end
     spec = Serialization._fringe_prepare(d, :strict)
     limit = something(max_regions, typemax(Int))
-    patterns = Serialization._fringe_geometry(d, spec; max_regions=limit)
+    patterns = FringePresentations._fringe_geometry(d, spec; max_regions=limit)
     # A larger grade can add columns and remove rows. Both sets of bits
     # must increase in the signature order, so the row bits mark absence.
     births = BitVector[b[spec.cols] for b in patterns]
     deaths = BitVector[.!b[spec.rows] for b in patterns]
     P = ZnEncoding.SignaturePoset(births, deaths)
     U, D = PLPolyhedra._images_on_P(P, births, deaths, eachindex(d.columns), eachindex(d.rows))
-    H = FringeModule{eltype(d.matrix)}(P, U, D, Serialization._fringe_native_matrix(d.matrix); field=d.field)
+    H = FringeModule{eltype(d.matrix)}(P, U, D, FringePresentations._fringe_native_matrix(d.matrix); field=d.field)
     M = pmodule_from_fringe(H)
     pi = _FringeEncodingMap(copy(d.parameters), spec.exprs, Dict(b=>i for (i,b) in enumerate(patterns)))
     compiled = _compile_encoding_cached(P, pi, session_cache)

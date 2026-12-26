@@ -240,6 +240,7 @@ end
     text=S.visual_source_to_json(enc)
     restored=S.visual_source_from_json(text)
     @test TamerOp.EncodingCore.locate(restored.pi,2)==2
+    @test TamerOp.EncodingCore.encoding_poset(restored.pi.pi) === restored.P
     @test M.structure_map(R.encoding_module(restored);source=1,target=3)==B*A
     @test S.visual_source_to_json(restored)==text
 

@@ -38,16 +38,6 @@ struct _RegionCase
     predicate::_FringeExpr
 end
 
-struct _Assignment
-    ends::Vector{Int}
-    first::Vector{Int}
-    ranges::BitVector
-end
-function _assignment_value(a, k, i)
-    a.first[k] + (a.ranges[k] ? i - (k == 1 ? 0 : a.ends[k-1]) - 1 : 0)
-end
-Base.getindex(a::_Assignment, i::Int) = _assignment_value(a,searchsortedfirst(a.ends,i),i)
-
 function _encoding_call(f)
     try
         return f()

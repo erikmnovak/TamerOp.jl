@@ -9,7 +9,7 @@ module CohomologyProducts
 import ..ModuleComplexes: cohomology_module
 
 
-using ..CoreModules: QQField, PrimeField, FpElem, F2, coeff_type, coerce, eye
+using ..CoreModules: _CoefficientObject, QQField, PrimeField, FpElem, F2, coeff_type, coerce, eye
 using ..FiniteFringe: AbstractPoset, FinitePoset, ProductOfChainsPoset, nvertices, leq, cover_edges
 using ..Modules: PModule, check_module, check_module_functoriality
 import ..Modules: structure_map

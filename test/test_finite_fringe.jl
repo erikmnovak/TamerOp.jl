@@ -132,9 +132,21 @@ end
     # 1x1 interval module supported at {2}
     phi = spzeros(K, 1, 1)
     phi[1,1] = c(1)
-    M = FF.FringeModule{K}(P, [U2], [D2], phi; field=field)
-    @test_throws UndefKeywordError FF.FringeModule{K}(P, [U2], [D2], phi)
-    @test_throws MethodError FF.FringeModule(P, [U2], [D2], phi; field=field)
+    M = FF.FringeModule{K}(P, [U2], [D2], phi)
+    for H in (FF.FringeModule(P, [U2], [D2], phi),
+              FF.FringeModule{K}(P, [U2], [D2], phi),
+              FF.FringeModule(P, [U2], [D2], Matrix(phi)),
+              FF.one_by_one_fringe(P, U2, D2, one(K)),
+              FF.one_by_one_fringe(P, U2.mask, D2.mask, one(K)))
+        @test H.field == field
+        @test H.phi == M.phi
+    end
+    @test FF.one_by_one_fringe(P, U2, D2, 1).field == CM.QQField()
+    @test FF.FringeModule(P, [U2], [D2], phi).phi === phi
+    @test FF.FringeModule(P, [U2], typeof(D2)[], spzeros(K, 0, 1)).field == field
+    @test hasproperty(M, :field) && !(:field in fieldnames(typeof(M)))
+    @test !FF.check_fringe_data(P, [U2], [D2], zeros(Float64, 1, 1)).valid
+    @test_throws MethodError FF.FringeModule(P, [U2], [D2], phi; field)
     @test_throws MethodError FF.FringeModule(P, [U2], [D2], phi; store_sparse=true, field=field)
 
     @test FF.fiber_dimension(M, 1) == 0
@@ -149,7 +161,7 @@ end
     D1 = FF.principal_downset(P, 1)    # {1}
     phi_bad = spzeros(K, 1, 1)
     phi_bad[1,1] = c(1)
-    @test_throws AssertionError FF.FringeModule{K}(P, [U3], [D1], phi_bad; field=field)
+    @test_throws AssertionError FF.FringeModule{K}(P, [U3], [D1], phi_bad)
 
 
         @testset "FinitePoset validation errors" begin
@@ -339,7 +351,7 @@ end
 
         # Dense 1x1 phi exercises the non-sparse path in _check_monomial_condition.
         phi_dense = reshape(K[c(1)], 1, 1)
-        Mdense = FF.FringeModule{K}(P3, [U2], [D2], phi_dense; field=field)
+        Mdense = FF.FringeModule{K}(P3, [U2], [D2], phi_dense)
         @test FF.fiber_dimension(Mdense, 2) == 1
 
         # Converting dense -> sparse should preserve values.
@@ -348,13 +360,13 @@ end
         @test Matrix(phi_sparse) == phi_dense
 
         # Sparse phi should behave the same.
-        Msparse = FF.FringeModule{K}(P3, [U2], [D2], phi_sparse; field=field)
+        Msparse = FF.FringeModule{K}(P3, [U2], [D2], phi_sparse)
         @test FF.fiber_dimension(Msparse, 2) == 1
 
         # Dense constructor should reject nonzero phi when U cap D is empty.
         U3 = FF.principal_upset(P3, 3)
         D1 = FF.principal_downset(P3, 1)
-        @test_throws AssertionError FF.FringeModule{K}(P3, [U3], [D1], reshape(K[c(1)], 1, 1); field=field)
+        @test_throws AssertionError FF.FringeModule{K}(P3, [U3], [D1], reshape(K[c(1)], 1, 1))
     end
 
     @testset "FiniteFringe exported API direct coverage" begin
@@ -404,7 +416,7 @@ end
         Dux = FF.principal_downset(Pux, 2)
         phiux = spzeros(K, 1, 1)
         phiux[1, 1] = c(1)
-        Mux = FF.FringeModule{K}(Pux, [Uux], [Dux], phiux; field=field)
+        Mux = FF.FringeModule{K}(Pux, [Uux], [Dux], phiux)
 
         @test TO.describe(Pux).kind == :finite_poset
         @test TO.describe(Uux).kind == :upset
@@ -421,7 +433,7 @@ end
         @test FF.check_upset(Uux).valid
         @test FF.check_downset(Dux).valid
         @test FF.check_fringe_module(Mux).valid
-        @test FF.check_fringe_data(Pux, [Uux], [Dux], phiux; field=field).valid
+        @test FF.check_fringe_data(Pux, [Uux], [Dux], phiux).valid
         @test FF.finite_fringe_validation_summary(FF.check_fringe_module(Mux)).report.valid
 
         Ubad = FF.Upset(Pux, BitVector([false, true, false]))
@@ -435,7 +447,7 @@ end
         D1 = FF.principal_downset(Pux, 1)
         phibad = spzeros(K, 1, 1)
         phibad[1, 1] = c(1)
-        @test !FF.check_fringe_data(Pux, [U3], [D1], phibad; field=field).valid
+        @test !FF.check_fringe_data(Pux, [U3], [D1], phibad).valid
 
         @test FF.base_poset(Uux) === Pux
         @test FF.base_poset(Dux) === Pux
@@ -498,7 +510,7 @@ end
                 v == 0 && continue
                 phi[j, i] = c(v)
             end
-            M = FF.FringeModule{K}(P, U, D, phi; field=field)
+            M = FF.FringeModule{K}(P, U, D, phi)
 
             # Two-phase warmup: all caches built sequentially, then read-only threaded queries.
             for q in 1:P.n
@@ -585,14 +597,14 @@ if field isa CM.QQField
         v == 0 && continue
         phi[j, i] = c(v)
     end
-    M = FF.FringeModule{K}(P, U, D, phi; field=field)
+    M = FF.FringeModule{K}(P, U, D, phi)
     queries = [rand(rng, 1:P.n) for _ in 1:6_000]
 
     fiber_scan_ref(M::FF.FringeModule{K}, q::Int) where {K} = begin
         cols = findall(U0 -> U0.mask[q], M.U)
         rows = findall(D0 -> D0.mask[q], M.D)
         (isempty(cols) || isempty(rows)) && return 0
-        FF.FieldLinAlg.rank_restricted(M.field, M.phi, rows, cols)
+        FF.FieldLinAlg.rank_restricted(M.phi, rows, cols)
     end
     old_vals = Vector{Int}(undef, length(queries))
     @inbounds for i in eachindex(queries)
@@ -678,8 +690,8 @@ if field isa CM.QQField
         phi_hM[j, i] = c(v)
         rand(rng_h) < 0.7 && (phi_hN[j, i] = c(v == 0 ? 1 : v))
     end
-    M_h = FF.FringeModule{K}(P_h, U_h, D_h, phi_hM; field=field)
-    N_h = FF.FringeModule{K}(P_h, U_h, D_h, phi_hN; field=field)
+    M_h = FF.FringeModule{K}(P_h, U_h, D_h, phi_hM)
+    N_h = FF.FringeModule{K}(P_h, U_h, D_h, phi_hN)
 
     h_legacy = FF._hom_dimension_with_path(M_h, N_h, :sparse_path)
     h_denseidx = FF._hom_dimension_with_path(M_h, N_h, :dense_idx_internal)
@@ -724,8 +736,8 @@ if field isa CM.QQField
             phi_dN[j, i] = zero(K)
         end
     end
-    M_d = FF.FringeModule{K}(P_d, U_d, D_d, phi_dM; field=field)
-    N_d = FF.FringeModule{K}(P_d, U_d, D_d, phi_dN; field=field)
+    M_d = FF.FringeModule{K}(P_d, U_d, D_d, phi_dM)
+    N_d = FF.FringeModule{K}(P_d, U_d, D_d, phi_dN)
 
     h_dense_idx = FF._hom_dimension_with_path(M_d, N_d, :dense_idx_internal)
     h_sparse_path = FF._hom_dimension_with_path(M_d, N_d, :sparse_path)
@@ -921,7 +933,7 @@ end
         U = FF.principal_upset(P, 3)      # {3}
         D = FF.principal_downset(P, 1)    # {1}
         phi0 = spzeros(K, 1, 1)          # must be zero since U cap D is empty
-        M0 = FF.FringeModule{K}(P, [U], [D], phi0; field=field)
+        M0 = FF.FringeModule{K}(P, [U], [D], phi0)
 
         for q in 1:P.n
             @test FF.fiber_dimension(M0, q) == 0
@@ -965,7 +977,7 @@ end
             v == 0 && continue
             phi[j, i] = c(v)
         end
-        return FF.FringeModule{K}(P, U, D, phi; field=field)
+        return FF.FringeModule{K}(P, U, D, phi)
     end
 
     function hom_dimension_reference_old(M::FF.FringeModule{K}, N::FF.FringeModule{K}) where {K}
@@ -1083,9 +1095,9 @@ end
             end
         end
 
-        rT = FF.FieldLinAlg.rank(field, T)
-        rS = FF.FieldLinAlg.rank(field, S)
-        rBig = FF.FieldLinAlg.rank(field, hcat(T, -S))
+        rT = FF.FieldLinAlg.rank(T)
+        rS = FF.FieldLinAlg.rank(S)
+        rBig = FF.FieldLinAlg.rank(hcat(T, -S))
         dimKer_big = (V1_dim + V2_dim) - rBig
         dimKer_T = V1_dim - rT
         dimKer_S = V2_dim - rS
@@ -1094,8 +1106,8 @@ end
 
     M = random_module(14, 13; density=0.22)
     N = random_module(13, 14; density=0.20)
-    M_dense = FF.FringeModule{K}(P, M.U, M.D, Matrix(M.phi); field=field)
-    N_dense = FF.FringeModule{K}(P, N.U, N.D, Matrix(N.phi); field=field)
+    M_dense = FF.FringeModule{K}(P, M.U, M.D, Matrix(M.phi))
+    N_dense = FF.FringeModule{K}(P, N.U, N.D, Matrix(N.phi))
 
     @test M.hom_cache[].upset === nothing
     @test N.hom_cache[].downset === nothing
@@ -1161,8 +1173,8 @@ end
     @test haskey(M2.P.cache.hom_route_choice, fp_sparse2)
     @test FF._route_fingerprint_choice_get(M2.hom_cache[], fp_sparse2) !== nothing
 
-    M2_dense = FF.FringeModule{K}(P, M2.U, M2.D, Matrix(M2.phi); field=field)
-    N2_dense = FF.FringeModule{K}(P, N2.U, N2.D, Matrix(N2.phi); field=field)
+    M2_dense = FF.FringeModule{K}(P, M2.U, M2.D, Matrix(M2.phi))
+    N2_dense = FF.FringeModule{K}(P, N2.U, N2.D, Matrix(N2.phi))
     h2d = FF.hom_dimension(M2_dense, N2_dense)
     @test h2d == hom_dimension_reference_old(M2_dense, N2_dense)
     fp_dense2 = FF._hom_route_fingerprint(M2_dense, N2_dense, :internal_choice)
@@ -1211,7 +1223,7 @@ end
             v == 0 && continue
             phi[j, i] = c(v)
         end
-        return FF.FringeModule{K}(P, U, D, phi; field=field)
+        return FF.FringeModule{K}(P, U, D, phi)
     end
 
     U2 = FF.principal_upset(P, 2)
@@ -1226,7 +1238,7 @@ end
     @test eltype(M.D) == FF.Downset{typeof(P)}
 
     P2 = chain_poset(16)
-    @test_throws ErrorException FF.FringeModule{K}(P2, M.U, M.D, M.phi; field=field)
+    @test_throws ErrorException FF.FringeModule{K}(P2, M.U, M.D, M.phi)
 
     FF._clear_hom_route_choice!(M)
     h_sparse = FF._hom_dimension_with_path(M, N, :sparse_path)
@@ -1247,8 +1259,6 @@ end
     @test length(sparse_plan.s_rows.row_nnz) == size(sparse_plan.S, 1)
     @test sparse_plan.t_rows.max_row_nnz >= 0
     @test sparse_plan.s_rows.max_row_nnz >= 0
-    @test size(sparse_plan.hcat_buf, 2) == size(sparse_plan.T, 2) + size(sparse_plan.S, 2)
-    @test size(sparse_plan.hcat_buf_rev, 2) == size(sparse_plan.T, 2) + size(sparse_plan.S, 2)
     if sparse_plan.t_nzptr !== nothing
         for i in 1:min(8, length(sparse_plan.t_nzptr))
             p = sparse_plan.t_nzptr[i]
@@ -1265,43 +1275,26 @@ end
             @test M.phi.nzval[p] == M.phi[sparse_plan.s_sM[i], sparse_plan.s_iM[i]]
         end
     end
-    r_union_ws = FF._rank_hcat_signed_sparse_workspace!(field, sparse_plan.hcat_buf,
-                                                         sparse_plan.T, sparse_plan.S,
-                                                         sparse_plan.nnzT)
-    r_union_ref = FF.FieldLinAlg.rank(field, hcat(sparse_plan.T, sparse_plan.S))
-    @test r_union_ws == r_union_ref
-    r_union_pref, rT_pref = FF._rank_hcat_signed_sparse_workspace_with_prefix_rank!(
-        field, sparse_plan.hcat_buf, sparse_plan.T, sparse_plan.S, sparse_plan.nnzT, size(sparse_plan.T, 2)
-    )
-    @test r_union_pref == r_union_ref
-    if rT_pref >= 0
-        @test rT_pref == FF.FieldLinAlg.rank(field, sparse_plan.T)
-    end
+    # Compare the streaming reductions in both directions with independent
+    # dense reductions of the two blocks and their concatenation.
+    T, S = Matrix(sparse_plan.T), Matrix(sparse_plan.S)
+    r_union_ref = FF.FieldLinAlg.rank(hcat(T, -S))
+    rT_ref = FF.FieldLinAlg.rank(T)
+    rS_ref = FF.FieldLinAlg.rank(S)
     r_union_onepass, rT_onepass, rS_onepass = FF._rank_hcat_signed_sparse_rowplans_with_side_rank!(
         sparse_plan.union_red, sparse_plan.s_red, sparse_plan.union_row, sparse_plan.side_row,
         sparse_plan.T, sparse_plan.t_rows, sparse_plan.S, sparse_plan.s_rows, size(sparse_plan.T, 2)
     )
     @test r_union_onepass == r_union_ref
-    @test rT_onepass == FF.FieldLinAlg.rank(field, sparse_plan.T)
-    @test rS_onepass == FF.FieldLinAlg.rank(field, sparse_plan.S)
-    r_union_ws_rev = FF._rank_hcat_signed_sparse_workspace!(field, sparse_plan.hcat_buf_rev,
-                                                             sparse_plan.S, sparse_plan.T,
-                                                             sparse_plan.nnzS)
-    @test r_union_ws_rev == r_union_ref
-    r_union_pref_rev, rS_pref = FF._rank_hcat_signed_sparse_workspace_with_prefix_rank!(
-        field, sparse_plan.hcat_buf_rev, sparse_plan.S, sparse_plan.T, sparse_plan.nnzS, size(sparse_plan.S, 2)
-    )
-    @test r_union_pref_rev == r_union_ref
-    if rS_pref >= 0
-        @test rS_pref == FF.FieldLinAlg.rank(field, sparse_plan.S)
-    end
+    @test rT_onepass == rT_ref
+    @test rS_onepass == rS_ref
     r_union_onepass_rev, rS_onepass_rev, rT_onepass_rev = FF._rank_hcat_signed_sparse_rowplans_with_side_rank!(
         sparse_plan.union_red, sparse_plan.t_red, sparse_plan.union_row, sparse_plan.side_row,
         sparse_plan.S, sparse_plan.s_rows, sparse_plan.T, sparse_plan.t_rows, size(sparse_plan.S, 2)
     )
     @test r_union_onepass_rev == r_union_ref
-    @test rS_onepass_rev == FF.FieldLinAlg.rank(field, sparse_plan.S)
-    @test rT_onepass_rev == FF.FieldLinAlg.rank(field, sparse_plan.T)
+    @test rS_onepass_rev == rS_ref
+    @test rT_onepass_rev == rT_ref
     if !isempty(sparse_plan.w_data)
         w0 = sparse_plan.w_data[1]
         @test length(w0.u_ptr) >= 2
@@ -1313,11 +1306,11 @@ end
     if size(sparse_plan.S, 2) <= size(sparse_plan.T, 2)
         @test sparse_plan.cached_S_valid
         @test !sparse_plan.cached_T_valid
-        @test sparse_plan.cached_rS == FF.FieldLinAlg.rank(field, sparse_plan.S)
+        @test sparse_plan.cached_rS == rS_ref
     else
         @test sparse_plan.cached_T_valid
         @test !sparse_plan.cached_S_valid
-        @test sparse_plan.cached_rT == FF.FieldLinAlg.rank(field, sparse_plan.T)
+        @test sparse_plan.cached_rT == rT_ref
     end
 
     h_dense_idx = FF._hom_dimension_with_path(M, N, :dense_idx_internal)
@@ -1343,7 +1336,7 @@ end
         h3_mut = FF._hom_dimension_with_path(M3, N3, :sparse_path)
         @test h3_mut == FF._hom_dimension_with_path(M3, N3, :dense_idx_internal)
         @test plan3.cached_S_valid
-        @test plan3.cached_rS == FF.FieldLinAlg.rank(field, plan3.S)
+        @test plan3.cached_rS == FF.FieldLinAlg.rank(plan3.S)
     else
         @test plan3.cached_T_valid
         p = findfirst(v -> !iszero(v), N3.phi.nzval)
@@ -1353,7 +1346,7 @@ end
         h3_mut = FF._hom_dimension_with_path(M3, N3, :sparse_path)
         @test h3_mut == FF._hom_dimension_with_path(M3, N3, :dense_idx_internal)
         @test plan3.cached_T_valid
-        @test plan3.cached_rT == FF.FieldLinAlg.rank(field, plan3.T)
+        @test plan3.cached_rT == FF.FieldLinAlg.rank(plan3.T)
     end
 end
 
@@ -1372,14 +1365,14 @@ end
             v == 0 && continue
             phi[j, i] = c(v)
         end
-        return FF.FringeModule{K}(P, U, D, phi; field=field)
+        return FF.FringeModule{K}(P, U, D, phi)
     end
 
     function fiber_dimension_scan_reference(M::FF.FringeModule{K}, q::Int) where {K}
         cols = findall(U -> U.mask[q], M.U)
         rows = findall(D -> D.mask[q], M.D)
         isempty(cols) || isempty(rows) && return 0
-        return FF.FieldLinAlg.rank_restricted(M.field, M.phi, rows, cols)
+        return FF.FieldLinAlg.rank_restricted(M.phi, rows, cols)
     end
 
     M = random_module(16, 15; density=0.24)
@@ -1412,7 +1405,7 @@ end
         v == 0 && continue
         phi_big[j, i] = c(v)
     end
-    M_big = FF.FringeModule{K}(P_big, U_big, D_big, phi_big; field=field)
+    M_big = FF.FringeModule{K}(P_big, U_big, D_big, phi_big)
     @test M_big.fiber_index[] === nothing
     q_big = rand(rng, 1:P_big.n)
     expected_big = fiber_dimension_scan_reference(M_big, q_big)
@@ -1420,9 +1413,9 @@ end
     roww_big, colw_big, nr_big, nc_big = FF._build_fiber_query_slice_words(M_big.U, M_big.D, q_big)
     @test nr_big == length(rows_big)
     @test nc_big == length(cols_big)
-    @test FF.FieldLinAlg.rank_restricted_words(M_big.field, M_big.phi, roww_big, colw_big, nr_big, nc_big;
+    @test FF.FieldLinAlg.rank_restricted_words(M_big.phi, roww_big, colw_big, nr_big, nc_big;
                                                nrows=size(M_big.phi, 1), ncols=size(M_big.phi, 2)) ==
-          FF.FieldLinAlg.rank_restricted(M_big.field, M_big.phi, rows_big, cols_big)
+          FF.FieldLinAlg.rank_restricted(M_big.phi, rows_big, cols_big)
     @test FF.fiber_dimension(M_big, q_big) == expected_big
     @test M_big.fiber_index[] === nothing
 

@@ -6,7 +6,7 @@ function _a103_rectangles(boxes;field=CM.QQField())
     active=[[j for (j,b) in enumerate(boxes) if all(b[1] .<= p) && all(p .< b[2])] for p in vec(collect(Iterators.product(reps...)))]
     K=CM.coeff_type(field)
     maps=Dict((u,v)=>K[i==j for i in active[v],j in active[u]] for (u,v) in FF.cover_edges(P))
-    TamerOp.RectilinearModule(MD.PModule{K}(P,length.(active),maps;field),cuts)
+    TamerOp.RectilinearModule(MD.PModule{K}(P,length.(active),maps),cuts)
 end
 
 @testset "A103 public approximation surface" begin

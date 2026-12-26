@@ -3,7 +3,7 @@
 function _a42c_simple(P,v,field)
     K=CM.coeff_type(field)
     dims=[Int(q==v) for q in 1:FF.nvertices(P)]
-    MD.PModule{K}(P,dims,Dict((a,b)=>zeros(K,dims[b],dims[a]) for (a,b) in FF.cover_edges(P));field)
+    MD.PModule{K}(P,dims,Dict((a,b)=>zeros(K,dims[b],dims[a]) for (a,b) in FF.cover_edges(P)))
 end
 
 @testset "A42c diamond Betti Bass and indicator parity" begin
@@ -97,8 +97,8 @@ end
     V=TamerOp.Visualization
     for field in FIELDS_FULL
         K=CM.coeff_type(field);P=chain_poset(1)
-        M=MD.PModule{K}(P,[1],Dict{Tuple{Int,Int},Matrix{K}}();field)
-        P0=MD.PModule{K}(P,[2],Dict{Tuple{Int,Int},Matrix{K}}();field)
+        M=MD.PModule{K}(P,[1],Dict{Tuple{Int,Int},Matrix{K}}())
+        P0=MD.PModule{K}(P,[2],Dict{Tuple{Int,Int},Matrix{K}}())
         A=reshape(K[0,1],2,1)
         d=MD.PMorphism(M,P0,[A]);aug=MD.PMorphism(P0,M,[reshape(K[1,0],1,2)])
         r=DF.ProjectiveResolution(M,[P0,M],[[1,1],[1]],[d],[sparse(A)],aug)

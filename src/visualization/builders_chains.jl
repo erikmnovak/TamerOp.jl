@@ -87,7 +87,7 @@ function _chain_stalk(C::ModuleComplexes.ModuleCochainComplex,q)
     end
     dims=[Modules.dim_at(ModuleComplexes.component(C,t),q) for t in degrees]
     ds=SparseMatrixCSC{K,Int}[sparse(Modules.component(ModuleComplexes.differential(C,t),q)) for t in first(degrees):last(degrees)-1]
-    return ChainComplexes.CochainComplex{K}(first(degrees),last(degrees),dims,ds;field)
+    return ChainComplexes.CochainComplex{K}(first(degrees),last(degrees),dims,ds)
 end
 function _chain_model(x,o)
     base=_chain_base(x)
@@ -103,10 +103,10 @@ function _chain_model(x,o)
     boundaries=SparseMatrixCSC{K,Int}[sparse(K.(DataTypes.boundary_map(G;dim=d)[active[d],active[d+1]])) for d in 1:n]
     if o.convention==:homological
         C=ChainComplexes.CochainComplex{K}(-n,0,reverse(length.(active)),reverse(boundaries);
-            labels=reverse(active),field=o.field)
+            labels=reverse(active))
         sign=-1
     else
-        C=ChainComplexes.CochainComplex{K}(0,n,length.(active),SparseMatrixCSC{K,Int}[sparse(transpose(b)) for b in boundaries];labels=active,field=o.field)
+        C=ChainComplexes.CochainComplex{K}(0,n,length.(active),SparseMatrixCSC{K,Int}[sparse(transpose(b)) for b in boundaries];labels=active)
         sign=1
     end
     ChainComplexes.check_complex(C;throw=true)
@@ -124,10 +124,10 @@ end
 
 # The owner's field-aware solve returns a particular original-basis preimage.
 # Check the displayed equation as well.
-function _chain_preimage(field,A,z)
+function _chain_preimage(A,z)
     K=eltype(A)
     _algebra_equation(z,zeros(K,length(z))).valid && return zeros(K,size(A,2))
-    w=vec(ChainComplexes.solve_particular(field,A,reshape(z,:,1)))
+    w=FieldLinAlg.solve_particular(A,z)
     _algebra_equation(A*w,z).valid || throw(ArgumentError("The proposed preimage fails the boundary equation."))
     return w
 end
@@ -146,7 +146,7 @@ function _chain_local(C,t;compute=false,vector=nothing,coordinates=:ambient)
         if cycle_equation.valid
             coords=vec(ChainComplexes.cohomology_coordinates(H,z))
             representative=ChainComplexes.cohomology_representative(H,coords)
-            w=_chain_preimage(field,B,z-representative)
+            w=_chain_preimage(B,z-representative)
             boundary=_algebra_equation(coords,zeros(K,length(coords))).valid
             selected=(;vector=z,differential=dz,is_cycle=true,is_boundary=boundary,coordinates=coords,
                 representative,boundary_adjustment=w,cycle_equation,
@@ -208,7 +208,7 @@ function _chain_source_overlay(model,o,z;kind=:chain,degree=o.degree)
     degree<=2 || return nothing
     counts=DataTypes.cell_counts(model.source.complex);K=CoreModules.coeff_type(o.field)
     full=zeros(K,counts[degree+1]);full[model.active_ids[degree+1]]=z
-    c=DataIngestion.SourceChain(model.source,full,degree,model.parameter,o.field,kind,(;choice=:supplied_coordinates))
+    c=DataIngestion.SourceChain(model.source,full,degree,model.parameter,kind,(;choice=:supplied_coordinates))
     DataIngestion.check_source_chain(c;throw=true)
     return first(_visual_spec(c,:source_chain;view_dims=o.view_dims,max_cells=o.max_cells).panels)
 end
@@ -228,7 +228,7 @@ function _chain_map_data(x,model,o,local_data)
     t=o.degree
     if !(t in ChainComplexes.degree_range(D))
         K=CoreModules.coeff_type(o.field)
-        D=ChainComplexes.CochainComplex{K}(t,t,[0],SparseMatrixCSC{K,Int}[];field=o.field)
+        D=ChainComplexes.CochainComplex{K}(t,t,[0],SparseMatrixCSC{K,Int}[])
     end
     s=local_data.selected
     image=s===nothing ? nothing : F*s.vector
@@ -417,7 +417,7 @@ function _visual_spec(x::_ConnectingInput,::Symbol;kwargs...)
     for i in 1:length(records)-1
         A,B=records[i].matrix,records[i+1].matrix
         eq=_algebra_equation(B*A,zeros(K,size(B,1),size(A,2)))
-        exact=FieldLinAlg.rank(field,A)+FieldLinAlg.rank(field,B)==size(A,1)
+        exact=FieldLinAlg.rank(A)+FieldLinAlg.rank(B)==size(A,1)
         eq.valid && exact || throw(ArgumentError("The supplied sequence is not exact at $(data.labels[i+1])."))
         push!(checks,(;term=data.labels[i+1],equation=eq,exact))
     end
@@ -434,7 +434,7 @@ function _visual_spec(x::_ConnectingInput,::Symbol;kwargs...)
             target_rep=ChainComplexes.cohomology_representative(r.target_data,w)
             target_complex=o.map==:f ? x.triangle.D : o.map==:i ? x.triangle.cone : x.triangle.Cshift
             B=ChainComplexes.differential(target_complex,o.degree-1)
-            adjustment=_chain_preimage(field,B,image-target_rep)
+            adjustment=_chain_preimage(B,image-target_rep)
             equation=_algebra_equation(image,target_rep+B*adjustment)
             for (values,title) in ((source_rep,"Source cocycle"),(image,"Image under the chain map"),
                     (target_rep,"Target class representative"),(adjustment,"Target boundary adjustment"))

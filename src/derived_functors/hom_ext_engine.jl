@@ -18,7 +18,7 @@ module HomExtEngine
 
     using SparseArrays
     using ...CoreModules: AbstractCoeffField, ResolutionCache, ResolutionKey5,
-                          HomBicomplexPayload, _resolution_key5, field_from_eltype
+                          HomBicomplexPayload, _resolution_key5
     using ...FieldLinAlg
     using ...FiniteFringe: AbstractPoset, FinitePoset, Upset, Downset, cover_edges, nvertices
     using ...IndicatorTypes: UpsetPresentation, DownsetCopresentation
@@ -809,26 +809,26 @@ module HomExtEngine
 
     # Terminal exactness for genuine indicator resolutions. Raw one-term
     # arrays omit the augmentation, so their completion cannot be inferred.
-    function _indicator_resolution_is_complete(F::AbstractVector{<:UpsetPresentation}, dF, field)
+    function _indicator_resolution_is_complete(F::AbstractVector{<:UpsetPresentation}, dF)
         isempty(last(F).U0) && return true
         isempty(dF) && return false
         for v in 1:nvertices(first(F).P)
             rows = findall(u -> u.mask[v], last(F).U0)
             isempty(rows) && continue
             cols = findall(u -> u.mask[v], F[end - 1].U0)
-            FieldLinAlg.rank_restricted(field, last(dF), rows, cols) == length(rows) || return false
+            FieldLinAlg.rank_restricted(last(dF), rows, cols) == length(rows) || return false
         end
         return true
     end
 
-    function _indicator_resolution_is_complete(E::AbstractVector{<:DownsetCopresentation}, dE, field)
+    function _indicator_resolution_is_complete(E::AbstractVector{<:DownsetCopresentation}, dE)
         isempty(last(E).D0) && return true
         isempty(dE) && return false
         for v in 1:nvertices(first(E).P)
             rows = findall(d -> d.mask[v], last(E).D0)
             isempty(rows) && continue
             cols = findall(d -> d.mask[v], E[end - 1].D0)
-            FieldLinAlg.rank_restricted(field, last(dE), rows, cols) == length(rows) || return false
+            FieldLinAlg.rank_restricted(last(dE), rows, cols) == length(rows) || return false
         end
         return true
     end
@@ -836,17 +836,17 @@ module HomExtEngine
     function _indicator_resolution_is_complete(res::UpsetResolutionResult)
         if isempty(resolution_maps(res))
             d = augmentation(res)
-            return all(v -> FieldLinAlg.rank(d.dom.field, d.comps[v]) == d.dom.dims[v], eachindex(d.dom.dims))
+            return all(v -> FieldLinAlg.rank(d.comps[v]) == d.dom.dims[v], eachindex(d.dom.dims))
         end
-        return _indicator_resolution_is_complete(resolution_modules(res), resolution_maps(res), res.source_module.field)
+        return _indicator_resolution_is_complete(resolution_modules(res), resolution_maps(res))
     end
 
     function _indicator_resolution_is_complete(res::DownsetResolutionResult)
         if isempty(resolution_maps(res))
             d = coaugmentation(res)
-            return all(v -> FieldLinAlg.rank(d.cod.field, d.comps[v]) == d.cod.dims[v], eachindex(d.cod.dims))
+            return all(v -> FieldLinAlg.rank(d.comps[v]) == d.cod.dims[v], eachindex(d.cod.dims))
         end
-        return _indicator_resolution_is_complete(resolution_modules(res), resolution_maps(res), res.source_module.field)
+        return _indicator_resolution_is_complete(resolution_modules(res), resolution_maps(res))
     end
 
     function _certified_indicator_ext_maxdeg(A::Int, B::Int, completeF::Bool, completeE::Bool)
@@ -875,32 +875,31 @@ module HomExtEngine
                                     E::AbstractVector{<:DownsetCopresentation{K}},
                                     dE::Vector{SparseMatrixCSC{K,Int}};
                                     threads::Bool=false) where {K}
-        field = (F[1].H === nothing) ? field_from_eltype(K) : F[1].H.field
-        completeF = _indicator_resolution_is_complete(F, dF, field)
-        completeE = _indicator_resolution_is_complete(E, dE, field)
+        completeF = _indicator_resolution_is_complete(F, dF)
+        completeE = _indicator_resolution_is_complete(E, dE)
         tmax = _certified_indicator_ext_maxdeg(length(F) - 1, length(E) - 1, completeF, completeE)
-        return _ext_dims_on_certified_range(F, dF, E, dE, field, tmax; threads=threads)
+        return _ext_dims_on_certified_range(F, dF, E, dE, tmax; threads=threads)
     end
 
     function ext_dims_via_resolutions(res::IndicatorResolutionsResult; threads::Bool=false)
         F, dF, E, dE = res
         tmax = _certified_indicator_ext_maxdeg(length(F) - 1, length(E) - 1,
             _indicator_resolution_is_complete(res.upset), _indicator_resolution_is_complete(res.downset))
-        return _ext_dims_on_certified_range(F, dF, E, dE, res.upset.source_module.field, tmax; threads=threads)
+        return _ext_dims_on_certified_range(F, dF, E, dE, tmax; threads=threads)
     end
 
-    function _ext_dims_on_certified_range(F, dF, E, dE, field, tmax::Int; threads::Bool=false)
+    function _ext_dims_on_certified_range(F, dF, E, dE, tmax::Int; threads::Bool=false)
         tmax < 0 && return Dict{Int,Int}()
         dimsCt, dts = build_hom_tot_complex(F, dF, E, dE; threads=threads)
         # Include the outgoing differential at the last *reported* degree.
         ranks = zeros(Int, min(length(dts), tmax + 1))
         if threads && Threads.nthreads() > 1
             Threads.@threads for i in eachindex(ranks)
-                ranks[i] = FieldLinAlg.rank_dim(field, dts[i])
+                ranks[i] = FieldLinAlg.rank(dts[i])
             end
         else
             for i in eachindex(ranks)
-                ranks[i] = FieldLinAlg.rank_dim(field, dts[i])
+                ranks[i] = FieldLinAlg.rank(dts[i])
             end
         end
         return Dict(t => dimsCt[t + 1] - (t < length(ranks) ? ranks[t + 1] : 0) -

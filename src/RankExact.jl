@@ -72,7 +72,7 @@ end
 # Bauer--Brustle--Scoccola, Appendix A.1, Theorem A.2:
 # https://arxiv.org/html/2604.07022v1#A1.SS1
 function _kernel_diagram(M::PModule{K},budget) where {K}
-    Q=M.Q;n=nvertices(Q);F=M.field;pairs=Tuple{Int,Int}[]
+    Q=M.Q;n=nvertices(Q);pairs=Tuple{Int,Int}[]
     for a in 1:n+1,b in 1:n+1
         _extended_leq(Q,n,a,b) || continue
         _bound(length(pairs)+1,budget.max_intervals,"interval vertices")
@@ -86,7 +86,7 @@ function _kernel_diagram(M::PModule{K},budget) where {K}
         da=a==n+1 ? 0 : M.dims[a]
         entries+=big(da)^2;_bound(entries,budget.max_entries,"kernel bases")
         B=a==b ? zeros(K,da,0) : b==n+1 ? Matrix{K}(I,da,da) :
-            Matrix(FieldLinAlg.nullspace(F,map_leq(M,a,b)))
+            Matrix(FieldLinAlg.nullspace(map_leq(M,a,b)))
         push!(bases,B)
     end
     dims=[size(B,2) for B in bases];maps=Dict{Tuple{Int,Int},Matrix{K}}()
@@ -98,10 +98,10 @@ function _kernel_diagram(M::PModule{K},budget) where {K}
         maps[(u,v)]=if dims[u]==0 || dims[v]==0
             zeros(K,dims[v],dims[u])
         else
-            FieldLinAlg.solve_fullcolumn(F,bases[v],map_leq(M,a,c)*bases[u])
+            FieldLinAlg.solve_fullcolumn(bases[v],map_leq(M,a,c)*bases[u])
         end
     end
-    PModule{K}(IP,dims,maps;field=F),pairs,bases
+    PModule{K}(IP,dims,maps),pairs,bases
 end
 
 function _hook_sum(Q,hooks,ids,F,budget)
@@ -120,7 +120,7 @@ function _hook_sum(Q,hooks,ids,F,budget)
         end
         maps[(u,v)]=sparse(rows,cols,ones(K,length(rows)),dims[v],dims[u])
     end
-    PModule{K}(Q,dims,maps;field=F),active
+    PModule{K}(Q,dims,maps),active
 end
 
 """The lower hook with support {v : birth <= v and death <= v is false}.
@@ -316,11 +316,11 @@ function _validate_maps(r::HookResolution,budget)
         _require(d.dom===P && (degree==0 || d.cod===r.terms[degree]),"differential objects disagree")
         check_morphism(d;throw=true)
         if degree==0
-            _require(all(FieldLinAlg.rank(F,d.comps[v])==M.dims[v] for v in 1:n),"augmentation is not surjective")
+            _require(all(FieldLinAlg.rank(d.comps[v])==M.dims[v] for v in 1:n),"augmentation is not surjective")
         else
             before=degree==1 ? r.augmentation : r.differentials[degree-1]
             _require(all(iszero(before.comps[v]*d.comps[v]) for v in 1:n),"consecutive maps do not compose to zero")
-            _require(all(FieldLinAlg.rank(F,before.comps[v])+FieldLinAlg.rank(F,d.comps[v])==d.cod.dims[v] for v in 1:n),"resolution is not exact")
+            _require(all(FieldLinAlg.rank(before.comps[v])+FieldLinAlg.rank(d.comps[v])==d.cod.dims[v] for v in 1:n),"resolution is not exact")
             C=r.coefficients[degree];prev=r.summands[degree]
             _require(size(C)==(length(prev),length(ids)),"wrong differential coefficient shape")
             _require(all(iszero(C[i,j]) || _hook_hom(Q,b.hooks[ids[j]],b.hooks[prev[i]])
@@ -331,11 +331,11 @@ function _validate_maps(r::HookResolution,budget)
                 _require(Matrix(C[target,active[v]])==d.comps[v],"coefficient witness disagrees with differential")
             end
         end
-        kernels=[FieldLinAlg.nullspace(F,A) for A in d.comps]
+        kernels=[FieldLinAlg.nullspace(A) for A in d.comps]
         for u in 1:n,v in 1:n
             leq(Q,u,v) || continue
             T=map_leq(P,u,v)
-            _require(FieldLinAlg.rank(F,T)==FieldLinAlg.rank(F,T*kernels[u])+FieldLinAlg.rank(F,d.comps[v]*T),
+            _require(FieldLinAlg.rank(T)==FieldLinAlg.rank(T*kernels[u])+FieldLinAlg.rank(d.comps[v]*T),
                 "short sequence at degree $degree is not rank-exact")
         end
         if degree==L-1 && b.complete
@@ -357,7 +357,7 @@ function check_rank_exact(r::Union{RankExactBetti,HookResolution};throw::Bool=fa
             Q=b.module_object.Q
             for u in 1:nvertices(Q),v in 1:nvertices(Q)
                 leq(Q,u,v) || continue
-                _require(reconstructed_rank(r;source=u,target=v)==FieldLinAlg.rank(field(r),map_leq(b.module_object,u,v)),
+                _require(reconstructed_rank(r;source=u,target=v)==FieldLinAlg.rank(map_leq(b.module_object,u,v)),
                     "signed hook data do not reconstruct ranks")
             end
         end

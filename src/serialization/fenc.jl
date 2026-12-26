@@ -129,14 +129,14 @@ function _fenc_parse(bytes, strict, limit)
     data = if dg === :quotient
         _fenc_quotient(io, F)
     elseif dg === :constant
-        _fringe_nat(only(args))
+        _ConstantDiagram{coeff_type(F)}(_fringe_nat(only(args)))
     else
         c.order === nothing && _encoding_error("expected a target order for $dg")
         dg === :matrices ? _fenc_matrices(io, F, c.order, strict) :
                            _fenc_fringe(io, F, c.order, strict)
     end
     _fringe_record(io) === nothing || _encoding_error("unexpected record after diagram")
-    return FencDocument(_assemble_model(F, c, data, limit), bytes)
+    return FencDocument(_assemble_model(c, data, limit), bytes)
 end
 
 """

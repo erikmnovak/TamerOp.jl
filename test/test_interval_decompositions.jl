@@ -4,8 +4,8 @@ function _a46_sum(P, supports, field; sparse_maps=false)
     active = [findall(I -> v in I,supports) for v in 1:FF.nvertices(P)]
     maps = Dict((u,v) => K[i == j for i in active[v], j in active[u]]
                 for (u,v) in FF.cover_edges(P))
-    sparse_maps && return MD.PModule{K}(P,length.(active),Dict(e=>sparse(A) for (e,A) in maps);field)
-    return MD.PModule{K}(P,length.(active),maps;field)
+    sparse_maps && return MD.PModule{K}(P,length.(active),Dict(e=>sparse(A) for (e,A) in maps))
+    return MD.PModule{K}(P,length.(active),maps)
 end
 
 # Enumerate all subsets, test convexity by triples and connectivity by closure.
@@ -76,8 +76,8 @@ end
         # Change every stalk basis by an invertible triangular matrix.
         K = CM.coeff_type(field)
         C = [K[i == j || j == i+1 for i in 1:d,j in 1:d] for d in M.dims]
-        Ci = [FL.solve_fullcolumn(field,A,CM.eye(field,size(A,1))) for A in C]
-        N = MD.PModule{K}(P,copy(M.dims),Dict((u,v)=>C[v]*M.edge_maps[u,v]*Ci[u] for (u,v) in FF.cover_edges(P));field)
+        Ci = [FL.solve_fullcolumn(A,CM.eye(field,size(A,1))) for A in C]
+        N = MD.PModule{K}(P,copy(M.dims),Dict((u,v)=>C[v]*M.edge_maps[u,v]*Ci[u] for (u,v) in FF.cover_edges(P)))
         candidates = D.interval_candidates(N)
         for labels in family
             expected = count(==(labels),supports)
@@ -102,7 +102,7 @@ end
     field = CM.F2();K = CM.coeff_type(field)
     for a in 0:3,b in 0:3
         M = MD.PModule{K}(P,[1,1,2],Dict((1,3)=>reshape(K.(digits(a;base=2,pad=2)),2,1),
-            (2,3)=>reshape(K.(digits(b;base=2,pad=2)),2,1));field)
+            (2,3)=>reshape(K.(digits(b;base=2,pad=2)),2,1)))
         for I in _a46_intervals(P)
             @test (D.interval_multiplicity(M;vertices=I)>0) == _a46_has_split(M,I,2)
         end
@@ -113,7 +113,7 @@ end
     for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101))
         K = CM.coeff_type(field)
         M = MD.PModule{K}(P,[1,1,1,2],Dict((1,4)=>reshape(K[1,0],2,1),
-            (2,4)=>reshape(K[0,1],2,1),(3,4)=>reshape(K[1,1],2,1));field)
+            (2,4)=>reshape(K[0,1],2,1),(3,4)=>reshape(K[1,1],2,1)))
         @test !isempty(D.interval_candidates(M)) # endpoint tests are necessary, not sufficient
         r = D.interval_decomposition(M;witnesses=true)
         @test D.is_interval_decomposable(r) === false
@@ -142,8 +142,8 @@ end
         K = CM.coeff_type(field);P = chain_poset(5)
         for trial in 1:5
             dims = rand(rng,1:3,5)
-            M = MD.PModule{K}(P,dims,Dict((u,v)=>K.(rand(rng,-2:2,dims[v],dims[u])) for (u,v) in FF.cover_edges(P));field)
-            rk(a,b) = a<1 || b>5 ? 0 : FL.rank(field,MD.map_leq(M,a,b))
+            M = MD.PModule{K}(P,dims,Dict((u,v)=>K.(rand(rng,-2:2,dims[v],dims[u])) for (u,v) in FF.cover_edges(P)))
+            rk(a,b) = a<1 || b>5 ? 0 : FL.rank(MD.map_leq(M,a,b))
             for a in 1:5,b in a:5
                 @test D.interval_multiplicity(M;vertices=a:b) == rk(a,b)-rk(a-1,b)-rk(a,b+1)+rk(a-1,b+1)
             end
@@ -189,7 +189,7 @@ end
         K = CM.coeff_type(field)
         for (a,b,c,d) in ((1,1,1,1),(1,1,1,-1),(1,-1,1,-1),(-1,1,-1,1))
             M = MD.PModule{K}(P,ones(Int,4),Dict((1,3)=>fill(K(a),1,1),
-                (1,4)=>fill(K(b),1,1),(2,3)=>fill(K(c),1,1),(2,4)=>fill(K(d),1,1));field)
+                (1,4)=>fill(K(b),1,1),(2,3)=>fill(K(c),1,1),(2,4)=>fill(K(d),1,1)))
             expected = K(a)*K(d) == K(b)*K(c)
             @test D.interval_multiplicity(M;vertices=1:4) == Int(expected)
             for I in _a46_intervals(P)

@@ -146,7 +146,7 @@ function _endomorphisms(M, budget)
     # unnecessary. A nontrivial idempotent always has a nonzero complement class.
     K = coeff_type(M.field)
     identity = reduce(vcat,[vec(eye(M.field,n)) for n in M.dims];init=K[])
-    c = FieldLinAlg.solve_fullcolumn(M.field,B,identity)
+    c = FieldLinAlg.solve_fullcolumn(B,identity)
     pivot = findfirst(!iszero,c)
     pivot === nothing && error("Nonzero module has zero identity endomorphism.")
     C = hcat(identity,B[:,[j for j in 1:d if j != pivot]])
@@ -165,7 +165,7 @@ end
 function _product_coordinates(M, A, X, Y)
     K = coeff_type(M.field)
     flat = reduce(vcat,[vec(X[v]*Y[v]) for v in eachindex(M.dims)];init=K[])
-    return FieldLinAlg.solve_fullcolumn(M.field,A.B,flat)
+    return FieldLinAlg.solve_fullcolumn(A.B,flat)
 end
 
 # Left regular representation of End(M), built only when direct factorization
@@ -188,7 +188,7 @@ function _multiply(L, a, b)
 end
 
 function _ideal(field, L, seeds)
-    J = FieldLinAlg.colspace(field,seeds)
+    J = FieldLinAlg.colspace(seeds)
     d = length(L)
     E = eye(field,d)
     while 0 < size(J,2) < d
@@ -197,20 +197,20 @@ function _ideal(field, L, seeds)
             push!(products,L[i]*J)
             push!(products,reduce(hcat,[_multiply(L,J[:,j],E[:,i]) for j in axes(J,2)]))
         end
-        next = FieldLinAlg.colspace(field,reduce(hcat,products))
+        next = FieldLinAlg.colspace(reduce(hcat,products))
         size(next,2) == size(J,2) && return J
         J = next
     end
     return J
 end
 
-function _nilpotency_index(field, L, J)
+function _nilpotency_index(L, J)
     isempty(J) && return 1
     power = J
     for exponent in 2:length(L)+1
         products = reduce(hcat,vec([_multiply(L,power[:,i],J[:,j])
             for i in axes(power,2), j in axes(J,2)]))
-        next = FieldLinAlg.colspace(field,products)
+        next = FieldLinAlg.colspace(products)
         size(next,2) == 0 && return exponent
         size(next,2) == size(power,2) && return nothing
         power = next
@@ -225,11 +225,11 @@ function _local_certificate(M, A, records, L)
     for (c,q) in records
         comps = _components(M,A,c)
         flat = reduce(vcat,[vec(_polynomial_matrix(M.field,q,X)) for X in comps];init=K[])
-        seed = FieldLinAlg.solve_fullcolumn(M.field,A.B,flat)
-        all(iszero,seed) || (seeds = FieldLinAlg.colspace(M.field,hcat(seeds,seed)))
+        seed = FieldLinAlg.solve_fullcolumn(A.B,flat)
+        all(iszero,seed) || (seeds = FieldLinAlg.colspace(hcat(seeds,seed)))
     end
     J = _ideal(M.field,L,seeds)
-    nilindex = _nilpotency_index(M.field,L,J)
+    nilindex = _nilpotency_index(L,J)
     nilindex === nothing && return nothing
     r = d-size(J,2)
     # Each recorded irreducible q annihilates its element modulo J. If deg(q)

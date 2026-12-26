@@ -20,10 +20,9 @@ mutating it invalidates the snapshot's indexing contract. Use
 [`presentation_summary`](@ref) for cheap inspection and
 [`check_presentation_stalk`](@ref) to validate the stored algebra.
 """
-struct PresentationStalk{K,P<:AbstractPoset,F<:AbstractCoeffField,
-                         A<:AbstractMatrix{K},B<:Union{Nothing,Matrix{K}}}
+struct PresentationStalk{K,P<:AbstractPoset,
+                         A<:AbstractMatrix{K},B<:Union{Nothing,Matrix{K}}} <: _CoefficientObject{K}
     poset::P
-    field::F
     vertex::Int
     presentation_size::Tuple{Int,Int}
     rows::Vector{Int}
@@ -134,7 +133,6 @@ snapshots. It has target dimension rows and source dimension columns.
 """
 induced_map(m::PresentationMap) = m.matrix
 
-FiniteFringe.field(s::PresentationStalk) = s.field
 FiniteFringe.field(m::PresentationMap) = FiniteFringe.field(source_stalk(m))
 FiniteFringe.base_poset(s::PresentationStalk) = s.poset
 FiniteFringe.base_poset(m::PresentationMap) = FiniteFringe.base_poset(source_stalk(m))
@@ -157,12 +155,8 @@ end
 
 function _presentation_stalk_with_descriptor(H::FiniteFringe.FringeModule{K}, q::Int) where {K}
     rows, cols, coefficients = _presentation_active_data(H, q)
-    # Preserve the descriptor input used by pmodule_from_fringe, including its
-    # empty-column convention and field-aware backend selection on the view.
-    phi_q = isempty(cols) || isempty(rows) ? zeros(K, length(rows), 0) :
-            view(H.phi, rows, cols)
-    desc = _build_fringe_fiber_descriptor(H.field, rows, phi_q, K)
-    stalk = PresentationStalk(H.P, H.field, q, size(H.phi), rows, cols,
+    desc = _build_fringe_fiber_descriptor(rows, view(H.phi, rows, cols))
+    stalk = PresentationStalk(H.P, q, size(H.phi), rows, cols,
                               coefficients, size(desc.basis, 2), desc.basis)
     return stalk, desc
 end
@@ -207,8 +201,8 @@ function presentation_stalk(H::FiniteFringe.FringeModule; vertex, basis::Bool=fa
     end
     rows, cols, coefficients = _presentation_active_data(H, q)
     d = isempty(rows) || isempty(cols) ? 0 :
-        FieldLinAlg.rank(H.field, view(H.phi, rows, cols))
-    return PresentationStalk(H.P, H.field, q, size(H.phi), rows, cols,
+        FieldLinAlg.rank(view(H.phi, rows, cols))
+    return PresentationStalk(H.P, q, size(H.phi), rows, cols,
                               coefficients, d, nothing)
 end
 
@@ -293,7 +287,7 @@ function presentation_map(H::FiniteFringe.FringeModule{K}; source=nothing, targe
         zeros(K, t.dimension, s.dimension)
     else
         slots = _row_projection_slots(ds.rows, dt.rhs_rows)
-        _indicator_cover_map_from_basis(H.field, ds.basis, dt.basis, slots, dt.factor)
+        _indicator_cover_map_from_basis(ds.basis, dt.basis, slots, dt.factor)
     end
     dt.basis * C == R * ds.basis ||
         throw(ArgumentError("presentation_map: projected source image is not contained in the target image."))
@@ -398,14 +392,14 @@ function check_presentation_stalk(s::PresentationStalk; throw::Bool=false)
         push!(issues, "embedded basis has the wrong shape")
     if isempty(issues)
         try
-            d = isempty(s.rows) || isempty(s.columns) ? 0 : FieldLinAlg.rank(s.field, s.coefficients)
+            d = isempty(s.rows) || isempty(s.columns) ? 0 : FieldLinAlg.rank(s.coefficients)
             d == s.dimension || push!(issues, "stored dimension differs from the restricted matrix rank")
             if B !== nothing
-                size(B, 2) == 0 || FieldLinAlg.rank(s.field, B) == s.dimension ||
+                size(B, 2) == 0 || FieldLinAlg.rank(B) == s.dimension ||
                     push!(issues, "embedded basis columns are not independent")
                 if isempty(issues) && B != s.coefficients
                     coordinates = s.dimension == 0 ? zeros(eltype(B), 0, size(s.coefficients, 2)) :
-                        FieldLinAlg.solve_fullcolumn(s.field, B, s.coefficients)
+                        FieldLinAlg.solve_fullcolumn(B, s.coefficients)
                     B * coordinates == s.coefficients ||
                         push!(issues, "embedded basis does not span the restricted image")
                 end

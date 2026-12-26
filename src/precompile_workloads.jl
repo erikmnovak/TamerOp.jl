@@ -39,7 +39,7 @@ using PrecompileTools: @setup_workload, @compile_workload
             (2, 4) => K[-2//57 10//57; -4//19 20//19],
             (3, 4) => K[-5//174 5//29; -5//29 30//29],
         )
-        M = Modules.PModule{K}(P, fill(2, 4), maps; field=field)
+        M = Modules.PModule{K}(P, fill(2, 4), maps)
         DerivedFunctors.basis(DerivedFunctors.Hom(M, M))
         E = DerivedFunctors.Ext(M, M, Options.DerivedFunctorOptions(maxdeg=2, model=:projective))
         DerivedFunctors.dim(E, 2)

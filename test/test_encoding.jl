@@ -90,7 +90,7 @@ end
     U = FF.principal_upset(P, 2)
     D = FF.principal_downset(P, 3)
     Phi = sparse([1, 2], [1, 2], [CM.coerce(field, 1), CM.coerce(field, 2)], 2, 2)
-    H = FF.FringeModule{K}(P, [U, U], [D, D], Phi; field=field)
+    H = FF.FringeModule{K}(P, [U, U], [D, D], Phi)
 
     upt = EN.build_uptight_encoding_from_fringe(H; poset_kind=:regions)
     @test upt.pi.label_cache[] === nothing
@@ -161,7 +161,7 @@ end
     # The other three upsets are contained in U1, so every nonzero stalk is k
     # and every map between nonzero stalks is the identity.
     D = FF.Downset(Q, trues(Q.n))
-    H = FF.FringeModule{K}(Q, [U1, U2, U3, U4], [D], fill(c(1), 1, 4); field=field)
+    H = FF.FringeModule{K}(Q, [U1, U2, U3, U4], [D], fill(c(1), 1, 4))
 
     enc = EN.build_uptight_encoding_from_fringe(H)
     dense = EN.build_uptight_encoding_from_fringe(H; poset_kind=:dense)
@@ -269,7 +269,7 @@ end
     D1 = FF.principal_downset(P, 3)
     D2 = FF.principal_downset(P, 5)
     Phi = sparse([1, 2], [1, 2], [c(1), c(2)], 2, 2)
-    H = FF.FringeModule{K}(P, [U1, U2], [D1, D2], Phi; field=field)
+    H = FF.FringeModule{K}(P, [U1, U2], [D1, D2], Phi)
 
     upt = EN.build_uptight_encoding_from_fringe(H; poset_kind=:regions)
     pi = upt.pi
@@ -290,7 +290,7 @@ end
             end
             FF.downset_closure(pi.P, maskP)
         end
-        FF.FringeModule{eltype(H.phi)}(pi.P, Uhat, Dhat, H.phi; field=H.field)
+        FF.FringeModule{eltype(H.phi)}(pi.P, Uhat, Dhat, H.phi)
     end
 
     function pullback_old(Hhat, pi)
@@ -308,7 +308,7 @@ end
             end
             FF.downset_closure(pi.Q, maskQ)
         end
-        FF.FringeModule{eltype(Hhat.phi)}(pi.Q, UQ, DQ, Hhat.phi; field=Hhat.field)
+        FF.FringeModule{eltype(Hhat.phi)}(pi.Q, UQ, DQ, Hhat.phi)
     end
 
     function dense_old(Q, regions)
@@ -359,7 +359,7 @@ end
     U = FF.principal_upset(P, 2)
     D = FF.principal_downset(P, 3)
     Phi = sparse([1], [1], [c(1)], 1, 1)
-    H = FF.FringeModule{K}(P, [U], [D], Phi; field=field)
+    H = FF.FringeModule{K}(P, [U], [D], Phi)
 
     pi0 = DummyEncodingMap(FF.nvertices(P))
 
@@ -419,7 +419,7 @@ end
         D = SER._build_downsets(P, SER._external_parse_mask_rows(obj["D"], "D", n), validate_masks)
         saved_field, target_field = SER._external_parse_field(obj, field)
         Phi = SER._external_parse_phi(obj["phi"], saved_field, target_field, length(D), length(U))
-        return FF.FringeModule{CM.coeff_type(target_field)}(P, U, D, Phi; field=target_field)
+        return FF.FringeModule{CM.coeff_type(target_field)}(P, U, D, Phi)
     end
 
     finite_json = """
@@ -965,7 +965,7 @@ end
 
 if field isa CM.QQField
 @testset "Sparse naturality systems (no dense QQ matrices)" begin
-    @testset "ChainComplexes.solve_particular works on SparseMatrixCSC{QQ}" begin
+    @testset "FieldLinAlg.solve_particular works on SparseMatrixCSC{QQ}" begin
         # A is 3x3, consistent system with 2 RHS columns.
         A = sparse([1, 2, 2, 3],
                    [1, 1, 3, 2],
@@ -976,17 +976,17 @@ if field isa CM.QQField
                0 1;
                1 1]
 
-        Xs = CC.solve_particular(A, B)
+        Xs = FL.solve_particular(A, B)
         @test A * Xs == B
 
         # Dense version should also solve.
-        Xd = CC.solve_particular(CM.QQField(), Matrix(A), B)
+        Xd = FL.solve_particular(Matrix(A), B)
         @test A * Xd == B
 
         # Inconsistent system: 0*x = 1.
         A0 = sparse(Int[], Int[], K[], 1, 1)
         B0 = reshape(K[1], 1, 1)
-        @test CC.solve_particular(A0, B0) === nothing
+        @test_throws FL.InconsistentSystem FL.solve_particular(A0, B0)
     end
 
     @testset "DerivedFunctors.Hom produces correct basis (sanity cases)" begin
@@ -1203,7 +1203,7 @@ end
         A.Q === B.Q && return DF.dim(DF.Hom(A, B))
         Q = A.Q
         @test FF.poset_equal(Q, B.Q)
-        Bb = MD.PModule{K}(Q, B.dims, B.edge_maps; field=B.field)
+        Bb = MD.PModule{K}(Q, B.dims, B.edge_maps)
         return DF.dim(DF.Hom(A, Bb))
     end
 
@@ -1638,7 +1638,7 @@ end
         K = CM.coeff_type(field)
         G = [CM.coerce.(Ref(field), A) for A in integral_bases]
         Gi = inv2.(G)
-        M = MD.PModule{K}(P, fill(2, 4), Dict((u, v) => G[v] * Gi[u] for (u, v) in FF.cover_edges(P)); field=field)
+        M = MD.PModule{K}(P, fill(2, 4), Dict((u, v) => G[v] * Gi[u] for (u, v) in FF.cover_edges(P)))
         A = K[1 1; 0 1]
         B = K[1 0; 1 1]
         f = MD.PMorphism(M, M, [G[q] * A * Gi[q] for q in 1:4])
@@ -1724,7 +1724,7 @@ end
         M = MD.PModule{K}(P, [1, 2, 1, 0], Dict(
             (1, 2) => reshape(K[1, 1], 2, 1),
             (2, 3) => reshape(K[-1, 1], 1, 2),
-            (3, 4) => zeros(K, 0, 1)); field=field)
+            (3, 4) => zeros(K, 0, 1)))
         f = MD.PMorphism(M, M, [ones(K, 1, 1), G * K[1 0; 0 2] * Gi,
                                       fill(CM.coerce(field, 2), 1, 1), zeros(K, 0, 0)])
         @test MD.check_morphism(f).valid
@@ -1761,7 +1761,7 @@ end
 @testset "A75 native Zn and box classifier serialization maps" begin
     face = FZ.Face(1, [false])
     flange = FZ.Flange{QQ}(1, [FZ.IndFlat(face, [0])], [FZ.IndInj(face, [2])],
-                           ones(QQ, 1, 1); field=CM.QQField())
+                           ones(QQ, 1, 1))
     zn = TamerOp.Workflow.encode(flange)
     boxes = TamerOp.Workflow.encode([PLB.BoxUpset([0.0])], [PLB.BoxDownset([2.0])]; backend=:pl_backend)
     # Both represent the closed interval [0,2] on their respective domains.
@@ -1799,7 +1799,7 @@ end
             SER.write_fenc(path, M)
             doc = SER.read_fenc(path)
             @test doc.field == field
-            @test doc.data.doc.matrix[1,1] == CM.coerce(field,p-1)
+            @test doc.data.matrix[1,1] == CM.coerce(field,p-1)
             @test TamerOp.rank_map(doc,1,1) == 1
         end
     end
@@ -1850,8 +1850,8 @@ with_fields(FIELDS_FULL) do field
         @test EC.encoding_map(diagonal).pi_of_q == [1, 1, 2]
         @test CO.projection_maps(diagonal).left.pi_of_q == [1, 2]
 
-        M = MD.PModule{K}(P, [1, 2], Dict((1, 2) => reshape(K[1, 1], 2, 1)); field=field)
-        N = MD.PModule{K}(P, [2, 1], Dict((1, 2) => reshape(K[1, 0], 1, 2)); field=field)
+        M = MD.PModule{K}(P, [1, 2], Dict((1, 2) => reshape(K[1, 1], 2, 1)))
+        N = MD.PModule{K}(P, [2, 1], Dict((1, 2) => reshape(K[1, 0], 1, 2)))
         f = MD.PMorphism(M, M, [ones(K, 1, 1), K[0 1; 1 0]])
         @test MD.check_morphism(f).valid
         for sc in (nothing, CM.SessionCache())
@@ -1879,8 +1879,8 @@ with_fields(FIELDS_FULL) do field
         # product morphism S2 o pr1 -> S1 o pr2 is at the pair (2,1).
         # That pair is unrealized for (left,right), and realized after swapping
         # the classifiers. The target posets alone cannot decide ambient Hom.
-        S2 = MD.PModule{K}(P, [0, 1], Dict((1, 2) => zeros(K, 1, 0)); field=field)
-        S1 = MD.PModule{K}(P, [1, 0], Dict((1, 2) => zeros(K, 0, 1)); field=field)
+        S2 = MD.PModule{K}(P, [0, 1], Dict((1, 2) => zeros(K, 1, 0)))
+        S1 = MD.PModule{K}(P, [1, 0], Dict((1, 2) => zeros(K, 0, 1)))
         product = CO.product_poset(P, P)
         product_left = CO.restriction(product.pi1, S2)
         product_right = CO.restriction(product.pi2, S1)
@@ -1921,8 +1921,8 @@ with_fields(FIELDS_FULL) do field
             @test CO.check_joint_encoding(joint; throw=true).valid
         end
         @test_throws MethodError CO.JointEncodingResult(nothing, nothing, nothing)
-        empty_module = MD.PModule{K}(empty, Int[], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
-        V = MD.PModule{K}(point, [2], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
+        empty_module = MD.PModule{K}(empty, Int[], Dict{Tuple{Int,Int},Matrix{K}}())
+        V = MD.PModule{K}(point, [2], Dict{Tuple{Int,Int},Matrix{K}}())
         @test MD.check_module(empty_module).valid
         @test length(empty_module.edge_maps) == 0
         empty_product = CO.encode_pmodules_to_common_poset(empty_module, V; use_cache=false)
@@ -1952,7 +1952,7 @@ with_fields(FIELDS_FULL) do field
                 @test MD.check_morphism(comparison).valid
             end
         end
-        zero_module = MD.PModule{K}(point, [0], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
+        zero_module = MD.PModule{K}(point, [0], Dict{Tuple{Int,Int},Matrix{K}}())
         point_id = EN.EncodingMap(point, point, [1])
         for operation in (CO.kan_unit, CO.kan_counit), side in (:left, :right)
             comparison = operation(point_id, zero_module; side=side)
@@ -1965,7 +1965,7 @@ with_fields(FIELDS_FULL) do field
         CO = TO.ChangeOfPosets
         P = chain_poset(3)
         N = MD.PModule{K}(P, [1, 2, 1], Dict((1, 2) => reshape(K[1, 1], 2, 1),
-                                           (2, 3) => reshape(K[1, 0], 1, 2)); field=field)
+                                           (2, 3) => reshape(K[1, 0], 1, 2)))
         N2 = MD.direct_sum(N, N)
         g = MD.PMorphism(N, N2, [vcat(Matrix{K}(I, d, d), Matrix{K}(I, d, d)) for d in N.dims])
         Qchain = chain_poset(2)
@@ -1973,16 +1973,16 @@ with_fields(FIELDS_FULL) do field
         Qlambda = FF.FinitePoset(transpose(FF.leq_matrix(Qv)))
         Qdiscrete = FF.FinitePoset(Bool[1 0; 0 1])
         cases = (
-            MD.PModule{K}(Qchain, [1, 2], Dict((1, 2) => reshape(K[1, 1], 2, 1)); field=field),
+            MD.PModule{K}(Qchain, [1, 2], Dict((1, 2) => reshape(K[1, 1], 2, 1))),
             MD.PModule{K}(Qv, [1, 2, 2], Dict((1, 2) => reshape(K[1, 0], 2, 1),
-                                             (1, 3) => reshape(K[0, 1], 2, 1)); field=field),
+                                             (1, 3) => reshape(K[0, 1], 2, 1))),
             MD.PModule{K}(Qlambda, [1, 2, 2], Dict((2, 1) => reshape(K[1, 0], 1, 2),
-                                                  (3, 1) => reshape(K[0, 1], 1, 2)); field=field),
-            MD.PModule{K}(Qdiscrete, [2, 3], Dict{Tuple{Int,Int},Matrix{K}}(); field=field),
+                                                  (3, 1) => reshape(K[0, 1], 1, 2))),
+            MD.PModule{K}(Qdiscrete, [2, 3], Dict{Tuple{Int,Int},Matrix{K}}()),
             # A zero-dimensional branch must still consume its prepared map
             # slot, so the next nonzero branch uses the correct structure map.
             MD.PModule{K}(Qv, [1, 0, 1], Dict((1, 2) => zeros(K, 0, 1),
-                                             (1, 3) => ones(K, 1, 1)); field=field),
+                                             (1, 3) => ones(K, 1, 1))),
         )
         for (case_index, M) in enumerate(cases), sc in (nothing, CM.SessionCache())
             pi = EN.EncodingMap(M.Q, P, fill(2, FF.nvertices(M.Q)))
@@ -2065,7 +2065,7 @@ with_fields(FIELDS_FULL) do field
             end
         end
         # Structurally equal source copies preserve the actual user endpoint.
-        Mcopy = MD.PModule{K}(chain_poset(2), M.dims, M.edge_maps; field=field)
+        Mcopy = MD.PModule{K}(chain_poset(2), M.dims, M.edge_maps)
         @test CO.kan_unit(iso, Mcopy).dom === Mcopy
         @test CO.kan_counit(iso, Mcopy; side=:right).cod === Mcopy
         @test_throws ArgumentError CO.kan_unit(iso, M; side=:unknown)
@@ -2092,17 +2092,17 @@ with_fields(FIELDS_FULL) do field
         # section. The old arbitrary-left-inverse construction missed this.
         for relations in (reshape(K[1, -1], 1, 2),
                           K[1 -1 0; 1 0 -1], zeros(K, 0, 2), Matrix{K}(I, 2, 2))
-            W, L = CO._left_kan_quotient_summary(field, sparse(relations))
+            W, L = CO._left_kan_quotient_summary(sparse(relations))
             @test L * transpose(relations) == zeros(K, size(L, 1), size(relations, 1))
             @test L * W == Matrix{K}(I, size(L, 1), size(L, 1))
         end
         Q = FF.FinitePoset(Bool[1 1 1; 0 1 0; 0 0 1])
         point = chain_poset(1)
         pi = EN.EncodingMap(Q, point, [1, 1, 1])
-        V = MD.PModule{K}(point, [1], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
+        V = MD.PModule{K}(point, [1], Dict{Tuple{Int,Int},Matrix{K}}())
         C = CO.restriction(pi, V)
         M = MD.PModule{K}(Q, [0, 1, 1],
-            Dict((1, 2) => zeros(K, 1, 0), (1, 3) => zeros(K, 1, 0)); field=field)
+            Dict((1, 2) => zeros(K, 1, 0), (1, 3) => zeros(K, 1, 0)))
         f = MD.PMorphism(M, C, [zeros(K, 1, 0), ones(K, 1, 1), ones(K, 1, 1)])
         @test MD.check_morphism(f).valid
         # Colim(M)=k+k, Colim(C)=k, and the induced map is the fold [1 1].
@@ -2120,7 +2120,7 @@ with_fields(FIELDS_FULL) do field
         two = chain_poset(2)
         split = EN.EncodingMap(Q, two, [1, 2, 2])
         branched = MD.PModule{K}(Q, [1, 0, 1],
-            Dict((1, 2) => zeros(K, 0, 1), (1, 3) => ones(K, 1, 1)); field=field)
+            Dict((1, 2) => zeros(K, 0, 1), (1, 3) => ones(K, 1, 1)))
         right = CO.pushforward_right(split, branched; threads=false)
         @test right.dims == [1, 1]
         @test right.edge_maps[1, 2] == ones(K, 1, 1)
@@ -2132,7 +2132,7 @@ with_fields(FIELDS_FULL) do field
         point = chain_poset(1)
         pi = EN.EncodingMap(Q, point, ones(Int, 4))
         C = MD.PModule{K}(Q, ones(Int, 4),
-            Dict((u, v) => ones(K, 1, 1) for (u, v) in FF.cover_edges(Q)); field=field)
+            Dict((u, v) => ones(K, 1, 1) for (u, v) in FF.cover_edges(Q)))
         M = MD.direct_sum(C, C)
         i1 = MD.PMorphism(C, M, [reshape(K[1, 0], 2, 1) for _ in 1:4])
         i2 = MD.PMorphism(C, M, [reshape(K[0, 1], 2, 1) for _ in 1:4])
@@ -2180,7 +2180,7 @@ with_fields(FIELDS_FULL) do field
         point = chain_poset(1)
         collapse = EN.EncodingMap(Q, point, ones(Int, 4))
         constant_module(P) = MD.PModule{K}(P, ones(Int, FF.nvertices(P)),
-            Dict((u, v) => ones(K, 1, 1) for (u, v) in FF.cover_edges(P)); field=field)
+            Dict((u, v) => ones(K, 1, 1) for (u, v) in FF.cover_edges(P)))
         C = constant_module(Q)
         R = constant_module(Qop)
         V = constant_module(point)
@@ -2237,9 +2237,9 @@ end
         # Hom after pulling back to their connected product poset.
         P, Q = chain_poset(2), chain_poset(3)
         M = MD.PModule{K}(P, ones(Int, 2),
-            Dict((1, 2) => ones(K, 1, 1)); field=field)
+            Dict((1, 2) => ones(K, 1, 1)))
         N = MD.PModule{K}(Q, ones(Int, 3),
-            Dict((1, 2) => ones(K, 1, 1), (2, 3) => ones(K, 1, 1)); field=field)
+            Dict((1, 2) => ones(K, 1, 1), (2, 3) => ones(K, 1, 1)))
         owner = TO.ChangeOfPosets
         H = owner.hom_common_refinement(M, N; use_cache=false)
         @test H isa owner.CommonRefinementHomSpace
@@ -2284,7 +2284,7 @@ end
 
         # A zero source has no coordinates or morphisms, even after translation.
         Z = MD.PModule{K}(P, zeros(Int, 2),
-            Dict((1, 2) => zeros(K, 0, 0)); field=field)
+            Dict((1, 2) => zeros(K, 0, 0)))
         Hzero = owner.hom_common_refinement(Z, N; use_cache=false)
         @test DF.dim(Hzero) == 0
         @test owner.check_common_refinement_hom(Hzero).valid
@@ -2314,7 +2314,7 @@ end
             K = CM.coeff_type(field)
             A = CM.coerce.(Ref(field), [1 1; 0 1])
             B = CM.coerce.(Ref(field), [1 0; 1 1])
-            M = MD.PModule{K}(module_poset, [2, 2, 2], Dict((1, 2)=>A, (2, 3)=>B); field=field)
+            M = MD.PModule{K}(module_poset, [2, 2, 2], Dict((1, 2)=>A, (2, 3)=>B))
             # For 1<2<3 sent to 1,1,2, left Kan values are M(2),M(3),
             # while right Kan values are M(1),M(3). These distinguished
             # terminal/initial objects supply canonical coordinates.
@@ -2357,7 +2357,7 @@ end
         active = [findall(s -> s[q], supports) for q in 1:7]
         dims = length.(active)
         maps = Dict((u,v) => K[i==j for i in active[v], j in active[u]] for (u,v) in FF.cover_edges(Q))
-        N = MD.PModule{K}(Q, dims, maps; field)
+        N = MD.PModule{K}(Q, dims, maps)
         f = MD.PMorphism(N, N, [Matrix(Diagonal(K[CM.coerce(field,j) for j in a])) for a in active])
         @test MD.check_morphism(f).valid
         for threads in (false,true), sc in (nothing,CM.SessionCache())
@@ -2390,13 +2390,13 @@ end
                     if side == :left
                         @test L*data.W[p] == Matrix{K}(I,out.dims[p],out.dims[p])
                         @test L*rel == zeros(K,out.dims[p],size(rel,2))
-                        @test out.dims[p] == total-FL.rank(field,rel)
+                        @test out.dims[p] == total-FL.rank(rel)
                         @test pushed.comps[p]*L == L*ambient
                     else
                         S = data.Ksec[p]
                         @test L*S == Matrix{K}(I,out.dims[p],out.dims[p])
                         @test con*S == zeros(K,size(con,1),out.dims[p])
-                        @test out.dims[p] == total-FL.rank(field,con)
+                        @test out.dims[p] == total-FL.rank(con)
                         @test S*pushed.comps[p] == ambient*S
                     end
                 end
@@ -2442,11 +2442,11 @@ end
         for raw in ([1 1 0;0 1 1;1 2 1], [2 0;0 0], zeros(Int,0,3),
                     zeros(Int,3,0), Matrix{Int}(I,3,3), moderate, boundary...)
             A = sparse(Matrix{K}(CM.coerce.(Ref(field),raw)))
-            S,L = owner._nullspace_selector_summary(field,A)
+            S,L = owner._nullspace_selector_summary(A)
             @test A*S == zeros(K,size(A,1),size(S,2))
             @test L*S == Matrix{K}(I,size(S,2),size(S,2))
-            @test size(S,2)==size(A,2)-FL.rank(field,A)
-            W,Qmap = owner._left_kan_quotient_summary(field,A)
+            @test size(S,2)==size(A,2)-FL.rank(A)
+            W,Qmap = owner._left_kan_quotient_summary(A)
             @test Qmap*transpose(A) == zeros(K,size(Qmap,1),size(A,1))
             @test Qmap*W == Matrix{K}(I,size(Qmap,1),size(Qmap,1))
         end

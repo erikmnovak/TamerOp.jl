@@ -545,7 +545,7 @@ function _resolution_lift_spec(res::DerivedFunctors.ProjectiveResolution;
     for augmentation in (DerivedFunctors.augmentation_map(res), DerivedFunctors.augmentation_map(target))
         _comparison_checked_report(_algebra_morphism_validation(augmentation), "Resolution augmentation")
         for q in 1:nvertices(f.dom.Q)
-            FieldLinAlg.rank(field, Modules.component(augmentation, q)) == augmentation.cod.dims[q] ||
+            FieldLinAlg.rank(Modules.component(augmentation, q)) == augmentation.cod.dims[q] ||
                 throw(ArgumentError("A supplied augmentation is not pointwise surjective; it cannot identify the displayed underlying module map."))
         end
     end

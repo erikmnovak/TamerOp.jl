@@ -14,7 +14,7 @@ function _hs_fork(F;coincident=false)
     K=CM.coeff_type(F);Q=FF.ProductOfChainsPoset((2,2))
     maps=Dict((1,2)=>K[1 0],(1,3)=>(coincident ? K[1 0] : K[0 1]),
         (2,4)=>zeros(K,0,1),(3,4)=>zeros(K,0,1))
-    MD.PModule{K}(Q,[2,1,1,0],maps;field=F)
+    MD.PModule{K}(Q,[2,1,1,0],maps)
 end
 
 function _hs_change_basis(M,rng)
@@ -29,13 +29,13 @@ function _hs_change_basis(M,rng)
         push!(B,X);push!(Bi,Y)
     end
     maps=Dict((u,v)=>B[v]*M.edge_maps[u,v]*Bi[u] for (u,v) in FF.cover_edges(M.Q))
-    MD.PModule{K}(M.Q,copy(M.dims),maps;field=M.field),B
+    MD.PModule{K}(M.Q,copy(M.dims),maps),B
 end
 @testset "A51 basis invariance and noninterval semistability" begin
     for F in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(5))
         K=CM.coeff_type(F)
         Q=FF.FinitePoset(Bool[1 1 1 1;0 1 0 0;0 0 1 0;0 0 0 1])
-        M=MD.PModule{K}(Q,[2,1,1,1],Dict((1,2)=>K[1 0],(1,3)=>K[0 1],(1,4)=>K[1 1]);field=F)
+        M=MD.PModule{K}(Q,[2,1,1,1],Dict((1,2)=>K[1 0],(1,3)=>K[0 1],(1,4)=>K[1 1]))
         r=HS.skyscraper(M;anchor=1,weights=[3,1,1,1],witnesses=true)
         @test HS.skyscraper_slopes(r)==[2//9]
         @test only(HS.skyscraper_maps(r).factors).dims==[2,1,1,1]
@@ -50,13 +50,13 @@ end
             end
         end
         # General weights with both positive and negative degrees, and zero module.
-        thin=MD.PModule{K}(Q,ones(Int,4),Dict((1,v)=>ones(K,1,1) for v in 2:4);field=F)
+        thin=MD.PModule{K}(Q,ones(Int,4),Dict((1,v)=>ones(K,1,1) for v in 2:4))
         z=HS.StabilityWeights([1,2,3,4],[-2,4,3,0])
         h=HS.hn_filtration(thin,z;witnesses=true)
         @test HS.hn_slopes(h)==[2,1,0,-2]
         @test HS.hn_factors(h)==[[0,1,0,0],[0,0,1,0],[0,0,0,1],[1,0,0,0]]
         @test HS.check_hn_filtration(h;semistability=true).valid
-        Z=MD.PModule{K}(Q,zeros(Int,4),Dict((1,v)=>zeros(K,0,0) for v in 2:4);field=F)
+        Z=MD.PModule{K}(Q,zeros(Int,4),Dict((1,v)=>zeros(K,0,0) for v in 2:4))
         @test isempty(HS.hn_slopes(HS.hn_filtration(Z,z)))
         @test isempty(HS.skyscraper_slopes(HS.skyscraper(Z;anchor=1)))
         # Every local slope equal proves semistability without enumerating subobjects.
@@ -82,7 +82,7 @@ end
         @test_throws ArgumentError HS.skyscraper_chambers(g;budget=HS.HNBudget(max_chambers=0))
         # Subdivide the first x cell; pull back maps along the floor classifier.
         Q=FF.ProductOfChainsPoset((3,2));labels=[1,1,2,3,3,4];K=CM.coeff_type(F)
-        N=MD.PModule{K}(Q,M.dims[labels],Dict((u,v)=>Matrix(MD.map_leq(M,labels[u],labels[v])) for (u,v) in FF.cover_edges(Q));field=F)
+        N=MD.PModule{K}(Q,M.dims[labels],Dict((u,v)=>Matrix(MD.map_leq(M,labels[u],labels[v])) for (u,v) in FF.cover_edges(Q)))
         refined=HS.SkyscraperGrid(N,([0,1//2,1,3],[0,2,5]))
         for p in ((0,0),(1//4,1//3),(1//2,1),(3//4,7//4))
             @test HS.skyscraper_slopes(HS.skyscraper(g;anchor=p))==HS.skyscraper_slopes(HS.skyscraper(refined;anchor=p))
@@ -96,7 +96,7 @@ end
 
 @testset "A51 filtered landscape enclosures" begin
     F=CM.F2();K=CM.coeff_type(F);Q=FF.ProductOfChainsPoset((1,1))
-    M=MD.PModule{K}(Q,[1],Dict{Tuple{Int,Int},Matrix{K}}();field=F)
+    M=MD.PModule{K}(Q,[1],Dict{Tuple{Int,Int},Matrix{K}}())
     g=HS.SkyscraperGrid(M,([0,4],[0,6]))
     r=HS.filtered_landscape(g;points=[(2,3),(1,1),(4,1)],thresholds=[0,1//10,1//5],layers=[1,2],atol=1//256)
     # At (2,3), slope at the radius-r source is 1/((2+r)(3+r)).
@@ -203,7 +203,7 @@ end
     rng=MersenneTwister(5101)
     for F in (CM.F2(),CM.Fp(3)),trial in 1:8
         K=CM.coeff_type(F);Q=FF.ProductOfChainsPoset((2,))
-        M=MD.PModule{K}(Q,[2,2],Dict((1,2)=>K.(rand(rng,0:F.p-1,2,2)));field=F)
+        M=MD.PModule{K}(Q,[2,2],Dict((1,2)=>K.(rand(rng,0:F.p-1,2,2))))
         z=HS.StabilityWeights([2,3],trial%2==0 ? [3,-2] : [-2,3])
         r=HS.hn_filtration(M,z;witnesses=true)
         @test HS.check_hn_filtration(r;throw=true).valid
@@ -257,7 +257,7 @@ end
 @testset "A51 retained filtration budgets" begin
     F=CM.QQField();K=CM.coeff_type(F)
     Q=FF.FinitePoset(Matrix{Bool}(I,8,8))
-    M=MD.PModule{K}(Q,ones(Int,8),Dict{Tuple{Int,Int},Matrix{K}}();field=F)
+    M=MD.PModule{K}(Q,ones(Int,8),Dict{Tuple{Int,Int},Matrix{K}}())
     z=HS.StabilityWeights(ones(Int,8),1:8)
     @test_throws ArgumentError HS.hn_filtration(M,z;budget=HS.HNBudget(max_entries=64))
     @test length(HS.hn_slopes(HS.hn_filtration(M,z;budget=HS.HNBudget(max_entries=72))))==8
@@ -297,7 +297,7 @@ end
         K=CM.coeff_type(F)
         Q=FF.FinitePoset(Bool[1 1 1;0 1 0;0 0 1])
         M=MD.PModule{K}(Q,[2,2,1],Dict((1,2)=>K.(rand(rng,0:F.p-1,2,2)),
-            (1,3)=>K.(rand(rng,0:F.p-1,1,2)));field=F)
+            (1,3)=>K.(rand(rng,0:F.p-1,1,2))))
         theta=CM.QQ.(rand(rng,-3:3,3))
         primitive=HS._integer_weights(theta,M.dims)
         value,spaces=_hs_weight_oracle(M,primitive)
@@ -317,7 +317,7 @@ end
     for F in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(5))
         K=CM.coeff_type(F)
         A=K[0 1 0;-1 0 0;0 0 0];B=K[0 0 1;0 0 0;-1 0 0];C=K[0 0 0;0 0 1;0 -1 0]
-        S=HS._WeightSpace(F,[3],[3],[1],[1],[(1,1,A),(1,1,B),(1,1,C)])
+        S=HS._WeightSpace([3],[3],[1],[1],[(1,1,A),(1,1,B),(1,1,C)])
         @test_throws ArgumentError HS._minimum_shrunk(S,HS.HNBudget(max_blowup=1),HS._Work(0,0))
         w=HS._Work(0,0);U,defect=HS._minimum_shrunk(S,HS.HNBudget(),w)
         @test defect==0 && size(only(U),2)==0 && w.largest_blowup>=2
@@ -326,7 +326,7 @@ end
     # zero-weight intermediates. This checks the poset-path reduction itself.
     F=CM.F2();K=CM.coeff_type(F);Q=FF.ProductOfChainsPoset((2,2));A=K[1 1;0 0]
     M=MD.PModule{K}(Q,fill(2,4),Dict((1,2)=>Matrix{K}(I,2,2),(1,3)=>Matrix{K}(I,2,2),
-        (2,4)=>A,(3,4)=>A);field=F)
+        (2,4)=>A,(3,4)=>A))
     for theta in (CM.QQ[3,0,0,-2],CM.QQ[1,2,-3,-1],CM.QQ[-1,2,2,-2])
         value,spaces=_hs_weight_oracle(M,HS._integer_weights(theta,M.dims))
         B,actual=HS._maximum_weight_submodule(M,theta,HS.HNBudget(max_subspaces=0),HS._Work(0,0))
@@ -337,7 +337,7 @@ end
     end
     # Thin closure uses exact capacities, rather than copies proportional to
     # coefficient size. A huge positive degree must still be inexpensive.
-    Q=FF.ProductOfChainsPoset((3,));M=MD.PModule{K}(Q,[1,1,1],Dict((1,2)=>ones(K,1,1),(2,3)=>ones(K,1,1));field=F)
+    Q=FF.ProductOfChainsPoset((3,));M=MD.PModule{K}(Q,[1,1,1],Dict((1,2)=>ones(K,1,1),(2,3)=>ones(K,1,1)))
     theta=CM.QQ[big(10)^40,0,-1]
     B,value=HS._maximum_weight_submodule(M,theta,HS.HNBudget(max_trials=0),HS._Work(0,0))
     @test value==big(10)^40-1 && all(size(A,2)==1 for A in B)
@@ -353,7 +353,7 @@ end
         order=Matrix{Bool}(I,n,n)
         for i in 1:count;order[i,count+i]=true;end
         Q=FF.FinitePoset(order)
-        M=MD.PModule{K}(Q,fill(2,n),Dict((i,count+i)=>K[1 0;0 0] for i in 1:count);field=F)
+        M=MD.PModule{K}(Q,fill(2,n),Dict((i,count+i)=>K[1 0;0 0] for i in 1:count))
         z=HS.StabilityWeights(ones(Int,n),[ones(Int,count);zeros(Int,count)])
         h=HS.hn_filtration(M,z;budget=HS.HNBudget(max_trials=0,max_entries=10000))
         @test h.slopes==[1,1//2,0]
@@ -371,7 +371,7 @@ end
     F=CM.QQField();K=CM.coeff_type(F);Q=FF.ProductOfChainsPoset((4,))
     supports=[(1,4),(1,2),(2,4),(2,3),(3,3),(1,1)]
     modules=[MD.PModule{K}(Q,[Int(a<=v<=b) for v in 1:4],
-        Dict((u,v)=>ones(K,Int(a<=v<=b),Int(a<=u<=b)) for (u,v) in FF.cover_edges(Q));field=F) for (a,b) in supports]
+        Dict((u,v)=>ones(K,Int(a<=v<=b),Int(a<=u<=b)) for (u,v) in FF.cover_edges(Q))) for (a,b) in supports]
     M=reduce(MD.direct_sum,modules);z=HS.StabilityWeights([1,1,1,1],[3,2,1,0])
     slopes=[sum(z.degree[a:b])/sum(z.mass[a:b]) for (a,b) in supports]
     expected=sort(unique(slopes);rev=true)
@@ -404,7 +404,7 @@ end
     # A rational, noninterval rank-three arrangement with every triple of
     # forms independent is semistable; no supplied decomposition is involved.
     P=FF.FinitePoset(Bool[1 1 1 1 1;0 1 0 0 0;0 0 1 0 0;0 0 0 1 0;0 0 0 0 1])
-    N=MD.PModule{K}(P,[3,1,1,1,1],Dict((1,t+2)=>reshape(K[1,t,t*t],1,3) for t in 0:3);field=F)
+    N=MD.PModule{K}(P,[3,1,1,1,1],Dict((1,t+2)=>reshape(K[1,t,t*t],1,3) for t in 0:3))
     r=HS.skyscraper(N;anchor=1,witnesses=true)
     @test r.slopes==[3//7] && r.term_dimensions==[N.dims]
     @test HS.check_skyscraper(r;semistability=true,throw=true).valid
@@ -447,7 +447,7 @@ end
     # A thick constant module on a three-parameter box: volume, not the
     # dimension of the ambient parameter space, determines its unique slope.
     F=CM.QQField();K=CM.coeff_type(F);Q=FF.ProductOfChainsPoset((1,1,1))
-    M=MD.PModule{K}(Q,[3],Dict{Tuple{Int,Int},Matrix{K}}();field=F)
+    M=MD.PModule{K}(Q,[3],Dict{Tuple{Int,Int},Matrix{K}}())
     g=HS.SkyscraperGrid(M,([0,4],[0,6],[0,8]))
     @test_throws ArgumentError HS.skyscraper_chambers(g)
     r=HS.skyscraper(g;anchor=(1//2,1,2))
@@ -496,10 +496,10 @@ end
         # A constant module has mass equal to the weighted volume; refine cells
         # without changing either the module or the density function.
         K=CM.coeff_type(F);Q=FF.ProductOfChainsPoset((3,2))
-        N=MD.PModule{K}(Q,ones(Int,6),Dict(e=>ones(K,1,1) for e in FF.cover_edges(Q));field=F)
+        N=MD.PModule{K}(Q,ones(Int,6),Dict(e=>ones(K,1,1) for e in FF.cover_edges(Q)))
         fine=HS.SkyscraperGrid(N,([0,1//2,1,3],[0,2,5]);density=[2,2,3,5,5,7])
         Q0=FF.ProductOfChainsPoset((2,2))
-        N0=MD.PModule{K}(Q0,ones(Int,4),Dict(e=>ones(K,1,1) for e in FF.cover_edges(Q0));field=F)
+        N0=MD.PModule{K}(Q0,ones(Int,4),Dict(e=>ones(K,1,1) for e in FF.cover_edges(Q0)))
         coarse=HS.SkyscraperGrid(N0,([0,1,3],[0,2,5]);density=[2,3,5,7])
         for p in ((0,0),(1//4,1//2),(1//2,2),(1,3))
             x,y=p
@@ -589,7 +589,7 @@ end
         @test all(A*B in matrices for A in matrices[1:min(end,12)],B in matrices[1:min(end,12)])
         @test HS._extension_basis(F,3,b,HS._Work(0,0))==powers
         A=K[0 1 0;-1 0 0;0 0 0];B=K[0 0 1;0 0 0;-1 0 0];C=K[0 0 0;0 0 1;0 -1 0]
-        S=HS._WeightSpace(F,[3],[3],[1],[1],[(1,1,A),(1,1,B),(1,1,C)])
+        S=HS._WeightSpace([3],[3],[1],[1],[(1,1,A),(1,1,B),(1,1,C)])
         state=HS._Work(0,0);U,defect=HS._minimum_shrunk(S,b,state)
         @test defect==0 && size(only(U),2)==0
         @test state.extension_trials>0 && state.largest_extension>1
@@ -598,7 +598,7 @@ end
         @test_throws ArgumentError HS._extension_basis(F,3,HS.HNBudget(max_states=0),HS._Work(0,0))
         # Add a common kernel to the alternating space. Descent must recover
         # that actual subspace, not merely its dimension or a rank estimate.
-        S2=HS._WeightSpace(F,[4],[3],[1],[1],[(i,j,hcat(T,zeros(K,3,1))) for (i,j,T) in S.maps])
+        S2=HS._WeightSpace([4],[3],[1],[1],[(i,j,hcat(T,zeros(K,3,1))) for (i,j,T) in S.maps])
         U2,defect2=HS._minimum_shrunk(S2,b,HS._Work(0,0))
         @test defect2==1 && _hs_rank(hcat(only(U2),K[0,0,0,1]))==1
     end
@@ -646,7 +646,7 @@ end
     @test_throws ArgumentError HS.skyscraper_chambers(grids[1])
     n=length(grids[1].finite.dims)
     wrong=MD.PModule{CM.QQ}(FF.FinitePoset(Matrix{Bool}(I,n,n)),copy(grids[1].finite.dims),
-        Dict{Tuple{Int,Int},Matrix{CM.QQ}}();field=F)
+        Dict{Tuple{Int,Int},Matrix{CM.QQ}}())
     @test_throws ArgumentError HS.SkyscraperEncoding(wrong,grids[1].classifier;box=grids[1].box)
     @test HS.field(grids[1])==F
     @test HS.dimensions(grids[1])==grids[1].finite.dims
@@ -663,7 +663,7 @@ end
     relation=Matrix{Bool}(I,n+1,n+1);relation[1,:].=true
     Q=FF.FinitePoset(relation)
     maps=Dict((1,i+1)=>reshape(K[j==i for j in 1:n],1,n) for i in 1:n)
-    M=MD.PModule{K}(Q,vcat(n,ones(Int,n)),maps;field=F)
+    M=MD.PModule{K}(Q,vcat(n,ones(Int,n)),maps)
     @test_throws ArgumentError HS.skyscraper(M;anchor=1,budget=HS.HNBudget(max_trials=4))
     r=HS.skyscraper(M;anchor=1,witnesses=true)
     @test r.slopes==[1//2]
@@ -683,7 +683,7 @@ end
     for thickness in (1,3)
         K=CM.QQ
         thick=MD.PModule{K}(Q,thickness.*M.dims,
-            Dict(e=>kron(A,Matrix{K}(I,thickness,thickness)) for (e,A) in M.edge_maps);field=CM.QQField())
+            Dict(e=>kron(A,Matrix{K}(I,thickness,thickness)) for (e,A) in M.edge_maps))
         g=HS.SkyscraperEncoding(thick,pi;box=([0,0],[4,3]))
         r=HS.skyscraper(g;anchor=(1,1),witnesses=true)
         @test iszero(r.weights[r.anchor])

@@ -26,7 +26,6 @@ function check_persistence_state(s::PersistenceState{T,K};throw=false) where {T,
     lock(s.lock) do
         _incremental_validation(;throw) do
             _normalize_field(s.field);_normalize_order(s.order)
-            K===coeff_type(s.field) || error("coefficient type and field disagree")
             n=length(s.ids)
             all(name->length(getfield(s,name))==n,(:labels,:dims,:grades,:slots,:permutation,:rank,
                 :boundary,:cofaces)) || error("storage lengths disagree")
@@ -74,7 +73,6 @@ This verifies the record, not a unique homology-class identity at a tied crossin
 function check_persistence_update(u::PersistenceUpdate{T,K};throw=false) where {T,K}
     _incremental_validation(;throw) do
         _normalize_field(u.field);_normalize_order(u.order)
-        K===coeff_type(u.field) || error("update coefficient type and field disagree")
         u.kind in (:append,:insert,:delete,:grades,:transpose) || error("unknown edit kind")
         if u.method===:vineyard
             u.kind in (:grades,:transpose) && u.retained || error("invalid vineyard route")
@@ -203,8 +201,8 @@ function persistence_update_map(u::PersistenceUpdate{T,K};dim::Integer,scale::Re
     upper_map=_relative_coordinate_map(K,source.upper_cells,target.upper_cells)
     target.down*chain_map==lower_map*source.down || throw(ArgumentError("snapshots do not define the claimed chain inclusion"))
     target.up*upper_map==chain_map*source.up || throw(ArgumentError("inclusion does not preserve incoming boundaries"))
-    hs=ChainComplexes.homology_data(source.up,source.down,d;field=u.field)
-    ht=ChainComplexes.homology_data(target.up,target.down,d;field=u.field)
+    hs=ChainComplexes.homology_data(source.up,source.down,d)
+    ht=ChainComplexes.homology_data(target.up,target.down,d)
     homology_map=ChainComplexes.induced_map_on_homology(hs,ht,chain_map)
     (;direction,dimension=d,scale,field=u.field,source_cells=copy(source.cells),target_cells=copy(target.cells),
         chain_map,homology_map,source_cycles=copy(basis(hs)),target_cycles=copy(basis(ht)),

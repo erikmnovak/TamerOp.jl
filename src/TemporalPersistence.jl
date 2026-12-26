@@ -8,7 +8,7 @@ boundary convention is explicit; occurrence steps are not elapsed time.
 """
 module TemporalPersistence
 using SparseArrays
-using ..CoreModules: F2, QQField, PrimeField, coeff_type, coerce
+using ..CoreModules: _CoefficientObject, F2, QQField, PrimeField, coeff_type, coerce
 import ..DataTypes
 import ..DataIngestion
 import ..Options

@@ -19,9 +19,9 @@ function _same_ambient(A,B;budget=InterleavingBudget())
     cuts=map((a,b)->sort!(unique([a;b])),encoding_axes(A),encoding_axes(B))
     _same_module(encoding_module(refine_parameters(A,cuts;budget)),encoding_module(refine_parameters(B,cuts;budget)))
 end
-function _same_space(field,A,B)
+function _same_space(A,B)
     size(A,1)==size(B,1) && size(A,2)==size(B,2) &&
-        FieldLinAlg.rank(field,hcat(A,B))==size(A,2)
+        FieldLinAlg.rank(hcat(A,B))==size(A,2)
 end
 
 function check_pruning(r::PruningResult;throw::Bool=false,budget=InterleavingBudget())
@@ -47,9 +47,9 @@ function check_pruning(r::PruningResult;throw::Bool=false,budget=InterleavingBud
             push!(issues,"The output differs from (I/K)(-epsilon).")
         for v in eachindex(A.dims)
             expectedI,expectedK,_,_=_pair(field,t.comps[v],[f.comps[v] for f in H])
-            _same_space(field,i.comps[v],expectedI) || push!(issues,"I is not the maximal pruning subspace at vertex $v.")
-            _same_space(field,i.comps[v]*k.comps[v],expectedK) || push!(issues,"K is not the minimal pruning subspace at vertex $v.")
-            all(iszero,q.comps[v]*k.comps[v]) && FieldLinAlg.rank(field,q.comps[v])==q.cod.dims[v] &&
+            _same_space(i.comps[v],expectedI) || push!(issues,"I is not the maximal pruning subspace at vertex $v.")
+            _same_space(i.comps[v]*k.comps[v],expectedK) || push!(issues,"K is not the minimal pruning subspace at vertex $v.")
+            all(iszero,q.comps[v]*k.comps[v]) && FieldLinAlg.rank(q.comps[v])==q.cod.dims[v] &&
                 q.cod.dims[v]==i.dom.dims[v]-k.dom.dims[v] || push!(issues,"The quotient is not exact at vertex $v.")
         end
     catch err
@@ -84,13 +84,9 @@ end
 
 # A consistent solve with free coordinates zero. The chosen lift is immaterial
 # after quotienting by K, which contains ker(M -> M(2 epsilon)) on I.
-function _lift(field,A,B)
-    n=size(A,2);R,p=FieldLinAlg.rref(field,hcat(A,B))
-    any(>(n),p) && throw(ArgumentError("The pruning comparison has no lift."))
-    X=zeros(eltype(A),n,size(B,2))
-    for (row,col) in enumerate(p)
-        X[col,:]=R[row,n+1:end]
-    end
+function _lift(A,B)
+    X=FieldLinAlg.try_solve_particular(A,B)
+    X===nothing && throw(ArgumentError("The pruning comparison has no lift."))
     A*X==B || error("Pruning lift failed its exact equation.")
     return X
 end
@@ -108,11 +104,11 @@ function pruning_certificate(r::PruningResult;budget=InterleavingBudget())
     for x in _points(model)
         y=x.+b.-e;v=locate(r.refined,y)
         target=structure_map(r.source;source=x,target=y.+2e)
-        lift=_lift(field,r.shift_map.comps[v]*i.comps[v],target)
+        lift=_lift(r.shift_map.comps[v]*i.comps[v],target)
         push!(forward,q.comps[v]*lift)
         z=x.-e;w=locate(r.refined,z)
         B=structure_map(r.source;source=z,target=x.+b)*i.comps[w]
-        push!(reverse,Matrix(transpose(FieldLinAlg.solve_fullcolumn(field,Matrix(transpose(q.comps[w])),Matrix(transpose(B))))))
+        push!(reverse,Matrix(transpose(FieldLinAlg.solve_fullcolumn(Matrix(transpose(q.comps[w])),Matrix(transpose(B))))))
     end
     return interleaving_certificate(p,forward,reverse;budget)
 end

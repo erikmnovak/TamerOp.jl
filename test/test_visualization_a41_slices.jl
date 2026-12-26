@@ -19,7 +19,7 @@ function _a41_global_band_encoding(field=CM.QQField())
     P = chain_poset(3)
     # e1 persists on the whole line; e2 dies at x+y=2; e3 starts at x+y=0.
     M = MD.PModule{K}(P,[2,3,2],Dict((1,2)=>K[1 0;0 1;0 0],
-        (2,3)=>K[1 0 0;0 0 1]);field)
+        (2,3)=>K[1 0 0;0 0 1]))
     return RES.EncodingResult(P,M,EC.compile_encoding(P,pi))
 end
 
@@ -113,7 +113,7 @@ end
     pi = PLP.PLEncodingMap(2,[BitVector()],[BitVector()],[hp],[(0,0)])
     P = chain_poset(1)
     for dim in (0,2)
-        M = MD.PModule{QQ}(P,[dim],Dict{Tuple{Int,Int},Matrix{QQ}}();field=CM.QQField())
+        M = MD.PModule{QQ}(P,[dim],Dict{Tuple{Int,Int},Matrix{QQ}}())
         enc = RES.EncodingResult(P,M,EC.compile_encoding(P,pi))
         s = V.inspection_session(enc;box=([-1,-1],[1,1]),slice_limit=1,
             slice=(basepoint=(5,0),direction=(0,1)),slice_scope=:global)
@@ -140,7 +140,7 @@ end
     face = FZ.Face(2,[false,false])
     for (a,b,closed) in ((0,2,true),(1,1,false))
         flange = FZ.Flange(2,[FZ.IndFlat(face,(a,a);id=:U)],
-            [FZ.IndInj(face,(b,b);id=:D)],reshape(QQ[1],1,1);field=CM.QQField())
+            [FZ.IndInj(face,(b,b);id=:D)],reshape(QQ[1],1,1))
         enc = TamerOp.encode(flange;backend=:zn)
         s = V.inspection_session(enc;box=([3//4,3//4],[5//4,5//4]),
             slice=(basepoint=(0,0),direction=(1,1)),slice_scope=:global)
@@ -167,7 +167,7 @@ end
     V = TamerOp.Visualization
     P = FF.ProductOfChainsPoset((2,2))
     M = MD.PModule{QQ}(P,ones(Int,4),Dict(edge=>reshape(QQ[1],1,1)
-        for edge in FF.cover_edges(P));field=CM.QQField())
+        for edge in FF.cover_edges(P)))
     grid = EC.GridEncodingMap(P,([0,2],[0,2]))
     enc = RES.EncodingResult(P,M,EC.compile_encoding(P,grid))
     line = (basepoint=(0,0),direction=(1,1))

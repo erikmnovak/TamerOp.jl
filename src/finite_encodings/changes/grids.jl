@@ -114,7 +114,7 @@ function _verify_grid(d,e,u,v,mode,max_regions,max_cells)
             j = _cell_number(sizes,next)
             L,R = _label_map(d,i,j),_label_map(e,i,j)
             _same_map(L,R) && continue
-            if mode === :pullback && _matrix_rank(d.field,L) != _matrix_rank(e.field,R)
+            if mode === :pullback && _matrix_rank(L) != _matrix_rank(R)
                 throw(_ComparisonObstruction("different ranks from grid cell $cell to $next"))
             end
             _encoding_error("different matrices from grid cell $cell to $next")

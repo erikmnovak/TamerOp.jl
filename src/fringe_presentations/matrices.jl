@@ -90,7 +90,7 @@ function _fringe_selected_rank(d, cols, rows)
         A.form === :constant && return Int(!iszero(only(A.values)))
         return count(i -> cols[i] && rows[i] && !iszero(A[i,i]), 1:min(size(A)...))
     end
-    return FieldLinAlg.rank(d.field, A[findall(rows), findall(cols)])
+    return FieldLinAlg.rank(A[findall(rows), findall(cols)])
 end
 
 function _fringe_overlaps(f, A, spec)

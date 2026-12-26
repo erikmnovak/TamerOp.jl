@@ -114,8 +114,8 @@ function _restricted_map(f::PMorphism{K},ids,budget,check) where {K}
     entries+=sum(big(ds[i])*ds[i+1]+big(dt[i])*dt[i+1] for i in 1:n-1;init=big(0))
     _bound(entries,budget.max_entries,"input and persistence bases")
     Q=n==0 ? FinitePoset(falses(0,0)) : ProductOfChainsPoset((n,))
-    A=PModule{K}(Q,ds,Dict{Tuple{Int,Int},Matrix{K}}((i,i+1)=>Matrix(map_leq(f.dom,ids[i],ids[i+1])) for i in 1:n-1);field=F)
-    B=PModule{K}(Q,dt,Dict{Tuple{Int,Int},Matrix{K}}((i,i+1)=>Matrix(map_leq(f.cod,ids[i],ids[i+1])) for i in 1:n-1);field=F)
+    A=PModule{K}(Q,ds,Dict{Tuple{Int,Int},Matrix{K}}((i,i+1)=>Matrix(map_leq(f.dom,ids[i],ids[i+1])) for i in 1:n-1))
+    B=PModule{K}(Q,dt,Dict{Tuple{Int,Int},Matrix{K}}((i,i+1)=>Matrix(map_leq(f.cod,ids[i],ids[i+1])) for i in 1:n-1))
     PMorphism(A,B,Matrix{K}[Matrix(f.comps[q]) for q in ids])
 end
 
@@ -190,7 +190,7 @@ function additive_matching(f::PMorphism{K};chain=nothing,values=nothing,
         active_source=findall(s->s[1]<=t<=s[2],source)
         active_target=findall(s->s[1]<=t<=s[2],target)
         cols=Int[searchsortedfirst(active_source,j) for j in born]
-        coeff=FieldLinAlg.solve_fullcolumn(g.dom.field,B[t],g.comps[t]*A[t][:,cols])
+        coeff=FieldLinAlg.solve_fullcolumn(B[t],g.comps[t]*A[t][:,cols])
         F[active_target,born]=coeff
     end
     R,pivots=_reduce_matching(F,source,target)

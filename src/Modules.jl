@@ -1,8 +1,8 @@
 module Modules
 
 using SparseArrays, LinearAlgebra
-using ..CoreModules: _TaskLocalCache, _task_local!, _task_local_context, _clear_task_local!, QQ, AbstractCoeffField, QQField, PrimeField,
-    BackendMatrix, coeff_type, field_from_eltype, eye, coerce
+using ..CoreModules: _CoefficientObject, _check_field, _TaskLocalCache, _task_local!, _task_local_context, _clear_task_local!, QQ, AbstractCoeffField, QQField, PrimeField,
+    BackendMatrix, coeff_type, eye, coerce
 using ..Options: ModuleOptions
 import ..CoreModules: change_field, _append_scaled_triplets!
 import ..FiniteFringe
@@ -446,7 +446,7 @@ struct _MapLeqManyBatchStats
 end
 
 """
-    PModule{K}(Q, dims, edge_maps; field=..., check_sizes=true)
+    PModule(Q, dims, edge_maps; check_sizes=true)
 
 A module over a finite poset `Q`, viewed as a functor `Q -> Vec_K`.
 
@@ -475,8 +475,7 @@ Best practices
 See also: `PMorphism`, `check_module`, `describe`, `dimensions`, `basis`,
 `coordinates`.
 """
-struct PModule{K,F<:AbstractCoeffField,MatT<:AbstractMatrix{K},QT<:AbstractPoset}
-    field::F
+struct PModule{K,MatT<:AbstractMatrix{K},QT<:AbstractPoset} <: _CoefficientObject{K}
     Q::QT
     dims::Vector{Int}
     edge_maps::CoverEdgeMapStore{K,MatT}
@@ -496,35 +495,15 @@ end
 
 _result_payload_poset(M::PModule) = M.Q
 
-# choose a storage matrix type from a user-provided mapping
-@inline _is_nemo_field(field::AbstractCoeffField) =
-    field isa QQField || (field isa PrimeField && field.p > 3)
-
-@inline _is_backend_dense_candidate(A::AbstractMatrix) = !(A isa SparseMatrixCSC)
-
-@inline function _should_backendize_map(field::AbstractCoeffField, A::AbstractMatrix)
-    _is_nemo_field(field) || return false
-    FieldLinAlg._have_nemo() || return false
-    _is_backend_dense_candidate(A) || return false
-    m, n = size(A)
-    return m * n >= FieldLinAlg.NEMO_THRESHOLD[]
+# A native payload is useful only for large dense matrices supported by Nemo.
+@inline function _should_backendize_maps(::Type{K}, maps) where {K}
+    FieldLinAlg._supports_nemo(K) && FieldLinAlg._have_nemo() || return false
+    return any(A -> A isa AbstractMatrix{K} && !(A isa SparseMatrixCSC) &&
+                    length(A) >= FieldLinAlg.NEMO_THRESHOLD[], maps)
 end
 
-function _should_backendize_maps(field::AbstractCoeffField, edge_maps)::Bool
-    _is_nemo_field(field) || return false
-    FieldLinAlg._have_nemo() || return false
-    for (_, A) in edge_maps
-        if A isa AbstractMatrix && _should_backendize_map(field, A)
-            return true
-        end
-    end
-    return false
-end
-
-@inline function _pmodule_mat_type(::Type{K}, edge_maps, field::AbstractCoeffField) where {K}
-    if _should_backendize_maps(field, edge_maps)
-        return BackendMatrix{K}
-    end
+@inline function _pmodule_mat_type(::Type{K}, edge_maps) where {K}
+    _should_backendize_maps(K, (A for (_, A) in edge_maps)) && return BackendMatrix{K}
     V = Base.valtype(edge_maps)
     if V <: AbstractMatrix{K} && isconcretetype(V)
         return V
@@ -627,103 +606,85 @@ end
 end
 
 """
+    PModule(Q, dims, edge_maps; check_sizes=true, opts=ModuleOptions())
     PModule{K}(Q, dims, edge_maps; check_sizes=true, opts=ModuleOptions())
 
-Construct a `PModule` over coefficient type `K`. `edge_maps` may be a dict or
-any mapping supporting `(u,v)` keys. Missing cover maps become zero maps.
+Infer the coefficient type from the edge matrices. A typed dictionary or
+store determines the field even when it has no edges. For an empty dictionary
+with no coefficient type, use `PModule{K}` or `zero_pmodule`. Missing cover maps are zero.
 `opts.cache` can reuse a `CoverCache` belonging to `Q`. The trusted-input
 `check_sizes=false` opt-out applies to construction, including an existing map
 store; structure-map queries retain their index and comparability checks.
 """
 function PModule{K}(Q::AbstractPoset, dims::Vector{Int}, edge_maps;
                     check_sizes::Bool=true,
-                    opts::ModuleOptions=ModuleOptions(),
-                    field::AbstractCoeffField=field_from_eltype(K)) where {K}
+                    opts::ModuleOptions=ModuleOptions()) where {K}
     check_sizes, cache = _module_constructor_options(Q, dims, check_sizes, opts)
-    coeff_type(field) == K || error("PModule: coeff_type(field) != K")
-    MatT = _pmodule_mat_type(K, edge_maps, field)
+    MatT = _pmodule_mat_type(K, edge_maps)
     store = CoverEdgeMapStore{K,MatT}(Q, dims, edge_maps; cache=cache, check_sizes=check_sizes)
-    ds_stats = _build_direct_sum_edge_stats(dims, store)
-    QT = typeof(Q)
-    return PModule{K, typeof(field), MatT, QT}(field, Q, dims, store, ds_stats,
-                                               _new_map_leq_memo(MatT),
-                                               _new_map_leq_dense_memo(MatT, nvertices(Q)),
-                                               _new_map_pred_slot_memo(),
-                                               _new_map_pred_slot_dense_memo(nvertices(Q)),
-                                               _new_map_leq_many_plan_cache(),
-                                               _new_map_leq_many_batch_plan_cache(),
-                                               _new_map_leq_many_batch_last_cache(),
-                                               _new_map_leq_many_plan_arena(),
-                                               _new_map_leq_scratch(K),
-                                               _new_identity_compose(MatT),
-                                               _new_map_leq_last_pair_cache(K, MatT))
+    return _pmodule_from_store(Q, dims, store)
 end
 
-# rebase existing store to this poset (important for ChangeOfPosets)
+# Both new and reused stores get one set of query workspaces.
+function _pmodule_from_store(Q, dims, store::CoverEdgeMapStore{K,MatT}) where {K,MatT}
+    _check_field(K)
+    ds_stats = _build_direct_sum_edge_stats(dims, store)
+    return PModule{K,MatT,typeof(Q)}(
+        Q, dims, store, ds_stats,
+        _new_map_leq_memo(MatT),
+        _new_map_leq_dense_memo(MatT, nvertices(Q)),
+        _new_map_pred_slot_memo(),
+        _new_map_pred_slot_dense_memo(nvertices(Q)),
+        _new_map_leq_many_plan_cache(),
+        _new_map_leq_many_batch_plan_cache(),
+        _new_map_leq_many_batch_last_cache(),
+        _new_map_leq_many_plan_arena(),
+        _new_map_leq_scratch(K),
+        _new_identity_compose(MatT),
+        _new_map_leq_last_pair_cache(K, MatT))
+end
+
+# Reuse a store after validating it against the requested poset.
 function PModule{K}(Q::AbstractPoset, dims::Vector{Int}, store::CoverEdgeMapStore{K,MatT};
                     check_sizes::Bool=true,
-                    opts::ModuleOptions=ModuleOptions(),
-                    field::AbstractCoeffField=field_from_eltype(K)) where {K,MatT<:AbstractMatrix{K}}
+                    opts::ModuleOptions=ModuleOptions()) where {K,MatT<:AbstractMatrix{K}}
     check_sizes, cache = _module_constructor_options(Q, dims, check_sizes, opts)
     cc = cache === nothing ? _get_cover_cache(Q) : cache
-    if MatT == Matrix{K} && _should_backendize_maps(field, store)
+    if MatT == Matrix{K} && _should_backendize_maps(K, (A for (_, A) in store))
         dense_edge = Dict{Tuple{Int,Int}, Matrix{K}}()
         sizehint!(dense_edge, length(store))
         for ((u, v), A) in store
             dense_edge[(u, v)] = Matrix{K}(A)
         end
         return PModule{K}(Q, dims, dense_edge;
-                         opts=ModuleOptions(check_sizes=check_sizes, cache=cc), field=field)
+                         opts=ModuleOptions(check_sizes=check_sizes, cache=cc))
     end
-    if length(store.preds) == nvertices(Q) && length(store.succs) == nvertices(Q) &&
-       all(store.preds[v] == _preds(cc, v) for v in 1:nvertices(Q)) &&
-       all(store.succs[u] == _succs(cc, u) for u in 1:nvertices(Q))
-        coeff_type(field) == K || error("PModule: coeff_type(field) != K")
-        CoverEdgeMapStore{K,MatT}(Q, dims, store; cache=cc, check_sizes=check_sizes)
-        ds_stats = _build_direct_sum_edge_stats(dims, store)
-        QT = typeof(Q)
-        return PModule{K, typeof(field), MatT, QT}(field, Q, dims, store, ds_stats,
-                                                   _new_map_leq_memo(MatT),
-                                                   _new_map_leq_dense_memo(MatT, nvertices(Q)),
-                                                   _new_map_pred_slot_memo(),
-                                                   _new_map_pred_slot_dense_memo(nvertices(Q)),
-                                                   _new_map_leq_many_plan_cache(),
-                                                   _new_map_leq_many_batch_plan_cache(),
-                                                   _new_map_leq_many_batch_last_cache(),
-                                                   _new_map_leq_many_plan_arena(),
-                                                   _new_map_leq_scratch(K),
-                                                   _new_identity_compose(MatT),
-                                                   _new_map_leq_last_pair_cache(K, MatT))
-    end
-    new_store = CoverEdgeMapStore{K,MatT}(Q, dims, store; cache=cc, check_sizes=check_sizes)
-    coeff_type(field) == K || error("PModule: coeff_type(field) != K")
-    ds_stats = _build_direct_sum_edge_stats(dims, new_store)
-    QT = typeof(Q)
-    return PModule{K, typeof(field), MatT, QT}(field, Q, dims, new_store, ds_stats,
-                                               _new_map_leq_memo(MatT),
-                                               _new_map_leq_dense_memo(MatT, nvertices(Q)),
-                                               _new_map_pred_slot_memo(),
-                                               _new_map_pred_slot_dense_memo(nvertices(Q)),
-                                               _new_map_leq_many_plan_cache(),
-                                               _new_map_leq_many_batch_plan_cache(),
-                                               _new_map_leq_many_batch_last_cache(),
-                                               _new_map_leq_many_plan_arena(),
-                                               _new_map_leq_scratch(K),
-                                               _new_identity_compose(MatT),
-                                               _new_map_leq_last_pair_cache(K, MatT))
+    checked = CoverEdgeMapStore{K,MatT}(Q, dims, store; cache=cc, check_sizes)
+    return _pmodule_from_store(Q, dims, checked)
 end
 
-# infer coefficient type from first map
-function PModule(Q::AbstractPoset, dims::Vector{Int}, edge_maps;
-                 check_sizes::Bool=true,
-                 opts::ModuleOptions=ModuleOptions(),
-                 field::Union{AbstractCoeffField,Nothing}=nothing)
-    for (_, A) in edge_maps
-        return PModule{eltype(A)}(Q, dims, edge_maps; check_sizes=check_sizes,
-                                  opts=opts,
-                                  field=field === nothing ? field_from_eltype(eltype(A)) : field)
+_edge_coefficient_type(::CoverEdgeMapStore{K}) where {K} = K
+
+function _edge_coefficient_type(edge_maps::AbstractDict)
+    V = Base.valtype(edge_maps)
+    if V <: AbstractMatrix && isconcretetype(eltype(V))
+        return eltype(V)
     end
-    error("Cannot infer coefficient type K from empty edge_maps; use PModule{K}(...)")
+    isempty(edge_maps) && return nothing
+    # Abstract dictionaries can hide a mixture of dense and sparse matrices.
+    # No iteration order should decide the characteristic of the module.
+    K = eltype(first(values(edge_maps)))
+    all(A -> A isa AbstractMatrix{K}, values(edge_maps)) ||
+        throw(ArgumentError("edge maps must have a common coefficient type"))
+    return K
+end
+
+function PModule(Q::AbstractPoset, dims::Vector{Int}, edge_maps;
+                 check_sizes::Bool=true, opts::ModuleOptions=ModuleOptions())
+    K = _edge_coefficient_type(edge_maps)
+    K === nothing && throw(ArgumentError(
+        "empty edge maps need a matrix element type or an explicit PModule{K}"))
+    return PModule{K}(Q, dims, edge_maps; check_sizes, opts)
 end
 
 
@@ -1209,7 +1170,7 @@ function check_module_functoriality(M::PModule;throw::Bool=false)
     issues=copy(structural.issues)
     if isempty(issues)
         try
-            fresh=PModule{coeff_type(M.field)}(M.Q,copy(M.dims),M.edge_maps;field=M.field)
+            fresh=PModule(M.Q,copy(M.dims),M.edge_maps)
             _check_coefficient_functoriality(fresh)
         catch err
             err isa InterruptException && rethrow()
@@ -1289,7 +1250,7 @@ function change_field(M::PModule{K}, field::AbstractCoeffField) where {K}
     for ((u, v), A) in M.edge_maps
         edge[(u, v)] = _coerce_matrix(field, A)
     end
-    return _check_coefficient_functoriality(PModule{K2}(M.Q, copy(M.dims), edge; field=field))
+    return _check_coefficient_functoriality(PModule(M.Q, copy(M.dims), edge))
 end
 
 """
@@ -1313,24 +1274,18 @@ Best practices
 
 See also: `PModule`, `check_morphism`, `describe`, `dimensions`.
 """
-struct PMorphism{K, F<:AbstractCoeffField, MatT<:AbstractMatrix{K}}
-    dom::PModule{K,F}
-    cod::PModule{K,F}
+struct PMorphism{K,MatT<:AbstractMatrix{K}} <: _CoefficientObject{K}
+    dom::PModule{K}
+    cod::PModule{K}
     comps::Vector{MatT}   # comps[i] has size cod.dims[i] x dom.dims[i]
-    function PMorphism{K,F,MatT}(dom::PModule{K,F}, cod::PModule{K,F},
-                                 comps::Vector{MatT}) where {K,F<:AbstractCoeffField,MatT<:AbstractMatrix{K}}
-        return new{K,F,MatT}(dom, cod, comps)
+    function PMorphism{K,MatT}(dom::PModule{K}, cod::PModule{K},
+                               comps::Vector{MatT}) where {K,MatT<:AbstractMatrix{K}}
+        return new{K,MatT}(dom, cod, comps)
     end
 end
 
-@inline function _morphism_mat_type(::Type{K}, comps, field::AbstractCoeffField) where {K}
-    if _is_nemo_field(field) && FieldLinAlg._have_nemo()
-        for A in comps
-            if A isa AbstractMatrix{K} && _should_backendize_map(field, A)
-                return BackendMatrix{K}
-            end
-        end
-    end
+@inline function _morphism_mat_type(::Type{K}, comps) where {K}
+    _should_backendize_maps(K, comps) && return BackendMatrix{K}
     T = Base.eltype(comps)
     if T <: AbstractMatrix{K} && isconcretetype(T)
         return T
@@ -1338,14 +1293,13 @@ end
     return Matrix{K}
 end
 
-function _build_p_morphism(dom::PModule{K,F}, cod::PModule{K,F},
-                           comps::AbstractVector{<:AbstractMatrix{K}}) where {K,F}
-    dom.field == cod.field || error("PMorphism: field mismatch")
+function _build_p_morphism(dom::PModule{K}, cod::PModule{K},
+                           comps::AbstractVector{<:AbstractMatrix{K}}) where {K}
     dom.Q === cod.Q || error("PMorphism: domain/codomain posets differ")
     n = nvertices(dom.Q)
     length(comps) == n || error("PMorphism: expected $n vertex components, got $(length(comps))")
 
-    MatT = _morphism_mat_type(K, comps, dom.field)
+    MatT = _morphism_mat_type(K, comps)
     cvec = Vector{MatT}(undef, n)
     @inbounds for i in 1:n
         A = comps[i]
@@ -1354,35 +1308,15 @@ function _build_p_morphism(dom::PModule{K,F}, cod::PModule{K,F},
         end
         cvec[i] = convert(MatT, A)
     end
-    return PMorphism{K,F,MatT}(dom, cod, cvec)
+    return PMorphism{K,MatT}(dom, cod, cvec)
 end
 
-function PMorphism{K}(dom::PModule{K,F}, cod::PModule{K,F},
-                      comps::AbstractVector{<:AbstractMatrix{K}}) where {K,F}
-    return _build_p_morphism(dom, cod, comps)
-end
-
-function PMorphism{K,F}(dom::PModule{K,F}, cod::PModule{K,F},
-                        comps::AbstractVector{<:AbstractMatrix{K}}) where {K,F}
-    return _build_p_morphism(dom, cod, comps)
-end
-
-function PMorphism{K}(dom::PModule{K,F}, cod::PModule{K,F},
-                      comps::Vector{MatT}) where {K,F,MatT<:AbstractMatrix{K}}
-    return _build_p_morphism(dom, cod, comps)
-end
-
-function PMorphism{K,F}(dom::PModule{K,F}, cod::PModule{K,F},
-                        comps::Vector{MatT}) where {K,F,MatT<:AbstractMatrix{K}}
-    return _build_p_morphism(dom, cod, comps)
-end
-
-PMorphism(dom::PModule{K,F}, cod::PModule{K,F},
-          comps::AbstractVector{<:AbstractMatrix{K}}) where {K,F} =
+PMorphism{K}(dom::PModule{K}, cod::PModule{K},
+             comps::AbstractVector{<:AbstractMatrix{K}}) where {K} =
     _build_p_morphism(dom, cod, comps)
 
-PMorphism(dom::PModule{K,F}, cod::PModule{K,F},
-          comps::Vector{MatT}) where {K,F,MatT<:AbstractMatrix{K}} =
+PMorphism(dom::PModule{K}, cod::PModule{K},
+          comps::AbstractVector{<:AbstractMatrix{K}}) where {K} =
     _build_p_morphism(dom, cod, comps)
 
 """
@@ -1420,7 +1354,6 @@ The returned report has fields:
 
 What is checked
 - structural validity of `dom` and `cod`,
-- field agreement,
 - poset identity,
 - one component map per vertex,
 - component sizes,
@@ -1440,7 +1373,6 @@ function check_morphism_data(dom::PModule{K},
     rep_dom.valid || append!(issues, "domain module: " .* rep_dom.issues)
     rep_cod.valid || append!(issues, "codomain module: " .* rep_cod.issues)
 
-    dom.field == cod.field || push!(issues, "expected domain and codomain to use the same field")
     dom.Q === cod.Q || push!(issues, "expected domain and codomain to live on the same poset object")
 
     n = nvertices(dom.Q)
@@ -1491,7 +1423,6 @@ The returned report has fields:
 Set `throw=true` to raise an error when validation fails.
 
 What is checked
-- domain/codomain field agreement,
 - domain/codomain poset identity,
 - one component map per vertex,
 - component matrix sizes,
@@ -1516,7 +1447,6 @@ function check_morphism(f::PMorphism{K}; throw::Bool=false) where {K}
     cod = f.cod
     n = nvertices(dom.Q)
 
-    dom.field == cod.field || push!(issues, "expected domain and codomain to use the same field")
     dom.Q === cod.Q || push!(issues, "expected domain and codomain to live on the same poset object")
     length(f.comps) == n || push!(issues, "expected one component per vertex, so length(comps) = $(n); got $(length(f.comps))")
 
@@ -1616,15 +1546,15 @@ function change_field(f::PMorphism, field::AbstractCoeffField)
 end
 
 "Identity morphism."
-id_morphism(M::PModule{K,F}) where {K,F} =
-    PMorphism{K,F}(M, M, [eye(M.field, M.dims[i]) for i in 1:length(M.dims)])
+id_morphism(M::PModule{K}) where {K} =
+    PMorphism(M, M, [eye(M.field, M.dims[i]) for i in 1:length(M.dims)])
 
 @inline _map_leq_key(u::Int, v::Int)::UInt64 = _pairkey(u, v)
 
-@inline _map_leq_memo_dict(M::PModule{K,F,MatT}, context=_task_local_context()) where {K,F,MatT} =
+@inline _map_leq_memo_dict(M::PModule{K,MatT}, context=_task_local_context()) where {K,MatT} =
     _task_local!(Dict{UInt64,MatT}, M.map_compose, context)
 
-@inline function _map_leq_memo_dense(M::PModule{K,F,MatT}, context=_task_local_context()) where {K,F,MatT}
+@inline function _map_leq_memo_dense(M::PModule{K,MatT}, context=_task_local_context()) where {K,MatT}
     M.map_compose_dense === nothing && return nothing
     return _task_local!(M.map_compose_dense, context) do
         n = nvertices(M.Q)
@@ -1654,10 +1584,10 @@ end
     end
 end
 
-@inline _identity_compose_dict(M::PModule{K,F,MatT}, context=_task_local_context()) where {K,F,MatT} =
+@inline _identity_compose_dict(M::PModule{K,MatT}, context=_task_local_context()) where {K,MatT} =
     _task_local!(Dict{Int,MatT}, M.identity_compose, context)
 
-@inline function _map_leq_last_pair_cache(M::PModule{K,F,MatT}, context=_task_local_context()) where {K,F,MatT}
+@inline function _map_leq_last_pair_cache(M::PModule{K,MatT}, context=_task_local_context()) where {K,MatT}
     return _task_local!(M.map_last_pair, context) do
         _MapLeqLastPairCache{MatT}(false, 0, 0, false, _zero_edge_map(MatT, K, 0, 0))
     end
@@ -1764,7 +1694,7 @@ end
     end
 end
 
-@inline function _map_leq_last_pair_get(M::PModule{K,F,MatT}, u::Int, v::Int, values=M) where {K,F,MatT}
+@inline function _map_leq_last_pair_get(M::PModule{K,MatT}, u::Int, v::Int, values=M) where {K,MatT}
     c = values === M ? _map_leq_last_pair_cache(M) : values.last
     if c.seen && c.u == u && c.v == v
         if !c.promoted
@@ -1776,7 +1706,7 @@ end
     return nothing
 end
 
-@inline function _map_leq_last_pair_set!(M::PModule{K,F,MatT}, u::Int, v::Int, A, values=M) where {K,F,MatT}
+@inline function _map_leq_last_pair_set!(M::PModule{K,MatT}, u::Int, v::Int, A, values=M) where {K,MatT}
     c = values === M ? _map_leq_last_pair_cache(M) : values.last
     Atyped = A isa MatT ? A : convert(MatT, A)
     c.seen = true
@@ -1787,7 +1717,7 @@ end
     return Atyped
 end
 
-@inline function _identity_map(M::PModule{K,F,MatT}, v::Int, values=M) where {K,F,MatT}
+@inline function _identity_map(M::PModule{K,MatT}, v::Int, values=M) where {K,MatT}
     d = M.dims[v]
     memo = values === M ? _identity_compose_dict(M) : values.identities
     A = get(memo, d, nothing)
@@ -2239,7 +2169,7 @@ end
 end
 
 @inline function _execute_suffix_program_dense!(suffix_vals::Vector{MatT},
-                                                M::PModule{K,F,Matrix{K}},
+                                                M::PModule{K,Matrix{K}},
                                                 suffix_u::AbstractVector{Int},
                                                 suffix_v::AbstractVector{Int},
                                                 suffix_child::AbstractVector{Int},
@@ -2247,7 +2177,7 @@ end
                                                 suffix_head_slot::AbstractVector{Int},
                                                 suffix_tail_slot::AbstractVector{Int},
                                                 suffix_hops::AbstractVector{Int}, values;
-                                                store_results::Bool) where {K,F,MatT}
+                                                store_results::Bool) where {K,MatT}
     store = M.edge_maps
     @inbounds for sid in eachindex(suffix_u)
         u = suffix_u[sid]
@@ -2283,14 +2213,14 @@ end
 end
 
 @inline function _execute_suffix_program_generic!(suffix_vals::Vector{MatT},
-                                                  M::PModule{K,F,MatT},
+                                                  M::PModule{K,MatT},
                                                   suffix_u::AbstractVector{Int},
                                                   suffix_v::AbstractVector{Int},
                                                   suffix_child::AbstractVector{Int},
                                                   suffix_child_node::AbstractVector{Int},
                                                   suffix_head_slot::AbstractVector{Int},
                                                   suffix_tail_slot::AbstractVector{Int}, values;
-                                                  store_results::Bool) where {K,F,MatT}
+                                                  store_results::Bool) where {K,MatT}
     store = M.edge_maps
     @inbounds for sid in eachindex(suffix_u)
         u = suffix_u[sid]
@@ -2319,9 +2249,9 @@ end
 end
 
 function _map_leq_many_with_plan_unchecked!(dest::AbstractVector,
-                                            M::PModule{K,F,MatT},
+                                            M::PModule{K,MatT},
                                             pairs::AbstractVector{<:Tuple{Int,Int}},
-                                            plan::_MapLeqManyPlan, values) where {K,F,MatT}
+                                            plan::_MapLeqManyPlan, values) where {K,MatT}
     length(pairs) == plan.npairs || return false
     store_results = plan.has_repeats || plan.warmed
     suffix_vals = isempty(plan.suffix_u) ? nothing : _new_suffix_vals(MatT, length(plan.suffix_u))
@@ -2389,16 +2319,16 @@ function _map_leq_many_with_plan_unchecked!(dest::AbstractVector,
 end
 
 function _map_leq_many_with_plan!(dest::AbstractVector,
-                                  M::PModule{K,F,MatT},
+                                  M::PModule{K,MatT},
                                   pairs::AbstractVector{<:Tuple{Int,Int}},
-                                  plan::_MapLeqManyPlan, values) where {K,F,MatT}
+                                  plan::_MapLeqManyPlan, values) where {K,MatT}
     _plan_signature_matches(plan, pairs) || return false
     return _map_leq_many_with_plan_unchecked!(dest, M, pairs, plan, values)
 end
 function _map_leq_many_oneoff_long_batch!(dest::AbstractVector,
-                                          M::PModule{K,F,MatT},
+                                          M::PModule{K,MatT},
                                           arena::_MapLeqManyPlanArena,
-                                          stats::_MapLeqManyBatchStats, values) where {K,F,MatT}
+                                          stats::_MapLeqManyBatchStats, values) where {K,MatT}
     _use_map_leq_many_oneoff_long(stats, M.field) || return false
     suffix_vals = isempty(arena.suffix_u) ? nothing : _new_suffix_vals(MatT, length(arena.suffix_u))
     if suffix_vals !== nothing
@@ -2449,9 +2379,9 @@ function _map_leq_many_oneoff_long_batch!(dest::AbstractVector,
 end
 
 function _map_leq_many_scalar_long_batch!(dest::AbstractVector,
-                                          M::PModule{K,F,MatT},
+                                          M::PModule{K,MatT},
                                           arena::_MapLeqManyPlanArena,
-                                          stats::_MapLeqManyBatchStats, values=M) where {K,F,MatT}
+                                          stats::_MapLeqManyBatchStats, values=M) where {K,MatT}
     _prefer_map_leq_many_scalar_long(stats, M.field) || return false
     chain_ptr = arena.chain_ptr
     chain_data = arena.chain_data
@@ -2516,10 +2446,7 @@ The zero P-module on a finite poset Q (all stalks 0 and all structure maps 0).
 function zero_pmodule(Q::AbstractPoset; field::AbstractCoeffField=QQField())
     K = coeff_type(field)
     edge = Dict{Tuple{Int,Int}, Matrix{K}}()
-    for (u,v) in cover_edges(Q)
-        edge[(u,v)] = zeros(K, 0, 0)
-    end
-    return PModule{K}(Q, zeros(Int, nvertices(Q)), edge; field=field)
+    return PModule(Q, zeros(Int, nvertices(Q)), edge)
 end
 
 """
@@ -2539,13 +2466,12 @@ Best practices
 function zero_morphism(M::PModule{K}, N::PModule{K}) where {K}
     Q = M.Q
     @assert N.Q === Q
-    M.field == N.field || error("zero_morphism: field mismatch")
     n = nvertices(Q)
     comps = Vector{Matrix{K}}(undef, n)
     for i in 1:n
         comps[i] = zeros(K, N.dims[i], M.dims[i])
     end
-    return PMorphism{K, typeof(M.field)}(M, N, comps)
+    return PMorphism(M, N, comps)
 end
 
 @inline _is_sparse_map_type(::Type{MatT}) where {MatT} = MatT <: SparseMatrixCSC
@@ -2577,8 +2503,8 @@ end
     return Float64(sa.total_entries + sb.total_entries) + cross_est
 end
 
-function _direct_sum_sparse_preferred(A::PModule{K,FA,MatA},
-                                      B::PModule{K,FB,MatB}) where {K,FA,FB,MatA,MatB}
+function _direct_sum_sparse_preferred(A::PModule{K,MatA},
+                                      B::PModule{K,MatB}) where {K,MatA,MatB}
     # Sparse output only pays off reliably when both inputs are already sparse.
     (_is_sparse_map_type(MatA) && _is_sparse_map_type(MatB)) || return false
     sa = A.direct_sum_stats
@@ -2602,8 +2528,8 @@ function _direct_sum_sparse_preferred(A::PModule{K,FA,MatA},
 end
 
 @inline function _direct_sum_mat_type(::Type{K},
-                                      A::PModule{K,FA,MatA},
-                                      B::PModule{K,FB,MatB}) where {K,FA,FB,MatA,MatB}
+                                      A::PModule{K,MatA},
+                                      B::PModule{K,MatB}) where {K,MatA,MatB}
     return _direct_sum_sparse_preferred(A, B) ? SparseMatrixCSC{K,Int} : Matrix{K}
 end
 
@@ -2712,11 +2638,10 @@ Best practices
   projections,
 - both modules must live on the same poset and use the same field.
 """
-function direct_sum(A::PModule{K,FA,MatA}, B::PModule{K,FB,MatB}) where {K,FA,FB,MatA,MatB}
+function direct_sum(A::PModule{K,MatA}, B::PModule{K,MatB}) where {K,MatA,MatB}
     Q = A.Q
     n = nvertices(Q)
     @assert B.Q === Q
-    A.field == B.field || error("direct_sum: field mismatch")
 
     dims = [A.dims[i] + B.dims[i] for i in 1:n]
     OutMatT = _direct_sum_mat_type(K, A, B)
@@ -2757,7 +2682,7 @@ function direct_sum(A::PModule{K,FA,MatA}, B::PModule{K,FB,MatB}) where {K,FA,FB
         end
 
         store = CoverEdgeMapStore{K,OutMatT}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-        return PModule{K}(Q, dims, store; field=A.field)
+        return PModule(Q, dims, store)
     end
 
     # Fallback (rare): use keyed access.
@@ -2770,7 +2695,7 @@ function direct_sum(A::PModule{K,FA,MatA}, B::PModule{K,FB,MatB}) where {K,FA,FB
         aV, bV = A.dims[v], B.dims[v]
         edge[(u, v)] = _direct_sum_edge_map(OutMatT, Au, Bu, aU, bU, aV, bV)
     end
-    return PModule{K}(Q, dims, edge; field=A.field)
+    return PModule{K}(Q, dims, edge)
 end
 
 
@@ -2814,11 +2739,10 @@ function direct_sum_with_maps(A::PModule{K}, B::PModule{K}) where {K}
         pB_comps[u] = pB
     end
 
-    F = typeof(S.field)
-    iA = PMorphism{K,F}(A, S, iA_comps)
-    iB = PMorphism{K,F}(B, S, iB_comps)
-    pA = PMorphism{K,F}(S, A, pA_comps)
-    pB = PMorphism{K,F}(S, B, pB_comps)
+    iA = PMorphism(A, S, iA_comps)
+    iB = PMorphism(B, S, iB_comps)
+    pA = PMorphism(S, A, pA_comps)
+    pB = PMorphism(S, B, pB_comps)
     return S, iA, iB, pA, pB
 end
 
@@ -3202,7 +3126,7 @@ end
 
 @inline _as_mattype(::Type{MatT}, A) where {MatT} = A isa MatT ? A : convert(MatT, A)
 
-@inline function _map_leq_short_chain_no_memo(M::PModule{K,F,MatT}, u::Int, v::Int, cc::CoverCache) where {K,F,MatT}
+@inline function _map_leq_short_chain_no_memo(M::PModule{K,MatT}, u::Int, v::Int, cc::CoverCache) where {K,MatT}
     # Try a no-memo fast path when the chosen chain has length <= 2 edges.
     # We intentionally avoid touching the cover-cache predecessor memo here,
     # since this path targets cold one-off queries.
@@ -3244,7 +3168,7 @@ end
     return _as_mattype(MatT, A)
 end
 
-@inline function _map_leq_scalar_chain_no_memo(M::PModule{K,F,MatT}, u::Int, v::Int, cc::CoverCache) where {K,F,MatT}
+@inline function _map_leq_scalar_chain_no_memo(M::PModule{K,MatT}, u::Int, v::Int, cc::CoverCache) where {K,MatT}
     # For 1x1 fibers, avoid matrix multiplications and compose scalars directly.
     (M.dims[u] == 1 && M.dims[v] == 1) || return nothing
     d = v
@@ -3260,7 +3184,7 @@ end
     return _as_mattype(MatT, A)
 end
 
-@inline function _map_leq_cover_chain(M::PModule{K,F,MatT}, u::Int, v::Int, cc::CoverCache, values=M) where {K,F,MatT}
+@inline function _map_leq_cover_chain(M::PModule{K,MatT}, u::Int, v::Int, cc::CoverCache, values=M) where {K,MatT}
     # Compute M(u<=v) by composing cover-edge maps along a cached cover chain.
     # Assumes u < v and u <= v.
     @inbounds if cc.C !== nothing && cc.C[u, v]
@@ -3434,10 +3358,10 @@ Best practices
 - treat returned matrices as read-only because they may alias cached storage.
 """
 function map_leq_many!(dest::AbstractVector,
-                       M::PModule{K,F,MatT},
+                       M::PModule{K,MatT},
                        pairs::AbstractVector{<:Tuple{Int,Int}};
                        cache::Union{Nothing,CoverCache}=nothing,
-                       opts::ModuleOptions=ModuleOptions()) where {K,F,MatT}
+                       opts::ModuleOptions=ModuleOptions()) where {K,MatT}
     cache = _module_query_cache(M.Q, cache, opts)
     length(dest) == length(pairs) ||
         error("map_leq_many!: destination length $(length(dest)) does not match pair count $(length(pairs)).")
@@ -3482,10 +3406,10 @@ This is the canonical hot-path entrypoint for repeated map queries on a stable
 set of comparable pairs.
 """
 function map_leq_many!(dest::AbstractVector,
-                       M::PModule{K,F,MatT},
+                       M::PModule{K,MatT},
                        batch::MapLeqQueryBatch;
                        cache::Union{Nothing,CoverCache}=nothing,
-                       opts::ModuleOptions=ModuleOptions()) where {K,F,MatT}
+                       opts::ModuleOptions=ModuleOptions()) where {K,MatT}
     cache = _module_query_cache(M.Q, cache, opts)
     pairs = batch.pairs
     length(dest) == length(pairs) ||
@@ -3525,13 +3449,13 @@ end
 @inline function _append_map_leq_triplets_from_plan_at!(I::Vector{Int},
                                                         J::Vector{Int},
                                                         V::Vector{K},
-                                                        M::PModule{K,F,MatT},
+                                                        M::PModule{K,MatT},
                                                         plan::_MapLeqManyPlan,
                                                         suffix_vals,
                                                         idx::Int,
                                                         row_off::Int,
                                                         col_off::Int,
-                                                        scale::K, values) where {K,F,MatT}
+                                                        scale::K, values) where {K,MatT}
     iszero(scale) && return nothing
 
     kind = plan.kinds[idx]
@@ -3608,14 +3532,14 @@ end
 function _append_map_leq_many_scaled_triplets!(I::Vector{Int},
                                                J::Vector{Int},
                                                V::Vector{K},
-                                               M::PModule{K,F,MatT},
+                                               M::PModule{K,MatT},
                                                batch::MapLeqQueryBatch,
                                                row_ids::AbstractVector{<:Integer},
                                                col_ids::AbstractVector{<:Integer},
                                                row_offsets::AbstractVector{<:Integer},
                                                col_offsets::AbstractVector{<:Integer},
                                                scales::AbstractVector{K};
-                                               cache::Union{Nothing,CoverCache}=nothing) where {K,F,MatT}
+                                               cache::Union{Nothing,CoverCache}=nothing) where {K,MatT}
     pairs = batch.pairs
     npairs = length(pairs)
     length(row_ids) == npairs || error("_append_map_leq_many_scaled_triplets!: row_ids length mismatch")
@@ -3680,13 +3604,13 @@ end
 end
 
 @inline function _accum_map_leq_matvec_from_plan_at!(dst::AbstractVector{K},
-                                                     M::PModule{K,F,MatT},
+                                                     M::PModule{K,MatT},
                                                      plan::_MapLeqManyPlan,
                                                      idx::Int,
                                                      x::AbstractVector{K},
                                                      scale::K,
                                                      tmp1::Vector{K},
-                                                     tmp2::Vector{K}, values) where {K,F,MatT}
+                                                     tmp2::Vector{K}, values) where {K,MatT}
     iszero(scale) && return nothing
 
     kind = plan.kinds[idx]
@@ -3751,14 +3675,14 @@ end
 end
 
 function _accum_map_leq_many_scaled_matvecs!(out::AbstractVector{K},
-                                             M::PModule{K,F,MatT},
+                                             M::PModule{K,MatT},
                                              batch::MapLeqQueryBatch,
                                              dest_ids::AbstractVector{<:Integer},
                                              src_ids::AbstractVector{<:Integer},
                                              dest_offsets::AbstractVector{<:Integer},
                                              src_parts::AbstractVector,
                                              scales::AbstractVector{K};
-                                             cache::Union{Nothing,CoverCache}=nothing) where {K,F,MatT}
+                                             cache::Union{Nothing,CoverCache}=nothing) where {K,MatT}
     pairs = batch.pairs
     npairs = length(pairs)
     length(dest_ids) == npairs || error("_accum_map_leq_many_scaled_matvecs!: dest_ids length mismatch")
@@ -3796,7 +3720,7 @@ function _accum_map_leq_many_scaled_matvecs!(out::AbstractVector{K},
 end
 
 function _accum_map_leq_many_scaled_sourcevec!(out::AbstractVector{K},
-                                               M::PModule{K,F,MatT},
+                                               M::PModule{K,MatT},
                                                batch::MapLeqQueryBatch,
                                                dest_ids::AbstractVector{<:Integer},
                                                src_ids::AbstractVector{<:Integer},
@@ -3804,7 +3728,7 @@ function _accum_map_leq_many_scaled_sourcevec!(out::AbstractVector{K},
                                                src_offsets::AbstractVector{<:Integer},
                                                src::AbstractVector{K},
                                                scales::AbstractVector{K};
-                                               cache::Union{Nothing,CoverCache}=nothing) where {K,F,MatT}
+                                               cache::Union{Nothing,CoverCache}=nothing) where {K,MatT}
     pairs = batch.pairs
     npairs = length(pairs)
     length(dest_ids) == npairs || error("_accum_map_leq_many_scaled_sourcevec!: dest_ids length mismatch")
@@ -3846,10 +3770,10 @@ end
 
 Allocate and return a vector of maps `M(u<=v)` for each pair `(u,v)`.
 """
-function map_leq_many(M::PModule{K,F,MatT},
+function map_leq_many(M::PModule{K,MatT},
                       pairs::AbstractVector{<:Tuple{Int,Int}};
                       cache::Union{Nothing,CoverCache}=nothing,
-                      opts::ModuleOptions=ModuleOptions()) where {K,F,MatT}
+                      opts::ModuleOptions=ModuleOptions()) where {K,MatT}
     out = Vector{MatT}(undef, length(pairs))
     return map_leq_many!(out, M, pairs; cache=cache, opts=opts)
 end
@@ -3859,10 +3783,10 @@ end
 
 Allocate and return a vector of maps using a prepared query batch.
 """
-function map_leq_many(M::PModule{K,F,MatT},
+function map_leq_many(M::PModule{K,MatT},
                       batch::MapLeqQueryBatch;
                       cache::Union{Nothing,CoverCache}=nothing,
-                      opts::ModuleOptions=ModuleOptions()) where {K,F,MatT}
+                      opts::ModuleOptions=ModuleOptions()) where {K,MatT}
     out = Vector{MatT}(undef, length(batch.pairs))
     return map_leq_many!(out, M, batch; cache=cache, opts=opts)
 end
@@ -3893,11 +3817,11 @@ end
 function _pointwise_dual(M::PModule{K}, Q::AbstractPoset) where {K}
     # Copy rather than return lazy transposes aliasing mutable source matrices.
     edges = Dict((v,u) => copy(transpose(M.edge_maps[u,v])) for (u,v) in cover_edges(M.Q))
-    return PModule{K}(Q, copy(M.dims), edges; field=M.field)
+    return PModule{K}(Q, copy(M.dims), edges)
 end
 
 function _dual_morphism(f::PMorphism{K}, dom::PModule{K}, cod::PModule{K}) where {K}
-    return PMorphism{K}(dom, cod, [copy(transpose(A)) for A in f.comps])
+    return PMorphism(dom, cod, [copy(transpose(A)) for A in f.comps])
 end
 
 function pointwise_dual(f::PMorphism; opposite::AbstractPoset=FiniteFringe.opposite_poset(f.dom.Q))
@@ -3912,7 +3836,7 @@ function pointwise_dual(H::FiniteFringe.FringeModule{K};
     FiniteFringe._check_opposite_poset(H.P, opposite)
     U = [FiniteFringe.Upset(opposite, copy(D.mask)) for D in H.D]
     D = [FiniteFringe.Downset(opposite, copy(U.mask)) for U in H.U]
-    return FiniteFringe.FringeModule{K}(opposite, U, D, copy(transpose(H.phi)); field=H.field)
+    return FiniteFringe.FringeModule(opposite, U, D, copy(transpose(H.phi)))
 end
 
 function pointwise_dual(P::IndicatorTypes.UpsetPresentation{K};

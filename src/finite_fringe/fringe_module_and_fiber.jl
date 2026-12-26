@@ -2,7 +2,7 @@
 # Scope: FringeModule construction, field coercion/change_field, monomial checks, and fiber-dimension queries.
 
 """
-    FringeModule{K,P,F,MAT}
+    FringeModule{K,P,MAT}
 
 Finite-fringe presentation of a module over a finite poset.
 
@@ -26,7 +26,6 @@ the matrix `phi` records the presentation coefficients.
 
 # Stored representation
 
-- `field`: the coefficient field object.
 - `phi`: the `m x n` presentation matrix.
 - `phi_density`: cached density summary for routing heuristics.
 - `fiber_index`, `fiber_queries`, `fiber_dims`: lazy/cached fiber-dimension data.
@@ -36,13 +35,12 @@ the matrix `phi` records the presentation coefficients.
 
 - `size(phi, 1) == length(D)` and `size(phi, 2) == length(U)`.
 - Every upset/downset lives over the same ambient poset `P`.
-- `coeff_type(field) == K`.
+- `field(M)` is determined by the coefficient type `K`.
 - Nonzero entries satisfy the support condition `U_i  intersect  D_j != empty`.
 
 # Best practices
 
-- Use the public constructor `FringeModule{K}(P, U, D, phi; field=...)` rather
-  than constructing this parametric type directly.
+- Use `FringeModule(P, U, D, phi)` to infer the coefficient field from `phi`.
 - Use `one_by_one_fringe(...)` for simple interval-like examples and tests.
 - Use semantic accessors such as `birth_upsets`, `death_downsets`,
   `fringe_coefficients`, `fiber_dimension`, and `hom_dimension` rather than
@@ -51,8 +49,7 @@ the matrix `phi` records the presentation coefficients.
   from generators, use `upset_from_generators` and `downset_from_generators`
   first.
 """
-struct FringeModule{K, P<:AbstractPoset, F<:AbstractCoeffField, MAT<:AbstractMatrix{K}}
-    field::F
+struct FringeModule{K, P<:AbstractPoset, MAT<:AbstractMatrix{K}} <: _CoefficientObject{K}
     P::P
     U::Vector{Upset{P}}               # birth upsets (columns)
     D::Vector{Downset{P}}             # death downsets (rows)
@@ -63,18 +60,17 @@ struct FringeModule{K, P<:AbstractPoset, F<:AbstractCoeffField, MAT<:AbstractMat
     fiber_dims::Base.RefValue{Union{Nothing,Vector{Int}}}
     hom_cache::Base.RefValue{_FringeHomCache{K}}
 
-    function FringeModule{K,P,F,MAT}(field::F,
-                                     Pobj::P,
-                                     U::Vector{Upset{P}},
-                                     D::Vector{Downset{P}},
-                                     phi::MAT) where {K, P<:AbstractPoset, F<:AbstractCoeffField, MAT<:AbstractMatrix{K}}
+    function FringeModule{K,P,MAT}(Pobj::P,
+                                   U::Vector{Upset{P}},
+                                   D::Vector{Downset{P}},
+                                   phi::MAT) where {K, P<:AbstractPoset, MAT<:AbstractMatrix{K}}
         @assert size(phi,1) == length(D) && size(phi,2) == length(U)
-        coeff_type(field) == K || error("FringeModule: coeff_type(field) != K")
+        _check_field(K)
 
         idx = _should_build_fiber_query_index(Pobj, U, D) ?
             _build_fiber_query_index(Pobj, U, D) : nothing
 
-        M = new{K,P,F,MAT}(field, Pobj, U, D, phi, _matrix_density(phi),
+        M = new{K,P,MAT}(Pobj, U, D, phi, _matrix_density(phi),
                          Ref{Union{Nothing,_FiberQueryIndex}}(idx),
                          Ref{Int}(0),
                          Ref{Union{Nothing,Vector{Int}}}(nothing),
@@ -117,14 +113,13 @@ This is the canonical semantic accessor for the ambient finite poset of:
 @inline ambient_poset(M::FringeModule) = M.P
 
 """
-    field(M::FringeModule) -> AbstractCoeffField
+    field(x) -> AbstractCoeffField
 
-Return the coefficient field of a fringe module.
-
-This is the canonical semantic accessor for the scalar field of a
-`FringeModule`; prefer it over direct field access in user-facing code.
+Return the coefficient field of a module, morphism, presentation, complex
+or result. For objects with exact coefficients the scalar type determines
+this field, even when the object has no nonzero entries.
 """
-@inline field(M::FringeModule) = M.field
+@inline field(x::_CoefficientObject) = x.field
 
 """
     birth_upsets(M::FringeModule) -> Vector{Upset}
@@ -279,7 +274,7 @@ Return a FringeModule obtained by coercing `phi` into `field`.
 function change_field(H::FringeModule{K}, field::AbstractCoeffField) where {K}
     K2 = coeff_type(field)
     Phi = _coerce_matrix(field, H.phi)
-    return FringeModule{K2, typeof(H.P), typeof(field), typeof(Phi)}(field, H.P, H.U, H.D, Phi)
+    return FringeModule{K2, typeof(H.P), typeof(Phi)}(H.P, H.U, H.D, Phi)
 end
 
 """
@@ -327,7 +322,7 @@ fringe_summary(D::Downset) = _fringe_describe(D)
 fringe_summary(M::FringeModule) = _fringe_describe(M)
 
 """
-    check_fringe_data(P, U, D, phi; field=nothing, throw=false) -> NamedTuple
+    check_fringe_data(P, U, D, phi; throw=false) -> NamedTuple
 
 Validate hand-built data intended for [`FringeModule`](@ref) construction.
 
@@ -335,7 +330,7 @@ The returned report checks:
 - every upset/downset belongs to the same base poset `P`,
 - the matrix shape matches `length(D) x length(U)`,
 - the individual upsets/downsets are structurally valid,
-- `coeff_type(field)` matches `eltype(phi)` when `field` is supplied,
+- the matrix uses a supported exact coefficient type,
 - every nonzero entry of `phi` satisfies the monomial support condition
   `U[i] intersect D[j] != emptyset`.
 
@@ -349,7 +344,6 @@ function check_fringe_data(P::AbstractPoset,
                            Uin::AbstractVector{<:Upset},
                            Din::AbstractVector{<:Downset},
                            phi::AbstractMatrix;
-                           field::Union{Nothing,AbstractCoeffField}=nothing,
                            throw::Bool=false)
     issues = String[]
     poset_report = check_poset(P)
@@ -359,8 +353,12 @@ function check_fringe_data(P::AbstractPoset,
     m == length(Din) || push!(issues, "matrix row count $m must equal number of downsets $(length(Din))")
     n == length(Uin) || push!(issues, "matrix column count $n must equal number of upsets $(length(Uin))")
 
-    field === nothing || coeff_type(field) == eltype(phi) ||
-        push!(issues, "coeff_type(field) must match eltype(phi)")
+    try
+        _check_field(eltype(phi))
+    catch err
+        err isa ArgumentError || rethrow()
+        push!(issues, sprint(showerror, err))
+    end
 
     @inbounds for (i, U) in enumerate(Uin)
         U.P === P || push!(issues, "upset $i does not belong to the supplied base poset")
@@ -418,7 +416,7 @@ for notebook/REPL inspection and pair it with [`fringe_summary`](@ref) when you
 also want the compact presentation summary of `M`.
 """
 function check_fringe_module(M::FringeModule; throw::Bool=false)
-    report0 = check_fringe_data(M.P, M.U, M.D, M.phi; field=M.field)
+    report0 = check_fringe_data(M.P, M.U, M.D, M.phi)
     issues = copy(report0.issues)
     report = (kind=:fringe_module,
               valid=isempty(issues),
@@ -434,7 +432,7 @@ function check_fringe_module(M::FringeModule; throw::Bool=false)
     return report
 end
 
-# Canonical public constructor: infer matrix storage from `phi`, require explicit `field`.
+# Normalize support vectors before constructing the presentation.
 @inline function _coerce_upsets(P::PT, Uin::AbstractVector{<:Upset}) where {PT<:AbstractPoset}
     U = Vector{Upset{PT}}(undef, length(Uin))
     @inbounds for i in eachindex(Uin)
@@ -456,9 +454,11 @@ end
 end
 
 """
-    FringeModule{K}(P, U, D, phi; field) -> FringeModule{K}
+    FringeModule(P, U, D, phi)
+    FringeModule{K}(P, U, D, phi)
 
-Construct a finite-fringe module over the coefficient field `field`.
+Construct a fringe module over the field determined by the entries of
+`phi`. The element type determines the field even for an empty matrix.
 
 # Inputs
 
@@ -467,8 +467,6 @@ Construct a finite-fringe module over the coefficient field `field`.
 - `D`: vector of death downsets.
 - `phi::AbstractMatrix{K}`: coefficient matrix with rows indexed by `D` and
   columns indexed by `U`.
-- `field::AbstractCoeffField`: explicit coefficient field. This keyword is
-  required on the canonical constructor so the field contract stays explicit.
 
 # Output
 
@@ -483,13 +481,11 @@ Construct a finite-fringe module over the coefficient field `field`.
 
 - Throws if the upset/downset objects do not live over the same ambient poset.
 - Throws if `size(phi)` does not match `length(D) x length(U)`.
-- Throws if the coefficient type of `field` does not equal `K`.
 - Throws if the support condition for nonzero entries fails.
 
 # Best practices
 
-- Pass an explicit `field=` keyword even when `K` already determines the scalar
-  type; this keeps examples mathematically explicit and avoids hidden defaults.
+- Use `change_field` to convert a presentation to a different coefficient field.
 - This constructor expects already-closed `Upset` and `Downset` objects. It
   does not close generator sets for you.
 - For hand-built data, run `check_fringe_module(M)` after construction if you
@@ -512,26 +508,29 @@ julia> D = [FF.principal_downset(P, 2)];
 
 julia> phi = reshape([QQ(1)], 1, 1);
 
-julia> M = FF.FringeModule{QQ}(P, U, D, phi; field=TamerOp.CoreModules.QQField());
+julia> M = FF.FringeModule(P, U, D, phi);
 
 julia> Tuple(dimensions(M).fibers)
 (0, 1, 0)
 ```
 """
+function FringeModule(P::AbstractPoset, U::AbstractVector{<:Upset}, D::AbstractVector{<:Downset},
+                      phi::AbstractMatrix{K}) where {K}
+    return FringeModule{K}(P, U, D, phi)
+end
+
 function FringeModule{K}(P::PT,
                          Uin::AbstractVector{<:Upset},
                          Din::AbstractVector{<:Downset},
-                         phi::AbstractMatrix{K};
-                         field::AbstractCoeffField) where {K,PT<:AbstractPoset}
-    F = typeof(field)
+                         phi::AbstractMatrix{K}) where {K,PT<:AbstractPoset}
     U = _coerce_upsets(P, Uin)
     D = _coerce_downsets(P, Din)
-    return FringeModule{K, PT, F, typeof(phi)}(field, P, U, D, phi)
+    return FringeModule{K, PT, typeof(phi)}(P, U, D, phi)
 end
 
 """
-    one_by_one_fringe(P, U, D, scalar; field=QQField()) -> FringeModule
-    one_by_one_fringe(P, U_mask, D_mask, scalar; field=QQField()) -> FringeModule
+    one_by_one_fringe(P, U, D, scalar; field) -> FringeModule
+    one_by_one_fringe(P, U_mask, D_mask, scalar; field) -> FringeModule
 
 Construct the simplest nontrivial finite-fringe module: a `1 x 1` presentation.
 
@@ -551,8 +550,8 @@ Equivalently, the presentation matrix is the `1 x 1` matrix `[scalar]`.
 - `U::Upset` or `U_mask::AbstractVector{Bool}`: generator support.
 - `D::Downset` or `D_mask::AbstractVector{Bool}`: relation support.
 - `scalar`: the unique matrix entry.
-- `field::AbstractCoeffField=QQField()`: coefficient field used to coerce the
-  scalar and construct the matrix.
+- An existing prime field element retains its field. Other scalars default to
+  `QQField()`. Pass `field` to coerce the scalar during construction.
 
 # Output
 
@@ -599,11 +598,11 @@ julia> Tuple(dimensions(M).fibers)
 ```
 """
 function one_by_one_fringe(P::AbstractPoset, U::Upset, D::Downset, scalar::K;
-                           field::AbstractCoeffField=QQField()) where {K}
+                           field::AbstractCoeffField=_scalar_field(K)) where {K}
     s = coerce(field, scalar)
     phi = spzeros(typeof(s), 1, 1)
     phi[1, 1] = s
-    return FringeModule{typeof(s)}(P, [U], [D], phi; field=field)
+    return FringeModule(P, [U], [D], phi)
 end
 
 # ------------------ mask-based convenience overloads ------------------
@@ -620,10 +619,10 @@ function one_by_one_fringe(P::FinitePoset,
                            U_mask::AbstractVector{Bool},
                            D_mask::AbstractVector{Bool},
                            scalar::K;
-                           field::AbstractCoeffField=QQField()) where {K}
+                           field::AbstractCoeffField=_scalar_field(K)) where {K}
     Um = _coerce_bool_mask(P, U_mask, "Upset")
     Dm = _coerce_bool_mask(P, D_mask, "Downset")
-    return one_by_one_fringe(P, Upset(P, Um), Downset(P, Dm), coerce(field, scalar); field=field)
+    return one_by_one_fringe(P, Upset(P, Um), Downset(P, Dm), scalar; field)
 end
 
 
@@ -935,7 +934,7 @@ function fiber_dimension(M::FringeModule{K}, q::Int) where {K}
             dims[q] = 0
             return 0
         end
-        d = FieldLinAlg.rank_restricted_words(M.field, M.phi,
+        d = FieldLinAlg.rank_restricted_words(M.phi,
                                               row_words, col_words, nr, nc;
                                               nrows=size(M.phi, 1),
                                               ncols=size(M.phi, 2))
@@ -951,7 +950,7 @@ function fiber_dimension(M::FringeModule{K}, q::Int) where {K}
     end
     cols = @view idx.col_idx[clo:chi]
     rows = @view idx.row_idx[rlo:rhi]
-    d = FieldLinAlg.rank_restricted(M.field, M.phi, rows, cols)
+    d = FieldLinAlg.rank_restricted(M.phi, rows, cols)
     dims[q] = d
     return d
 end

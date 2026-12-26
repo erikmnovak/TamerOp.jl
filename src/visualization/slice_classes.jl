@@ -39,7 +39,7 @@ function slice_explorer(source::DataIngestion.FilteredComplex;degree=0,field=Cor
     K=CoreModules.coeff_type(field)
     maps=Dict((a,b)=>ChainComplexes.induced_map_on_homology(models[a].H,models[b].H,
         _atlas_inclusion(models[a],models[b],K)) for (a,b) in FiniteFringe.cover_edges(P))
-    M=Modules.PModule{K}(P,[m.H.dimH for m in models],maps;field)
+    M=Modules.PModule{K}(P,[m.H.dimH for m in models],maps)
     pi=GridEncodingMap(P,axes)
     enc=Results.EncodingResult(P,M,pi)
     bases=map(models) do model
@@ -81,7 +81,7 @@ Base.@constprop :none Base.@noinline Base.@nospecializeinfer function _inspectio
         ntuple(k->result.line.basepoint[k]+result.sample_parameters[i]*result.line.direction[k],2),
         dims[i],F,budget.max_matrix_entries) for i in eachindex(dims)]
     if bases!==nothing
-        for i in eachindex(maps);DataIngestion._slice_source_map(F,bases[i],bases[i+1],maps[i]);end
+        for i in eachindex(maps);DataIngestion._slice_source_map(bases[i],bases[i+1],maps[i]);end
     end
     merge(result,(;classes=(;supports=r.supports,vectors=r.representatives,groups,bases)))
 end
@@ -135,11 +135,11 @@ Base.@constprop :none Base.@noinline Base.@nospecializeinfer function _slice_sel
         # its identification too, using the identity of this finite stalk.
         I=CoreModules.eye(F,length(c.coordinates))
         if all(canonical.point[k]<=c.point[k] for k in 1:2)
-            DataIngestion._slice_source_map(F,canonical,source,I)
+            DataIngestion._slice_source_map(canonical,source,I)
         else
-            DataIngestion._slice_source_map(F,source,canonical,I)
+            DataIngestion._slice_source_map(source,canonical,I)
         end
-        cycle=DataIngestion._slice_source_cycle(prepared.source_basis,source,c.coordinates,F)
+        cycle=DataIngestion._slice_source_cycle(prepared.source_basis,source,c.coordinates)
         _,last=result.classes.supports[c.id]
         if last<length(result.chain)
             target=result.classes.bases[last+1]
@@ -174,13 +174,10 @@ Base.@constprop :none Base.@noinline Base.@nospecializeinfer function _slice_cla
         basis[:,column]=result.classes.vectors[id][v-result.classes.supports[id][1]+1]
     end
     y=A*anchor.coordinates;Y=B*basis
-    kernel=FieldLinAlg.nullspace(F,Y)
-    _,pivots=FieldLinAlg.rref(F,Y);columns=Int[p for p in pivots]
-    has_preimage=FieldLinAlg.rank(F,hcat(Y,y))==length(columns)
-    coefficients=nothing
+    kernel=FieldLinAlg.nullspace(Y)
+    coefficients=FieldLinAlg.try_solve_particular(Y,y)
+    has_preimage=coefficients!==nothing
     if has_preimage
-        coefficients=zeros(K,length(ids))
-        coefficients[columns]=vec(FieldLinAlg.solve_fullcolumn(F,Y[:,columns],reshape(y,:,1)))
         Y*coefficients==y || error("Slice correspondence failed its map equation.")
     end
     status=all(iszero,y) ? :zero_at_join : !has_preimage ? :no_corresponding_class :
@@ -193,11 +190,11 @@ Base.@constprop :none Base.@noinline Base.@nospecializeinfer function _slice_cla
         old=_slice_basis_at(obj,prepared,result,anchor.point,anchor.label)
         new=_slice_basis_at(obj,prepared,result,point,q)
         upper=_slice_basis_at(obj,prepared,result,joinpoint,j)
-        DataIngestion._slice_source_map(F,old,upper,A)
-        DataIngestion._slice_source_map(F,new,upper,B)
-        source_cycle=DataIngestion._slice_source_cycle(prepared.source_basis,old,anchor.coordinates,F)
+        DataIngestion._slice_source_map(old,upper,A)
+        DataIngestion._slice_source_map(new,upper,B)
+        source_cycle=DataIngestion._slice_source_cycle(prepared.source_basis,old,anchor.coordinates)
         if coefficients!==nothing
-            target_cycle=DataIngestion._slice_source_cycle(prepared.source_basis,new,basis*coefficients,F)
+            target_cycle=DataIngestion._slice_source_cycle(prepared.source_basis,new,basis*coefficients)
             filling=DataIngestion._slice_source_filling(prepared.source_basis,upper,
                 source_cycle.coefficients-target_cycle.coefficients,F)
         end

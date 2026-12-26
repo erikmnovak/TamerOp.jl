@@ -22,8 +22,7 @@ _index(i,n,label)=i isa Integer && !(i isa Bool) && 1<=i<=n ? Int(i) :
 `graphcode_map` gives coefficients in the retained row bases. Returned
 accessor arrays are copies. Direct mutation of stored fields is unsupported.
 """
-struct Graphcode{K,F,X,Y}
-    field::F
+struct Graphcode{K,X,Y} <: _CoefficientObject{K}
     x::Vector{X}
     y::Vector{Y}
     rows::Vector{Vector{Tuple{Int,Int}}}
@@ -39,12 +38,11 @@ function Base.copy(g::Graphcode{K}) where {K}
         nothing
     else
         Q=ProductOfChainsPoset((length(g.x),length(g.y)))
-        PModule{K}(Q,copy(g.source.dims),Dict((u,v)=>Matrix(map_leq(g.source,u,v)) for (u,v) in cover_edges(Q));field=field(g))
+        PModule{K}(Q,copy(g.source.dims),Dict((u,v)=>Matrix(map_leq(g.source,u,v)) for (u,v) in cover_edges(Q)))
     end
-    Graphcode(field(g),copy(g.x),copy(g.y),[copy(row) for row in g.rows],copy.(g.maps),
+    Graphcode(copy(g.x),copy(g.y),[copy(row) for row in g.rows],copy.(g.maps),
         g.bases===nothing ? nothing : [copy.(row) for row in g.bases],source,copy(g.vertices),g.scope)
 end
-field(g::Graphcode)=g.field
 graphcode_axes(g::Graphcode)=(copy(g.x),copy(g.y))
 graphcode_vertices(g::Graphcode)=copy(g.vertices)
 function graphcode_rows(g::Graphcode)
@@ -82,7 +80,7 @@ function graphcode_module(g::Graphcode)
         i<m && (maps[u,u+1]=K[a==b for a in active[i+1,j],b in active[i,j]])
         j<n && (maps[u,u+m]=g.maps[j][active[i,j+1],active[i,j]])
     end
-    PModule{K}(Q,vec(length.(active)),maps;field=field(g))
+    PModule{K}(Q,vec(length.(active)),maps)
 end
 
 """Connected graph components in the current bases; these need not be indecomposable."""
@@ -112,7 +110,7 @@ function graphcode_summand(g::Graphcode;component)
     ambient=graphcode_module(g);m,n=length(g.x),length(g.y);K=coeff_type(field(g))
     selected=[findall(k->(j,k) in ids,_active(g.rows[j],i)) for j in 1:n for i in 1:m]
     maps=Dict(e=>Matrix(map_leq(ambient,e[1],e[2])[selected[e[2]],selected[e[1]]]) for e in cover_edges(ambient.Q))
-    N=PModule{K}(ambient.Q,length.(selected),maps;field=field(g))
+    N=PModule{K}(ambient.Q,length.(selected),maps)
     inc=Matrix{K}[];prj=Matrix{K}[]
     for (q,s) in enumerate(selected)
         B=zeros(K,ambient.dims[q],length(s))
@@ -150,7 +148,7 @@ function _check_graphcode(g::Graphcode{K},budget) where {K}
             length(g.bases[j])==m || throw(ArgumentError("one basis per column is required"))
             for i in 1:m
                 B=g.bases[j][i];q=i+(j-1)*m;d=N.dims[q]
-                size(B)==(d,d) && FieldLinAlg.rank(field(g),B)==d || throw(ArgumentError("barcode basis is not invertible"))
+                size(B)==(d,d) && FieldLinAlg.rank(B)==d || throw(ArgumentError("barcode basis is not invertible"))
             end
         end
         for (u,v) in cover_edges(N.Q)

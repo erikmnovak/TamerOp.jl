@@ -28,7 +28,7 @@ end
 function _constant_dimension(d)
     d === nothing && return nothing
     _require_validated(d)
-    d.diagram === :constant && return d.data
+    d.diagram === :constant && return d.data.dimension
     if d.diagram === :matrices
         dims = d.data.dims.first
         isempty(dims) && return nothing
@@ -137,11 +137,11 @@ end
 # Keep the original rows, columns and coefficients in their original order.
 # Send each generator to the block containing it.
 function _project_fringe(data, labels, order)
-    doc, spec = data.doc, data.spec
+    spec = data.spec
     regions = [_FiniteRegion(r.kind, _block_generators(labels,r)) for r in spec.exprs]
     definitions = Dict(zip(spec.names,regions))
     projected = (; spec.names, exprs=regions, spec.cols, spec.rows, order, definitions)
-    return _FringeDiagram(doc, projected)
+    return _FringeDiagram(data.matrix, projected)
 end
 
 function _project_labels(d, labels, max_cells)
@@ -165,27 +165,28 @@ function _block_model(d,blocks; max_cells=_DEFAULT_MAX_CELLS)
     common = (;d.domain, d.parameters, d.source, order)
     if grid && d.target === :cells
         axes = _project_axes(d.axes,labels)
-        return _presentation(d.field, data; common..., target=:cells, classifier=:cuts, axes)
+        return _presentation(data; common..., target=:cells, classifier=:cuts, axes)
     elseif d.classifier === :regions
         cases = [_RegionCase(labels[c.label],c.formula,c.predicate) for c in d.cases]
-        return _presentation(d.field, data; common..., target=:declared, classifier=:regions, cases)
+        return _presentation(data; common..., target=:declared, classifier=:regions, cases)
     end
     assignment = _project_labels(d,labels,max_cells)
     classifier = d.domain === :finite ? :table : :cuts
-    return _presentation(d.field, data; common..., target=:declared, classifier,
+    return _presentation(data; common..., target=:declared, classifier,
                          axes=d.axes, assignments=[assignment])
 end
 
 function _constant_model(d,n)
+    data = _ConstantDiagram{coeff_type(d.field)}(n)
     common = (;d.domain, d.parameters, d.source)
     if d.domain === :finite
         labels = d.source.n == 0 ? _Assignment() :
                                    _Assignment([d.source.n],[1],falses(1))
-        return _presentation(d.field, n; common..., target=:declared,
+        return _presentation(data; common..., target=:declared,
                              order=_sparse_order(1), classifier=:table, assignments=[labels])
     end
     axes = [_CutAxis(QQ[],BitVector(),zero(QQ),1) for _ in d.source]
-    return _presentation(d.field, n; common..., target=:cells,
+    return _presentation(data; common..., target=:cells,
                          order=_product_order(ones(Int,length(axes))), classifier=:cuts, axes)
 end
 
@@ -311,7 +312,7 @@ function _quotient_identity(d,e,mode)
 end
 
 function _quotient_encoding(d,cl,max_regions,contractions,max_cells)
-    doc = _quotient_model(d.field,d.domain,d.parameters,d.source,d.axes,d.data,cl;
+    doc = _quotient_model(d.domain,d.parameters,d.source,d.axes,d.data,cl;
                           contractions,max_cells)
     return _encoding_result(doc;max_regions)
 end

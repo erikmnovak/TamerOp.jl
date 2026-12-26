@@ -8,7 +8,7 @@ give summands, not necessarily indecomposable summands.
 module Graphcodes
 
 using LinearAlgebra: I
-using ..CoreModules: F2, QQField, PrimeField, FpElem, coeff_type, coerce
+using ..CoreModules: _CoefficientObject, F2, QQField, PrimeField, FpElem, coeff_type, coerce
 using ..FiniteFringe: ProductOfChainsPoset, GridPoset, nvertices, leq, cover_edges
 using ..Modules: PModule, PMorphism, map_leq, check_module_functoriality
 import ..FieldLinAlg

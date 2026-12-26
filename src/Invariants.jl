@@ -25,7 +25,7 @@ Private fragments loaded here:
 using LinearAlgebra
 using JSON3
 using SparseArrays: sparse
-using ..CoreModules: QQ, QQField, PrimeField
+using ..CoreModules: _CoefficientObject, QQ, QQField, PrimeField
 using ..CoreModules: _foreach_workchunk, EncodingCache, AbstractCoeffField, RegionPosetCachePayload,
                      AbstractSlicePlanCache
 using ..Options: InvariantOptions

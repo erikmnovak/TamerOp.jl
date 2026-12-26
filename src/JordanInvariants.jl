@@ -9,7 +9,7 @@ module JordanInvariants
 
 using SparseArrays
 using LinearAlgebra: I
-using ..CoreModules: QQ, QQField, PrimeField, coeff_type
+using ..CoreModules: _CoefficientObject, QQ, QQField, PrimeField, coeff_type
 using ..FiniteFringe: nvertices, leq, cover_edges, GridPoset
 using ..Modules: PModule, map_leq, check_module, check_module_functoriality
 using ..Interleavings: RectilinearModule, InterleavingBudget, InterleavingCertificate,
@@ -54,8 +54,7 @@ end
 _bound(n,b,label)=n<=b || throw(ArgumentError("Jordan $label budget exceeded ($n > $b)"))
 
 """Block multiplicities and power ranks, with optional consecutive-subset maps."""
-struct JordanTypeResult{K,F}
-    field::F
+struct JordanTypeResult{K} <: _CoefficientObject{K}
     source_vertices::Int
     slices::Vector{Vector{Int}}
     stalk_dimensions::Vector{Vector{Int}}
@@ -143,13 +142,13 @@ function _blocks(M,slices,ds)
     end
     return blocks
 end
-function _power_ranks(F,blocks,dims)
+function _power_ranks(blocks,dims)
     n=length(dims);ranks=zeros(Int,n+1);ranks[1]=sum(dims)
     for first in 1:n-1
         product=blocks[first]
         for last in first:n-1
             last==first || (product=blocks[last]*product)
-            rank=FieldLinAlg.rank_dim(F,product)
+            rank=FieldLinAlg.rank(product)
             ranks[last-first+2]+=rank
             iszero(rank) && break
         end
@@ -182,9 +181,9 @@ function jordan_type(M::_QueryDiagram;slices,witness::Bool=false,check::Bool=tru
     check && M isa PModule && _report(check_module_functoriality(M).issues,true)
     F=_coefficient_field(M)
     blocks=_blocks(M,labels,ds)
-    ranks=_power_ranks(F,blocks,sum.(ds));counts=_multiplicities(ranks)
+    ranks=_power_ranks(blocks,sum.(ds));counts=_multiplicities(ranks)
     all(>=(0),counts) || error("invalid Jordan multiplicities")
-    return JordanTypeResult{coeff_type(F),typeof(F)}(F,nvertices(_query_poset(M)),
+    return JordanTypeResult{coeff_type(F)}(nvertices(_query_poset(M)),
         labels,ds,counts,ranks,witness ? blocks : nothing)
 end
 """
@@ -203,7 +202,7 @@ function multirank(M::_QueryDiagram;sources,targets,check::Bool=true,budget::Jor
         return leq(_query_poset(M),a,b) ? rank_map(M,a,b) : 0
     end
     block = only(_blocks(M,labels,ds))
-    return isempty(block) ? 0 : FieldLinAlg.rank_dim(_coefficient_field(M),block)
+    return isempty(block) ? 0 : FieldLinAlg.rank(block)
 end
 """Return owned block counts, indexed by block size 1 through the number of slices."""
 jordan_multiplicities(r::JordanTypeResult)=copy(r.multiplicities)
@@ -228,7 +227,6 @@ function jordan_operator(r::JordanTypeResult{K};budget::JordanBudget=JordanBudge
     end
     return sparse(rows,cols,vals,d,d)
 end
-field(r::JordanTypeResult)=r.field
 dimensions(r::JordanTypeResult)=sum.(r.stalk_dimensions)
 provenance(r::JordanTypeResult)=(category=:finite_poset,field=r.field,source_vertices=r.source_vertices,
     construction=:consecutive_subset_operator,slices=jordan_slices(r),translated=false)
@@ -278,7 +276,7 @@ function check_jordan_type(r::JordanTypeResult{K};source=nothing,
             sum(big,ds)<=budget.max_dimension && n<=budget.max_slices &&
                 sum(big(length(A)) for A in r.blocks)+2maximum((big(ds[i])*ds[j] for i in 1:n for j in i+1:n);init=big(0))<=budget.max_entries && div(big(n)*(n-1),2)<=budget.max_products ||
                 return _report(["Jordan validation budget exceeded"],throw)
-            _power_ranks(r.field,r.blocks,ds)==r.power_ranks || push!(errors,"retained blocks disagree with power ranks")
+            _power_ranks(r.blocks,ds)==r.power_ranks || push!(errors,"retained blocks disagree with power ranks")
         end
     end
     if source!==nothing && isempty(errors)
@@ -295,7 +293,7 @@ function check_jordan_type(r::JordanTypeResult{K};source=nothing,
             if isempty(errors)
                 b=_blocks(source,r.slices,r.stalk_dimensions)
                 r.blocks===nothing || b==r.blocks || push!(errors,"source structure maps disagree with witness")
-                _power_ranks(_coefficient_field(source),b,ds)==r.power_ranks || push!(errors,"source power ranks disagree")
+                _power_ranks(b,ds)==r.power_ranks || push!(errors,"source power ranks disagree")
             end
         end
     end

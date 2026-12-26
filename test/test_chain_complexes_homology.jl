@@ -25,7 +25,7 @@ end
 # A tiny helper: one-vertex poset module = just a vector space.
 function one_vertex_module(dim::Int)
     P = chain_poset(1)
-    return MD.PModule{Kc}(P, [dim], Dict{Tuple{Int,Int}, Matrix{Kc}}(); field=field)
+    return MD.PModule{Kc}(P, [dim], Dict{Tuple{Int,Int}, Matrix{Kc}}())
 end
 
 function scalar_morphism(M::MD.PModule{K}, a::Int) where {K}
@@ -42,6 +42,20 @@ function compose_morphism(g::MD.PMorphism{K}, f::MD.PMorphism{K}) where {K}
     n = f.dom.Q.n
     comps = [g.comps[v] * f.comps[v] for v in 1:n]
     return MD.PMorphism(f.dom, g.cod, comps)
+end
+
+@testset "Complex coefficient inference without differentials" begin
+    d = SparseMatrixCSC{Kc,Int}[]
+    dd = fill(spzeros(Kc, 0, 2), 1, 1)
+    C = CC.CochainComplex(0, 0, [2], d)
+    D = CC.DoubleComplex(0, 0, 0, 0, fill(2, 1, 1), dd, dd)
+    for X in (C, D, CC.subquotient_data(zeros(Kc, 2, 0), zeros(Kc, 2, 0)))
+        @test hasproperty(X, :field)
+        @test !(:field in fieldnames(typeof(X)))
+        @test FF.field(X) == X.field == field
+    end
+    @test_throws MethodError CC.CochainComplex(0, 0, [2], d; field)
+    @test_throws MethodError CC.DoubleComplex(0, 0, 0, 0, fill(2, 1, 1), dd, dd; field)
 end
 
 @testset "Homological algebra edge cases on finite posets" begin
@@ -63,7 +77,7 @@ end
     @test all(TO.dim(T, t) == 0 for t in 1:3)
 
     # Zero module: Ext and Tor should vanish in all degrees.
-    Z = MD.PModule{Kc}(P1, [0], Dict{Tuple{Int,Int}, Matrix{Kc}}(); field=field)
+    Z = MD.PModule{Kc}(P1, [0], Dict{Tuple{Int,Int}, Matrix{Kc}}())
 
     EZS = DF.Ext(Z, S, TO.DerivedFunctorOptions(maxdeg=2))
     ESZ = DF.Ext(S, Z, TO.DerivedFunctorOptions(maxdeg=2))
@@ -243,23 +257,23 @@ end
         c(0)  c(0)  c(0);
         c(1)  c(0)  c(1)
     ]
-    B = CC.extend_to_basis(C)
+    B = FL.extend_to_basis(C)
     @test size(B) == (5, 5)
-    @test FL.rank(field, B) == 5
-    @test FL.rank(field, B[:, 1:FL.rank(field, C)]) == FL.rank(field, C)
+    @test FL.rank(B) == 5
+    @test FL.rank(B[:, 1:FL.rank(C)]) == FL.rank(C)
 end
 
 @testset "A58 pivot-only basis completion and right inverse oracles" begin
     s = one(Kc)
     C = Kc[s 0; 0 s; s s; 0 0]
-    for complete in (CC.extend_to_basis, CC.extend_to_basis_from_basis)
+    for complete in (FL.extend_to_basis, FL.extend_to_basis_from_basis)
         B = complete(C)
         @test size(B) == (4, 4)
-        @test FL.rank(field, B) == 4
-        @test FL.rank(field, hcat(B[:, 1:2], C)) == 2
-        @test B * FL.solve_fullcolumn(field, B, C) == C
+        @test FL.rank(B) == 4
+        @test FL.rank(hcat(B[:, 1:2], C)) == 2
+        @test B * FL.solve_fullcolumn(B, C) == C
     end
-    @test CC.extend_to_basis_from_basis(C)[:, 1:2] == C
+    @test FL.extend_to_basis_from_basis(C)[:, 1:2] == C
 
     Q = Kc[s 0 1; 0 1 0]
     abelian = TamerOp.AbelianCategories
@@ -268,21 +282,21 @@ end
         @test !abelian._is_partial_permutation(storage(Kc[1 0; 1 0]))
     end
     for A in (Q, sparse(Q))
-        R = abelian._right_inverse_full_row(field, A)
+        R = FL.right_inverse(A)
         @test size(R) == (3, 2)
         @test A * R == CM.eye(field, 2)
     end
-    @test size(abelian._right_inverse_full_row(field, zeros(Kc, 0, 3))) == (3, 0)
-    @test_throws ErrorException abelian._right_inverse_full_row(field, Kc[1 0; 0 0])
+    @test size(FL.right_inverse(zeros(Kc, 0, 3))) == (3, 0)
+    @test_throws ErrorException FL.right_inverse(Kc[1 0; 0 0])
 
     # Augmented solve rows must be normalized.
     A = Kc[s 0; s s; 0 0]
     X = Kc[1 -1; -1 1]
     Y = A * X
-    @test CC.solve_particular(field, A, Y) == X
+    @test FL.solve_particular(A, Y) == X
     bad = copy(Y)
     bad[3, 2] = one(Kc)
-    @test_throws ErrorException CC.solve_particular(field, A, bad)
+    @test_throws FL.InconsistentSystem FL.solve_particular(A, bad)
 end
 
 @testset "ChainComplexes: fused diff summary and lazy cohomology representatives" begin
@@ -292,18 +306,18 @@ end
     ]
     A_sparse = sparse(A_dense)
 
-    sum_dense = FL._kernel_image_summary(field, A_dense)
-    @test sum_dense.rank == size(FL.colspace(field, A_dense), 2)
-    @test sum_dense.ker == Matrix{Kc}(FL.nullspace(field, A_dense))
-    @test sum_dense.img == Matrix{Kc}(FL.colspace(field, A_dense))
+    sum_dense = FL._kernel_image_summary(A_dense)
+    @test sum_dense.rank == size(FL.colspace(A_dense), 2)
+    @test sum_dense.ker == Matrix{Kc}(FL.nullspace(A_dense))
+    @test sum_dense.img == Matrix{Kc}(FL.colspace(A_dense))
 
-    sum_sparse = FL._kernel_image_summary(field, A_sparse)
-    @test sum_sparse.rank == size(FL.colspace(field, A_sparse), 2)
-    @test sum_sparse.ker == Matrix{Kc}(FL.nullspace(field, A_sparse))
-    @test sum_sparse.img == Matrix{Kc}(FL.colspace(field, A_sparse))
+    sum_sparse = FL._kernel_image_summary(A_sparse)
+    @test sum_sparse.rank == size(FL.colspace(A_sparse), 2)
+    @test sum_sparse.ker == Matrix{Kc}(FL.nullspace(A_sparse))
+    @test sum_sparse.img == Matrix{Kc}(FL.colspace(A_sparse))
 
     Azero = spzeros(Kc, 3, 4)
-    szero = CC._diff_summary(field, Azero)
+    szero = CC._diff_summary(Azero)
     @test szero.rank == 0
     @test szero.ker == Matrix{Kc}(I, 4, 4)
     @test szero.img == zeros(Kc, 3, 0)
@@ -318,7 +332,7 @@ end
     @test H1deg.dimH == 1
     @test H1deg.K * H1deg.Cx == H1deg.B
     @test size(H1deg.Cx, 2) == H1deg.dimB
-    @test FL.rank(field, H1deg.Cx) == H1deg.dimB
+    @test FL.rank(H1deg.Cx) == H1deg.dimB
     @test H1deg.quotient.choice.completion === nothing
     @test H1deg.quotient.choice.representatives === nothing
 
@@ -343,7 +357,7 @@ end
     @test Hh.dimH == 1
     @test Hh.Z * Hh.Cx == Hh.B
     @test size(Hh.Cx, 2) == Hh.dimB
-    @test FL.rank(field, Hh.Cx) == Hh.dimB
+    @test FL.rank(Hh.Cx) == Hh.dimB
     @test Hh.quotient.choice.completion === nothing
     @test Hh.quotient.choice.representatives === nothing
 
@@ -680,7 +694,7 @@ end
 
 @testset "A60 cohomological shifts and canonical module cone triangles" begin
     P = chain_poset(1)
-    vector_space(n) = MD.PModule{Kc}(P, [n], Dict{Tuple{Int,Int}, Matrix{Kc}}(); field=field)
+    vector_space(n) = MD.PModule{Kc}(P, [n], Dict{Tuple{Int,Int}, Matrix{Kc}}())
     function module_complex(tmin, dims, matrices)
         terms = vector_space.(dims)
         diffs = [MD.PMorphism(terms[j], terms[j + 1], [matrices[j]])
@@ -862,8 +876,8 @@ end
     # k -> k^2 by the first coordinate has H^1 = k. Over one vertex,
     # both resolutions terminate in degree zero, so these are exact oracles.
     M = one_vertex_module(1)
-    N = MD.PModule{Kc}(M.Q, [1], Dict{Tuple{Int,Int},Matrix{Kc}}(); field=field)
-    M2 = MD.PModule{Kc}(M.Q, [2], Dict{Tuple{Int,Int},Matrix{Kc}}(); field=field)
+    N = MD.PModule{Kc}(M.Q, [1], Dict{Tuple{Int,Int},Matrix{Kc}}())
+    M2 = MD.PModule{Kc}(M.Q, [2], Dict{Tuple{Int,Int},Matrix{Kc}}())
     inc = MD.PMorphism(M, M2, [reshape(Kc[c(1), c(0)], 2, 1)])
     C = MCM.ModuleCochainComplex([M, M2], [inc]; tmin=0)
     resN = DF.injective_resolution(N, TO.ResolutionOptions(maxlen=0))
@@ -950,7 +964,7 @@ end
     # The fully parameterized inner PMorphism constructor intentionally permits
     # raw storage. The triangle validator must catch its shape before products.
     i0 = MCM.component(tri.i, 0)
-    malformed = MD.PMorphism{Kc,typeof(M.field),Matrix{Kc}}(i0.dom, i0.cod, [zeros(Kc, 0, 1)])
+    malformed = MD.PMorphism{Kc,Matrix{Kc}}(i0.dom, i0.cod, [zeros(Kc, 0, 1)])
     comps = copy(tri.i.comps)
     comps[1 - tri.i.tmin] = malformed
     bad_i = MCM.ModuleCochainMap{Kc}(C, tri.Cone, tri.i.tmin, tri.i.tmax, comps)
@@ -962,7 +976,7 @@ end
     # On the constant chain-two module, vertex scalars 1 and 0 do not commute
     # with the identity structure map, although every complex differential is 0.
     P2 = chain_poset(2)
-    constant = MD.PModule{Kc}(P2, [1, 1], Dict((1, 2) => eye_mat(1)); field=field)
+    constant = MD.PModule{Kc}(P2, [1, 1], Dict((1, 2) => eye_mat(1)))
     C2 = MCM.ModuleCochainComplex([constant], MD.PMorphism[]; tmin=0)
     @test MCM.check_module_triangle(MCM.mapping_cone_triangle(MCM.idmap(C2))).valid
     nonnatural = MD.PMorphism(constant, constant, [eye_mat(1), zeros(Kc, 1, 1)])
@@ -984,11 +998,11 @@ end
     vertex_inclusion = Kc[c(1) c(0); c(0) c(1); c(0) c(0)]
     edge_inclusion = reshape(Kc[c(1), c(0), c(0)], 3, 1)
     C0 = MD.PModule{Kc}(P, [2, 3],
-        Dict((1, 2) => vertex_inclusion); field=field)
+        Dict((1, 2) => vertex_inclusion))
     C1 = MD.PModule{Kc}(P, [1, 3],
-        Dict((1, 2) => edge_inclusion); field=field)
+        Dict((1, 2) => edge_inclusion))
     C2 = MD.PModule{Kc}(P, [0, 1],
-        Dict((1, 2) => zmat(1, 0)); field=field)
+        Dict((1, 2) => zmat(1, 0)))
     boundary1 = MD.PMorphism(C1, C0, [edge_boundary, B1])
     boundary2 = MD.PMorphism(C2, C1, [zmat(1, 0), B2])
     @test MD.check_morphism(boundary1; throw=true).valid
@@ -1000,7 +1014,7 @@ end
     @test MCM.check_module_complex(C; throw=true).valid
     H0 = MCM.cohomology_module(C, 0)
     @test H0.dims == [1, 1]
-    @test FL.rank(field, MD.structure_map(H0; source=1, target=2)) == 1
+    @test FL.rank(MD.structure_map(H0; source=1, target=2)) == 1
     @test MCM.cohomology_module(C, -1).dims == [0, 0]
     @test MCM.cohomology_module(C, -2).dims == [0, 0]
 
@@ -1014,7 +1028,7 @@ end
 
 @testset "ModuleComplexes UX surface" begin
     M = one_vertex_module(1)
-    N = MD.PModule{Kc}(M.Q, [1], Dict{Tuple{Int,Int},Matrix{Kc}}(); field=field)
+    N = MD.PModule{Kc}(M.Q, [1], Dict{Tuple{Int,Int},Matrix{Kc}}())
     idM = MD.id_morphism(M)
     zM = TO.zero_morphism(M, M)
     Z = TO.zero_pmodule(M.Q; field=field)
@@ -1274,7 +1288,7 @@ end
 
 @testset "rhom_map_first strict functoriality under composition" begin
     M = one_vertex_module(2)
-    N = TO.PModule{Kc}(M.Q, copy(M.dims), M.edge_maps; field=field)
+    N = TO.PModule{Kc}(M.Q, copy(M.dims), M.edge_maps)
 
     C = TO.ModuleCochainComplex([M], TO.PMorphism[]; tmin=0, check=true)
 
@@ -1412,7 +1426,7 @@ end
 # Helper: a P-module on a 1-vertex poset (so no edge maps are needed).
 function _vspace_module(P::FF.FinitePoset, d::Int)
     edge_maps = Dict{Tuple{Int,Int}, Matrix{Kc}}()
-    return MD.PModule{Kc}(P, [d], edge_maps; field=field)
+    return MD.PModule{Kc}(P, [d], edge_maps)
 end
 
 @inline function _ab_rand_coeff(rng::AbstractRNG)
@@ -1466,8 +1480,8 @@ function _ab_build_morphism_fixture(P::FF.AbstractPoset;
         edgeB[(u, v)] = Buv
     end
 
-    A = MD.PModule{Kc}(P, dimsA, edgeA; field=field)
-    B = MD.PModule{Kc}(P, dimsB, edgeB; field=field)
+    A = MD.PModule{Kc}(P, dimsA, edgeA)
+    B = MD.PModule{Kc}(P, dimsB, edgeB)
 
     F = zeros(Kc, db, da)
     @inbounds for i in 1:r
@@ -1499,7 +1513,7 @@ function _ab_kernel_with_inclusion_old(f::MD.PMorphism{K}; cache::Union{Nothing,
     basisK = Vector{Matrix{K}}(undef, n)
     K_dims = zeros(Int, n)
     for i in 1:n
-        B = FL.nullspace(f.dom.field, f.comps[i])
+        B = FL.nullspace(f.comps[i])
         basisK[i] = B
         K_dims[i] = size(B, 2)
     end
@@ -1524,7 +1538,7 @@ function _ab_kernel_with_inclusion_old(f::MD.PMorphism{K}; cache::Union{Nothing,
                 continue
             end
             Im = maps_u_M[j] * basisK[u]
-            X = FL.solve_fullcolumn(f.dom.field, basisK[v], Im; check_rhs=false)
+            X = FL.solve_fullcolumn(basisK[v], Im; check_rhs=false)
             outu[j] = X
             ip = MD._find_sorted_index(preds[v], u)
             maps_from_pred[v][ip] = X
@@ -1532,7 +1546,7 @@ function _ab_kernel_with_inclusion_old(f::MD.PMorphism{K}; cache::Union{Nothing,
     end
 
     storeK = MD.CoverEdgeMapStore{K,Matrix{K}}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-    Kmod = MD.PModule{K}(M.Q, K_dims, storeK; field=M.field)
+    Kmod = MD.PModule{K}(M.Q, K_dims, storeK)
     iota = MD.PMorphism{K}(Kmod, M, [basisK[i] for i in 1:n])
     return Kmod, iota
 end
@@ -1544,7 +1558,7 @@ function _ab_image_with_inclusion_old(f::MD.PMorphism{K}; cache::Union{Nothing,M
     bases = Vector{Matrix{K}}(undef, n)
     dims = zeros(Int, n)
     for i in 1:n
-        B = FL.colspace(f.dom.field, f.comps[i])
+        B = FL.colspace(f.comps[i])
         bases[i] = B
         dims[i] = size(B, 2)
     end
@@ -1570,7 +1584,7 @@ function _ab_image_with_inclusion_old(f::MD.PMorphism{K}; cache::Union{Nothing,M
                 zeros(K, 0, du)
             else
                 T = Nu[j] * Bu
-                FL.solve_fullcolumn(f.dom.field, Bv, T)
+                FL.solve_fullcolumn(Bv, T)
             end
             outu[j] = Auv
             ip = MD._find_sorted_index(preds[v], u)
@@ -1579,7 +1593,7 @@ function _ab_image_with_inclusion_old(f::MD.PMorphism{K}; cache::Union{Nothing,M
     end
 
     storeIm = MD.CoverEdgeMapStore{K,Matrix{K}}(preds, succs, maps_from_pred, maps_to_succ, N.edge_maps.nedges)
-    Im = MD.PModule{K}(Q, dims, storeIm; field=N.field)
+    Im = MD.PModule{K}(Q, dims, storeIm)
     iota = MD.PMorphism(Im, N, [bases[i] for i in 1:n])
     return Im, iota
 end
@@ -1591,8 +1605,8 @@ function _ab_cokernel_module_old(iota::MD.PMorphism{K}; cache::Union{Nothing,MD.
     Cdims = zeros(Int, n)
     qcomps = Vector{Matrix{K}}(undef, n)
     for i in 1:n
-        Bi = FL.colspace(E.field, iota.comps[i])
-        Ni = FL.nullspace(E.field, transpose(Bi))
+        Bi = FL.colspace(iota.comps[i])
+        Ni = FL.nullspace(transpose(Bi))
         Cdims[i] = size(Ni, 2)
         qcomps[i] = transpose(Ni)
     end
@@ -1605,7 +1619,7 @@ function _ab_cokernel_module_old(iota::MD.PMorphism{K}; cache::Union{Nothing,MD.
         for j in eachindex(su)
             v = su[j]
             if Cdims[u] > 0 && Cdims[v] > 0
-                X = FL.solve_fullcolumn(E.field, transpose(qcomps[u]), transpose(qcomps[v] * maps_u[j]))
+                X = FL.solve_fullcolumn(transpose(qcomps[u]), transpose(qcomps[v] * maps_u[j]))
                 Cedges[(u, v)] = transpose(X)
             else
                 Cedges[(u, v)] = zeros(K, Cdims[v], Cdims[u])
@@ -1613,7 +1627,7 @@ function _ab_cokernel_module_old(iota::MD.PMorphism{K}; cache::Union{Nothing,MD.
         end
     end
 
-    Cmod = MD.PModule{K}(Q, Cdims, Cedges; field=E.field)
+    Cmod = MD.PModule{K}(Q, Cdims, Cedges)
     q = MD.PMorphism(E, Cmod, qcomps)
     return Cmod, q
 end
@@ -1746,7 +1760,7 @@ end
     @test TO.image(f).dims == [1]
 
     # Factorization test: since iIm is an inclusion, f should factor through it.
-    X = FL.solve_fullcolumn(field, iIm.comps[1], f.comps[1])
+    X = FL.solve_fullcolumn(iIm.comps[1], f.comps[1])
     @test iIm.comps[1] * X == f.comps[1]
 
     Cok, q = TO.cokernel_with_projection(f)
@@ -1857,7 +1871,7 @@ end
 
     @test sn.kerC[1].dims == [1]   # ker(gamma) = Ct
     @test sn.cokA[1].dims == [1]   # coker(alpha) has dim 1
-    @test FL.rank(field, delta.comps[1]) == 1
+    @test FL.rank(delta.comps[1]) == 1
     @test !TO.is_zero_morphism(delta)
 
     @testset "Products/coproducts/equalizers/coequalizers + diagram interface" begin
@@ -1951,7 +1965,7 @@ end
 
     function vmod(d::Int)
         edge = Dict{Tuple{Int,Int}, Matrix{Kc}}()
-        return MD.PModule{Kc}(P, [d], edge; field=field)
+        return MD.PModule{Kc}(P, [d], edge)
     end
 
     A = vmod(2)
@@ -1995,7 +2009,7 @@ end
         A[3, 3] = CM.coerce(field, 1)
         edge[(u, v)] = A
     end
-    M = MD.PModule{Kc}(P, fill(d, FF.nvertices(P)), edge; field=field)
+    M = MD.PModule{Kc}(P, fill(d, FF.nvertices(P)), edge)
     zcomps = [spzeros(Kc, d, d) for _ in 1:FF.nvertices(P)]
     z = MD.PMorphism(M, M, zcomps)
 
@@ -2257,9 +2271,9 @@ end
                 FL._QQ_NEMO_DIRECT_MIN_COLS[] = threshold
                 CM.clear_runtime_caches!()
                 dom = MD.PModule{QQ}(P,fill(r+n,4),
-                    Dict((u,v)=>QQ(v,u)*Matrix{QQ}(I,r+n,r+n) for (u,v) in FF.cover_edges(P));field)
+                    Dict((u,v)=>QQ(v,u)*Matrix{QQ}(I,r+n,r+n) for (u,v) in FF.cover_edges(P)))
                 cod = MD.PModule{QQ}(P,fill(r,4),
-                    Dict((u,v)=>QQ(v,u)*Matrix{QQ}(I,r,r) for (u,v) in FF.cover_edges(P));field)
+                    Dict((u,v)=>QQ(v,u)*Matrix{QQ}(I,r,r) for (u,v) in FF.cover_edges(P)))
                 f = MD.PMorphism{QQ}(dom,cod,[copy(A) for _ in 1:4])
                 K, inclusion = TO.kernel_with_inclusion(f)
                 @test K.dims == fill(n,4)
@@ -2766,7 +2780,7 @@ end
     @test CC.check_bicomplex(DC).valid
     @test CC.check_filtered_complex(FDC; first=:vertical).valid
 
-    Cbad = CC.CochainComplex{Kc,Any}(0, 1, [1, 1], [spzeros(Kc, 2, 1)], [Int[], Int[]], nothing, field)
+    Cbad = CC.CochainComplex{Kc,Any}(0, 1, [1, 1], [spzeros(Kc, 2, 1)], [Int[], Int[]], nothing)
     creport = CC.check_complex(Cbad)
     @test !creport.valid
     @test any(occursin("expected d^0", msg) for msg in creport.issues)
@@ -3049,8 +3063,8 @@ end
     ])
 
     SQ = CC.subquotient_data(Z, B)
-    Bcoords = CC._solve_fullcolumn_cached(field, Z, B)
-    SQcoords = CC._subquotient_from_coordinates(CC._subspace(field, Z), Bcoords)
+    Bcoords = FL.solve_fullcolumn(Z, B)
+    SQcoords = CC._subquotient_from_coordinates(CC._subspace(Z), Bcoords)
 
     @test SQ.dimZ == SQcoords.dimZ
     @test SQ.dimB == SQcoords.dimB
@@ -3094,139 +3108,154 @@ end
     end
 end
 
-@testset "ChainComplexes: exact spectral coordinate and cache modes preserve outputs" begin
-    if field isa CM.QQField
-        dims = [1 1;
-                1 1]
-
-        dv = Array{SparseMatrixCSC{Kc,Int},2}(undef, 2, 2)
-        dh = Array{SparseMatrixCSC{Kc,Int},2}(undef, 2, 2)
-        dv[1,1] = sparse([1],[1],[one(Kc)], 1, 1)
-        dv[2,1] = spzeros(Kc, 1, 1)
-        dv[1,2] = spzeros(Kc, 0, 1)
-        dv[2,2] = spzeros(Kc, 0, 1)
-        dh[1,1] = sparse([1],[1],[one(Kc)], 1, 1)
-        dh[1,2] = spzeros(Kc, 1, 1)
-        dh[2,1] = spzeros(Kc, 0, 1)
-        dh[2,2] = spzeros(Kc, 0, 1)
-
-        DC = CC.DoubleComplex{Kc}(0, 1, 0, 1, dims, dv, dh)
-        Tot, blocks = CC._total_complex_with_blocks(DC)
-
-        old_diff = CC._spectral_exact_diff_mode[]
-        old_cache = CC._spectral_exact_filtimg_cache_mode[]
-        old_basis = CC._spectral_exact_filtimg_basis_mode[]
-        try
-            pg = CC._ss_compute_page_data(DC, Tot, blocks, :vertical, 2)
-            pg_ambient = CC._ss_compute_page_data_ambient(DC, Tot, blocks, :vertical, 2)
-            @test pg.dims == pg_ambient.dims
-            ss_pg2 = CC.spectral_sequence(DC; output=:full, first=:vertical)
-            pg2 = CC._ss_compute_page2_data(ss_pg2)
-            @test pg2.dims == pg_ambient.dims
-
-            idx = argmax([sq.dimH for sq in pg.spaces])
-            sq_exact = pg.spaces[CartesianIndices(pg.spaces)[idx]]
-            sq_ambient = pg_ambient.spaces[CartesianIndices(pg_ambient.spaces)[idx]]
-            @test sq_exact.dimZ == sq_ambient.dimZ
-            @test sq_exact.dimB == sq_ambient.dimB
-            @test sq_exact.dimH == sq_ambient.dimH
-            if sq_exact.dimH > 0
-                cea = CC.subquotient_coordinates(sq_ambient, sq_exact.Hrep)
-                cae = CC.subquotient_coordinates(sq_exact, sq_ambient.Hrep)
-                @test size(cea, 2) == sq_exact.dimH
-                @test size(cae, 2) == sq_ambient.dimH
-            end
-
-            CC._spectral_exact_diff_mode[] = :coords
-            d_coords = CC._ss_compute_differential(DC, Tot, :vertical, pg, 2)
-            CC._spectral_exact_diff_mode[] = :ambient
-            d_ambient = CC._ss_compute_differential(DC, Tot, :vertical, pg, 2)
-            @test Matrix(d_coords[1,2]) == Matrix(d_ambient[1,2])
-
-            CC._spectral_exact_filtimg_cache_mode[] = :off
-            ss_off = CC.spectral_sequence(DC; output=:full, first=:vertical)
-            CC._spectral_exact_filtimg_cache_mode[] = :on
-            ss_on = CC.spectral_sequence(DC; output=:full, first=:vertical)
-            CC._spectral_exact_filtimg_basis_mode[] = :auto
-            ss_auto = CC.spectral_sequence(DC; output=:full, first=:horizontal)
-            CC._spectral_exact_filtimg_basis_mode[] = :full
-            ss_fullh = CC.spectral_sequence(DC; output=:full, first=:horizontal)
-            @test ss_off.E1_dims == ss_on.E1_dims
-            @test ss_off.E2_dims == ss_on.E2_dims
-            @test ss_off.Einf_dims == ss_on.Einf_dims
-            @test CC.filtration_dims(ss_off, 0) == CC.filtration_dims(ss_on, 0)
-            @test ss_auto.E1_dims == ss_fullh.E1_dims
-            @test ss_auto.E2_dims == ss_fullh.E2_dims
-            @test ss_auto.Einf_dims == ss_fullh.Einf_dims
-            @test ss_auto.filt_img.value !== nothing
-            @test ss_fullh.filt_img.value !== nothing
-            @test ss_off.filt_img.value === nothing
-            ss_auto.Einf_spaces.value = nothing
-            ss_auto.filt_img.value = nothing
-            for lv in ss_auto.filt_img_cols
-                lv.value = nothing
-            end
-            _ = CC.page_terms(ss_auto, :inf)
-            @test ss_auto.filt_img.value !== nothing
-
-            ssv = CC.spectral_sequence(DC; output=:full, first=:vertical)
-            @test ssv.filt_img.value === nothing
-            @test sum(length, ssv.filt_img_summary_cache) > 0
-            @test CC.filtration_dims(ssv, 0, 1) == 1
-            @test ssv.filt_img.value === nothing
-            use_col = CC._use_exact_columnwise_filtimg_basis(ssv, 2)
-            _ = CC.filtration_basis(ssv, 0, 1)
-            if use_col
-                @test ssv.filt_img.value === nothing
-                @test ssv.filt_img_cols[2].value !== nothing
-            else
-                @test ssv.filt_img.value !== nothing
-            end
-
-            CC._spectral_exact_filtimg_basis_mode[] = :full
-            ss_full = CC.spectral_sequence(DC; output=:full, first=:vertical)
-            B_full = CC.filtration_basis(ss_full, 0, 1)
-            @test ss_full.filt_img.value !== nothing
-            CC._spectral_exact_filtimg_basis_mode[] = :columnwise
-            ss_col = CC.spectral_sequence(DC; output=:full, first=:vertical)
-            B_col = CC.filtration_basis(ss_col, 0, 1)
-            @test ss_col.filt_img.value === nothing
-            @test Matrix(B_full) == Matrix(B_col)
-            Einf_full = CC.page_terms(ss_full, :inf)
-            Einf_col = CC.page_terms(ss_col, :inf)
-            @test [sq.dimH for sq in Einf_full] == [sq.dimH for sq in Einf_col]
-            @test ss_col.filt_img.value === nothing
-
-            oldsum = CC._spectral_exact_filtimg_summary_reuse[]
-            try
-                CC._spectral_exact_filtimg_summary_reuse[] = true
-                ss_sum = CC.spectral_sequence(DC; output=:full, first=:vertical)
-                Einf_sum = CC.page_terms(ss_sum, :inf)
-                @test sum(length, ss_sum.filt_img_summary_cache) > 0
-
-                CC._spectral_exact_filtimg_summary_reuse[] = false
-                ss_nosum = CC.spectral_sequence(DC; output=:full, first=:vertical)
-                CC._ss_clear_filtimg_summary_cache!(ss_nosum)
-                Einf_nosum = CC.page_terms(ss_nosum, :inf)
-                @test [sq.dimH for sq in Einf_sum] == [sq.dimH for sq in Einf_nosum]
-            finally
-                CC._spectral_exact_filtimg_summary_reuse[] = oldsum
-            end
-
-            delete!(ss_pg2.page_cache, 2)
-            terms2 = CC.page_terms(ss_pg2, 2)
-            @test [sq.dimH for sq in terms2] == [sq.dimH for sq in pg_ambient.spaces]
-            if haskey(ss_pg2.page_cache, 2)
-                @test [sq.dimH for sq in ss_pg2.page_cache[2].spaces] == [sq.dimH for sq in pg_ambient.spaces]
-            end
-        finally
-            CC._spectral_exact_diff_mode[] = old_diff
-            CC._spectral_exact_filtimg_cache_mode[] = old_cache
-            CC._spectral_exact_filtimg_basis_mode[] = old_basis
-        end
-    else
-        @test true
+@testset "Dependent generators and quotient projection over exact fields" begin
+    Z = Kc[1 0 0 0; 0 1 0 0; 0 0 1 0; 0 0 0 1; 1 -1 1 0; 0 1 1 0]
+    C = Kc[1 0; 1 0; 1 1; 0 -1]
+    B = Z * C
+    # The independent generators are columns 2 and 4. In the quotient,
+    # e3 = e4 and e1 = -e2-e4, with representatives e2 and e4.
+    G = hcat(zeros(Kc, 6), B[:, 1], -B[:, 1], B[:, 2], B[:, 1]+B[:, 2])
+    expected = Kc[-1 1 0 0; -1 0 1 1]
+    bad = Kc[0, 0, 0, 0, 0, 1]
+    for generators in (G, view(G, :, :), sparse(G))
+        S = CC.subquotient_data(Z, generators)
+        @test S.Bbasis == B
+        @test S.Bcoords == C
+        @test CC.subquotient_coordinates(S, Z) == expected
+        @test CC.subquotient_coordinates(S, G) == zeros(Kc, 2, 5)
+        @test CC.subquotient_coordinates(S, Z[:, 1]) == expected[:, 1:1]
+        @test S.Hrep == Z[:, [2, 4]]
+        @test CC.induced_map_on_subquotients(S, S, eye_mat(6)) == eye_mat(2)
+        @test S.choice.completion === nothing
+        @test S.Bfull_factor[] === nothing
+        @test_throws ErrorException CC.subquotient_coordinates(S, bad)
+        @test S.Bfull == hcat(C, eye_mat(4)[:, [2, 4]])
     end
+    @test_throws ErrorException CC.subquotient_data(Z, hcat(G, bad))
+    S = CC.subquotient_data(Z, Z)
+    @test_throws ErrorException CC.subquotient_coordinates(S, bad)
+    @test size(CC.subquotient_coordinates(S, Z)) == (0, 4)
+    @test S.choice.completion === nothing
+end
+
+@testset "Spectral sequence page selection and dictionary support" begin
+    # The vertical isomorphism kills exactly (0,0) and (0,1).
+    dims = ones(Int, 3, 2)
+    dv = [spzeros(Kc, j == 2 ? 0 : 1, 1) for i in 1:3, j in 1:2]
+    dh = [spzeros(Kc, i == 3 ? 0 : 1, 1) for i in 1:3, j in 1:2]
+    dv[1, 1][1, 1] = one(Kc)
+    dc = CC.DoubleComplex{Kc}(0, 2, 0, 1, dims, dv, dh)
+    ss = CC.spectral_sequence(dc; output=:full)
+    initial = CC.describe(ss)
+    for bad in (0, -1, :typo)
+        @test_throws ErrorException CC.spectral_sequence(dc; page=bad, output=:full)
+        @test_throws ErrorException CC.page(ss, bad)
+        @test_throws ErrorException CC.page_terms(ss, bad)
+        @test_throws ErrorException CC.term(ss, bad, (0, 0))
+        @test_throws ErrorException CC.differential(ss, bad)
+        @test_throws ErrorException CC.page_differentials(ss, bad)
+        @test_throws ErrorException CC.page_terms_dict(ss, bad)
+        @test_throws ErrorException CC.page_dims_dict(ss, bad)
+    end
+    @test CC.describe(ss) == initial
+    @test ss.Einf_spaces.value === nothing
+
+    expected = Dict((a, b) => 1 for a in 1:2 for b in 0:1)
+    @test CC.page_dims_dict(ss, 2) == CC.page_dims_dict(ss, :inf) == expected
+    maps = CC.page_differentials(ss, 2)
+    @test size(maps[(0, 1)]) == (1, 0)
+    @test !haskey(maps, (0, 0))
+    @test length(maps) == 5
+    @test !haskey(ss.page_cache, 2)
+    @test haskey(ss.diff_cache, 2)
+    @test all(iszero, values(CC.page_differentials(ss, :inf)))
+    @test ss.Einf_spaces.value === nothing
+    for r in (1, 2, :inf, :infty, 3, typemax(Int))
+        @test CC.page_dims_dict(ss, r) == expected
+        @test keys(CC.page_terms_dict(ss, r)) == keys(expected)
+        terms = CC.page_terms_dict(ss, r; nonzero_only=false)
+        @test length(terms) == 6
+        @test Dict(k => v.dimH for (k, v) in terms) == CC.page_dims_dict(ss, r; nonzero_only=false)
+        @test CC.term(ss, r, (0, 0)).dimH == 0
+        @test CC.term(ss, r, (1, 0)) === CC.page_terms(ss, r)[2, 1]
+    end
+    @test CC.page_terms(ss, 3) === CC.page_terms(ss, :infty) === CC.page_terms(ss, :inf)
+    @test CC.E_r_terms(ss, :infty).r === CC.page(ss, 3).r === :inf
+    @test keys(CC.spectral_sequence(dc; output=:terms)) == keys(expected)
+    @test Set(keys(ss.page_cache)) == Set((1, 2))
+end
+
+@testset "Spectral sequence filtration images and ordered denominators" begin
+    # In total degree 5, the four basis vectors have first degrees 0,1,2,5.
+    # The only relation is e1 + e2. While both vectors and the relation
+    # survive, the quotient keeps e2. The final horizontal step keeps e1
+    # alone, so the chosen vector changes even though the rank stays 1.
+    dims = zeros(Int, 6, 6)
+    for i in (1, 2, 3, 6)
+        dims[i, 7-i] = 1
+    end
+    dims[1, 5] = 1
+    dv = [spzeros(Kc, j == 6 ? 0 : dims[i, j+1], dims[i, j]) for i in 1:6, j in 1:6]
+    dh = [spzeros(Kc, i == 6 ? 0 : dims[i+1, j], dims[i, j]) for i in 1:6, j in 1:6]
+    dv[1, 5][1, 1] = dh[1, 5][1, 1] = one(Kc)
+    dc = CC.DoubleComplex{Kc}(0, 5, 0, 5, dims, dv, dh)
+    for first in (:vertical, :horizontal)
+        ss = CC.spectral_sequence(dc; first, output=:full)
+        @test ss.Htot_dims[6] == 3
+        I4 = Matrix{Kc}(I, 4, 4)
+        classes = CC.coordinates(ss.Htot[6], I4)
+        @test classes == Kc[-1 1 0 0; 0 0 1 0; 0 0 0 1]
+        ordered = first === :vertical ?
+            ([2, 3, 4], [2, 3, 4], [3, 4], [4], [4], [4], Int[]) :
+            ([2, 3, 4], [2, 3], [2, 3], [2, 3], [2], [1], Int[])
+        for p in -1:7
+            cols = ordered[clamp(p, 0, 6) + 1]
+            @test CC.filtration_basis(ss, p, 5) == classes[:, cols]
+            @test CC.filtration_dims(ss, p, 5) == length(cols)
+        end
+        @test ss.Einf_spaces.value === nothing
+        @test sum(CC.page_dims(ss, :inf)) == 3
+        if first === :vertical
+            # Incoming boundary first, then the three deeper directions.
+            s = CC.term(ss, 1, (0, 5))
+            @test s.Bbasis == hcat(Kc[1, 1, 0, 0], I4[:, 2:4])
+            @test s.Zbasis * s.Bcoords == s.Bbasis
+            @test s.dimH == 0
+        end
+        for p in 0:5
+            a, b = first === :vertical ? (p, 5-p) : (5-p, p)
+            sq = CC.term(ss, :inf, (a, b))
+            @test sq.dimH == length(ordered[p+1]) - length(ordered[p+2])
+            if sq.dimH > 0
+                @test sq.Zbasis == classes[:, ordered[p+1]]
+                @test sq.Bbasis == classes[:, ordered[p+2]]
+            end
+        end
+    end
+end
+
+@testset "Tor page wrappers use homological bidegrees" begin
+    dims = [1 2; 3 4; 5 6]
+    dv = [spzeros(Kc, j == 2 ? 0 : dims[i, j+1], dims[i, j]) for i in 1:3, j in 1:2]
+    dh = [spzeros(Kc, i == 3 ? 0 : dims[i+1, j], dims[i, j]) for i in 1:3, j in 1:2]
+    dc = CC.DoubleComplex{Kc}(-2, 0, -1, 0, dims, dv, dh)
+    tor = DF.TorSpectralSequence{Kc}(CC.spectral_sequence(dc; output=:full))
+    for r in (1, 2, :inf, :infty)
+        pg, ts = CC.page(tor, r), CC.page_terms(tor, r)
+        @test size(ts) == size(dims)
+        @test ts[1, 2].dimH == dims[1, 2]
+        for a in 0:2, b in 0:1
+            ab = (a, b)
+            n = dims[3-a, 2-b]
+            @test pg[a, b] == pg[ab] == ts[ab].dimH == CC.term(tor, r, ab).dimH == n
+            @test CC.page_dims_dict(tor, r)[ab] == CC.page_terms_dict(tor, r)[ab].dimH == n
+            @test size(CC.differential(tor, r, ab), 2) == n
+        end
+    end
+    @test CC.dr_target(tor, 1, (2, 0)) == (1, 0)
+    @test CC.dr_source(tor, 1, (1, 0)) == (2, 0)
+    @test CC.dr_target(tor, 1, (0, 0)) === nothing
+    @test_throws ErrorException CC.term(tor, :typo, (0, 0))
 end
 
 @testset "Spectral sequence: horizontal identity forces E2 = 0 and Htot = 0" begin
@@ -3595,7 +3624,7 @@ end
         @test P2[(0,0)].dimH == CC.term(ss, 2, (0,0)).dimH
 
         # Dict helpers keyed by bidegree
-        d2 = CC.page_terms_dict(ss, 2)
+        d2 = CC.page_terms_dict(ss, 2; nonzero_only=false)
         @test haskey(d2, (0,0))
         @test d2[(0,0)].dimH == CC.term(ss, 2, (0,0)).dimH
 
@@ -3695,8 +3724,8 @@ end
 
 @testset "A02 shifted hyperderived degrees and RHom differential signs" begin
     M = one_vertex_module(1)
-    N = MD.PModule{Kc}(M.Q, [1], Dict{Tuple{Int,Int},Matrix{Kc}}(); field=field)
-    M2 = MD.PModule{Kc}(M.Q, [2], Dict{Tuple{Int,Int},Matrix{Kc}}(); field=field)
+    N = MD.PModule{Kc}(M.Q, [1], Dict{Tuple{Int,Int},Matrix{Kc}}())
+    M2 = MD.PModule{Kc}(M.Q, [2], Dict{Tuple{Int,Int},Matrix{Kc}}())
     inclusion = MD.PMorphism(M, M2, [reshape(Kc[c(1), c(0)], 2, 1)])
     resN = DF.injective_resolution(N, TO.ResolutionOptions(maxlen=0))
     for p in (-2, 1, 3)
@@ -4005,9 +4034,7 @@ end
             # Every cache remains unchanged by printing, summaries, provenance,
             # and the already stored E1/E2/infinity dimension queries.
             initial_state = (copy(ss.page_cache), copy(ss.diff_cache), copy(ss.split_cache),
-                             ss.filt_img.value, ss.Einf_spaces.value,
-                             map(x -> x.value, ss.filt_img_cols),
-                             copy.(ss.filt_img_summary_cache),
+                             deepcopy(ss.filt_img), ss.Einf_spaces.value,
                              map(H -> H.quotient.choice.representatives, ss.Htot))
             for pass in 1:2
                 for object in (ss, wrapped)
@@ -4024,8 +4051,7 @@ end
                 @test CC.spectral_sequence_summary(ss).convergence_page === nothing
                 @test DF.spectral_sequence_summary(wrapped).convergence_page === nothing
                 @test (ss.page_cache, ss.diff_cache, ss.split_cache,
-                       ss.filt_img.value, ss.Einf_spaces.value,
-                       map(x -> x.value, ss.filt_img_cols), ss.filt_img_summary_cache,
+                       ss.filt_img, ss.Einf_spaces.value,
                        map(H -> H.quotient.choice.representatives, ss.Htot)) == initial_state
             end
 
@@ -4114,8 +4140,8 @@ end
                   for a in 1:(r + 3), b in 1:r]
             gh = [a < r + 3 ? sparse(gauges[a+1,b] * dh[a,b] * inverse_gauges[a,b]) : dh[a,b]
                   for a in 1:(r + 3), b in 1:r]
-            dc = CC.DoubleComplex{K}(0, r + 2, 0, r - 1, dims, dv, dh; field=field)
-            gc = CC.DoubleComplex{K}(0, r + 2, 0, r - 1, dims, gv, gh; field=field)
+            dc = CC.DoubleComplex{K}(0, r + 2, 0, r - 1, dims, dv, dh)
+            gc = CC.DoubleComplex{K}(0, r + 2, 0, r - 1, dims, gv, gh)
             ss = CC.spectral_sequence(dc; output=:full)
             sg = CC.spectral_sequence(gc; output=:full)
             # Construct total maps independently by the documented increasing
@@ -4167,7 +4193,7 @@ end
                 gsrc = CC.term(sg, page, source)
                 gdst = CC.term(sg, page, target)
                 JS, JD = CC.coordinates(src, lift), CC.coordinates(dst, endpoint_target)
-                if field isa CM.QQField && page == 2
+                if page == 2
                     # Exact filtered terms solve only on their supported rows.
                     # A vector outside that filtration must not be silently
                     # projected before its quotient coordinates are computed.
@@ -4203,16 +4229,10 @@ end
                     FD = CC.coordinates(gdst, total(r, :gauge) * CC.basis(dst))
                     @test gauged_d * FS == FD * dpage
                     @test CC.differential(ss, page, source) === dpage
-                    if field isa CM.QQField
-                        previous = CC._spectral_exact_diff_mode[]
-                        try
-                            CC._spectral_exact_diff_mode[] = :ambient
-                            fresh = CC.spectral_sequence(dc; output=:full)
-                            @test CC.differential(fresh, page, source) == dpage
-                        finally
-                            CC._spectral_exact_diff_mode[] = previous
-                        end
-                    end
+                    # Check the supported multiplication against the full
+                    # ambient differential and a checked coordinate query.
+                    image = CC.differential(ss.Tot, r-1) * CC.basis(src)
+                    @test CC.coordinates(dst, image) == dpage
                 end
             end
             # Explicit endpoint kernel/cokernel generators identify the stable
@@ -4221,7 +4241,7 @@ end
                 ((source, r-1, final_lift[:, 1:1]), (target, r, endpoint_target[:, 2:2]))
                 stable = CC.term(ss, r+1, termkey)
                 @test stable.dimH == 1
-                @test TamerOp.FieldLinAlg.rank(field, CC.coordinates(stable, representative)) == 1
+                @test TamerOp.FieldLinAlg.rank(CC.coordinates(stable, representative)) == 1
                 H, HG = ss.Htot[degree+1], sg.Htot[degree+1]
                 cohom_map = CC.induced_map_on_cohomology(H, HG, total(degree, :gauge))
                 cohom_endo = CC.induced_map_on_cohomology(H, H, total(degree, :unipotent))
@@ -4233,7 +4253,7 @@ end
                 graded_map = CC.coordinates(infg, cohom_map * CC.basis(inf))
                 @test graded_map * CC.coordinates(inf, CC.coordinates(H, representative)) ==
                           CC.coordinates(infg, CC.coordinates(HG, total(degree, :gauge) * representative))
-                @test TamerOp.FieldLinAlg.rank(field, graded_map) == 1
+                @test TamerOp.FieldLinAlg.rank(graded_map) == 1
             end
             @test CC.collapse_page(ss) == CC.collapse_page(sg) == r + 1
         end
@@ -4264,13 +4284,13 @@ end
             end
             storage = backend === :nemo ? A -> CM.BackendMatrix(A; backend=:nemo) :
                       backend === :julia_sparse ? sparse : identity
-            Z = Matrix(TamerOp.FieldLinAlg.nullspace(field, storage(d1); backend=backend))
-            B = Matrix(TamerOp.FieldLinAlg.colspace(field, storage(d0); backend=backend))
+            Z = Matrix(TamerOp.FieldLinAlg.nullspace(storage(d1); backend=backend))
+            B = Matrix(TamerOp.FieldLinAlg.colspace(storage(d0); backend=backend))
             @test size(Z) == (4, 3)
             @test size(B) == (4, 1)
             @test d1 * Z == zeros(K, 1, 3)
             for lazy in (true, false)
-                H = CC.CohomologyData(1, CC._cycle_quotient(Z, B; lazy_reps=lazy, field=field))
+                H = CC.CohomologyData(1, CC._cycle_quotient(Z, B; lazy_reps=lazy))
                 @test H.dimH == 2
                 lazy && (@test H.quotient.choice.representatives === nothing)
                 J = CC.coordinates(H, G[:, 2:3])
@@ -4282,8 +4302,12 @@ end
             end
             # Convert backend storage into the complex's canonical sparse
             # storage, and pass the backend-stored map into its cohomology.
-            C = CC.CochainComplex{K}(0, 2, [1, 4, 1], sparse.([storage(d0), storage(d1)]); field=field)
+            C = CC.CochainComplex{K}(0, 2, [1, 4, 1], sparse.([storage(d0), storage(d1)]))
             @test CC.cohomology_dims(C) == [0, 2, 0]
+            if K === TamerOp.CoreModules.QQ
+                @test CC.cohomology_dims(C; backend=:modular, primes=[3, 5]) == [0, 2, 0]
+                @test_throws ArgumentError CC.cohomology_dims(C; backend=:modular, primes=[4])
+            end
             H = CC.cohomology(C; degree=1, output=:full)
             @test CC.induced_map_on_cohomology(H, H, storage(F)) * CC.coordinates(H, G[:, 2:3]) ==
                       CC.coordinates(H, G[:, 2:3]) * U
@@ -4310,13 +4334,13 @@ end
         I4 = Matrix{K}(I, 4, 4)
         Z, B, R = I4[:, 1:3], I4[:, 1:1], I4[:, 2:3]
         incoming, outgoing = sparse(hcat(B, B)), sparse(I4[4:4, :])
-        C = CC.CochainComplex{K}(-2, 0, [2, 4, 1], [incoming, outgoing]; field)
-        chain = CC.homology_data(incoming, outgoing, 7; field)
+        C = CC.CochainComplex{K}(-2, 0, [2, 4, 1], [incoming, outgoing])
+        chain = CC.homology_data(incoming, outgoing, 7)
         cochain = CC.cohomology_data(C, -1)
         # The same two arrows, listed in increasing chain degree, supply
         # both H_0 and H_1. The final boundary still contributes to H_1.
         for threads in (false, true)
-            groups = CC.homology_data([outgoing, incoming]; field, threads)
+            groups = CC.homology_data([outgoing, incoming]; threads)
             @test [H.s for H in groups] == [0, 1]
             @test [H.dimH for H in groups] == [0, 2]
             @test all(H -> H.field === field, groups)
@@ -4324,8 +4348,8 @@ end
             @test CC.basis(groups[2]) == CC.basis(chain)
             @test CC.coordinates(groups[2], R) == CC.coordinates(chain, R)
         end
-        @test isempty(CC.homology_data(Matrix{K}[]; field))
-        quotient = CC.subquotient_data(Z, incoming; field)
+        @test isempty(CC.homology_data(Matrix{K}[]))
+        quotient = CC.subquotient_data(Z, incoming)
         @test chain.s == 7 && cochain.t == -1
         @test chain.quotient isa CC.SubquotientData{K}
         @test cochain.quotient isa CC.SubquotientData{K}
@@ -4356,16 +4380,16 @@ end
         end
 
         # Even a zero source or target quotient cannot certify descent.
-        trivial = CC.subquotient_data(Z, Z; field)
+        trivial = CC.subquotient_data(Z, Z)
         @test_throws ErrorException CC.induced_map_on_subquotients(trivial, quotient, I4)
         @test_throws ErrorException CC.induced_map_on_subquotients(quotient, trivial, I4[:, [1,4,3,2]])
         @test size(CC.induced_map_on_subquotients(quotient, trivial, I4)) == (0, 2)
-        @test_throws ArgumentError CC.subquotient_data(hcat(B, B), zeros(K, 4, 0); field)
-        @test_throws DimensionMismatch CC.homology_data(incoming, zeros(K, 0, 3), 7; field)
+        @test_throws ArgumentError CC.subquotient_data(hcat(B, B), zeros(K, 4, 0))
+        @test_throws DimensionMismatch CC.homology_data(incoming, zeros(K, 0, 3), 7)
 
         # Two degrees may share a quotient. Concurrent readers must see
         # the same published representatives and compatible coordinates.
-        S = CC.subquotient_data(Z, B; field)
+        S = CC.subquotient_data(Z, B)
         views = (CC.CohomologyData(-1, S), CC.HomologyData(7, S), S)
         jobs = [Threads.@spawn (CC.basis(H), CC.coordinates(H, R)) for H in views]
         for (reps, coords) in fetch.(jobs)
@@ -4378,11 +4402,11 @@ end
 @testset "A75 restricted quotient coordinates validate all ambient components" begin
     field = CM.QQField()
     empty = CC._subquotient_from_coordinates(
-        CC._supported_subspace(field, 2, 1:0, zeros(QQ, 0, 0)), zeros(QQ, 0, 0))
+        CC._supported_subspace(2, 1:0, zeros(QQ, 0, 0)), zeros(QQ, 0, 0))
     @test CC.coordinates(empty, zeros(QQ, 2, 1)) == zeros(QQ, 0, 1)
     @test_throws ErrorException CC.coordinates(empty, reshape(QQ[1, 0], 2, 1))
     restricted = CC._subquotient_from_coordinates(
-        CC._supported_subspace(field, 2, 2:2, ones(QQ, 1, 1)), zeros(QQ, 1, 0))
+        CC._supported_subspace(2, 2:2, ones(QQ, 1, 1)), zeros(QQ, 1, 0))
     @test CC.coordinates(restricted, QQ[0, 2]) == fill(QQ(2), 1, 1)
     @test_throws ErrorException CC.coordinates(restricted, QQ[1//(2^40), 2])
 end
@@ -4396,14 +4420,14 @@ end
         G = K[1 0 0 0; 1 1 0 0; 0 1 1 0; 0 0 1 1]
         Ginv = K[1 0 0 0; -1 1 0 0; 1 -1 1 0; -1 1 -1 1]
         d0, d1 = sparse(G[:, 1:1]), sparse(Ginv[4:4, :])
-        C = CC.CochainComplex{K}(0, 2, [1, 4, 1], [d0, d1]; field=field)
+        C = CC.CochainComplex{K}(0, 2, [1, 4, 1], [d0, d1])
         U = K[1 1; -1 0]
         Fstandard = Matrix{K}(I, 4, 4)
         Fstandard[2:3, 2:3] = U
         F = G * Fstandard * Ginv
         @test d1 * F == d1
         @test F * d0 == d0
-        eager = CC.CohomologyData(1, CC._differential_quotient(field, d0, d1; lazy_reps=false))
+        eager = CC.CohomologyData(1, CC._differential_quotient(d0, d1; lazy_reps=false))
         for H in (CC.cohomology_data(C, 1), CC.cohomology_data(C)[2],
                   only(CC.cohomology_data(C; degrees=1:1)))
             @test CC.dimensions(H) == (ambient=4, cycles=3, boundaries=1, cohomology=2)
@@ -4423,7 +4447,7 @@ end
             @test H.Bfull == eager.Bfull
             @test H.Q == eager.Q
             J = CC.coordinates(H, G[:, 2:3])
-            @test FL.rank(field, J) == 2
+            @test FL.rank(J) == 2
             @test CC.coordinates(H, Matrix(d0)) == zeros(K, 2, 1)
             @test CC.coordinates(H, G[:, 2:3] + Matrix(d0) * K[1 -1]) == J
             @test CC.coordinates(H, CC.basis(H)) == Matrix{K}(I, 2, 2)
@@ -4452,7 +4476,7 @@ end
         # Vanishing cohomology must still reject noncycles, without needing
         # quotient coordinates just to return the zero cohomology class.
         acyclic = CC.CochainComplex{K}(0, 2, [1, 2, 1],
-            [sparse(reshape(K[1, 0], 2, 1)), sparse(reshape(K[0, 1], 1, 2))]; field=field)
+            [sparse(reshape(K[1, 0], 2, 1)), sparse(reshape(K[0, 1], 1, 2))])
         Hzero = CC.cohomology_data(acyclic, 1)
         @test Hzero.dimH == 0
         @test size(CC.coordinates(Hzero, K[1, 0])) == (0, 1)
@@ -4465,12 +4489,12 @@ end
         # Malformed input has plausible ranks, but d1*d0 != 0. Laziness
         # cannot turn this into a spurious, positive-dimensional quotient.
         bad = CC.CochainComplex{K}(0, 2, [1, 3, 1],
-            [sparse(reshape(K[1, 0, 0], 3, 1)), sparse(reshape(K[1, 0, 0], 1, 3))]; field=field)
+            [sparse(reshape(K[1, 0, 0], 3, 1)), sparse(reshape(K[1, 0, 0], 1, 3))])
         @test_throws ErrorException CC.cohomology_data(bad, 1)
         @test_throws Exception CC.cohomology_data(bad)
         @test_throws Exception CC.cohomology_data(bad; degrees=1:1)
         @test_throws ErrorException CC._cycle_quotient(
-            K[1 0; 0 1; 0 0], reshape(K[0, 0, 1], 3, 1); field)
+            K[1 0; 0 1; 0 0], reshape(K[0, 0, 1], 3, 1))
     end
 end
 
@@ -4485,18 +4509,18 @@ end
         B = Z[:, [2, 4]]
         expected = Z[:, [1, 3]]
         Zcopy, Bcopy = copy(Z), copy(B)
-        completion = CC._basis_completion(Cx, CC._quotient_pivots(field, Cx).columns)
+        completion = FL.basis_completion(Cx, FL.basis_selection(Cx).columns)
         basis_full, complement, indices = completion.full, completion.complement, completion.columns
         @test indices == [1, 3]
         @test complement == I4[:, [1, 3]]
         @test basis_full == hcat(Cx, I4[:, [1, 3]])
-        @test CC.extend_to_basis_from_basis(Cx; field=field) == basis_full
+        @test FL.extend_to_basis_from_basis(Cx) == basis_full
 
         # Edge cases preserve dimensions, identity completion, and the empty
         # quotient; no artificial representative is introduced.
         for (numerator_dim, boundary_dim) in ((0, 0), (4, 0), (4, 4))
             C = Matrix{K}(I, numerator_dim, numerator_dim)[:, 1:boundary_dim]
-            completion = CC._basis_completion(C, CC._quotient_pivots(field, C).columns)
+            completion = FL.basis_completion(C, FL.basis_selection(C).columns)
             full, Q, selected = completion.full, completion.complement, completion.columns
             @test full == Matrix{K}(I, numerator_dim, numerator_dim)
             @test selected == collect(boundary_dim+1:numerator_dim)
@@ -4519,8 +4543,8 @@ end
         noncycle = K[0, 0, 0, 0, 1, 0]
 
         for lazy in (true, false)
-            coho = CC.CohomologyData(1, CC._cycle_quotient(Z, B; lazy_reps=lazy, field=field))
-            homo = CC.HomologyData(1, CC._cycle_quotient(Z, B; lazy_reps=lazy, field=field))
+            coho = CC.CohomologyData(1, CC._cycle_quotient(Z, B; lazy_reps=lazy))
+            homo = CC.HomologyData(1, CC._cycle_quotient(Z, B; lazy_reps=lazy))
             for H in (coho, homo)
                 @test H.field === field
                 lazy && (@test H.quotient.choice.representatives === nothing)
@@ -4538,7 +4562,7 @@ end
             @test CC.induced_map_on_homology(homo, homo, F) == U
             @test CC.induced_map_on_cohomology(coho, coho, F * F) == U * U
         end
-        SQ = CC.subquotient_data(Z, hcat(B, B[:, 1]); field=field)
+        SQ = CC.subquotient_data(Z, hcat(B, B[:, 1]))
         @test CC.basis(SQ) == expected
         @test CC.coordinates(SQ, cycles) == weights
         @test CC.coordinates(SQ, B) == zeros(K, 2, 2)
@@ -4549,9 +4573,9 @@ end
         @test B == Bcopy
 
         for boundaries in (zeros(K, 6, 0), Z)
-            for H in (CC.CohomologyData(0, CC._cycle_quotient(Z, boundaries; field=field)),
-                      CC.HomologyData(0, CC._cycle_quotient(Z, boundaries; field=field)),
-                      CC.subquotient_data(Z, boundaries; field=field))
+            for H in (CC.CohomologyData(0, CC._cycle_quotient(Z, boundaries)),
+                      CC.HomologyData(0, CC._cycle_quotient(Z, boundaries)),
+                      CC.subquotient_data(Z, boundaries))
                 hdim = 4 - size(boundaries, 2)
                 @test size(CC.basis(H)) == (6, hdim)
                 @test size(CC.coordinates(H, Z)) == (hdim, 4)
@@ -4572,7 +4596,7 @@ end
     weights = QQ[2//3 -7//13 0; -1//5 3//11 2//17]
     boundaries = QQ[1//7 0 -3//5; -2//3 1//13 0]
     z = reps * weights + B * boundaries
-    fresh = CC.CohomologyData(1, CC._cycle_quotient(Z, B; field=field))
+    fresh = CC.CohomologyData(1, CC._cycle_quotient(Z, B))
     @test fresh.quotient.choice.representatives === nothing
     @test fresh.quotient.choice.projection === nothing
 
@@ -4618,7 +4642,7 @@ end
     @test_throws ErrorException CC.coordinates(fresh, bad)
     @test_throws ErrorException CC.coordinates(fresh, hcat(z, bad))
     @test_throws ErrorException CC.coordinates(fresh, zeros(QQ, 5, 1))
-    zeroquotient = CC.CohomologyData(1, CC._cycle_quotient(Z, Z; field=field))
+    zeroquotient = CC.CohomologyData(1, CC._cycle_quotient(Z, Z))
     @test CC.coordinates(zeroquotient, z) == zeros(QQ, 0, 3)
     @test_throws ErrorException CC.coordinates(zeroquotient, bad)
     @test size(CC._project_known(zeroquotient.quotient, z)) == (0, 3)
@@ -4650,7 +4674,7 @@ end
     builders = (CC.CohomologyData, CC.HomologyData)
 
     for build in builders, lazy in (true, false)
-        H = build(2, CC._cycle_quotient(Z, B; field=field, lazy_reps=lazy))
+        H = build(2, CC._cycle_quotient(Z, B; lazy_reps=lazy))
         @test H.quotient.choice.checked === nothing
         @test CC.coordinates(H, cycles) == weights
         plan = H.quotient.choice.checked
@@ -4701,7 +4725,7 @@ end
     # Mixed concurrent first callers include invalid inputs as well as scalar,
     # batched and sparse inputs. All successful calls use one published plan.
     for build in builders
-        H = build(2, CC._cycle_quotient(Z, B; field=field))
+        H = build(2, CC._cycle_quotient(Z, B))
         bad = copy(cycles[:, 1])
         bad[8] += 1
         tasks = [Threads.@spawn begin
@@ -4738,7 +4762,7 @@ end
     # Rejected first queries retain the old lazy behavior: they may factor
     # the cycle basis but do not construct any quotient representatives.
     for build in builders
-        H = build(2, CC._cycle_quotient(Z, B; field=field))
+        H = build(2, CC._cycle_quotient(Z, B))
         bad = copy(cycles[:, 1])
         bad[3] += 1
         @test_throws ErrorException CC.coordinates(H, bad)
@@ -4752,7 +4776,7 @@ end
     # A zero quotient must validate membership, while a zero cycle space
     # accepts only zero inputs. A full cycle space accepts every ambient vector.
     for build in builders
-        Hzero = build(0, CC._cycle_quotient(Z, Z; field=field))
+        Hzero = build(0, CC._cycle_quotient(Z, Z))
         reps_before = Hzero.quotient.choice.representatives
         @test CC.coordinates(Hzero, cycles) == zeros(QQ, 0, 3)
         @test Hzero.quotient.choice.representatives === reps_before
@@ -4761,7 +4785,7 @@ end
         bad[6] += 1
         @test_throws ErrorException CC.coordinates(Hzero, bad)
 
-        Hempty = build(0, CC._cycle_quotient(zeros(QQ, 8, 0), zeros(QQ, 8, 0); field=field))
+        Hempty = build(0, CC._cycle_quotient(zeros(QQ, 8, 0), zeros(QQ, 8, 0)))
         @test size(CC.coordinates(Hempty, zeros(QQ, 8))) == (0, 1)
         @test size(CC.coordinates(Hempty, spzeros(QQ, 8, 3))) == (0, 3)
         @test size(CC.coordinates(Hempty, zeros(QQ, 8, 0))) == (0, 0)
@@ -4771,12 +4795,12 @@ end
             @test_throws ErrorException CC.coordinates(Hempty, bad)
         end
 
-        Hfull = build(0, CC._cycle_quotient(gauge, gauge[:, [2, 4]]; field=field))
+        Hfull = build(0, CC._cycle_quotient(gauge, gauge[:, [2, 4]]))
         @test isempty(CC.coordinates(Hfull, zeros(QQ, 4, 0)))
         @test isempty(Hfull.quotient.choice.checked.check_rows)
         @test CC.coordinates(Hfull, gauge * QQ[1 2; 3 4; 5 6; 7 8]) == QQ[1 2; 5 6]
 
-        Hambient0 = build(0, CC._cycle_quotient(zeros(QQ, 0, 0), zeros(QQ, 0, 0); field=field))
+        Hambient0 = build(0, CC._cycle_quotient(zeros(QQ, 0, 0), zeros(QQ, 0, 0)))
         @test size(CC.coordinates(Hambient0, QQ[])) == (0, 1)
         @test size(CC.coordinates(Hambient0, zeros(QQ, 0, 3))) == (0, 3)
         @test size(CC.coordinates(Hambient0, zeros(QQ, 1, 0))) == (0, 1)
@@ -4831,7 +4855,7 @@ end
     savedZ, savedB, saved_cycles = deepcopy(Z), deepcopy(B), deepcopy(cycles)
 
     for build in (CC.CohomologyData, CC.HomologyData)
-        H = build(1, CC._cycle_quotient(copy(Z), copy(B); field))
+        H = build(1, CC._cycle_quotient(copy(Z), copy(B)))
         factor_ref = H isa CC.CohomologyData ? H.Kfactor : H.Zfactor
         factor = factor_ref[]
         # Construction already checked the boundary solve. Its actual factor
@@ -4842,7 +4866,7 @@ end
         # Keep H alive while constructing another result on equal but distinct
         # matrices. Cross-result reuse and result-local reuse should alias one
         # inverse, rather than trade one form of reuse for the other.
-        repeated = build(1, CC._cycle_quotient(copy(Z), copy(B); field))
+        repeated = build(1, CC._cycle_quotient(copy(Z), copy(B)))
         repeated_ref = repeated isa CC.CohomologyData ? repeated.Kfactor : repeated.Zfactor
         cycle_basis = H isa CC.CohomologyData ? H.K : H.Z
         repeated_basis = repeated isa CC.CohomologyData ? repeated.K : repeated.Z
@@ -4885,7 +4909,7 @@ end
 
         # With no boundaries, cycle coefficients are already quotient
         # coordinates; no completed basis or inverse is needed.
-        free = build(1, CC._cycle_quotient(copy(Z), zeros(QQ, 9, 0); field))
+        free = build(1, CC._cycle_quotient(copy(Z), zeros(QQ, 9, 0)))
         @test CC.coordinates(free, arbitrary_cycles) == alpha
         @test free.quotient.choice.completion === nothing
         @test free.quotient.choice.representatives === nothing
@@ -4894,7 +4918,7 @@ end
 
     # A trusted coordinate query may be the first query too. It must not
     # materialize representatives, nor weaken a later public membership check.
-    trusted = CC.CohomologyData(1, CC._cycle_quotient(copy(Z), copy(B); field))
+    trusted = CC.CohomologyData(1, CC._cycle_quotient(copy(Z), copy(B)))
     @test CC._project_known(trusted.quotient, cycles) == weights
     projection = CC._quotient_projection(trusted.quotient).proj
     @test_throws ErrorException CC.coordinates(trusted, invalid)
@@ -4914,8 +4938,8 @@ end
     # The reuse also matters on the public homology surface: repeated equal
     # differentials produce equal fresh cycle bases, while the first result
     # keeps the existing factor alive.
-    public_first = CC.homology_data(copy(B), copy(differential), 1; field)
-    public_second = CC.homology_data(copy(B), copy(differential), 1; field)
+    public_first = CC.homology_data(copy(B), copy(differential), 1)
+    public_second = CC.homology_data(copy(B), copy(differential), 1)
     @test public_first.Z !== public_second.Z
     @test public_first.Z == public_second.Z
     @test public_first.Zfactor[] === public_second.Zfactor[] === nothing
@@ -4929,7 +4953,7 @@ end
     @test CC.coordinates(public_first, B) == zeros(QQ, 4, 2)
 
     deferred = CC.CohomologyData(1, CC._cycle_quotient(copy(Z), copy(B);
-        field, cycle_differential=differential))
+         cycle_differential=differential))
     @test deferred.quotient.choice.boundary === nothing
     @test deferred.Kfactor[] === nothing
     @test_throws ErrorException CC.coordinates(deferred, invalid)
@@ -4960,7 +4984,7 @@ end
         cycles = reps*weights+B*K[2 0 1; 1 2 3]
         invalid = copy(cycles);invalid[6,2] += one(K)
         for build in (CC.CohomologyData,CC.HomologyData)
-            H = build(1, CC._cycle_quotient(copy(Z),copy(B);field=field,lazy_reps=true))
+            H = build(1, CC._cycle_quotient(copy(Z),copy(B);lazy_reps=true))
             ref = H isa CC.CohomologyData ? H.Kfactor : H.Zfactor
             @test (ref[] !== nothing) == (p > 3)
             @test CC.coordinates(H,cycles) == weights
@@ -4970,10 +4994,12 @@ end
             @test CC.coordinates(H,sparse(cycles)) == weights
             @test CC.coordinates(H,B) == zeros(K,2,2)
             @test CC.basis(H) == reps
+            @test H.quotient.choice.completion === nothing
+            @test H.Bfull_factor[] === nothing
             @test ref[] === fac
             @test_throws ErrorException CC.coordinates(H,invalid)
             @test CC.coordinates(H,zeros(K,6,0)) == zeros(K,2,0)
-            fresh = build(1, CC._cycle_quotient(copy(Z),copy(B);field=field,lazy_reps=true))
+            fresh = build(1, CC._cycle_quotient(copy(Z),copy(B);lazy_reps=true))
             freshref = fresh isa CC.CohomologyData ? fresh.Kfactor : fresh.Zfactor
             @test (freshref[] !== nothing) == (p > 3)
             freshref[] = nothing
@@ -4984,14 +5010,14 @@ end
                 @test freshref[] !== fac
                 @test freshref[].invB == fac.invB
             end
-            allboundaries = build(1, CC._cycle_quotient(copy(Z),copy(Z);field=field))
+            allboundaries = build(1, CC._cycle_quotient(copy(Z),copy(Z)))
             @test isempty(CC.coordinates(allboundaries,cycles))
             @test_throws ErrorException CC.coordinates(allboundaries,invalid)
-            emptycycles = build(1, CC._cycle_quotient(zeros(K,6,0),zeros(K,6,0);field=field))
+            emptycycles = build(1, CC._cycle_quotient(zeros(K,6,0),zeros(K,6,0)))
             @test isempty(CC.coordinates(emptycycles,zeros(K,6,2)))
             @test_throws ErrorException CC.coordinates(emptycycles,ones(K,6))
         end
-        SQ = CC.subquotient_data(Z,B;field=field)
+        SQ = CC.subquotient_data(Z,B)
         @test CC.subquotient_coordinates(SQ,cycles) == weights
         @test_throws ErrorException CC.subquotient_coordinates(SQ,invalid)
     end
@@ -5001,7 +5027,7 @@ end
         FL.FP_NEMO_SOLVE_THRESHOLD[] = 0
         field = CM.PrimeField(101); K = CM.coeff_type(field)
         Z = K[1 0; 0 1; 1 2; 2 1; 1 1];B=Z[:,1:1]
-        H = CC.CohomologyData(1, CC._cycle_quotient(Z,B;field=field))
+        H = CC.CohomologyData(1, CC._cycle_quotient(Z,B))
         @test CC.coordinates(H,Z[:,2]) == ones(K,1,1)
         @test H.Kfactor[] === nothing
         @test haskey(FL._NEMO_FULLCOLUMN_FACTOR_CACHE_FP, Z)
@@ -5039,7 +5065,7 @@ end
             for build in (CC.CohomologyData,CC.HomologyData), use_nemo in (false,true)
                 FL._clear_fullcolumn_cache!();FL._NEMO_ENABLED[]=use_nemo
                 FL._reset_conversion_counters!()
-                H=build(1, CC._cycle_quotient(copy(Z),copy(B);field))
+                H=build(1, CC._cycle_quotient(copy(Z),copy(B)))
                 fac=(H isa CC.CohomologyData ? H.Kfactor : H.Zfactor)[]
                 @test fac.rows==collect(1:n)
                 @test fac.invB==invU
@@ -5056,7 +5082,7 @@ end
                 @test plan.proj==invU[hc,:]
                 @test H.Bfull_factor[]===nothing
                 @test H.quotient.choice.representatives===nothing
-                again=build(1, CC._cycle_quotient(copy(Z),copy(B);field))
+                again=build(1, CC._cycle_quotient(copy(Z),copy(B)))
                 @test (again isa CC.CohomologyData ? again.Kfactor : again.Zfactor)[]===fac
                 @test CC.basis(H)==R
                 mapped=H isa CC.CohomologyData ?
@@ -5068,12 +5094,12 @@ end
                 @test fac.invB==invU
                 @test_throws ErrorException CC.coordinates(H,invalid)
                 # A deferred factor exercises concurrent first coordinate queries.
-                free=build(1, CC._cycle_quotient(copy(Z),zeros(QQ,2n,0);field))
+                free=build(1, CC._cycle_quotient(copy(Z),zeros(QQ,2n,0)))
                 alpha=QQ[(i+j)//(i+2j+3) for i in 1:n,j in 1:8];z=Z*alpha
                 @test all(==(alpha),fetch.([Threads.@spawn CC.coordinates(free,z) for _ in 1:8]))
                 @test free.quotient.choice.representatives===nothing
                 # Homology zero still requires membership checking.
-                zeroH=build(1, CC._cycle_quotient(copy(Z),copy(Z);field))
+                zeroH=build(1, CC._cycle_quotient(copy(Z),copy(Z)))
                 @test CC.coordinates(zeroH,cycles)==zeros(QQ,0,8)
                 @test_throws ErrorException CC.coordinates(zeroH,invalid)
             end
@@ -5103,18 +5129,18 @@ function _a49_test_complex(field, P; tmin=3, seed=49)
         push!(S,T); push!(Si,U)
     end
     E=FF.cover_edges(P)
-    oneM=MD.PModule{K}(P,ones(Int,n),Dict(e=>CM.eye(field,1) for e in E);field=field)
+    oneM=MD.PModule{K}(P,ones(Int,n),Dict(e=>CM.eye(field,1) for e in E))
     maps=Dict{Tuple{Int,Int},Matrix{K}}()
     for (u,v) in E
         B=zeros(K,2+active[v],2+active[u]); B[1,1]=one(K); B[end,end]=one(K)
         active[u] && active[v] && (B[2,2]=one(K))
         maps[u,v]=S[v]*B*Si[u]
     end
-    M=MD.PModule{K}(P,2 .+ Int.(active),maps;field=field)
+    M=MD.PModule{K}(P,2 .+ Int.(active),maps)
     a=MD.PMorphism(oneM,M,[T[:,1:1] for T in S])
     b=MD.PMorphism(M,oneM,[U[end:end,:] for U in Si])
     C=MCM.ModuleCochainComplex([oneM,M,oneM],[a,b];tmin=tmin)
-    H=MD.PModule{K}(P,Int.(active),Dict((u,v)=>ones(K,Int(active[v]),Int(active[u])) for (u,v) in E);field=field)
+    H=MD.PModule{K}(P,Int.(active),Dict((u,v)=>ones(K,Int(active[v]),Int(active[u])) for (u,v) in E))
     reps=[active[v] ? S[v][:,2:2] : zeros(K,2,0) for v=1:n]
     return C,H,reps,S,Si
 end
@@ -5159,10 +5185,10 @@ end
             got,frames=MCM._cohomology_module_frames(C,4)
             data=MCM.cohomology_module_data(C,4)
             @test got.dims==H.dims==data.H.dims
-            iso=MD.PMorphism(H,got,[frames[v].q * FL.solve_fullcolumn(field,frames[v].Z,oracle_reps[v]) for v=1:n])
+            iso=MD.PMorphism(H,got,[frames[v].q * FL.solve_fullcolumn(frames[v].Z,oracle_reps[v]) for v=1:n])
             @test MD.check_morphism(iso).valid
             @test MCM.is_isomorphism(iso)
-            heavy=MD.PMorphism(got,data.H,[data.q.comps[v]*FL.solve_fullcolumn(field,data.iZ.comps[v],frames[v].lift) for v=1:n])
+            heavy=MD.PMorphism(got,data.H,[data.q.comps[v]*FL.solve_fullcolumn(data.iZ.comps[v],frames[v].lift) for v=1:n])
             @test MD.check_morphism(heavy).valid
             @test MCM.is_isomorphism(heavy)
             for t in (2,3,5,6)
@@ -5222,7 +5248,7 @@ end
     for d in (0,4,256)
         A=CM.eye(field,d); d>0 && (A[1,end]=CM.coerce(field,2))
         for B in (A,sparse(A))
-            M=MD.PModule{K}(P,[d,d],Dict((1,2)=>B);field=field)
+            M=MD.PModule{K}(P,[d,d],Dict((1,2)=>B))
             D=MD.pointwise_dual(M)
             @test Matrix(D.edge_maps[2,1])==transpose(A)
             @test Matrix(MD.map_leq(D,2,1;opts=TO.ModuleOptions()))==transpose(A)
@@ -5296,7 +5322,7 @@ end
         @test MD.check_morphism(diZ).valid
         for v=1:4
             @test diZ.comps[v]*db.comps[v] == zeros(K,Z.dims[v],b.cod.dims[v])
-            @test FL.rank(field,diZ.comps[v])==cok.dims[v]
+            @test FL.rank(diZ.comps[v])==cok.dims[v]
         end
     end
 end
@@ -5349,8 +5375,8 @@ end
         _,fc=MCM._cohomology_module_frames(C,0)
         _,fd=MCM._cohomology_module_frames(D,0)
         for v=1:4
-            x=fc[v].q*FL.solve_fullcolumn(field,fc[v].Z,repsC[v])
-            y=fd[v].q*FL.solve_fullcolumn(field,fd[v].Z,repsD[v])
+            x=fc[v].q*FL.solve_fullcolumn(fc[v].Z,repsC[v])
+            y=fd[v].q*FL.solve_fullcolumn(fd[v].Z,repsD[v])
             @test fast[1].comps[v]*x == y
         end
     end
@@ -5364,16 +5390,16 @@ end
         X=matrix([2 3;5 7]);Y=Z*X
         rows=MCM._cohomology_cycle_rows(Z)
         @test Z[rows,:]==Matrix{K}(I,2,2)
-        @test MCM._cohomology_cycle_coordinates(field,Z,rows,Y) == X
-        @test MCM._cohomology_cycle_coordinates(field,Z,rows,Y;check_rhs=true) == X
+        @test MCM._cohomology_cycle_coordinates(Z,rows,Y) == X
+        @test MCM._cohomology_cycle_coordinates(Z,rows,Y;check_rhs=true) == X
         # Selecting the correct rows alone would accept this non-cycle.
         bad=copy(Y);bad[1,1]+=one(K)
-        @test_throws Exception MCM._cohomology_cycle_coordinates(field,Z,rows,bad;check_rhs=true)
+        @test_throws Exception MCM._cohomology_cycle_coordinates(Z,rows,bad;check_rhs=true)
     end
     Z=QQ[2 3;3 5;4 7];X=reshape(QQ[2,-1],2,1)
     @test MCM._cohomology_cycle_rows(Z)===nothing
-    @test MCM._cohomology_cycle_coordinates(CM.QQField(),Z,nothing,Z*X)==X
+    @test MCM._cohomology_cycle_coordinates(Z,nothing,Z*X)==X
     emptyZ=zeros(QQ,3,0)
     @test MCM._cohomology_cycle_rows(emptyZ)==Int[]
-    @test MCM._cohomology_cycle_coordinates(CM.QQField(),emptyZ,Int[],zeros(QQ,3,2))==zeros(QQ,0,2)
+    @test MCM._cohomology_cycle_coordinates(emptyZ,Int[],zeros(QQ,3,2))==zeros(QQ,0,2)
 end

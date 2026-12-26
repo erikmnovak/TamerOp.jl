@@ -1049,7 +1049,7 @@ end
     flats = [FZ.IndFlat(tau, [0, 0])]
     injs  = [FZ.IndInj(tau, [1, 0])]
     Phi   = reshape(K[c(1)], 1, 1)
-    FG = TO.Flange{K}(2, flats, injs, Phi; field=field)
+    FG = TO.Flange{K}(2, flats, injs, Phi)
     enc = TO.EncodingOptions(backend=:zn, max_regions=100)
     enc_fg = TO.encode(FG, enc)
     P, M, pi = enc_fg.P, enc_fg.M, enc_fg.pi
@@ -1338,7 +1338,7 @@ if field isa CM.QQField
     flats = [FZ.IndFlat(FZ.face(2, [true, true]), [0, 0]; id=:F)]  # tau = all free => no cuts, but sets n=2
     injs  = FZ.IndInj{2}[]
     Phi   = zeros(K, 0, 1)
-    FG    = TO.Flange{K}(2, flats, injs, Phi; field=field)
+    FG    = TO.Flange{K}(2, flats, injs, Phi)
 
     enc = TO.EncodingOptions(backend=:zn, max_regions=10)
     enc_fg = TO.encode(FG, enc)

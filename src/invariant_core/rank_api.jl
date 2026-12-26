@@ -51,11 +51,11 @@ function rank_map(M::PModule{K}, a::Int, b::Int; cache=nothing, memo=nothing)::I
     if memo !== nothing
         cc = cache === nothing ? _get_cover_cache(Q) : cache
         A = _map_leq_cached(M, a, b, cc, memo)
-        return FieldLinAlg.rank(M.field, A)
+        return FieldLinAlg.rank(A)
     end
 
     A = map_leq(M, a, b; cache=cache)
-    return FieldLinAlg.rank(M.field, A)
+    return FieldLinAlg.rank(A)
 end
 
 function rank_map(H::FringeModule{K}, a::Int, b::Int; cache=nothing, memo=nothing)::Int where {K}
@@ -66,7 +66,7 @@ function rank_map(H::FringeModule{K}, a::Int, b::Int; cache=nothing, memo=nothin
     # projected onto the downset rows still active at b. No stalk bases needed.
     rows = findall(D -> D.mask[b], H.D)
     cols = findall(U -> U.mask[a], H.U)
-    return isempty(rows) || isempty(cols) ? 0 : FieldLinAlg.rank(H.field, H.phi[rows, cols])
+    return isempty(rows) || isempty(cols) ? 0 : FieldLinAlg.rank(H.phi[rows, cols])
 end
 
 """

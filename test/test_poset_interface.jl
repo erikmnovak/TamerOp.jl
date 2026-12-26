@@ -241,8 +241,8 @@ end
         edge_maps2[(u, v)] = Matrix{K}(I, 1, 1)
     end
 
-    M1 = MD.PModule{K}(P1, dims1, edge_maps1; field=field)
-    M2 = MD.PModule{K}(P2, dims2, edge_maps2; field=field)
+    M1 = MD.PModule{K}(P1, dims1, edge_maps1)
+    M2 = MD.PModule{K}(P2, dims2, edge_maps2)
 
     out = TO.ChangeOfPosets.encode_pmodules_to_common_poset(M1, M2; method=:product, check_poset=false)
     @test TOA.CommonRefinementTranslationResult === TO.ChangeOfPosets.CommonRefinementTranslationResult
@@ -387,7 +387,7 @@ end
     tau = FZ.face(1, [false])
     flat = FZ.IndFlat(tau, [0])
     inj = FZ.IndInj(tau, [0])
-    FG = FZ.Flange{K}(1, [flat], [inj], reshape([c(1)], 1, 1); field=field)
+    FG = FZ.Flange{K}(1, [flat], [inj], reshape([c(1)], 1, 1))
     opts = OPT.EncodingOptions(backend = :zn, max_regions = 16)
 
     P, Hs, pi = TO.ZnEncoding.encode_from_flanges([FG], opts; poset_kind = :signature)
@@ -401,7 +401,7 @@ end
     U1 = FF.principal_upset(Q, 1)
     U2 = FF.principal_upset(Q, 2)
     D1 = FF.principal_downset(Q, 2)
-    M = FF.FringeModule{K}(Q, [U1, U2], [D1], reshape([c(1), c(0)], 1, 2); field=field)
+    M = FF.FringeModule{K}(Q, [U1, U2], [D1], reshape([c(1), c(0)], 1, 2))
 
     upt = TO.Encoding.build_uptight_encoding_from_fringe(M; poset_kind = :regions)
     P = upt.pi.P
@@ -990,12 +990,12 @@ end
 @testset "Results UX surface" begin
     P = chain_poset(2)
     edge_maps = Dict((1, 2) => sparse([1], [1], [c(1)], 1, 1))
-    M = MD.PModule(P, [1, 1], edge_maps; field=field)
+    M = MD.PModule(P, [1, 1], edge_maps)
     pi = EC.GridEncodingMap(P, ([0.0, 1.0],))
 
     enc = RES.EncodingResult(P, M, pi; backend=:test)
     C = TO.ModuleCochainComplex([M], MD.PMorphism{K}[]; tmin=0, check=true)
-    enc_complex = RES.EncodedComplexResult(P, C, pi; field=field)
+    enc_complex = RES.EncodedComplexResult(P, C, pi)
     dims_res = RES.CohomologyDimsResult(P, [1, 0], pi; degree=1, field=field)
     res = RES.ResolutionResult(:dummy_resolution; enc=enc, betti=[1, 0], minimality=(checked=true,))
     inv = RES.InvariantResult(dims_res, :restricted_hilbert, Dict((1,) => 1))
@@ -1071,7 +1071,7 @@ end
     bad_enc = RES.EncodingResult(nothing, M, pi; backend=:test)
     @test !RES.check_encoding_result(bad_enc).valid
     @test_throws ArgumentError RES.check_encoding_result(bad_enc; throw=true)
-    bad_enc_complex = RES.EncodedComplexResult(nothing, C, pi; field=field)
+    bad_enc_complex = RES.EncodedComplexResult(nothing, C, pi)
     @test !RES.check_encoded_complex_result(bad_enc_complex).valid
     @test_throws ArgumentError RES.check_encoded_complex_result(bad_enc_complex; throw=true)
 
@@ -1080,14 +1080,14 @@ end
     unrelated_order = FF.FinitePoset(BitMatrix(Matrix{Bool}(I, 2, 2)); check=true)
     for wrong in (Q, unrelated_order)
         @test !RES.check_encoding_result(RES.EncodingResult(wrong, M, pi)).valid
-        @test !RES.check_encoded_complex_result(RES.EncodedComplexResult(wrong, C, pi; field=field)).valid
+        @test !RES.check_encoded_complex_result(RES.EncodedComplexResult(wrong, C, pi)).valid
         @test !RES.check_cohomology_dims_result(RES.CohomologyDimsResult(wrong, zeros(Int, FF.nvertices(wrong)), pi; field=field)).valid
     end
     @test RES.check_encoding_result(RES.EncodingResult(chain_poset(2), M, pi)).valid
     @test RES.check_encoding_result(RES.EncodingResult(A79ScalarOrderPoset(2), M, pi)).valid
     @test RES.check_encoding_result(RES.EncodingResult(P, M, nothing)).valid
     @test RES.check_cohomology_dims_result(RES.CohomologyDimsResult(P, [1, 0], nothing; field=field)).valid
-    @test RES.check_encoded_complex_result(RES.EncodedComplexResult(P, C, nothing; field=field)).valid
+    @test RES.check_encoded_complex_result(RES.EncodedComplexResult(P, C, nothing)).valid
     mismatched_classifier = EC.compile_encoding(Q, pi)
     @test !RES.check_encoding_result(RES.EncodingResult(P, M, mismatched_classifier)).valid
     for dims in ([-1, 0], [1], [0.5, 1.0], reshape([1, 0], 1, 2), nothing)
@@ -1096,9 +1096,7 @@ end
         @test_throws ArgumentError RES.check_cohomology_dims_result(malformed; throw=true)
     end
     other_field = field isa CM.QQField ? CM.F3() : CM.QQField()
-    bad_field = RES.EncodedComplexResult(P, C, pi; field=other_field)
-    @test !RES.check_encoded_complex_result(bad_field).valid
-    @test_throws ArgumentError RES.check_encoded_complex_result(bad_field; throw=true)
+    @test_throws MethodError RES.EncodedComplexResult(P, C, pi; field=other_field)
     for classifier in (:unsupported, EC.compile_encoding(P, :unsupported), A79BrokenBaseEncoding())
         invalid_map = RES.EncodingResult(P, M, classifier)
         report = RES.check_encoding_result(invalid_map)
@@ -1124,12 +1122,12 @@ end
 
 @testset "A79 custom invariant failures preserve the original exception" begin
     P = chain_poset(2)
-    M = MD.PModule(P, [1, 1], Dict((1, 2) => ones(K, 1, 1)); field=field)
+    M = MD.PModule(P, [1, 1], Dict((1, 2) => ones(K, 1, 1)))
     pi = EC.GridEncodingMap(P, ([0.0, 1.0],))
     dims_result = RES.CohomologyDimsResult(P, [1, 1], pi; field=field)
     module_result = RES.EncodingResult(P, M, pi)
     C = TO.ModuleCochainComplex([M], MD.PMorphism{K}[]; tmin=0, check=true)
-    complex_result = RES.EncodedComplexResult(P, C, pi; field=field)
+    complex_result = RES.EncodedComplexResult(P, C, pi)
     positional_only(x) = x
     failure = Ref{Any}(nothing)
     calls = Ref(0)
@@ -1532,7 +1530,7 @@ end
     # in the exact window, even though representative slice geometry rounds.
     P1 = chain_poset(1)
     pi1 = EC.GridEncodingMap(P1, ([-1.0], [-1.0]))
-    E = MD.PModule{K}(P1, [1], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
+    E = MD.PModule{K}(P1, [1], Dict{Tuple{Int,Int},Matrix{K}}())
     Z1 = MD.zero_pmodule(P1; field=field)
     a = big(1)//3
     width = big(1)//big(10)^20
@@ -1592,7 +1590,7 @@ with_fields(FIELDS_FULL) do field
                       case == 2 ? (field == CM.F2() ? 1 : 2) : 0
         @test small_rank(Phi) == center_rank
         F = PLP.PLFringe(PUps, PDowns, raw)
-        B = SD.SyntheticBoxFringe(field, Ups, Downs, Phi)
+        B = SD.SyntheticBoxFringe(Ups, Downs, Phi)
         for backend in (:pl_backend, :pl)
             options = OPT.EncodingOptions(backend=backend, field=field)
             encodings = (TamerOp.encode(Ups, Downs, Phi, options),
@@ -1867,6 +1865,29 @@ end
     @test all(isfinite, (near, AR(big(2)^2000), AR(QQ(1,big(2)^2000))))
 end
 
+@testset "PModule coefficient inference without edges" begin
+    P = chain_poset(1)
+    untyped = Dict{Tuple{Int,Int},Any}()
+    @test_throws ArgumentError MD.PModule(P, [2], untyped)
+    Q = chain_poset(3)
+    mixed = Dict{Tuple{Int,Int},Any}((1,2) => CM.eye(CM.F2(), 1), (2,3) => CM.eye(CM.F3(), 1))
+    @test_throws ArgumentError MD.PModule(Q, [1, 1, 1], mixed)
+    mixed[(2,3)] = sparse(CM.eye(CM.F2(), 1))
+    @test MD.PModule(Q, [1, 1, 1], mixed).field == CM.F2()
+    for F in FIELDS_FULL
+        K = CM.coeff_type(F)
+        edges = Dict{Tuple{Int,Int},Matrix{K}}()
+        M = MD.PModule(P, [2], edges)
+        @test M.field == F
+        @test MD.PModule(P, [2], M.edge_maps).field == F
+        @test MD.PModule{K}(P, [2], untyped).field == F
+        @test hasproperty(M, :field) && !(:field in fieldnames(typeof(M)))
+        @test FF.field(M) == FF.field(MD.id_morphism(M)) == F
+        @test_throws MethodError MD.PModule(P, [2], edges; field=F)
+        @test_throws MethodError MD.PModule(P, [2], M.edge_maps; field=F)
+    end
+end
+
 @testset "A14 ModuleOptions govern construction and every query path" begin
     for field in FIELDS_FULL
         @testset "ModuleOptions over $(field)" begin
@@ -1883,13 +1904,13 @@ end
                 (3, 4) => c([1 2; 0 1]),
             )
             options = OPT.ModuleOptions(cache=cc)
-            M = MD.PModule{K}(P, fill(2, 4), edges; field=field, opts=options)
+            M = MD.PModule{K}(P, fill(2, 4), edges; opts=options)
             @test P.cache.cover === nothing
             modules = (
                 M,
-                MD.PModule(P, fill(2, 4), edges; field=field, opts=options),
-                MD.PModule{K}(P, fill(2, 4), M.edge_maps; field=field, opts=options),
-                MD.PModule(P, fill(2, 4), M.edge_maps; field=field, opts=options),
+                MD.PModule(P, fill(2, 4), edges; opts=options),
+                MD.PModule{K}(P, fill(2, 4), M.edge_maps; opts=options),
+                MD.PModule(P, fill(2, 4), M.edge_maps; opts=options),
             )
             @test P.cache.cover === nothing
             # The noncommuting cover matrices give C*B*A = [3 5; 1 2].
@@ -1914,21 +1935,21 @@ end
             # invalid module before the constructor's validation is reached.
             wrong_dims = [2, 3, 2, 2]
             for stored in (edges, M.edge_maps)
-                @test_throws ErrorException MD.PModule{K}(P, wrong_dims, stored; field=field)
-                @test_throws ErrorException MD.PModule(P, wrong_dims, stored; field=field)
-                trusted = MD.PModule{K}(P, wrong_dims, stored; field=field,
+                @test_throws ErrorException MD.PModule{K}(P, wrong_dims, stored)
+                @test_throws ErrorException MD.PModule(P, wrong_dims, stored)
+                trusted = MD.PModule{K}(P, wrong_dims, stored;
                     opts=OPT.ModuleOptions(check_sizes=false, cache=cc))
                 @test trusted.dims == wrong_dims
             end
-            @test_throws ArgumentError MD.PModule{K}(P, [2, 2], edges; field=field)
-            @test_throws ArgumentError MD.PModule{K}(P, [2, -1, 2, 2], edges; field=field)
+            @test_throws ArgumentError MD.PModule{K}(P, [2, 2], edges)
+            @test_throws ArgumentError MD.PModule{K}(P, [2, -1, 2, 2], edges)
 
             other_cache = FF._build_cover_cache(chain_poset(4))
             for bad_cache in (:unused, other_cache, CM.SessionCache())
                 bad_options = OPT.ModuleOptions(cache=bad_cache)
-                @test_throws ArgumentError MD.PModule{K}(P, fill(2, 4), edges; field=field, opts=bad_options)
-                @test_throws ArgumentError MD.PModule(P, fill(2, 4), edges; field=field, opts=bad_options)
-                @test_throws ArgumentError MD.PModule{K}(P, fill(2, 4), M.edge_maps; field=field, opts=bad_options)
+                @test_throws ArgumentError MD.PModule{K}(P, fill(2, 4), edges; opts=bad_options)
+                @test_throws ArgumentError MD.PModule(P, fill(2, 4), edges; opts=bad_options)
+                @test_throws ArgumentError MD.PModule{K}(P, fill(2, 4), M.edge_maps; opts=bad_options)
                 @test_throws ArgumentError MD.map_leq(M, 1, 1; opts=bad_options)
                 @test_throws ArgumentError MD.map_leq(M, 1, 4; opts=bad_options)
                 for queries in (Tuple{Int,Int}[], MD.prepare_map_leq_batch(Tuple{Int,Int}[]))

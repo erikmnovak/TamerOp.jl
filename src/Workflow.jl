@@ -592,7 +592,6 @@ end
 
 function flange_presentation(M::PModule{K}, pi::GridEncodingMap) where {K}
     P = M.Q
-    field = M.field
     n = length(pi.coords)
     for ax in pi.coords
         all(x -> x isa Integer || (x isa Real && isinteger(x)), ax) ||
@@ -605,7 +604,7 @@ function flange_presentation(M::PModule{K}, pi::GridEncodingMap) where {K}
     for i in 1:nvertices(P)
         comps[i] = iota0.comps[i] * pi0.comps[i]
     end
-    f = PMorphism{K}(F0, E0, comps)
+    f = PMorphism(F0, E0, comps)
 
     tau = Face(n, falses(n))
     coords = _workflow_poset_vertex_coords(pi.coords)
@@ -662,7 +661,7 @@ function flange_presentation(M::PModule{K}, pi::GridEncodingMap) where {K}
         end
     end
 
-    return Flange{K}(n, flats, injectives, Matrix{K}(Phi); field=field)
+    return Flange{K}(n, flats, injectives, Matrix{K}(Phi))
 end
 
 @inline function _normalize_encoding_output(output::Symbol)
@@ -954,7 +953,7 @@ function encode(d::Serialization.FringeDocument;
     deaths = BitVector[.!b[spec.rows] for b in patterns]
     P = ZnEncoding.SignaturePoset(births, deaths)
     U, D = PLPolyhedra._images_on_P(P, births, deaths, eachindex(d.columns), eachindex(d.rows))
-    H = FringeModule{eltype(d.matrix)}(P, U, D, FringePresentations._fringe_native_matrix(d.matrix); field=d.field)
+    H = FringeModule{eltype(d.matrix)}(P, U, D, FringePresentations._fringe_native_matrix(d.matrix))
     M = pmodule_from_fringe(H)
     pi = _FringeEncodingMap(copy(d.parameters), spec.exprs, Dict(b=>i for (i,b) in enumerate(patterns)))
     compiled = _compile_encoding_cached(P, pi, session_cache)

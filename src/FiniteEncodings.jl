@@ -21,10 +21,11 @@ using ..FringePresentations: UnsupportedFringe, _FiniteGrades, _FiniteRegion,
 using ..ExactReals: AlgebraicReal, _binary_rational, _COORDINATE_POLYNOMIAL_RING,
                     _coordinate_roots, _coordinate_root_data
 import Nemo
+using LinearAlgebra: I
 import ..DataTypes, ..FiniteFringe, ..Modules, ..EncodingCore
 import ..Results, ..Encoding, ..ChangeOfPosets, ..FieldLinAlg, ..ZnEncoding
 import ..PLBackend, ..PLPolyhedra
-using ..CoreModules: QQ, AbstractCoeffField, QQField, coeff_type,
+using ..CoreModules: _CoefficientObject, _coefficient_property, QQ, AbstractCoeffField, QQField, coeff_type,
                      coerce, FpElem, string_to_rational
 using ..FiniteFringe: AbstractPoset, FinitePoset, ProductOfChainsPoset, GridPoset, leq_matrix
 import ..FiniteFringe: nvertices, field

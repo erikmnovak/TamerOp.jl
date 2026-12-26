@@ -91,7 +91,7 @@ end
         Q=FF.GridPoset(([1,2],))
         modules=MD.PModule{K}[]
         for a in 0:1,b in 0:1, entry in 0:((a*b==0) ? 0 : p-1)
-            push!(modules,MD.PModule{K}(Q,[a,b],Dict((1,2)=>fill(K(entry),b,a));field))
+            push!(modules,MD.PModule{K}(Q,[a,b],Dict((1,2)=>fill(K(entry),b,a))))
         end
         for M in modules,N in modules,t in ([1,2],[2,2])
             r=IL.find_interleaving(M,N,t)
@@ -108,7 +108,7 @@ end
         for entries in Iterators.product(ntuple(_->0:p-1,4)...)
             entries[1]*entries[4]%p==entries[2]*entries[3]%p || continue
             maps=Dict(e=>fill(K(entries[j]),1,1) for (j,e) in enumerate(edges))
-            M=MD.PModule{K}(Q,ones(Int,4),maps;field)
+            M=MD.PModule{K}(Q,ones(Int,4),maps)
             MD.check_module_functoriality(M).valid && push!(modules,M)
         end
         rng=MersenneTwister(53)
@@ -125,8 +125,8 @@ end
     for field in (CM.QQField(),CM.F2(),CM.F3())
         K=CM.coeff_type(field);Q=FF.GridPoset(([1,2,3],))
         A=K[1 1;0 1];B=K[1 0;1 1]
-        M=MD.PModule{K}(Q,[2,2,2],Dict((1,2)=>A,(2,3)=>B);field)
-        N=MD.PModule{K}(Q,[2,2,2],Dict((1,2)=>B,(2,3)=>A);field)
+        M=MD.PModule{K}(Q,[2,2,2],Dict((1,2)=>A,(2,3)=>B))
+        N=MD.PModule{K}(Q,[2,2,2],Dict((1,2)=>B,(2,3)=>A))
         problem=IL.interleaving_problem(M,N,[1,2,3])
         r=IL.find_interleaving(problem)
         @test r.status===:interleaved
@@ -157,8 +157,8 @@ end
     # in characteristic two (trace obstruction disappears), but no isomorphism
     # exists. Exhaustive search must still certify nonexistence.
     Q=FF.GridPoset(([1],));K=CM.coeff_type(CM.F2())
-    M=MD.PModule{K}(Q,[1],Dict{Tuple{Int,Int},Matrix{K}}();field=CM.F2())
-    N=MD.PModule{K}(Q,[3],Dict{Tuple{Int,Int},Matrix{K}}();field=CM.F2())
+    M=MD.PModule{K}(Q,[1],Dict{Tuple{Int,Int},Matrix{K}}())
+    N=MD.PModule{K}(Q,[3],Dict{Tuple{Int,Int},Matrix{K}}())
     r=IL.find_interleaving(M,N,[1])
     @test r.status===:not_interleaved
     @test r.reason===:exhaustive_finite_field
@@ -183,7 +183,7 @@ end
     @test !report.valid && isempty(report.forward_failures) && report.reverse_failures==[1]
     # Inverse vertex matrices can still fail naturality.
     Q=FF.GridPoset(([1,2],))
-    M=MD.PModule{QQ}(Q,[1,1],Dict((1,2)=>ones(QQ,1,1));field=CM.QQField())
+    M=MD.PModule{QQ}(Q,[1,1],Dict((1,2)=>ones(QQ,1,1)))
     p=IL.interleaving_problem(M,M,[1,2])
     f=MD.PMorphism(p.sources[1],p.targets[1],[ones(QQ,1,1),fill(QQ(2),1,1)])
     g=MD.PMorphism(p.sources[2],p.targets[2],[ones(QQ,1,1),fill(QQ(1//2),1,1)])
@@ -194,9 +194,9 @@ end
     for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101))
         K=CM.coeff_type(field)
         maps=Dict((1,4)=>reshape(K[1,0],2,1),(2,4)=>reshape(K[0,1],2,1),(3,4)=>reshape(K[1,1],2,1))
-        M=MD.PModule{K}(Q,[1,1,1,2],maps;field)
+        M=MD.PModule{K}(Q,[1,1,1,2],maps)
         U=K[1 1;0 1]
-        N=MD.PModule{K}(Q,[1,1,1,2],Dict(e=>U*A for (e,A) in maps);field)
+        N=MD.PModule{K}(Q,[1,1,1,2],Dict(e=>U*A for (e,A) in maps))
         r=IL.find_interleaving(M,N,collect(1:4))
         @test r.status===:interleaved
         @test IL.check_interleaving(r.certificate).valid
@@ -206,8 +206,8 @@ end
     Q=FF.GridPoset(([1,2,3],))
     for field in (CM.QQField(),CM.F2(),CM.F3())
         K=CM.coeff_type(field)
-        M=MD.PModule{K}(Q,[1,1,1],Dict((1,2)=>ones(K,1,1),(2,3)=>ones(K,1,1));field)
-        N=MD.PModule{K}(Q,[1,2,1],Dict((1,2)=>reshape(K[1,0],2,1),(2,3)=>reshape(K[1,0],1,2));field)
+        M=MD.PModule{K}(Q,[1,1,1],Dict((1,2)=>ones(K,1,1),(2,3)=>ones(K,1,1)))
+        N=MD.PModule{K}(Q,[1,2,1],Dict((1,2)=>reshape(K[1,0],2,1),(2,3)=>reshape(K[1,0],1,2)))
         t=[2,3,3]
         r=IL.find_interleaving(M,N,t)
         @test r.hom_dimensions==(2,1)
@@ -239,18 +239,18 @@ end
     @test_throws ArgumentError IL.interleaving_problem(M,N,1;budget=IL.InterleavingBudget(max_vertices=2))
     @test_throws ArgumentError IL.find_interleaving(_il_constant(2),_il_constant(2),0;budget=IL.InterleavingBudget(max_hom_variables=1))
     @test_throws ArgumentError IL.find_interleaving(_il_constant(2),_il_constant(2),0;budget=IL.InterleavingBudget(max_matrix_entries=1))
-    Q=FF.GridPoset(([1,2],));A=MD.PModule{QQ}(Q,[1,1],Dict((1,2)=>ones(QQ,1,1));field=CM.QQField())
+    Q=FF.GridPoset(([1,2],));A=MD.PModule{QQ}(Q,[1,1],Dict((1,2)=>ones(QQ,1,1)))
     @test_throws ArgumentError IL.interleaving_problem(A,A,[2,1])
     @test_throws ArgumentError IL.interleaving_problem(A,A,[2,3])
     @test_throws ArgumentError IL.interleaving_problem(A,A,[1])
     @test_throws ArgumentError IL.RectilinearModule(([0],),[1,1,1],Dict((1,2)=>ones(1,1),(2,3)=>ones(1,1)))
     Q=FF.GridPoset(([1,2],[1,2]));K=QQ
-    A=MD.PModule{K}(Q,ones(Int,4),Dict(e=>ones(K,1,1) for e in FF.cover_edges(Q));field=CM.QQField())
+    A=MD.PModule{K}(Q,ones(Int,4),Dict(e=>ones(K,1,1) for e in FF.cover_edges(Q)))
     @test_throws ArgumentError IL.interleaving_problem(A,A,[2,2,3,4])
     Q=FF.FinitePoset(falses(0,0))
     for field in (CM.QQField(),CM.F2(),CM.F3())
         K=CM.coeff_type(field)
-        A=MD.PModule{K}(Q,Int[],Dict{Tuple{Int,Int},Matrix{K}}();field)
+        A=MD.PModule{K}(Q,Int[],Dict{Tuple{Int,Int},Matrix{K}}())
         @test IL.find_interleaving(A,A,Int[]).status===:interleaved
     end
     @test TamerOp.find_interleaving===IL.find_interleaving
@@ -267,7 +267,7 @@ end
     end
     @test IL.find_interleaving(A,A,[1,0]).status===:interleaved
     @test IL.provenance(IL.parameter_shift(A,[1,0])).origin.translation==(1,0)
-    Q=FF.GridPoset(([0,2],));B=MD.PModule{QQ}(Q,[1,0],Dict((1,2)=>zeros(QQ,0,1));field=CM.QQField())
+    Q=FF.GridPoset(([0,2],));B=MD.PModule{QQ}(Q,[1,0],Dict((1,2)=>zeros(QQ,0,1)))
     grid=EC.GridEncodingMap(Q,([0,2],))
     @test_throws ArgumentError IL.ambient_module(B,grid)
     A=IL.ambient_module(B,grid;extension=:zero_below)
@@ -287,7 +287,7 @@ end
     @test IL.find_interleaving(point,_il_constant(0),1//100).status===:interleaved
     # Native lattice encoding adapter, including its upper death+1 cut.
     tau=FZ.face(1,[false])
-    flange=FZ.Flange{QQ}(1,[FZ.IndFlat(tau,[0])],[FZ.IndInj(tau,[2])],ones(QQ,1,1);field=CM.QQField())
+    flange=FZ.Flange{QQ}(1,[FZ.IndFlat(tau,[0])],[FZ.IndInj(tau,[2])],ones(QQ,1,1))
     encz=TO.encode(flange)
     lattice=IL.ambient_module(encz)
     @test IL.provenance(lattice).domain===:integer

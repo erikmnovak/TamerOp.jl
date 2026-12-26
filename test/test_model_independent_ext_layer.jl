@@ -43,7 +43,7 @@ if !isdefined(@__MODULE__, :one_by_one_fringe)
         K = CM.coeff_type(field)
         phi = spzeros(K, 1, 1)
         phi[1, 1] = CM.coerce(field, 1)
-        return FF.FringeModule{K}(P, [U], [D], phi; field=field)
+        return FF.FringeModule{K}(P, [U], [D], phi)
     end
 end
 
@@ -120,7 +120,7 @@ function direct_sum(mods::AbstractVector{<:MD.PModule{K}}) where {K}
         edge_maps[(u, v)] = B
     end
 
-    return MD.PModule{K}(Q, dims, edge_maps; field=field)
+    return MD.PModule{K}(Q, dims, edge_maps)
 end
 
 """
@@ -269,7 +269,7 @@ end
     les = DF.ExtLongExactSequenceFirst(S2, I12, S1, S2, i, p, df0)
 
     # Connecting map delta: Ext^0(S2,S2) -> Ext^1(S1,S2) should be nonzero (rank 1).
-    @test FL.rank(field, les.delta[1]) == 1
+    @test FL.rank(les.delta[1]) == 1
     @test size(les.delta[1]) == (DF.dim(les.EC, 1), DF.dim(les.EA, 0))
 end
 

@@ -5,9 +5,8 @@ compact algebraic data. `presentation_module` and `presentation_map` explicitly
 materialize stalks. On products of at most two chains, `betti_table` also uses
 computed second Betti labels; higher-dimensional bases use general resolutions.
 """
-struct H0Presentation{K,F<:AbstractCoeffField,P<:AbstractPoset}
+struct H0Presentation{K,P<:AbstractPoset} <: _CoefficientObject{K}
     poset::P
-    field::F
     generators::Vector{Int}
     relations::Vector{Int}
     edges::Vector{NTuple{2,Int}}
@@ -84,7 +83,7 @@ function h0_presentation(P::AbstractPoset; vertex_grades,edges,edge_grades,
         append!(rows,(u,v)); append!(cols,(j,j)); append!(values,(-one(K),one(K)))
     end
     matrix=sparse(rows,cols,values,length(roots),length(kept))
-    return H0Presentation(P,field,vg[roots],grades[kept],reduced[kept],matrix,second,
+    return H0Presentation(P,vg[roots],grades[kept],reduced[kept],matrix,second,
         S===nothing ? nothing : SparseMatrixCSC{K,Int}(S),roots,images,vg,es,eg,
         sweep ? :bigraded_forest : :poset_graph)
 end
@@ -100,7 +99,7 @@ function _h0_projective(P,labels,field)
         maps[u,v]=sparse([positions[g] for g in active[u]],collect(eachindex(active[u])),
                           fill(one(K),length(active[u])),length(active[v]),length(active[u]))
     end
-    return PModule{K}(P,length.(active),maps;field),active
+    return PModule{K}(P,length.(active),maps),active
 end
 function presentation_map(p::H0Presentation{K}) where {K}
     P0,a0=_h0_projective(p.poset,p.generators,p.field)
@@ -131,7 +130,7 @@ function _h0_component_module(p::H0Presentation{K}) where {K}
         maps[u,v]=sparse(components[v][reps],collect(eachindex(reps)),
             fill(one(K),length(reps)),length(representatives[v]),length(reps))
     end
-    return PModule{K}(P,length.(representatives),maps;field=p.field),projections
+    return PModule{K}(P,length.(representatives),maps),projections
 end
 presentation_module(p::H0Presentation)=first(_h0_component_module(p))
 
@@ -246,7 +245,7 @@ function check_h0_presentation(p::H0Presentation;throw::Bool=false)
                 i=p.syzygies.rowval[k]
                 leq(P,p.relations[i],p.second[j]) && p.relations[i]!=p.second[j] || error("nonminimal or ungraded syzygy")
             end
-            FieldLinAlg.rank(p.field,p.syzygies)==length(p.second) || error("dependent syzygies")
+            FieldLinAlg.rank(p.syzygies)==length(p.second) || error("dependent syzygies")
         end
     catch err
         err isa InterruptException && rethrow()

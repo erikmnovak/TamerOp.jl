@@ -95,7 +95,7 @@ function _koszul_betti(M::PModule{K}, stencil::_BettiStencil, ids::Vector{Int}, 
         differential = sparse(rows, cols, vals, totals[d], totals[d+1])
         check && !Modules._coefficient_product_zero(previous, differential) &&
             throw(ArgumentError("betti_table: local structure maps do not form a Koszul complex"))
-        ranks[d+1] = FieldLinAlg.rank(M.field, differential)
+        ranks[d+1] = FieldLinAlg.rank(differential)
         previous = differential
     end
     result = zeros(Int, maxlen + 1)

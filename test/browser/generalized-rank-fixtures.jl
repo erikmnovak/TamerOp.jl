@@ -5,7 +5,7 @@ function _region_browser_fixture(;worm=false)
     supports=[collect(1:9),[2,3,5,6],[4,5,7,8]]
     active=[findall(s->q in s,supports) for q in 1:9]
     maps=Dict(e=>QQ[i==j for i in active[e[2]],j in active[e[1]]] for e in FF.cover_edges(P))
-    module_=MD.PModule{QQ}(P,length.(active),maps;field=TamerOp.CoreModules.QQField())
+    module_=MD.PModule{QQ}(P,length.(active),maps)
     enc=TamerOp.EncodingResult(P,module_,EC.GridEncodingMap(P,([0,2,4],[0,3,6])))
     worm ? V.generalized_rank_session(enc;center=(3,4),width=1,levels=(1,2,3),lengths=(1,2,3)) :
         V.generalized_rank_session(enc;vertices=2:8,boundary=true)

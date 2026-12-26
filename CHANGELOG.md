@@ -11,6 +11,53 @@ cannot be opened in this version. Rebuild them from the original data
 with the intended exact coefficients. Real filtration values and grading
 coordinates remain supported.
 
+Exact linear algebra now reads the field from the matrix element type.
+Use `FieldLinAlg.rank(A)` and `FieldLinAlg.solve_particular(A, B)` without
+a field argument. Both matrices in a solve must use the same coefficient
+type, either `CoreModules.QQ` or `CoreModules.FpElem{p}` for the same
+prime `p`. The `backend` keyword selects an algorithm within that field.
+Convert floating point inputs explicitly before computing an exact rank.
+
+Use `FieldLinAlg.rank(A)` for all rank queries. It replaces
+`FieldLinAlg.rank_dim(A)` and accepts the same options for rational
+certificates. With `backend=:modular`, a reduction of full rank proves
+the rational rank. If no probe proves full rank, exact elimination
+determines the answer. Use `backend=:exact` to skip probes. Operations
+that cannot use a requested backend now reject it.
+
+`Modules.PModule`, `FiniteFringe.FringeModule`, `FlangeZn.Flange` and
+complexes derive their field from their coefficients. Omit the `field`
+argument when constructing them from typed maps. A typed collection
+determines the field even when empty. The property `M.field` still reports
+the field. Given `F = CoreModules.F3()`, use
+`Modules.zero_pmodule(P; field=F)` to choose a field when no maps are
+supplied, or `Modules.change_field(M, F)` to convert an existing module.
+
+Zigzag constructors infer the field from rational or prime field matrices.
+For integer incidence matrices they still default to the field with two
+elements.
+
+`FiniteFringe.one_by_one_fringe` now keeps the field of a prime field
+element. An ordinary integer still gives a rational presentation by
+default. Pass `field` to choose how to interpret the scalar.
+
+### Spectral sequences and quotient coordinates
+
+`page_terms_dict` and `page_dims_dict` now include the same bidegrees by
+default. Both omit terms of dimension zero. Pass `nonzero_only=false` to
+either function for the entire window. This also affects
+`spectral_sequence(DC; output=:terms)`.
+
+`term` now rejects nonpositive page numbers and unknown symbols before
+constructing a page. Use a positive integer, `:inf` or `:infty`. For Tor,
+`page(tss, r)[a, b]` now returns the dimension at homological bidegree
+`(a, b)`, including when either index is zero.
+
+Quotient coordinates over prime fields now use the same boundary relations
+as rational coordinates. Requesting coordinates no longer constructs a
+complete basis. Filtration steps share their image bases, and the limit
+page still constructs explicit quotient terms only when requested.
+
 ### From a `.fringe` presentation to a `.fenc` encoding
 
 TamerOp now reads, checks and writes [Fringe presentations](FRINGE.md)

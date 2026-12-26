@@ -260,7 +260,6 @@ function _comparison_rank(c::ComparisonCase,prepared,probes,domain,i,j;retain=fa
         ordered &= _inspection_parameter_relation(pi,_visual_point(p),_visual_point(q)) in (:equal,:comparable)
     end
     ordered || return merge(missing,(;status=:unordered))
-    field=_comparison_field(c)
     # Identity/zero dimensions answer the cheap paths without matrix requests.
     if !retain && (a==b || prepared.dims[i]==0 || prepared.dims[j]==0)
         return (;value=a==b ? prepared.dims[i] : 0,status=:defined,matrix=nothing)
@@ -272,7 +271,7 @@ function _comparison_rank(c::ComparisonCase,prepared,probes,domain,i,j;retain=fa
     A=Modules.structure_map(M;source=a,target=b)
     # Retaining the identity's matrix must not change the structural rank
     # already reported by the dimension-only path.
-    value=a==b ? prepared.dims[i] : isempty(A) ? 0 : FieldLinAlg.rank(field,A)
+    value=a==b ? prepared.dims[i] : isempty(A) ? 0 : FieldLinAlg.rank(A)
     (;value,status=:defined,matrix=copy(A))
 end
 

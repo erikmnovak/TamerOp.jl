@@ -4,8 +4,7 @@
 function _a100_export_module()
     P = TamerOp.FiniteFringe.FinitePoset(Bool[1 1; 0 1])
     return TamerOp.Modules.PModule{TamerOp.QQ}(P, [1, 2],
-        Dict((1, 2)=>reshape(TamerOp.QQ[1, 0], 2, 1));
-        field=TamerOp.CoreModules.QQField())
+        Dict((1, 2)=>reshape(TamerOp.QQ[1, 0], 2, 1)))
 end
 
 @testset "A100 reopened checked correspondence renders without runtime source objects" begin

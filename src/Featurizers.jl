@@ -1,10 +1,8 @@
-# =============================================================================
-# Featurizers.jl
-#
-# Featurizer specs, batch APIs, feature IO, and experiment runner for Workflow.
-# This module is a sibling of Workflow.
-# =============================================================================
+"""
+    Featurizers
 
+Feature specifications, transforms, tables and experiments on encoded modules.
+"""
 module Featurizers
 
 using LinearAlgebra
@@ -59,12 +57,10 @@ using ..FiniteFringe: AbstractPoset, FinitePoset, GridPoset, ProductOfChainsPose
                       poset_equal_opposite
 using ..DerivedFunctors
 using ..Invariants
-using ..InvariantCore: RankQueryCache
+using ..InvariantCore: RankQueryCache, PackedBarcode
 import ..SliceInvariants
-using ..SliceInvariants: CompiledSlicePlan, SlicePlanCache, SliceBarcodesTask,
-                         PersistenceImage1D
-using ..Fibered2D: ProjectedArrangement, ProjectedBarcodeCache, FiberedBarcodeCache2D,
-                   PackedBarcodeGrid, PackedBarcode, PackedIndexBarcode, PackedFloatBarcode
+using ..SliceInvariants: CompiledSlicePlan, SlicePlanCache, PersistenceImage1D
+using ..Fibered2D: ProjectedArrangement, ProjectedBarcodeCache, FiberedBarcodeCache2D
 using ..MultiparameterImages: MPPDecomposition, MPLandscape, MPPImage
 using ..SignedMeasures: PointSignedMeasure, RectSignedBarcode, Rect
 import ..SignedMeasures
@@ -263,7 +259,9 @@ const _InvariantCacheHandle = Union{
 """
     LandscapeSpec
 
-Typed spec for slice-based landscape vectorization.
+Evaluate a persistence landscape on each slice. With `aggregate=:stack`,
+columns run through directions, then offsets. Each slice contributes the
+values at all times for the first landscape layer, then the second, and so on.
 """
 struct LandscapeSpec <: AbstractFeaturizerSpec
     directions::_QueryVectors
@@ -287,7 +285,8 @@ end
 """
     PersistenceImageSpec
 
-Typed spec for slice-based persistence-image vectorization.
+Compute a persistence image on each slice. With `aggregate=:stack`, columns
+run through directions, then offsets. Within each image, x varies fastest.
 """
 struct PersistenceImageSpec <: AbstractFeaturizerSpec
     directions::_QueryVectors
@@ -373,14 +372,13 @@ end
 """
     BarcodeTopKSpec
 
-Canonical raw-barcode featurizer for slice/fibered families.
+Count the intervals in each barcode and retain the `k` longest. Break ties
+by earlier birth, then earlier death. Each slice contributes the count and
+`k` triples of presence, birth and persistence. Missing triples contain zeros.
 
-Policy:
-- per slice, sort intervals by persistence descending, then birth ascending, then death ascending,
-- keep the top `k`,
-- encode `[count, present_1, birth_1, persistence_1, ..., present_k, birth_k, persistence_k]`,
-- missing slots are padded with zeros,
-- `source` selects only the barcode backend (`:slice` or `:fibered`); feature semantics stay the same.
+Choose sampled barcodes with `source=:slice` or fibered barcodes with
+`source=:fibered`. With `aggregate=:stack`, each direction contributes its
+slices in offset order.
 """
 struct BarcodeTopKSpec <: AbstractFeaturizerSpec
     directions::_QueryVectors
@@ -406,7 +404,8 @@ end
 """
     SlicedBarcodeSpec
 
-Typed spec for slice-barcode derived features (summary/entropy).
+Compute a summary or entropy for each slice barcode. With `aggregate=:stack`,
+columns run through directions, then offsets, then the selected statistics.
 """
 struct SlicedBarcodeSpec{S<:Tuple} <: AbstractFeaturizerSpec
     directions::_QueryVectors
@@ -434,12 +433,13 @@ end
 """
     BarcodeSummarySpec
 
-Canonical fixed-field barcode-summary featurizer for slice/fibered families.
+Summarize each sampled (`source=:slice`) or fibered (`source=:fibered`)
+barcode. By default, `fields` selects the interval count, total, mean and
+maximum persistence, and entropy.
 
-Policy:
-- default summary fields are `(:count, :sum_persistence, :mean_persistence, :max_persistence, :entropy)`,
-- aggregation across many barcodes uses the same `:mean` / `:sum` / `:stack` contract as slice featurizers,
-- `source` switches only the barcode backend (`:slice` or `:fibered`).
+Use `aggregate=:mean` or `:sum` to combine slices with their weights.
+With `aggregate=:stack`, columns run through directions, then offsets,
+then the entries of `fields` in the supplied order.
 """
 struct BarcodeSummarySpec{S<:Tuple} <: AbstractFeaturizerSpec
     directions::_QueryVectors
@@ -3735,23 +3735,6 @@ CompositeSpec(specs::Tuple; namespacing::Bool=true) = CompositeSpec{typeof(specs
     return foldl(Base.Checked.checked_mul, counts; init=1)
 end
 
-@inline _slice_feature_count(spec, per_slice::Int) = spec.aggregate == :stack ?
-    _feature_count_product(per_slice, length(spec.directions), length(spec.offsets)) : per_slice
-
-function _slice_feature_names(prefix::String, per_slice::Int, nd::Int, no::Int, aggregate::Symbol)
-    if aggregate == :stack
-        out = Vector{Symbol}(undef, per_slice * nd * no)
-        idx = 1
-        for i in 1:nd, j in 1:no, k in 1:per_slice
-            out[idx] = Symbol(prefix * "__d$(i)_o$(j)_f$(k)")
-            idx += 1
-        end
-        return out
-    else
-        return [Symbol(prefix * "__f$(k)") for k in 1:per_slice]
-    end
-end
-
 feature_axes(::AbstractFeaturizerSpec) = NamedTuple()
 
 @inline _copy_vecvec(xs::_QueryVectors) = [copy(v) for v in xs]
@@ -3762,45 +3745,7 @@ function _axis_namedtuple(axes::NTuple{N,AbstractVector}, prefix::String="axis")
     return NamedTuple{names}(vals)
 end
 
-function feature_axes(spec::LandscapeSpec)
-    base = (k=collect(1:spec.kmax), t=copy(spec.tgrid))
-    if spec.aggregate == :stack
-        return (direction=collect(1:length(spec.directions)),
-                offset=collect(1:length(spec.offsets)),
-                base...)
-    end
-    return (aggregate=spec.aggregate,
-            base...,
-            directions=_copy_vecvec(spec.directions),
-            offsets=_copy_vecvec(spec.offsets))
-end
-
-feature_names(spec::LandscapeSpec) =
-    _slice_feature_names("landscape", spec.kmax * length(spec.tgrid),
-                         length(spec.directions), length(spec.offsets), spec.aggregate)
-
-nfeatures(spec::LandscapeSpec) =
-    _slice_feature_count(spec, _feature_count_product(spec.kmax, length(spec.tgrid)))
-
-function feature_axes(spec::PersistenceImageSpec)
-    base = (x=copy(spec.xgrid), y=copy(spec.ygrid))
-    if spec.aggregate == :stack
-        return (direction=collect(1:length(spec.directions)),
-                offset=collect(1:length(spec.offsets)),
-                base...)
-    end
-    return (aggregate=spec.aggregate,
-            base...,
-            directions=_copy_vecvec(spec.directions),
-            offsets=_copy_vecvec(spec.offsets))
-end
-
-feature_names(spec::PersistenceImageSpec) =
-    _slice_feature_names("persistence_image", length(spec.xgrid) * length(spec.ygrid),
-                         length(spec.directions), length(spec.offsets), spec.aggregate)
-
-nfeatures(spec::PersistenceImageSpec) =
-    _slice_feature_count(spec, _feature_count_product(length(spec.xgrid), length(spec.ygrid)))
+include("featurizers/slice_layout.jl")
 
 function feature_axes(spec::MPLandscapeSpec)
     return (
@@ -3857,123 +3802,6 @@ feature_names(spec::RestrictedHilbertSpec) =
     [Symbol("restricted_hilbert__p$(p)") for p in 1:spec.nvertices]
 
 nfeatures(spec::RestrictedHilbertSpec) = _feature_count_product(spec.nvertices)
-
-@inline function _barcode_topk_field_labels(k::Int)
-    out = Symbol[:count]
-    for i in 1:k
-        push!(out, Symbol("present_$(i)"))
-        push!(out, Symbol("birth_$(i)"))
-        push!(out, Symbol("persistence_$(i)"))
-    end
-    return out
-end
-
-function feature_axes(spec::BarcodeTopKSpec)
-    fields = _barcode_topk_field_labels(spec.k)
-    if spec.aggregate == :stack
-        return (direction=collect(1:length(spec.directions)),
-                offset=collect(1:length(spec.offsets)),
-                field=fields,
-                source=spec.source)
-    end
-    return (aggregate=spec.aggregate,
-            field=fields,
-            source=spec.source,
-            directions=_copy_vecvec(spec.directions),
-            offsets=_copy_vecvec(spec.offsets))
-end
-
-function feature_names(spec::BarcodeTopKSpec)
-    base = _barcode_topk_field_labels(spec.k)
-    if spec.aggregate == :stack
-        out = Vector{Symbol}(undef, length(spec.directions) * length(spec.offsets) * length(base))
-        idx = 1
-        for i in 1:length(spec.directions), j in 1:length(spec.offsets), fld in base
-            out[idx] = Symbol("barcode_topk__d$(i)_o$(j)__" * String(fld))
-            idx += 1
-        end
-        return out
-    end
-    return [Symbol("barcode_topk__" * String(fld)) for fld in base]
-end
-
-nfeatures(spec::BarcodeTopKSpec) =
-    _slice_feature_count(spec, Base.Checked.checked_add(1, _feature_count_product(3, spec.k)))
-
-@inline function _sliced_stat_axis(spec::SlicedBarcodeSpec)
-    if spec.featurizer == :summary
-        return Tuple(Symbol(s) for s in spec.summary_fields)
-    elseif spec.featurizer == :entropy
-        return (:entropy,)
-    end
-    return ()
-end
-
-function feature_axes(spec::SlicedBarcodeSpec)
-    stats = _sliced_stat_axis(spec)
-    if spec.aggregate == :stack
-        return (direction=collect(1:length(spec.directions)),
-                offset=collect(1:length(spec.offsets)),
-                stat=stats)
-    end
-    return (aggregate=spec.aggregate,
-            stat=stats,
-            directions=_copy_vecvec(spec.directions),
-            offsets=_copy_vecvec(spec.offsets))
-end
-
-function feature_names(spec::SlicedBarcodeSpec)
-    base = if spec.featurizer == :summary
-        length(spec.summary_fields)
-    elseif spec.featurizer == :entropy
-        1
-    else
-        throw(ArgumentError("SlicedBarcodeSpec supports featurizer=:summary or :entropy"))
-    end
-    return _slice_feature_names("sliced_barcode", base,
-                                length(spec.directions), length(spec.offsets), spec.aggregate)
-end
-
-function nfeatures(spec::SlicedBarcodeSpec)
-    per_slice = if spec.featurizer == :summary
-        length(spec.summary_fields)
-    elseif spec.featurizer == :entropy
-        1
-    else
-        throw(ArgumentError("SlicedBarcodeSpec supports featurizer=:summary or :entropy"))
-    end
-    return _slice_feature_count(spec, per_slice)
-end
-
-function feature_axes(spec::BarcodeSummarySpec)
-    if spec.aggregate == :stack
-        return (direction=collect(1:length(spec.directions)),
-                offset=collect(1:length(spec.offsets)),
-                field=collect(spec.fields),
-                source=spec.source)
-    end
-    return (aggregate=spec.aggregate,
-            field=collect(spec.fields),
-            source=spec.source,
-            directions=_copy_vecvec(spec.directions),
-            offsets=_copy_vecvec(spec.offsets))
-end
-
-function feature_names(spec::BarcodeSummarySpec)
-    base = [Symbol("barcode_summary__" * String(fld)) for fld in spec.fields]
-    if spec.aggregate == :stack
-        out = Vector{Symbol}(undef, length(spec.directions) * length(spec.offsets) * length(base))
-        idx = 1
-        for i in 1:length(spec.directions), j in 1:length(spec.offsets), fld in base
-            out[idx] = Symbol(String(fld) * "__d$(i)_o$(j)")
-            idx += 1
-        end
-        return out
-    end
-    return base
-end
-
-nfeatures(spec::BarcodeSummarySpec) = _slice_feature_count(spec, length(spec.fields))
 
 @inline function _point_measure_slot_fields(ndims::Int)
     out = Symbol[]
@@ -4815,89 +4643,7 @@ function build_cache(M::PModule{K,F,MatT},
     return c
 end
 
-@inline function _slice_compile_kwargs(spec::Union{LandscapeSpec,MPLandscapeSpec,BarcodeTopKSpec,BarcodeSummarySpec},
-                                       opts0::InvariantOptions,
-                                       threads0::Bool)
-    return (
-        directions=spec.directions,
-        offsets=spec.offsets,
-        offset_weights=spec.offset_weights,
-        normalize_weights=spec.normalize_weights,
-        tmin=spec.tmin,
-        tmax=spec.tmax,
-        nsteps=spec.nsteps,
-        drop_unknown=spec.drop_unknown,
-        dedup=spec.dedup,
-        normalize_dirs=spec.normalize_dirs,
-        direction_weight=spec.direction_weight,
-        threads=threads0,
-    )
-end
-
-@inline function _slice_compile_kwargs(spec::PersistenceImageSpec, opts0::InvariantOptions, threads0::Bool)
-    return (
-        directions=spec.directions,
-        offsets=spec.offsets,
-        offset_weights=spec.offset_weights,
-        normalize_weights=spec.normalize_weights,
-        tmin=spec.tmin,
-        tmax=spec.tmax,
-        nsteps=spec.nsteps,
-        drop_unknown=spec.drop_unknown,
-        dedup=spec.dedup,
-        normalize_dirs=spec.normalize_dirs,
-        direction_weight=spec.direction_weight,
-        threads=threads0,
-    )
-end
-
-@inline function _slice_compile_kwargs(spec::SlicedBarcodeSpec, opts0::InvariantOptions, threads0::Bool)
-    return (
-        directions=spec.directions,
-        offsets=spec.offsets,
-        offset_weights=spec.offset_weights,
-        normalize_weights=spec.normalize_weights,
-        tmin=spec.tmin,
-        tmax=spec.tmax,
-        nsteps=spec.nsteps,
-        drop_unknown=spec.drop_unknown,
-        dedup=spec.dedup,
-        normalize_dirs=spec.normalize_dirs,
-        direction_weight=spec.direction_weight,
-        threads=threads0,
-    )
-end
-
-@inline function _slice_compile_opts(spec::Union{LandscapeSpec,PersistenceImageSpec,MPLandscapeSpec,SlicedBarcodeSpec,BarcodeTopKSpec,BarcodeSummarySpec},
-                                     opts0::InvariantOptions)
-    strict0 = opts0.strict === nothing ? spec.strict : opts0.strict
-    box0 = opts0.box
-    if box0 === nothing && spec.tmin === nothing && spec.tmax === nothing
-        box0 = :auto
-    end
-    return InvariantOptions(
-        axes=opts0.axes,
-        axes_policy=opts0.axes_policy,
-        max_axis_len=opts0.max_axis_len,
-        box=box0,
-        threads=opts0.threads,
-        strict=strict0,
-        pl_mode=opts0.pl_mode,
-    )
-end
-
-function _slice_plan_for!(cache::EncodingInvariantCache,
-                          spec::Union{LandscapeSpec,PersistenceImageSpec,MPLandscapeSpec,SlicedBarcodeSpec,BarcodeTopKSpec,BarcodeSummarySpec},
-                          opts0::InvariantOptions,
-                          threads0::Bool)
-    opts_compile = _slice_compile_opts(spec, opts0)
-    kws = _slice_compile_kwargs(spec, opts0, threads0)
-    # Keep geometry-identical slice specs on the same compiled plan.
-    key = _structural_cache_key((opts_compile.box, opts_compile.strict, kws))
-    return get!(cache.slice_plans, key) do
-        Invariants.compile_slices(cache.pi, opts_compile; cache=cache.slice_plan_cache, kws...)
-    end
-end
+include("featurizers/slice_plans.jl")
 
 function _fibered_cache_for!(cache::EncodingInvariantCache,
                              spec::MatchingDistanceBankSpec,
@@ -4916,29 +4662,6 @@ function _fibered_cache_for!(cache::EncodingInvariantCache,
             normalize_dirs=spec.normalize_dirs,
             precompute=precompute,
             threads=threads0)
-    end
-end
-
-function _fibered_cache_for!(cache::EncodingInvariantCache,
-                             spec::Union{LandscapeSpec,PersistenceImageSpec,SlicedBarcodeSpec,BarcodeTopKSpec,BarcodeSummarySpec},
-                             opts0::InvariantOptions,
-                             threads0::Bool,
-                             level::Symbol)
-    pi0 = _unwrap_cache_pi(cache.pi)
-    _supports_fibered_cache(pi0) ||
-        throw(ArgumentError("fibered cache requested for non-2D/non-PL encoding"))
-    precompute = level == :all ? :cells_barcodes : :none
-    key = _structural_cache_key((opts0.box, opts0.strict, spec.normalize_dirs, precompute))
-    return get!(cache.fibered, key) do
-        Invariants.fibered_barcode_cache_2d(
-            cache.M,
-            pi0,
-            opts0;
-            include_axes=true,
-            precompute=precompute,
-            normalize_dirs=spec.normalize_dirs,
-            threads=threads0,
-        )
     end
 end
 
@@ -5093,38 +4816,6 @@ end
 @inline function _prime_cache!(cache::AbstractInvariantCache, spec::AbstractFeaturizerSpec;
                                opts::InvariantOptions=InvariantOptions(),
                                threaded::Bool=true)
-    return cache
-end
-
-function _prime_cache!(cache::EncodingInvariantCache,
-                       spec::Union{LandscapeSpec,PersistenceImageSpec,MPLandscapeSpec,SlicedBarcodeSpec};
-                       opts::InvariantOptions=InvariantOptions(),
-                       threaded::Bool=true)
-    opts0 = _cache_opts(cache, opts)
-    threads0 = _resolve_spec_threads(spec.threads, opts0, _cache_threaded(cache, threaded))
-    lvl = _effective_cache_level(cache.level, spec, cache.pi)
-    if spec isa MPLandscapeSpec
-        _slice_plan_for!(cache, spec, opts0, threads0)
-    elseif lvl == :fibered || lvl == :all
-        _fibered_cache_for!(cache, spec, opts0, threads0, lvl)
-    else
-        _slice_plan_for!(cache, spec, opts0, threads0)
-    end
-    return cache
-end
-
-function _prime_cache!(cache::EncodingInvariantCache,
-                       spec::Union{BarcodeTopKSpec,BarcodeSummarySpec};
-                       opts::InvariantOptions=InvariantOptions(),
-                       threaded::Bool=true)
-    opts0 = _cache_opts(cache, opts)
-    threads0 = _resolve_spec_threads(spec.threads, opts0, _cache_threaded(cache, threaded))
-    lvl = _effective_cache_level(cache.level, spec, cache.pi)
-    if spec.source == :fibered
-        _fibered_cache_for!(cache, spec, opts0, threads0, lvl)
-    elseif lvl != :none
-        _slice_plan_for!(cache, spec, opts0, threads0)
-    end
     return cache
 end
 
@@ -5309,442 +5000,8 @@ function transform(spec::AbstractFeaturizerSpec,
     return transform(spec, _cache_sample(cache); opts=opts, threaded=_cache_threaded(cache, threaded))
 end
 
-function _slice_feature_from_barcode(
-    bc,
-    featurizer;
-    kmax::Int=5,
-    tgrid=nothing,
-    sil_weighting=:persistence,
-    sil_p::Real=1,
-    sil_normalize::Bool=true,
-    xgrid=nothing,
-    ygrid=nothing,
-    img_sigma::Real=1.0,
-    img_coords::Symbol=:birth_persistence,
-    img_weighting=:persistence,
-    img_p::Real=1,
-    img_normalize::Symbol=:none,
-    entropy_normalize::Bool=true,
-    entropy_weighting=:persistence,
-    entropy_p::Real=1,
-    summary_fields=_DEFAULT_CANONICAL_BARCODE_SUMMARY_FIELDS,
-    summary_normalize_entropy::Bool=true,
-)
-    if featurizer == :landscape
-        pl = Invariants.persistence_landscape(bc; kmax=kmax, tgrid=tgrid)
-        return SliceInvariants._landscape_feature_vector(pl)
-    elseif featurizer == :silhouette
-        s = Invariants.persistence_silhouette(
-            bc;
-            tgrid=tgrid,
-            weighting=sil_weighting,
-            p=sil_p,
-            normalize=sil_normalize,
-        )
-        return Float64[s...]
-    elseif featurizer == :image
-        PI = Invariants.persistence_image(
-            bc;
-            xgrid=xgrid,
-            ygrid=ygrid,
-            sigma=img_sigma,
-            coords=img_coords,
-            weighting=img_weighting,
-            p=img_p,
-            normalize=img_normalize,
-        )
-        return SliceInvariants._image_feature_vector(PI)
-    elseif featurizer == :entropy
-        e = Invariants.barcode_entropy(
-            bc;
-            normalize=entropy_normalize,
-            weighting=entropy_weighting,
-            p=entropy_p,
-        )
-        return Float64[float(e)]
-    elseif featurizer == :summary
-        return _canonical_barcode_summary_vector(
-            bc;
-            fields=summary_fields,
-            normalize_entropy=summary_normalize_entropy,
-        )
-    elseif featurizer isa Function
-        return SliceInvariants._as_feature_vector(featurizer(bc))
-    end
-    throw(ArgumentError("unsupported slice featurizer $(featurizer)"))
-end
-
-function _canonical_barcode_summary_vector(
-    bar;
-    fields=_DEFAULT_CANONICAL_BARCODE_SUMMARY_FIELDS,
-    normalize_entropy::Bool=true,
-)
-    nt = Invariants.barcode_summary(bar; normalize_entropy=normalize_entropy)
-    values = (
-        count=Float64(nt.n_intervals),
-        sum_persistence=Float64(nt.total_persistence),
-        mean_persistence=Float64(nt.mean_persistence),
-        max_persistence=Float64(nt.max_persistence),
-        entropy=Float64(nt.entropy),
-    )
-    out = Vector{Float64}(undef, length(fields))
-    @inbounds for i in eachindex(fields)
-        out[i] = getproperty(values, fields[i])
-    end
-    return out
-end
-
-function _slice_features_from_packed_grid(
-    bars::PackedBarcodeGrid,
-    W::AbstractMatrix{Float64};
-    featurizer,
-    aggregate::Symbol,
-    threads::Bool,
-    kmax::Int=5,
-    tgrid=nothing,
-    sil_weighting=:persistence,
-    sil_p::Real=1,
-    sil_normalize::Bool=true,
-    xgrid=nothing,
-    ygrid=nothing,
-    img_sigma::Real=1.0,
-    img_coords::Symbol=:birth_persistence,
-    img_weighting=:persistence,
-    img_p::Real=1,
-    img_normalize::Symbol=:none,
-    entropy_normalize::Bool=true,
-    entropy_weighting=:persistence,
-    entropy_p::Real=1,
-    summary_fields=_DEFAULT_CANONICAL_BARCODE_SUMMARY_FIELDS,
-    summary_normalize_entropy::Bool=true,
-)
-    tg = tgrid
-    if (featurizer == :landscape || featurizer == :silhouette) && tg === nothing
-        tg = SliceInvariants._default_tgrid_from_barcodes(bars; nsteps=401)
-    end
-    if tg !== nothing
-        tg = SliceInvariants._clean_tgrid(tg)
-    end
-
-    xg = xgrid
-    yg = ygrid
-    if featurizer == :image && (xg === nothing || yg === nothing)
-        xg2, yg2 = SliceInvariants._default_image_grids_from_barcodes(
-            bars;
-            img_xgrid=xg,
-            img_ygrid=yg,
-            img_birth_range=nothing,
-            img_pers_range=nothing,
-            img_nbirth=20,
-            img_npers=20,
-        )
-        xg = xg2
-        yg = yg2
-    end
-
-    nd, no = size(bars)
-    feats = Array{Vector{Float64}}(undef, nd, no)
-    if threads && Threads.nthreads() > 1
-        Threads.@threads for idx in 1:(nd * no)
-            local i, j
-            i = div(idx - 1, no) + 1
-            j = (idx - 1) % no + 1
-            feats[i, j] = _slice_feature_from_barcode(
-                bars[i, j],
-                featurizer;
-                kmax=kmax,
-                tgrid=tg,
-                sil_weighting=sil_weighting,
-                sil_p=sil_p,
-                sil_normalize=sil_normalize,
-                xgrid=xg,
-                ygrid=yg,
-                img_sigma=img_sigma,
-                img_coords=img_coords,
-                img_weighting=img_weighting,
-                img_p=img_p,
-                img_normalize=img_normalize,
-                entropy_normalize=entropy_normalize,
-                entropy_weighting=entropy_weighting,
-                entropy_p=entropy_p,
-                summary_fields=summary_fields,
-                summary_normalize_entropy=summary_normalize_entropy,
-            )
-        end
-    else
-        @inbounds for i in 1:nd, j in 1:no
-            feats[i, j] = _slice_feature_from_barcode(
-                bars[i, j],
-                featurizer;
-                kmax=kmax,
-                tgrid=tg,
-                sil_weighting=sil_weighting,
-                sil_p=sil_p,
-                sil_normalize=sil_normalize,
-                xgrid=xg,
-                ygrid=yg,
-                img_sigma=img_sigma,
-                img_coords=img_coords,
-                img_weighting=img_weighting,
-                img_p=img_p,
-                img_normalize=img_normalize,
-                entropy_normalize=entropy_normalize,
-                entropy_weighting=entropy_weighting,
-                entropy_p=entropy_p,
-                summary_fields=summary_fields,
-                summary_normalize_entropy=summary_normalize_entropy,
-            )
-        end
-    end
-    return SliceInvariants._aggregate_feature_vectors(feats, W; aggregate=aggregate, unwrap_scalar=true)
-end
-
-@inline function _barcode_working_window(pb::PackedBarcode,
-                                         window::Union{Nothing,Tuple{Real,Real}})
-    window !== nothing && return window
-    lo = Inf
-    hi = -Inf
-    seen = false
-    @inbounds for p in pb.pairs
-        b = p.b
-        d = p.d
-        if isfinite(b)
-            lo = min(lo, b)
-            hi = max(hi, b)
-            seen = true
-        end
-        if isfinite(d)
-            lo = min(lo, d)
-            hi = max(hi, d)
-            seen = true
-        end
-    end
-    seen || return nothing
-    return (lo, hi)
-end
-
-function _barcode_grid_window(bars::PackedBarcodeGrid,
-                              window::Union{Nothing,Tuple{Real,Real}})
-    window !== nothing && return window
-    lo = Inf
-    hi = -Inf
-    seen = false
-    @inbounds for pb in bars.flat
-        w = _barcode_working_window(pb, nothing)
-        w === nothing && continue
-        lo = min(lo, w[1])
-        hi = max(hi, w[2])
-        seen = true
-    end
-    return seen ? (lo, hi) : nothing
-end
-
-@inline function _clip_barcode_endpoint(x::Real,
-                                        lo::Real,
-                                        hi::Real,
-                                        policy::Symbol)
-    isfinite(x) && return x
-    policy == :clip_to_window || throw(ArgumentError("barcode featurizer requires a finite working window when intervals are unbounded"))
-    return x > 0 ? hi : lo
-end
-
-function _canonical_barcode_entries(pb::PackedBarcode{T},
-                                    window::Union{Nothing,Tuple{Real,Real}},
-                                    infinite_policy::Symbol) where {T}
-    work = _barcode_working_window(pb, window)
-    if infinite_policy == :clip_to_window && work === nothing
-        throw(ArgumentError("barcode featurizer requires a finite working window to clip unbounded intervals"))
-    end
-    lo = work === nothing ? 0.0 : work[1]
-    hi = work === nothing ? 0.0 : work[2]
-    exact_endpoints = T <: Union{Integer,Rational,AlgebraicReal} ||
-        lo isa Union{Rational,AlgebraicReal} || hi isa Union{Rational,AlgebraicReal}
-    C = exact_endpoints ? AlgebraicReal : promote_type(T, typeof(lo), typeof(hi), Float64)
-    lo, hi = C(lo), C(hi)
-    entries = Vector{Tuple{C,C,C,Float64}}()
-    count = 0
-    total_persistence = 0.0
-    max_persistence = 0.0
-    weighted_log = 0.0
-    weight_total = 0.0
-
-    # Canonical policy: clip or reject unbounded endpoints first, then rank
-    # intervals by persistence desc / birth asc / death asc on the normalized
-    # finite representatives.
-    @inbounds for idx in eachindex(pb.pairs)
-        mult = pb.mults[idx]
-        mult <= 0 && continue
-        p = pb.pairs[idx]
-        b = isfinite(p.b) ? C(p.b) : p.b
-        d = isfinite(p.d) ? C(p.d) : p.d
-        if !isfinite(b) || !isfinite(d)
-            if infinite_policy == :error
-                throw(ArgumentError("barcode featurizer encountered an unbounded interval; use infinite_policy=:clip_to_window with a finite working window"))
-            end
-            b = _clip_barcode_endpoint(b, lo, hi, infinite_policy)
-            d = _clip_barcode_endpoint(d, lo, hi, infinite_policy)
-        end
-        d > b || continue
-        pers = d - b
-        count += mult
-        pers_numeric = Float64(pers)
-        total_persistence += mult * pers_numeric
-        max_persistence = max(max_persistence, pers_numeric)
-        if pers_numeric > 0.0
-            w = mult * pers_numeric
-            weight_total += w
-            weighted_log += w * log(pers_numeric)
-        end
-        push!(entries, (pers, b, d, Float64(mult)))
-    end
-    sort!(entries; by=x -> (-x[1], x[2], x[3]))
-    entropy = 0.0
-    if weight_total > 0.0
-        entropy = log(weight_total) - weighted_log / weight_total
-        if count > 1
-            entropy /= log(Float64(count))
-        end
-    end
-    return entries, count, total_persistence, max_persistence, entropy
-end
-
-function _barcode_topk_vector(pb::PackedBarcode,
-                              spec::BarcodeTopKSpec,
-                              window::Union{Nothing,Tuple{Real,Real}}=spec.window)
-    entries, count, _, _, _ = _canonical_barcode_entries(pb, window, spec.infinite_policy)
-    out = zeros(Float64, 1 + 3 * spec.k)
-    out[1] = Float64(count)
-    idx = 2
-    remaining = spec.k
-    for (pers, birth, _, multf) in entries
-        remaining == 0 && break
-        copies = min(Int(multf), remaining)
-        @inbounds for _ in 1:copies
-            out[idx] = 1.0
-            out[idx + 1] = birth
-            out[idx + 2] = pers
-            idx += 3
-        end
-        remaining -= copies
-    end
-    return out
-end
-
-function _barcode_summary_vector(pb::PackedBarcode,
-                                 spec::BarcodeSummarySpec,
-                                 window::Union{Nothing,Tuple{Real,Real}}=spec.window)
-    _, count, total_persistence, max_persistence, entropy =
-        _canonical_barcode_entries(pb, window, spec.infinite_policy)
-    mean_persistence = count == 0 ? 0.0 : total_persistence / Float64(count)
-    values = (
-        count=Float64(count),
-        sum_persistence=total_persistence,
-        mean_persistence=mean_persistence,
-        max_persistence=max_persistence,
-        entropy=spec.normalize_entropy ? entropy : entropy * (count > 1 ? log(Float64(count)) : 1.0),
-    )
-    out = Vector{Float64}(undef, length(spec.fields))
-    @inbounds for i in eachindex(spec.fields)
-        out[i] = getproperty(values, spec.fields[i])
-    end
-    return out
-end
-
-function _aggregate_barcode_feature_grid(
-    bars::PackedBarcodeGrid,
-    W::AbstractMatrix{Float64},
-    builder::F;
-    aggregate::Symbol,
-    threads::Bool,
-) where {F<:Function}
-    nd, no = size(bars)
-    feats = Matrix{Vector{Float64}}(undef, nd, no)
-    if threads && Threads.nthreads() > 1
-        Threads.@threads for idx in 1:(nd * no)
-            local i, j
-            i = div(idx - 1, no) + 1
-            j = (idx - 1) % no + 1
-            feats[i, j] = builder(bars[i, j])
-        end
-    else
-        @inbounds for i in 1:nd, j in 1:no
-            feats[i, j] = builder(bars[i, j])
-        end
-    end
-    d = length(feats[1, 1])
-    if aggregate == :stack
-        out = Vector{Float64}(undef, nd * no * d)
-        idx = 1
-        @inbounds for i in 1:nd, j in 1:no
-            v = feats[i, j]
-            for k in 1:d
-                out[idx] = v[k]
-                idx += 1
-            end
-        end
-        return out
-    elseif aggregate == :sum || aggregate == :mean
-        acc = zeros(Float64, d)
-        sumw = sum(W)
-        @inbounds for i in 1:nd, j in 1:no
-            w = W[i, j]
-            w == 0.0 && continue
-            v = feats[i, j]
-            for k in 1:d
-                acc[k] += w * v[k]
-            end
-        end
-        if aggregate == :mean
-            sumw > 0.0 || error("barcode featurizer: total weight is zero")
-            acc ./= sumw
-        end
-        return acc
-    end
-    throw(ArgumentError("barcode featurizer aggregate must be :mean, :sum, or :stack"))
-end
-
-@inline function _slice_backend(spec::Union{BarcodeTopKSpec,BarcodeSummarySpec}, lvl::Symbol)
-    _ = lvl
-    return spec.source
-end
-
-@inline function _slice_backend(spec::AbstractFeaturizerSpec, lvl::Symbol)
-    return (lvl == :fibered || lvl == :all) ? :fibered : :slice
-end
-
-function _barcode_grid_for_spec(
-    cache::EncodingInvariantCache,
-    spec::Union{BarcodeTopKSpec,BarcodeSummarySpec},
-    opts0::InvariantOptions,
-    threads0::Bool,
-)
-    lvl = _effective_cache_level(cache.level, spec, cache.pi)
-    if _slice_backend(spec, lvl) == :fibered
-        fcache = _fibered_cache_for!(cache, spec, opts0, threads0, lvl)
-        data = Invariants.slice_barcodes(
-            fcache;
-            dirs=spec.directions,
-            offsets=spec.offsets,
-            values=:t,
-            packed=true,
-            direction_weight=spec.direction_weight,
-            offset_weights=spec.offset_weights,
-            normalize_weights=spec.normalize_weights,
-            threads=threads0,
-        )
-        return data.barcodes, data.weights
-    end
-    spcache = lvl == :none ? nothing : cache.slice_plan_cache
-    if spcache !== nothing
-        _slice_plan_for!(cache, spec, opts0, threads0)
-    end
-    opts_compile = _slice_compile_opts(spec, opts0)
-    kws = _slice_compile_kwargs(spec, opts0, threads0)
-    plan = Invariants.compile_slices(cache.pi, opts_compile; cache=spcache, kws...)
-    task = Invariants.SliceBarcodesTask(; packed=true, threads=threads0)
-    data = Invariants.run_invariants(plan, cache.M, task)
-    return data.barcodes, data.weights
-end
+include("featurizers/slice_maps.jl")
+include("featurizers/slice_execution.jl")
 
 function _mpp_histogram_vector_from_decomp(spec::MPPDecompositionHistogramSpec,
                                            decomp::MPPDecomposition)
@@ -5815,239 +5072,6 @@ function _mpp_histogram_vector_from_decomp(spec::MPPDecompositionHistogramSpec,
     end
     append!(flat, (total_mass, Float64(length(decomp.summands)), Float64(total_segments), max_scale, entropy))
     return flat
-end
-
-function transform(spec::LandscapeSpec,
-                   cache::EncodingInvariantCache;
-                   opts::InvariantOptions=InvariantOptions(),
-                   threaded::Bool=true)
-    opts0 = _cache_opts(cache, opts)
-    threads0 = _resolve_spec_threads(spec.threads, opts0, _cache_threaded(cache, threaded))
-    lvl = _effective_cache_level(cache.level, spec, cache.pi)
-    vals = if lvl == :fibered || lvl == :all
-        fcache = _fibered_cache_for!(cache, spec, opts0, threads0, lvl)
-        data = Invariants.slice_barcodes(
-            fcache;
-            dirs=spec.directions,
-            offsets=spec.offsets,
-            values=:t,
-            packed=true,
-            direction_weight=spec.direction_weight,
-            offset_weights=spec.offset_weights,
-            normalize_weights=spec.normalize_weights,
-            threads=threads0,
-        )
-        _slice_features_from_packed_grid(
-            data.barcodes,
-            data.weights;
-            featurizer=:landscape,
-            aggregate=spec.aggregate,
-            threads=threads0,
-            kmax=spec.kmax,
-            tgrid=spec.tgrid,
-        )
-    else
-        spcache = lvl == :none ? nothing : cache.slice_plan_cache
-        if spcache !== nothing
-            _slice_plan_for!(cache, spec, opts0, threads0)
-        end
-        opts_slice = _slice_compile_opts(spec, opts0)
-        featres = Invariants.slice_features(
-            cache.M, cache.pi;
-            opts=opts_slice,
-            directions=spec.directions,
-            offsets=spec.offsets,
-            offset_weights=spec.offset_weights,
-            tmin=spec.tmin,
-            tmax=spec.tmax,
-            nsteps=spec.nsteps,
-            drop_unknown=spec.drop_unknown,
-            dedup=spec.dedup,
-            normalize_dirs=spec.normalize_dirs,
-            direction_weight=spec.direction_weight,
-            featurizer=:landscape,
-            aggregate=spec.aggregate,
-            normalize_weights=spec.normalize_weights,
-            kmax=spec.kmax,
-            tgrid=spec.tgrid,
-            threads=threads0,
-            cache=spcache,
-        )
-        Invariants.slice_features(featres)
-    end
-    return _float_vector(vals)
-end
-
-function transform(spec::PersistenceImageSpec,
-                   cache::EncodingInvariantCache;
-                   opts::InvariantOptions=InvariantOptions(),
-                   threaded::Bool=true)
-    opts0 = _cache_opts(cache, opts)
-    threads0 = _resolve_spec_threads(spec.threads, opts0, _cache_threaded(cache, threaded))
-    lvl = _effective_cache_level(cache.level, spec, cache.pi)
-    vals = if lvl == :fibered || lvl == :all
-        fcache = _fibered_cache_for!(cache, spec, opts0, threads0, lvl)
-        data = Invariants.slice_barcodes(
-            fcache;
-            dirs=spec.directions,
-            offsets=spec.offsets,
-            values=:t,
-            packed=true,
-            direction_weight=spec.direction_weight,
-            offset_weights=spec.offset_weights,
-            normalize_weights=spec.normalize_weights,
-            threads=threads0,
-        )
-        _slice_features_from_packed_grid(
-            data.barcodes,
-            data.weights;
-            featurizer=:image,
-            aggregate=spec.aggregate,
-            threads=threads0,
-            xgrid=spec.xgrid,
-            ygrid=spec.ygrid,
-            img_sigma=spec.sigma,
-            img_coords=spec.coords,
-            img_weighting=spec.weighting,
-            img_p=spec.p,
-            img_normalize=spec.normalize,
-        )
-    else
-        spcache = lvl == :none ? nothing : cache.slice_plan_cache
-        if spcache !== nothing
-            _slice_plan_for!(cache, spec, opts0, threads0)
-        end
-        opts_slice = _slice_compile_opts(spec, opts0)
-        featres = Invariants.slice_features(
-            cache.M, cache.pi;
-            opts=opts_slice,
-            directions=spec.directions,
-            offsets=spec.offsets,
-            offset_weights=spec.offset_weights,
-            tmin=spec.tmin,
-            tmax=spec.tmax,
-            nsteps=spec.nsteps,
-            drop_unknown=spec.drop_unknown,
-            dedup=spec.dedup,
-            normalize_dirs=spec.normalize_dirs,
-            direction_weight=spec.direction_weight,
-            featurizer=:image,
-            aggregate=spec.aggregate,
-            normalize_weights=spec.normalize_weights,
-            img_xgrid=spec.xgrid,
-            img_ygrid=spec.ygrid,
-            img_sigma=spec.sigma,
-            img_coords=spec.coords,
-            img_weighting=spec.weighting,
-            img_p=spec.p,
-            img_normalize=spec.normalize,
-            threads=threads0,
-            cache=spcache,
-        )
-        Invariants.slice_features(featres)
-    end
-    return _float_vector(vals)
-end
-
-function transform(spec::SlicedBarcodeSpec,
-                   cache::EncodingInvariantCache;
-                   opts::InvariantOptions=InvariantOptions(),
-                   threaded::Bool=true)
-    opts0 = _cache_opts(cache, opts)
-    threads0 = _resolve_spec_threads(spec.threads, opts0, _cache_threaded(cache, threaded))
-    lvl = _effective_cache_level(cache.level, spec, cache.pi)
-    vals = if lvl == :fibered || lvl == :all
-        fcache = _fibered_cache_for!(cache, spec, opts0, threads0, lvl)
-        data = Invariants.slice_barcodes(
-            fcache;
-            dirs=spec.directions,
-            offsets=spec.offsets,
-            values=:t,
-            packed=true,
-            direction_weight=spec.direction_weight,
-            offset_weights=spec.offset_weights,
-            normalize_weights=spec.normalize_weights,
-            threads=threads0,
-        )
-        _slice_features_from_packed_grid(
-            data.barcodes,
-            data.weights;
-            featurizer=spec.featurizer,
-            aggregate=spec.aggregate,
-            threads=threads0,
-            summary_fields=spec.summary_fields,
-            summary_normalize_entropy=spec.summary_normalize_entropy,
-            entropy_normalize=spec.entropy_normalize,
-            entropy_weighting=spec.entropy_weighting,
-            entropy_p=spec.entropy_p,
-        )
-    else
-        spcache = lvl == :none ? nothing : cache.slice_plan_cache
-        if spcache !== nothing
-            _slice_plan_for!(cache, spec, opts0, threads0)
-        end
-        opts_slice = _slice_compile_opts(spec, opts0)
-        featres = Invariants.slice_features(
-            cache.M, cache.pi;
-            opts=opts_slice,
-            directions=spec.directions,
-            offsets=spec.offsets,
-            offset_weights=spec.offset_weights,
-            tmin=spec.tmin,
-            tmax=spec.tmax,
-            nsteps=spec.nsteps,
-            drop_unknown=spec.drop_unknown,
-            dedup=spec.dedup,
-            normalize_dirs=spec.normalize_dirs,
-            direction_weight=spec.direction_weight,
-            featurizer=spec.featurizer,
-            aggregate=spec.aggregate,
-            normalize_weights=spec.normalize_weights,
-            summary_fields=_invariant_barcode_summary_fields(spec.summary_fields),
-            summary_normalize_entropy=spec.summary_normalize_entropy,
-            entropy_normalize=spec.entropy_normalize,
-            entropy_weighting=spec.entropy_weighting,
-            entropy_p=spec.entropy_p,
-            threads=threads0,
-            cache=spcache,
-        )
-        Invariants.slice_features(featres)
-    end
-    return _float_vector(vals)
-end
-
-function transform(spec::BarcodeTopKSpec,
-                   cache::EncodingInvariantCache;
-                   opts::InvariantOptions=InvariantOptions(),
-                   threaded::Bool=true)
-    opts0 = _cache_opts(cache, opts)
-    threads0 = _resolve_spec_threads(spec.threads, opts0, _cache_threaded(cache, threaded))
-    bars, W = _barcode_grid_for_spec(cache, spec, opts0, threads0)
-    window0 = _barcode_grid_window(bars, spec.window)
-    return _aggregate_barcode_feature_grid(
-        bars,
-        W,
-        pb -> _barcode_topk_vector(pb, spec, window0);
-        aggregate=spec.aggregate,
-        threads=threads0,
-    )
-end
-
-function transform(spec::BarcodeSummarySpec,
-                   cache::EncodingInvariantCache;
-                   opts::InvariantOptions=InvariantOptions(),
-                   threaded::Bool=true)
-    opts0 = _cache_opts(cache, opts)
-    threads0 = _resolve_spec_threads(spec.threads, opts0, _cache_threaded(cache, threaded))
-    bars, W = _barcode_grid_for_spec(cache, spec, opts0, threads0)
-    window0 = _barcode_grid_window(bars, spec.window)
-    return _aggregate_barcode_feature_grid(
-        bars,
-        W,
-        pb -> _barcode_summary_vector(pb, spec, window0);
-        aggregate=spec.aggregate,
-        threads=threads0,
-    )
 end
 
 function transform(spec::ProjectedDistancesSpec,
@@ -6474,9 +5498,8 @@ function transform(spec::MPLandscapeSpec,
                    opts::InvariantOptions=InvariantOptions(),
                    threaded::Bool=true)
     opts0 = _cache_opts(cache, opts)
-    threads0 = _resolve_spec_threads(spec.threads, opts0, _cache_threaded(cache, threaded))
-    plan = _slice_plan_for!(cache, spec, opts0, threads0)
-    return _mplandscape_vector_from_plan(cache.M, spec, plan, threads0)
+    request = _slice_request(cache, spec, opts0, _cache_threaded(cache, threaded))
+    return _mplandscape_vector_from_plan(cache.M, spec, _sampled_plan(cache, request), request.threads)
 end
 
 function transform(spec::MPLandscapeSpec, obj; opts::InvariantOptions=InvariantOptions(), threaded::Bool=true)
@@ -6770,16 +5793,6 @@ function transform(spec::SignedBarcodeImageSpec,
     return _float_vector(img)
 end
 
-function transform(spec::LandscapeSpec, obj; opts::InvariantOptions=InvariantOptions(), threaded::Bool=true)
-    cache = build_cache(obj, spec; opts=opts, threaded=threaded)
-    return transform(spec, cache; opts=opts, threaded=threaded)
-end
-
-function transform(spec::PersistenceImageSpec, obj; opts::InvariantOptions=InvariantOptions(), threaded::Bool=true)
-    cache = build_cache(obj, spec; opts=opts, threaded=threaded)
-    return transform(spec, cache; opts=opts, threaded=threaded)
-end
-
 function transform(spec::EulerSurfaceSpec, obj; opts::InvariantOptions=InvariantOptions(), threaded::Bool=true)
     cache = build_cache(obj, spec; opts=opts, threaded=threaded)
     return transform(spec, cache; opts=opts, threaded=threaded)
@@ -6791,21 +5804,6 @@ function transform(spec::RankGridSpec, obj; opts::InvariantOptions=InvariantOpti
     return _rankgrid_vector(M, spec, opts0)
 end
 
-function transform(spec::SlicedBarcodeSpec, obj; opts::InvariantOptions=InvariantOptions(), threaded::Bool=true)
-    cache = build_cache(obj, spec; opts=opts, threaded=threaded)
-    return transform(spec, cache; opts=opts, threaded=threaded)
-end
-
-function transform(spec::BarcodeTopKSpec, obj; opts::InvariantOptions=InvariantOptions(), threaded::Bool=true)
-    cache = build_cache(obj, spec; opts=opts, threaded=threaded)
-    return transform(spec, cache; opts=opts, threaded=threaded)
-end
-
-function transform(spec::BarcodeSummarySpec, obj; opts::InvariantOptions=InvariantOptions(), threaded::Bool=true)
-    cache = build_cache(obj, spec; opts=opts, threaded=threaded)
-    return transform(spec, cache; opts=opts, threaded=threaded)
-end
-
 function transform(spec::SignedBarcodeImageSpec, obj; opts::InvariantOptions=InvariantOptions(), threaded::Bool=true)
     cache = build_cache(obj, spec; opts=opts, threaded=threaded)
     return transform(spec, cache; opts=opts, threaded=threaded)
@@ -6814,164 +5812,6 @@ end
 function transform(spec::ProjectedDistancesSpec, obj; opts::InvariantOptions=InvariantOptions(), threaded::Bool=true)
     cache = build_cache(obj, spec; opts=opts, threaded=threaded)
     return transform(spec, cache; opts=opts, threaded=threaded)
-end
-
-@inline _is_slice_family_spec(spec) =
-    spec isa Union{LandscapeSpec,PersistenceImageSpec,SlicedBarcodeSpec,BarcodeTopKSpec,BarcodeSummarySpec}
-@inline _is_mplandscape_family_spec(spec) = spec isa MPLandscapeSpec
-
-function _slice_group_data_for_spec(
-    cache::EncodingInvariantCache,
-    spec::Union{LandscapeSpec,PersistenceImageSpec,SlicedBarcodeSpec,BarcodeTopKSpec,BarcodeSummarySpec},
-    opts0::InvariantOptions,
-    threads0::Bool,
-)
-    lvl = _effective_cache_level(cache.level, spec, cache.pi)
-    if _slice_backend(spec, lvl) == :fibered
-        fcache = _fibered_cache_for!(cache, spec, opts0, threads0, lvl)
-        data = Invariants.slice_barcodes(
-            fcache;
-            dirs=spec.directions,
-            offsets=spec.offsets,
-            values=:t,
-            packed=true,
-            direction_weight=spec.direction_weight,
-            offset_weights=spec.offset_weights,
-            normalize_weights=spec.normalize_weights,
-            threads=threads0,
-        )
-        return data.barcodes, data.weights
-    end
-    spcache = lvl == :none ? nothing : cache.slice_plan_cache
-    if spcache !== nothing
-        _slice_plan_for!(cache, spec, opts0, threads0)
-    end
-    opts_compile = _slice_compile_opts(spec, opts0)
-    kws = _slice_compile_kwargs(spec, opts0, threads0)
-    plan = Invariants.compile_slices(cache.pi, opts_compile; cache=spcache, kws...)
-    task = Invariants.SliceBarcodesTask(; packed=true, threads=threads0)
-    data = Invariants.run_invariants(plan, cache.M, task)
-    return data.barcodes, data.weights
-end
-
-function _composite_slice_vector(
-    spec::LandscapeSpec,
-    bars::PackedBarcodeGrid,
-    W::AbstractMatrix{Float64},
-    threads0::Bool,
-)
-    return _float_vector(_slice_features_from_packed_grid(
-        bars, W;
-        featurizer=:landscape,
-        aggregate=spec.aggregate,
-        threads=threads0,
-        kmax=spec.kmax,
-        tgrid=spec.tgrid,
-    ))
-end
-
-function _composite_slice_vector(
-    spec::PersistenceImageSpec,
-    bars::PackedBarcodeGrid,
-    W::AbstractMatrix{Float64},
-    threads0::Bool,
-)
-    return _float_vector(_slice_features_from_packed_grid(
-        bars, W;
-        featurizer=:image,
-        aggregate=spec.aggregate,
-        threads=threads0,
-        xgrid=spec.xgrid,
-        ygrid=spec.ygrid,
-        img_sigma=spec.sigma,
-        img_coords=spec.coords,
-        img_weighting=spec.weighting,
-        img_p=spec.p,
-        img_normalize=spec.normalize,
-    ))
-end
-
-function _composite_slice_vector(
-    spec::SlicedBarcodeSpec,
-    bars::PackedBarcodeGrid,
-    W::AbstractMatrix{Float64},
-    threads0::Bool,
-)
-    return _float_vector(_slice_features_from_packed_grid(
-        bars, W;
-        featurizer=spec.featurizer,
-        aggregate=spec.aggregate,
-        threads=threads0,
-        summary_fields=spec.summary_fields,
-        summary_normalize_entropy=spec.summary_normalize_entropy,
-        entropy_normalize=spec.entropy_normalize,
-        entropy_weighting=spec.entropy_weighting,
-        entropy_p=spec.entropy_p,
-    ))
-end
-
-function _composite_slice_vector(
-    spec::BarcodeTopKSpec,
-    bars::PackedBarcodeGrid,
-    W::AbstractMatrix{Float64},
-    threads0::Bool,
-)
-    window0 = _barcode_grid_window(bars, spec.window)
-    return _aggregate_barcode_feature_grid(
-        bars,
-        W,
-        pb -> _barcode_topk_vector(pb, spec, window0);
-        aggregate=spec.aggregate,
-        threads=threads0,
-    )
-end
-
-function _composite_slice_vector(
-    spec::BarcodeSummarySpec,
-    bars::PackedBarcodeGrid,
-    W::AbstractMatrix{Float64},
-    threads0::Bool,
-)
-    window0 = _barcode_grid_window(bars, spec.window)
-    return _aggregate_barcode_feature_grid(
-        bars,
-        W,
-        pb -> _barcode_summary_vector(pb, spec, window0);
-        aggregate=spec.aggregate,
-        threads=threads0,
-    )
-end
-
-function _fill_composite_slice_parts!(
-    parts::Vector{Vector{Float64}},
-    filled::BitVector,
-    spec::CompositeSpec,
-    cache::EncodingInvariantCache,
-    opts0::InvariantOptions,
-    threaded0::Bool,
-)
-    groups = Dict{_StructuralCacheKey,Vector{Int}}()
-    for i in eachindex(spec.specs)
-        sub = spec.specs[i]
-        _is_slice_family_spec(sub) || continue
-        threads_i = _resolve_spec_threads(getproperty(sub, :threads), opts0, threaded0)
-        key = _structural_cache_key((_slice_compile_kwargs(sub, opts0, threads_i), _effective_cache_level(cache.level, sub, cache.pi)))
-        push!(get!(groups, key) do
-            Int[]
-        end, i)
-    end
-
-    for idxs in values(groups)
-        first_spec = spec.specs[first(idxs)]::Union{LandscapeSpec,PersistenceImageSpec,SlicedBarcodeSpec,BarcodeTopKSpec,BarcodeSummarySpec}
-        threads_g = _resolve_spec_threads(getproperty(first_spec, :threads), opts0, threaded0)
-        bars, W = _slice_group_data_for_spec(cache, first_spec, opts0, threads_g)
-        for idx in idxs
-            sub = spec.specs[idx]
-            parts[idx] = _composite_slice_vector(sub, bars, W, threads_g)
-            filled[idx] = true
-        end
-    end
-    return nothing
 end
 
 @inline function _mplandscape_feature_key(spec::MPLandscapeSpec)
@@ -6986,21 +5826,10 @@ function _fill_composite_mplandscape_parts!(
     opts0::InvariantOptions,
     threaded0::Bool,
 )
-    groups = Dict{_StructuralCacheKey,Vector{Int}}()
-    for i in eachindex(spec.specs)
-        sub = spec.specs[i]
-        _is_mplandscape_family_spec(sub) || continue
-        threads_i = _resolve_spec_threads(sub.threads, opts0, threaded0)
-        key = _structural_cache_key((_slice_compile_kwargs(sub, opts0, threads_i), _effective_cache_level(cache.level, sub, cache.pi), threads_i))
-        push!(get!(groups, key) do
-            Int[]
-        end, i)
-    end
-
-    for idxs in values(groups)
+    for idxs in _slice_groups(spec.specs, MPLandscapeSpec, cache, opts0, threaded0)
         first_spec = spec.specs[first(idxs)]::MPLandscapeSpec
-        threads_g = _resolve_spec_threads(first_spec.threads, opts0, threaded0)
-        plan = _slice_plan_for!(cache, first_spec, opts0, threads_g)
+        request = _slice_request(cache, first_spec, opts0, threaded0)
+        plan = _sampled_plan(cache, request)
         feature_groups = Dict{_StructuralCacheKey,Vector{Int}}()
         for idx in idxs
             sub = spec.specs[idx]::MPLandscapeSpec
@@ -7010,7 +5839,8 @@ function _fill_composite_mplandscape_parts!(
         end
         for fidxs in values(feature_groups)
             sub = spec.specs[first(fidxs)]::MPLandscapeSpec
-            vals = _mplandscape_vector_from_plan(cache.M, sub, plan, threads_g)
+            threads = _resolve_spec_threads(sub.threads, opts0, threaded0)
+            vals = _mplandscape_vector_from_plan(cache.M, sub, plan, threads)
             for idx in fidxs
                 parts[idx] = vals
                 filled[idx] = true

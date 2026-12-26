@@ -159,7 +159,7 @@ function projective_resolution(p::H0Presentation,opts::ResolutionOptions=Resolut
         push!(terms,P2); push!(gens,copy(p.second)); push!(maps,d2); push!(matrices,copy(S))
     end
     res=DerivedFunctors.Resolutions.ProjectiveResolution{K}(M,terms,gens,maps,matrices,aug)
-    DerivedFunctors.Resolutions._pad_projective_resolution!(res,opts.maxlen)
+    DerivedFunctors.Resolutions._pad_resolution!(res,opts.maxlen)
     if opts.check
         DerivedFunctors.check_projective_resolution(res;throw=true)
         opts.minimal && DerivedFunctors.assert_minimal(res;check_cover=true)

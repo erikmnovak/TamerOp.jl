@@ -7175,8 +7175,6 @@ end
         @test_throws ArgumentError Inv.generalized_rank(M;vertices=1:3,budget=budget)
     end
     @test_throws ArgumentError Inv.interval_rank_summary(M;family=[[1],[2]],budget=Inv.GeneralizedRankBudget(max_queries=1))
-    realmodule = _a54_interval_sum(P,[[1,2,3]],CM.RealField(Float64))
-    @test_throws ArgumentError Inv.generalized_rank(realmodule;vertices=1:3)
 end
 
 @testset "A54 GRIL rectangle-sum mathematical oracles" begin
@@ -7374,7 +7372,7 @@ end
 
 @testset "A31 selected fringe ranks" begin
     rng=MersenneTwister(31031)
-    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101),CM.RealField(Float64))
+    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101))
         K=CM.coeff_type(field);P=FF.ProductOfChainsPoset((3,3))
         U=[FF.principal_upset(P,v) for v in (1,2,4)]
         E=[FF.principal_downset(P,v) for v in (9,8,6)]
@@ -7393,14 +7391,6 @@ end
             @test_throws ErrorException TamerOp.rank_map(H,1,10)
         end
     end
-    # A raw RealField submatrix can resurrect a direction discarded from the
-    # source image. Retain the image-basis convention instead of applying the
-    # exact-field shortcut to this deliberately ill-scaled presentation.
-    field=CM.RealField(Float64;rtol=1e-8);P=FF.ProductOfChainsPoset((2,))
-    H=FF.FringeModule{Float64}(P,[FF.principal_upset(P,1),FF.principal_upset(P,1)],
-        [FF.principal_downset(P,1),FF.principal_downset(P,2)], [1. 0.;0. 1e-12];field)
-    M=IR.pmodule_from_fringe(H)
-    @test TamerOp.rank_map(H,1,2)==IC.rank_map(M,1,2)==0
 end
 
 @testset "A31 fringe point queries and retained rank cache" begin

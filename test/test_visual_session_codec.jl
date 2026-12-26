@@ -15,12 +15,14 @@ end
         @test isequal(reopened,value)
         value isa BigFloat && @test precision(reopened)==211
     end
-    for field in (C.QQField(),C.F2(),C.F3(),C.Fp(101),C.RealField(Float32;rtol=0.01f0,atol=0.001f0),
-            C.RealField(BigFloat;rtol=BigFloat("0.01";precision=113),atol=BigFloat(0;precision=113)))
+    for field in (C.QQField(),C.F2(),C.F3(),C.Fp(101))
         reopened=_a100_codec_roundtrip(field)
         @test typeof(reopened)===typeof(field)
         @test reopened==field
     end
+    old_field = Dict("tag"=>"real_field", "rtol"=>S.visual_data_to_json(1e-8),
+                     "atol"=>S.visual_data_to_json(0.0))
+    @test_throws ArgumentError S.visual_data_from_json(old_field)
     for p in (2,3,101)
         x=C.coerce(C.Fp(p),p-1)
         @test _a100_codec_roundtrip(x)===x
@@ -146,7 +148,7 @@ end
 
 @testset "A100 owned mathematical source coordinates and identity" begin
     S=TamerOp.Serialization; C=TamerOp.CoreModules; M=TamerOp.Modules; F=TamerOp.FiniteFringe
-    for field in (C.QQField(),C.F2(),C.F3(),C.Fp(101),C.RealField(Float64;rtol=1e-10,atol=1e-12))
+    for field in (C.QQField(),C.F2(),C.F3(),C.Fp(101))
         object,A,B=_a100_source_module(field)
         before=S.visual_source_identity(object)
         @test M.structure_map(object;source=1,target=3)==B*A
@@ -186,7 +188,7 @@ end
 
     # A source file must not turn a noncommuting diamond into a module.
     P=F.FinitePoset(Bool[1 1 1 1;0 1 0 1;0 0 1 1;0 0 0 1])
-    for field in (C.QQField(),C.F2(),C.F3(),C.RealField(Float64;rtol=1e-10,atol=1e-12))
+    for field in (C.QQField(),C.F2(),C.F3())
         one=reshape([C.coerce(field,1)],1,1); zero=reshape([C.coerce(field,0)],1,1)
         good=M.PModule{C.coeff_type(field)}(P,ones(Int,4),Dict((1,2)=>one,(1,3)=>one,(2,4)=>one,(3,4)=>one);field)
         bad=M.PModule{C.coeff_type(field)}(P,ones(Int,4),Dict((1,2)=>one,(1,3)=>one,(2,4)=>one,(3,4)=>zero);field)
@@ -217,7 +219,7 @@ end
 
 @testset "A100 owned encoding bases and ordinary result reuse" begin
     S=TamerOp.Serialization; C=TamerOp.CoreModules; R=TamerOp.Results; M=TamerOp.Modules
-    for field in (C.QQField(),C.F3(),C.RealField(Float64))
+    for field in (C.QQField(),C.F3())
         object,A,B=_a100_source_module(field)
         pi=TamerOp.EncodingCore.GridEncodingMap(object.Q,([0,1,2],))
         enc=R.EncodingResult(object.Q,object,pi;opts=TamerOp.Options.EncodingOptions(;field))
@@ -231,9 +233,9 @@ end
         @test M.structure_map(N;source=1,target=3)==B*A
         @test S.visual_source_to_json(restored)==text
     end
-    # A finite numerical classifier has no coordinate grid. Its order and
+    # A finite classifier has no coordinate grid. Its order and
     # matrices still refer to the same vertices after a second save.
-    field=C.RealField(Float64)
+    field=C.QQField()
     object,A,B=_a100_source_module(field)
     table=TamerOp.Encoding.EncodingMap(object.Q,object.Q,[1,2,3])
     enc=R.EncodingResult(object.Q,object,table;opts=TamerOp.Options.EncodingOptions(;field))

@@ -116,43 +116,41 @@ end
 function _chain_vector(field,v,n)
     length(v)==n || throw(DimensionMismatch("Expected $n coefficients; received $(length(v))."))
     K=CoreModules.coeff_type(field)
-    all(a->!(a isa Bool) && (a isa K || a isa Integer || (field isa Union{CoreModules.QQField,CoreModules.PrimeField} && a isa Rational) ||
-        (field isa CoreModules.RealField && a isa Real && isfinite(a))),v) ||
-        throw(ArgumentError("Coefficients must belong to the selected field; exact fields do not silently round decimals."))
+    all(a -> !(a isa Bool) && a isa Union{K,Integer,Rational}, v) ||
+        throw(ArgumentError("Use integers, rationals or elements of the selected field."))
     result=K[CoreModules.coerce(field,a) for a in v]
-    field isa CoreModules.RealField && !all(isfinite,result) && throw(ArgumentError("Numerical coefficients must be finite."))
     return result
 end
 
 # The owner's field-aware solve returns a particular original-basis preimage.
-# Check the displayed equation as well, including its numerical tolerance.
+# Check the displayed equation as well.
 function _chain_preimage(field,A,z)
     K=eltype(A)
-    _algebra_equation(field,z,zeros(K,length(z))).valid && return zeros(K,size(A,2))
+    _algebra_equation(z,zeros(K,length(z))).valid && return zeros(K,size(A,2))
     w=vec(ChainComplexes.solve_particular(field,A,reshape(z,:,1)))
-    _algebra_equation(field,A*w,z).valid || throw(ArgumentError("The proposed preimage fails the boundary equation."))
+    _algebra_equation(A*w,z).valid || throw(ArgumentError("The proposed preimage fails the boundary equation."))
     return w
 end
 
 function _chain_local(C,t;compute=false,vector=nothing,coordinates=:ambient)
     field=C.field;K=CoreModules.coeff_type(field)
     A=copy(ChainComplexes.differential(C,t));B=copy(ChainComplexes.differential(C,t-1))
-    eq=_algebra_equation(field,A*B,zeros(K,size(A,1),size(B,2)))
+    eq=_algebra_equation(A*B,zeros(K,size(A,1),size(B,2)))
     eq.valid || throw(ArgumentError("Consecutive differentials do not compose to zero."))
     H=compute || vector!==nothing ? ChainComplexes.cohomology_data(C,t) : nothing
     selected=nothing
     if vector!==nothing
         z=coordinates==:class ? ChainComplexes.cohomology_representative(H,_chain_vector(field,vector,H.dimH)) :
             _chain_vector(field,vector,size(A,2))
-        dz=A*z;cycle_equation=_algebra_equation(field,dz,zeros(K,size(A,1)))
+        dz=A*z;cycle_equation=_algebra_equation(dz,zeros(K,size(A,1)))
         if cycle_equation.valid
             coords=vec(ChainComplexes.cohomology_coordinates(H,z))
             representative=ChainComplexes.cohomology_representative(H,coords)
             w=_chain_preimage(field,B,z-representative)
-            boundary=_algebra_equation(field,coords,zeros(K,length(coords))).valid
+            boundary=_algebra_equation(coords,zeros(K,length(coords))).valid
             selected=(;vector=z,differential=dz,is_cycle=true,is_boundary=boundary,coordinates=coords,
                 representative,boundary_adjustment=w,cycle_equation,
-                quotient_equation=_algebra_equation(field,z,representative+B*w))
+                quotient_equation=_algebra_equation(z,representative+B*w))
         else
             selected=(;vector=z,differential=dz,is_cycle=false,is_boundary=nothing,coordinates=nothing,
                 representative=nothing,boundary_adjustment=nothing,cycle_equation,quotient_equation=nothing)
@@ -246,7 +244,7 @@ function _chain_map_data(x,model,o,local_data)
         h=Modules.component(ModuleComplexes.component(H,t),o.vertex)
         hnext=Modules.component(ModuleComplexes.component(H,t+1),o.vertex)
         difference=F-G;rhs=target.incoming*h+hnext*local_data.outgoing
-        eq=_algebra_equation(o.field,difference,rhs)
+        eq=_algebra_equation(difference,rhs)
         eq.valid || throw(ArgumentError("The homotopy equation fails."))
         witness=(;matrix=copy(h),next=copy(hnext),difference,rhs,equation=eq,
             vector=s===nothing ? nothing : h*s.vector,
@@ -304,7 +302,6 @@ function _chain_view(x::_ChainAlgebraInput;kwargs...)
         "Matrix rows are target coordinates; columns are source coordinates."]
     o.vertex===nothing || push!(lines,"Finite-poset vertex $(o.vertex). Quotient bases here are local to this stalk.")
     model.source===nothing || push!(lines,"Active source-cell basis (first 12 local IDs): $(first(model.active_ids[o.degree+1],12)); $(length(model.active_ids[o.degree+1])) total. Parameter $(o.parameter).")
-    model.source===nothing || !(o.field isa CoreModules.RealField) || push!(lines,"Source overlays require exact rational or prime coefficients; this numerical view shows algebraic coordinates.")
     model.source===nothing || o.degree<=2 || push!(lines,"Source geometry is retained; cells above dimension two are shown in algebraic coordinates.")
     if local_data.quotient===nothing
         push!(lines,"Quotient bases have not been requested. Select a vector or request compute=true.")
@@ -318,7 +315,6 @@ function _chain_view(x::_ChainAlgebraInput;kwargs...)
             s.is_boundary ? "The selected cycle is a boundary: its quotient class is zero." : "The selected cycle has a nonzero quotient class.")
         s.is_cycle && push!(lines,"Verified: z = representative + d(w).")
     end
-    o.field isa CoreModules.RealField && push!(lines,"Numerical membership uses atol=$(o.field.atol), rtol=$(o.field.rtol); identities are tolerance checks.")
     map_data===nothing || push!(lines,"The supplied map was checked against the differentials before computing its induced map.")
     map_data===nothing || map_data.witness===nothing || push!(lines,"The supplied homotopy checks f-g = d h + h d. On cycles, h(z) witnesses equal image classes.")
     push!(panels,_inspection_text_panel("How to read this selection",lines))
@@ -376,7 +372,7 @@ function _connecting_records(les::ChainComplexes.LongExactSequence,o)
             (:i,entry.D,entry.cone,ChainComplexes.component(tri.i,t),entry.i),
             (:delta,entry.cone,entry.Cshift,ChainComplexes.component(tri.p,t),entry.delta))
         expected=ChainComplexes.induced_map_on_cohomology(S,T,F)
-        equation=_algebra_equation(field,A,expected)
+        equation=_algebra_equation(A,expected)
         equation.valid || throw(ArgumentError("Retained $name disagrees with its inducing chain map."))
         push!(records,(;name,matrix=copy(A),source_data=S,target_data=T,chain_matrix=copy(F),equation))
     end
@@ -420,7 +416,7 @@ function _visual_spec(x::_ConnectingInput,::Symbol;kwargs...)
     checks=NamedTuple[]
     for i in 1:length(records)-1
         A,B=records[i].matrix,records[i+1].matrix
-        eq=_algebra_equation(field,B*A,zeros(K,size(B,1),size(A,2)))
+        eq=_algebra_equation(B*A,zeros(K,size(B,1),size(A,2)))
         exact=FieldLinAlg.rank(field,A)+FieldLinAlg.rank(field,B)==size(A,1)
         eq.valid && exact || throw(ArgumentError("The supplied sequence is not exact at $(data.labels[i+1])."))
         push!(checks,(;term=data.labels[i+1],equation=eq,exact))
@@ -439,7 +435,7 @@ function _visual_spec(x::_ConnectingInput,::Symbol;kwargs...)
             target_complex=o.map==:f ? x.triangle.D : o.map==:i ? x.triangle.cone : x.triangle.Cshift
             B=ChainComplexes.differential(target_complex,o.degree-1)
             adjustment=_chain_preimage(field,B,image-target_rep)
-            equation=_algebra_equation(field,image,target_rep+B*adjustment)
+            equation=_algebra_equation(image,target_rep+B*adjustment)
             for (values,title) in ((source_rep,"Source cocycle"),(image,"Image under the chain map"),
                     (target_rep,"Target class representative"),(adjustment,"Target boundary adjustment"))
                 push!(panels,_algebra_matrix_panel(reshape(values,:,1),title,field,o.matrix_limit))
@@ -461,7 +457,6 @@ function _visual_spec(x::_ConnectingInput,::Symbol;kwargs...)
         push!(lines,"The original two-row diagram is not retained by this result; no diagram-chase lifts are invented.")
     end
     push!(lines,"Choose a vector explicitly to inspect its image. Basis choices are not canonical.")
-    field isa CoreModules.RealField && push!(lines,"Numerical equations and ranks use atol=$(field.atol), rtol=$(field.rtol).")
     push!(panels,_inspection_text_panel("Connecting-map interpretation",lines))
     return VisualizationSpec(:connecting_map;title="Follow a connecting map",panels,
         metadata=merge(_chain_layout(panels),(;options=o,degree=o.degree,vertex=o.vertex,map=o.map,

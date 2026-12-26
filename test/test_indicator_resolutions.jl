@@ -37,12 +37,10 @@ end
 @testset "A58 projective generators preserve the incoming-image prefix" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same(A, B) = field isa CM.RealField ?
-            isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
+        same(A, B) = A == B
         # The incoming image must be retained before choosing standard basis
-        # complements. A column-pivoted QR of [Img I] instead prefers I when
-        # Img has small norm, and can choose a vector already in Img.
-        s = field isa CM.RealField ? K(0.01) : one(K)
+        # complements, so the chosen coordinates are independent modulo Img.
+        s = one(K)
         Img = reshape(K[s, 0], 2, 1)
         @test IR._choose_projective_generators(field, Img, 2) == [2]
         Img4 = K[s 0; 0 s; s s; 0 0]
@@ -69,21 +67,17 @@ end
         ker, _ = TamerOp.AbelianCategories.kernel_with_inclusion(pi0)
         @test ker.dims == [0, 0]
 
-        # This augmented solve consumer must remain on its RealField-specific
-        # left-inverse route while exact fields use normalized RREF rows.
         S = K[s 0; 0 s; s s]
         @test same(IR._left_inverse_full_column(field, S) * S, CM.eye(field, 2))
     end
 
-    # Relative-only rank accepts a tiny but nonzero incoming map. Its span
-    # must survive the change in scale caused by appending the identity.
-    field = CM.RealField(Float64; rtol=1e-10, atol=0.0)
-    Img = reshape([1e-12, 0.0], 2, 1)
+    field = CM.QQField()
+    Img = reshape(QQ[1//10^12, 0], 2, 1)
     @test FL.rank(field, Img) == 1
     chosen = IR._choose_projective_generators(field, Img, 2)
     @test chosen == [2]
-    @test FL.rank(field, hcat(Img / norm(Img), CM.eye(field, 2)[:, chosen])) == 2
-    @test Img == reshape([1e-12, 0.0], 2, 1)
+    @test FL.rank(field, hcat(Img, CM.eye(field, 2)[:, chosen])) == 2
+    @test Img == reshape(QQ[1//10^12, 0], 2, 1)
 end
 
 @testset "IndicatorResolutions internal invariants + Ext on A2" begin
@@ -2909,7 +2903,7 @@ end
 
 @testset "direct_sum route policy picks dense for high-density sparse inputs" begin
     P = chain_poset(2)
-    field = CM.RealField(Float64; rtol=1e-10, atol=1e-12)
+    field = CM.Fp(5)
     K = CM.coeff_type(field)
     dims = [64, 64]
 
@@ -2977,7 +2971,6 @@ end
     cases = (
         (CM.QQField(), true),
         (CM.F3(), false),
-        (CM.RealField(Float64; rtol=1e-10, atol=1e-12), false),
     )
 
     old_min = MD.DIRECT_SUM_SPARSE_MIN_TOTAL_ENTRIES[]
@@ -3018,7 +3011,6 @@ end
     cases = (
         (CM.QQField(), true),
         (CM.F3(), false),
-        (CM.RealField(Float64; rtol=1e-10, atol=1e-12), false),
     )
 
     old_min = MD.DIRECT_SUM_SPARSE_MIN_TOTAL_ENTRIES[]
@@ -3159,7 +3151,7 @@ end
 end
 
 @testset "Modules direct oracle checks across non-QQ fields" begin
-    nonqq_fields = (CM.F2(), CM.F3(), CM.Fp(5), CM.RealField(Float64; rtol=1e-10, atol=1e-12))
+    nonqq_fields = (CM.F2(), CM.F3(), CM.Fp(5))
 
     for field in nonqq_fields
         K = CM.coeff_type(field)
@@ -3221,9 +3213,6 @@ end
 
 @testset "Modules randomized differential suite vs naive chain oracle" begin
     function rand_coeff(rng::Random.AbstractRNG, field)
-        if field isa CM.RealField
-            return CM.coerce(field, randn(rng))
-        end
         v = rand(rng, -3:3)
         v == 0 && (v = 1)
         return CM.coerce(field, v)
@@ -3239,9 +3228,6 @@ end
     end
 
     function mat_eq_field(field, A, B)
-        if field isa CM.RealField
-            return isapprox(Matrix{Float64}(A), Matrix{Float64}(B); rtol=1e-8, atol=1e-9)
-        end
         return A == B
     end
 
@@ -3304,13 +3290,6 @@ end
 
 @testset "Modules randomized branching-poset oracles across fields" begin
     function rand_nonzero_coeff(rng::Random.AbstractRNG, field)
-        if field isa CM.RealField
-            v = 0.0
-            while v == 0.0
-                v = randn(rng)
-            end
-            return CM.coerce(field, v)
-        end
         v = zero(CM.coeff_type(field))
         while iszero(v)
             v = CM.coerce(field, rand(rng, -5:5))
@@ -3353,9 +3332,7 @@ end
     trials = 4
     d = 3
 
-    mat_eq_field(field, A, B) = field isa CM.RealField ?
-        isapprox(Matrix{Float64}(A), Matrix{Float64}(B); rtol=1e-8, atol=1e-9) :
-        (A == B)
+    mat_eq_field(field, A, B) = (A == B)
 
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
@@ -3761,7 +3738,7 @@ end
         pairs = [(u,v) for u in 1:4 for v in u:n]
         batch = MD.prepare_map_leq_batch(pairs)
         expected = [K[1 CM.coerce(field,v-u); 0 1] for (u,v) in pairs]
-        same(xs, ys) = all(field isa CM.RealField ? isapprox(x,y; atol=1e-10, rtol=1e-10) : x == y
+        same(xs, ys) = all(x == y
             for (x,y) in zip(xs,ys))
         @test same(MD.map_leq_many(M,batch; cache=cc), expected)
         function concurrent_maps()
@@ -3814,10 +3791,10 @@ function FF.leq(P::_A62CallbackPoset, u::Int, v::Int)
 end
 
 @testset "A62 batch map values, nested leases and epoch isolation" begin
-    fields = (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(5),CM.RealField(Float64;atol=1e-12,rtol=1e-10))
+    fields = (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(5))
     for field in fields
         K = CM.coeff_type(field)
-        same(A,B) = field isa CM.RealField ? isapprox(A,B;atol=1e-11,rtol=1e-10) : A==B
+        same(A,B) = A==B
         for n in (8,67)
             P = chain_poset(n)
             edge = K[1 1;0 1]
@@ -3948,14 +3925,14 @@ end
 @testset "A62 small-query gate preserves exact maps and contracts" begin
     old_gate = MD._MAP_LEQ_BATCH_VALUES_MIN_LEN[]
     try
-        for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(5),CM.RealField(Float64;atol=1e-12,rtol=1e-10))
+        for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(5))
             K = CM.coeff_type(field)
             P = chain_poset(8)
             edge = K[1 1;0 1]
             M = MD.PModule{K}(P,fill(2,8),Dict((i,i+1)=>copy(edge) for i in 1:7);field=field)
             cc = MD._get_cover_cache(P)
             pairs = [(1,8),(1,1),(2,5),(3,8),(4,7)]
-            same(A,B) = field isa CM.RealField ? isapprox(A,B;atol=1e-11,rtol=1e-10) : A==B
+            same(A,B) = A==B
             for count in (0,1,4,5), gate in (1,5)
                 MD._MAP_LEQ_BATCH_VALUES_MIN_LEN[] = gate
                 subset = pairs[1:count]
@@ -4059,7 +4036,7 @@ end
 @testset "A83 two summands have nonzero adjacent maps and zero composite" begin
     for field in FIELDS_FULL
         K = CM.coeff_type(field)
-        same(A, B) = field isa CM.RealField ? isapprox(A, B; atol=1e-9, rtol=1e-9) : A == B
+        same(A, B) = A == B
         P = chain_poset(3)
         H = FF.FringeModule{K}(P,
             [FF.principal_upset(P, 1), FF.principal_upset(P, 2)],
@@ -4112,7 +4089,7 @@ end
 @testset "A83 square and overlapping-square active coefficients" begin
     for field in FIELDS_FULL
         K = CM.coeff_type(field)
-        same(A, B) = field isa CM.RealField ? isapprox(A, B; atol=1e-9, rtol=1e-9) : A == B
+        same(A, B) = A == B
         opts = TOA.EncodingOptions(; backend=:pl_backend, poset_kind=:signature, field=field)
         square = TamerOp.encode([TOA.BoxUpset([0.0, 0.0])],
             [TOA.BoxDownset([2.0, 2.0])], reshape(K[1], 1, 1), opts)
@@ -4217,7 +4194,7 @@ end
     P = FF.FinitePoset(relation)
     for field in FIELDS_FULL
         K = CM.coeff_type(field)
-        same(A, B) = field isa CM.RealField ? isapprox(A, B; atol=1e-9, rtol=1e-9) : A == B
+        same(A, B) = A == B
         H = FF.FringeModule{K}(P, [FF.principal_upset(P, 4)],
             [FF.principal_downset(P, 2), FF.principal_downset(P, 1)],
             reshape(K[1, 1], 2, 1); field=field)
@@ -4291,16 +4268,11 @@ end
     @test IR.presentation_matrix(s) == reshape(QQ[1//3], 1, 1)
     @test eltype(IR.image_basis(s)) == QQ
     @test IR.presentation_summary(s).dimension == 1
-    for (atol, expected_dimension) in ((1e-6, 1), (1e-10, 2))
-        field = CM.RealField(Float64; rtol=0.0, atol)
-        H = FF.FringeModule{Float64}(P, [U, U], [D, D], [1.0 0.0; 0.0 1e-8]; field=field)
-        cheap = IR.presentation_stalk(H; vertex=1)
-        based = IR.presentation_stalk(H; vertex=1, basis=true)
-        @test IR.presentation_summary(cheap).dimension == expected_dimension
-        @test IR.presentation_summary(based).dimension == expected_dimension
-        @test size(IR.image_basis(based)) == (2, expected_dimension)
-        @test FF.field(based) == field
-        @test IR.check_presentation_stalk(based).valid
+    H = FF.FringeModule{QQ}(P, [U, U], [D, D], QQ[1 0; 0 1//(2^40)]; field=CM.QQField())
+    for basis in (false, true)
+        stalk = IR.presentation_stalk(H; vertex=1, basis)
+        @test IR.presentation_summary(stalk).dimension == 2
+        @test IR.check_presentation_stalk(stalk).valid
     end
 end
 
@@ -4436,49 +4408,17 @@ end
     @test_throws ArgumentError TOA.presentation_stalk(changed; vertex=inside)
 end
 
-@testset "A83 numerical image truncation and absolute map tolerance" begin
-    P = chain_poset(1)
-    U, D = FF.principal_upset(P, 1), FF.principal_downset(P, 1)
-    field = CM.RealField(Float64; rtol=1e-8, atol=0.0)
-    H = FF.FringeModule{Float64}(P, [U, U], [D, D],
-        [1.0 0.0; 0.0 1e-10]; field=field)
-    s = IR.presentation_stalk(H; vertex=1, basis=true)
-    @test IR.presentation_summary(s).dimension == 1
-    @test size(IR.image_basis(s)) == (2, 1)
-    # The second column lies below the whole input's numerical rank scale.
-    # Its nonzero residual need not satisfy a relative per-RHS solve bound.
-    @test IR.check_presentation_stalk(s).valid
-    @test IR.check_presentation_map(IR.presentation_map(H; source=1, target=1)).valid
-    IR.image_basis(s)[:, 1] .= [0.0, 1.0]
-    @test !IR.check_presentation_stalk(s).valid
-    @test_throws ArgumentError IR.check_presentation_stalk(s; throw=true)
-
-    # Absolute-only tolerance must not inspect an unused overflowing Frobenius
-    # norm. Every matrix entry, column norm and identity product is finite.
-    absolute = CM.RealField(Float64; rtol=0.0, atol=1e-12)
-    A = zeros(4, 4)
-    for i in 1:4
-        A[i, i] = 1e308
-    end
-    huge = FF.FringeModule{Float64}(P, fill(U, 4), fill(D, 4), A; field=absolute)
-    identity = IR.presentation_map(huge; source=1, target=1)
-    @test IR.induced_map(identity) == Matrix{Float64}(I, 4, 4)
-    @test IR.check_presentation_map(identity).valid
-end
-
 @testset "A83 map snapshots retain one presentation" begin
     P = chain_poset(2)
     U, D = FF.principal_upset(P, 1), FF.principal_downset(P, 2)
-    for field in (CM.QQField(), CM.RealField(Float64))
+    for field in (CM.QQField(),)
         K = CM.coeff_type(field)
         H = FF.FringeModule{K}(P, [U, U], [D, D], K[1 0; 0 1]; field=field)
         m = IR.presentation_map(H; source=1, target=2)
         target = IR.target_stalk(m)
         # Both matrices still have full image, and the unchanged bases/maps
         # still commute. But these blocks cannot come from a shared phi.
-        # Even a floating mismatch below solve tolerance is a different stored
-        # original coefficient, rather than image-basis rounding error.
-        IR.presentation_matrix(target)[1, 1] = field isa CM.RealField ? K(1 + 1e-10) : K(2)
+        IR.presentation_matrix(target)[1, 1] = K(2)
         @test IR.check_presentation_stalk(target).valid
         report = IR.check_presentation_map(m)
         @test !report.valid

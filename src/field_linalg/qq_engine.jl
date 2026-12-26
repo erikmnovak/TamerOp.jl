@@ -594,7 +594,6 @@ function _clear_fullcolumn_cache!()
     empty!(_FULLCOLUMN_FACTOR_CACHE)
     empty!(_NEMO_FULLCOLUMN_FACTOR_CACHE_QQ)
     empty!(_NEMO_FULLCOLUMN_FACTOR_CACHE_FP)
-    empty!(_FLOAT_SPARSE_FACTOR_CACHE)
     return nothing
 end
 
@@ -1701,14 +1700,6 @@ function _rank_tiny_exact(A::AbstractMatrix{K}) where {K}
     return r
 end
 
-@inline _rank_tiny(field::RealField, A::AbstractMatrix) = _rank_float(field, A)
-@inline _rank_tiny(::AbstractCoeffField, A::AbstractMatrix) = _rank_tiny_exact(A)
-
-@inline function _rhs_ok(field::RealField, BX::AbstractMatrix, Y::AbstractMatrix)
-    return norm(BX - Y) <= _float_tol(field, BX)
-end
-@inline _rhs_ok(::AbstractCoeffField, BX::AbstractMatrix, Y::AbstractMatrix) = (BX == Y)
-
 function _inverse_tiny_exact(B::Matrix{K}) where {K}
     n = size(B, 1)
     size(B, 2) == n || error("_inverse_tiny_exact: expected square matrix")
@@ -1747,50 +1738,6 @@ function _inverse_tiny_exact(B::Matrix{K}) where {K}
     return Matrix(Aug[:, (n + 1):(2 * n)])
 end
 
-function _inverse_tiny_float(F::RealField, B::Matrix{Float64})
-    n = size(B, 1)
-    size(B, 2) == n || error("_inverse_tiny_float: expected square matrix")
-    tol = _float_tol(F, B)
-    Aug = zeros(Float64, n, 2 * n)
-    @inbounds for i in 1:n
-        for j in 1:n
-            Aug[i, j] = B[i, j]
-        end
-        Aug[i, n + i] = 1.0
-    end
-    @inbounds for col in 1:n
-        piv = 0
-        best = tol
-        for rr in col:n
-            v = abs(Aug[rr, col])
-            if v > best
-                best = v
-                piv = rr
-            end
-        end
-        piv == 0 && error("_inverse_tiny_float: matrix not invertible")
-        if piv != col
-            Aug[col, :], Aug[piv, :] = Aug[piv, :], Aug[col, :]
-        end
-        invp = 1.0 / Aug[col, col]
-        for j in col:(2 * n)
-            Aug[col, j] *= invp
-        end
-        for rr in 1:n
-            rr == col && continue
-            fac = Aug[rr, col]
-            abs(fac) <= tol && continue
-            for j in col:(2 * n)
-                Aug[rr, j] -= fac * Aug[col, j]
-            end
-        end
-    end
-    return Matrix(Aug[:, (n + 1):(2 * n)])
-end
-
-@inline _inverse_tiny(field::RealField, B::AbstractMatrix) = _inverse_tiny_float(field, Matrix{Float64}(B))
-@inline _inverse_tiny(::AbstractCoeffField, B::AbstractMatrix{K}) where {K} = _inverse_tiny_exact(Matrix{K}(B))
-
 function _tiny_row_combinations(m::Int, n::Int)
     if n == 0
         return [Int[]]
@@ -1818,18 +1765,18 @@ function _tiny_row_combinations(m::Int, n::Int)
     return Vector{Vector{Int}}()
 end
 
-function _select_fullrank_rows_tiny(field::AbstractCoeffField, B::AbstractMatrix)
+function _select_fullrank_rows_tiny(B::AbstractMatrix)
     m, n = size(B)
     m < n && return Int[]
     for rows in _tiny_row_combinations(m, n)
-        if _rank_tiny(field, view(B, rows, :)) == n
+        if _rank_tiny_exact(view(B, rows, :)) == n
             return rows
         end
     end
     return Int[]
 end
 
-function _solve_fullcolumn_tiny(field::AbstractCoeffField, B, Y; check_rhs::Bool=true)
+function _solve_fullcolumn_tiny(B, Y; check_rhs::Bool=true)
     want_vec = Y isa AbstractVector
     Ymat = want_vec ? reshape(Y, :, 1) : Matrix(Y)
     m, n = size(B)
@@ -1844,13 +1791,13 @@ function _solve_fullcolumn_tiny(field::AbstractCoeffField, B, Y; check_rhs::Bool
         return want_vec ? eltype(Ymat)[] : zeros(eltype(Ymat), 0, size(Ymat, 2))
     end
     Bdense = Matrix(B)
-    rows = _select_fullrank_rows_tiny(field, Bdense)
+    rows = _select_fullrank_rows_tiny(Bdense)
     isempty(rows) && error("solve_fullcolumn: expected full column rank in tiny solve path")
-    invB = _inverse_tiny(field, view(Bdense, rows, :))
+    invB = _inverse_tiny_exact(Bdense[rows, :])
     X = _matmul(invB, Matrix(Ymat[rows, :]))
     if check_rhs
         BX = _matmul(Bdense, X)
-        _rhs_ok(field, BX, Matrix(Ymat)) || error("solve_fullcolumn: RHS check failed in tiny solve path")
+        BX == Ymat || error("solve_fullcolumn: RHS check failed in tiny solve path")
     end
     return want_vec ? vec(X) : X
 end

@@ -35,9 +35,9 @@ zero-dimensional stalk. A finite-label selection makes no ambient-order claim.
 
 Matrices use source columns and target rows in the stored module's coordinate
 bases, not embedded presentation-image bases or source cycle representatives.
-Field coefficients remain literal text. Numerical ranks follow the module's
-`RealField` tolerances. `matrix_limit` limits displayed rows/columns, not the
-retained matrix or the rank computation. Inspection snapshots copy selected maps.
+Field coefficients remain literal text.
+The `matrix_limit` option limits the displayed rows and columns.
+The rank calculation uses the full matrix. Inspection snapshots copy selected maps.
 
 Dimensions-only views keep lazy structure maps uncomputed. A defined pair
 selection materializes a lazy encoded module through `encoding_module`, which
@@ -95,7 +95,7 @@ views compute no ranks or bases. Only selected fibers are materialized.
 The presented image coordinates belong to this retained witness; no equality
 with separately stored module coordinates is asserted. Exact coefficients and
 full matrices remain in metadata; `matrix_limit` only truncates their display.
-`RealField` rank and solve semantics use its recorded tolerances. Selections are
+Selections are
 static API arguments. Click/hover linkage is not part of this view.
 
 # Morphisms and exact sequences
@@ -119,7 +119,6 @@ The subquotient recipe explicitly constructs three modules with their inclusion
 and projection morphisms. No direct-summand claim follows. An exact-sequence
 view performs fresh algebra-owner checks, including the image/kernel equation;
 cached status or matching dimensions alone is not accepted as a certificate.
-For `RealField`, equation panels retain residuals and declared tolerances.
 
 Support plots require an `EncodingResult` whose finite poset is the identical
 base of the supplied morphism. Both modules are pulled back along its supported
@@ -202,7 +201,7 @@ An invalid naturality equation is retained visibly. Wrong endpoints are rejected
 A side label selects all common preimages. A point requires both retained planar
 classifiers. Missing labels and incomparable pairs are not replaced by zero maps.
 The graph budget refuses oversized layouts; the pair budget omits only the
-Cartesian background. Numerical equations/ranks use the declared field policy.
+Cartesian background.
 No Kan extension, missing comparison or derived computation is invoked by a view.
 Even a verified natural isomorphism concerns the declared finite category, not
 encoding-independent Ext/Tor. `inspection_session(result; ...)` reuses preparation

@@ -61,7 +61,7 @@ using ..FiniteFringe: AbstractPoset, FinitePoset, ProductPoset, cover_edges, leq
 using ..Encoding: EncodingMap, _check_assignment!
 import ..EncodingCore: encoding_map, encoding_poset, AbstractPLikeEncodingMap
 import ..Results: provenance, _coefficient_field
-using ..CoreModules: AbstractCoeffField, QQ, QQField, RealField, SessionCache, ProductPosetCacheEntry, _SessionProductKey,
+using ..CoreModules: AbstractCoeffField, QQ, QQField, SessionCache, ProductPosetCacheEntry, _SessionProductKey,
                      EncodingCache, GeometryCachePayload, _encoding_cache!
 using ..Options: ResolutionOptions, DerivedFunctorOptions
 using ..FieldLinAlg
@@ -2450,9 +2450,6 @@ function _left_inverse_full_column(field::AbstractCoeffField, A::AbstractMatrix{
     if n == 0
         return zeros(K, 0, m)
     end
-    if field isa RealField
-        return A0 \ Matrix{K}(I, m, m)
-    end
 
     Aug = hcat(A0, Matrix{K}(I, m, m))
     R, pivs_all = FieldLinAlg.rref(field, Aug)
@@ -2482,7 +2479,7 @@ function _nullspace_selector_summary(field::AbstractCoeffField, C::SparseMatrixC
     if nvars == 0
         return zeros(K, 0, 0), zeros(K, 0, 0)
     end
-    if field isa RealField || !_CHANGE_OF_POSETS_USE_RIGHT_KAN_SELECTOR_FASTPATH[] ||
+    if !_CHANGE_OF_POSETS_USE_RIGHT_KAN_SELECTOR_FASTPATH[] ||
        nvars < _CHANGE_OF_POSETS_RIGHT_KAN_SELECTOR_MIN_VARIABLES[]
         Kp = FieldLinAlg.nullspace(field, C)
         return Kp, _left_inverse_full_column(field, Kp)

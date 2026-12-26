@@ -63,7 +63,7 @@ General posets use filtered graph deletion and general higher resolutions.
 function h0_presentation(P::AbstractPoset; vertex_grades,edges,edge_grades,
                          field::AbstractCoeffField=QQField(),syzygies::Bool=false,
                          max_witness_entries::Int=10_000_000)
-    field isa Union{QQField,PrimeField,RealField} || throw(ArgumentError("h0_presentation: unsupported field"))
+    field isa Union{QQField,PrimeField} || throw(ArgumentError("h0_presentation: unsupported field"))
     max_witness_entries>=0 || throw(ArgumentError("h0_presentation: max_witness_entries must be nonnegative"))
     vg=Int[vertex_grades...]; eg=Int[edge_grades...]
     es=NTuple{2,Int}[Tuple(e) for e in edges]

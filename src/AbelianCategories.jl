@@ -35,8 +35,7 @@ Category-theoretic wrappers
 - For everyday use, prefer the more concrete entrypoints such as `equalizer`,
   `coequalizer`, `pushout`, and `pullback`.
 
-Most routines rely on FieldLinAlg and are field-generic. Exactness checks are
-exact for exact fields and tolerance-based for RealField.
+FieldLinAlg computes ranks and solves equations over the coefficient field.
 
 Downstream modules (DerivedFunctors, ModuleComplexes, ChangeOfPosets, ...)
 should depend on this module rather than IndicatorResolutions when they only
@@ -51,7 +50,7 @@ import ..FiniteFringe
 using ..FiniteFringe: cover_edges, nvertices, _succs, _preds,
                       _pred_slots_of_succ, _succ_slots_of_pred
 
-using ..CoreModules: AbstractCoeffField, QQField, PrimeField, RealField, eye
+using ..CoreModules: AbstractCoeffField, QQField, PrimeField, eye
 using ..FieldLinAlg
 import ..Modules
 
@@ -62,19 +61,6 @@ using ..Modules: CoverCache, _get_cover_cache,
                  direct_sum, direct_sum_with_maps
 
 # ------------------------------- helpers -------------------------------------
-
-"""
-    _is_zero_matrix(field, A) -> Bool
-
-Internal field-aware zero test for a matrix.
-
-Returns `true` when `A` is treated as zero over the given coefficient field:
-- exact entrywise zero for exact fields,
-- tolerance-based zero for `RealField`.
-
-This is used throughout categorical parity/exactness checks so that the
-`RealField` paths respect the field's configured tolerances.
-"""
 
 struct _CoverGraphLists
     preds::Vector{Vector{Int}}
@@ -88,16 +74,6 @@ end
     succs = [collect(_succs(cc, u)) for u in 1:n]
     pred_slot_of_succ = [collect(_pred_slots_of_succ(cc, u)) for u in 1:n]
     return _CoverGraphLists(preds, succs, pred_slot_of_succ)
-end
-
-function _is_zero_matrix(field::AbstractCoeffField, A::AbstractMatrix)
-    if field isa RealField
-        isempty(A) && return true
-        maxabs = maximum(abs, A)
-        tol = field.atol + field.rtol * maxabs
-        return maxabs <= tol
-    end
-    return all(iszero, A)
 end
 
 @inline function _abelian_validation_error(fn::AbstractString, issues::Vector{String})
@@ -133,9 +109,7 @@ Best practices
 """
 @inline validation_summary(report::NamedTuple) = ValidationSummary(report)
 
-@inline function _zero_composition(field::AbstractCoeffField,
-                                   g::PMorphism,
-                                   f::PMorphism)::Bool
+@inline function _zero_composition(g::PMorphism, f::PMorphism)::Bool
     f.cod === g.dom || throw(ArgumentError("zero composition: incompatible middle modules"))
     n = nvertices(f.dom.Q)
     length(g.comps) == length(f.comps) == n ||
@@ -147,7 +121,7 @@ Best practices
         # Keep the operands: relative roundoff is measured against the
         # multiplication scale, not the already cancelled residual. This is
         # the same relation check used for module complexes and field changes.
-        Modules._coefficient_product_zero(field, g.comps[v], f.comps[v]) || return false
+        Modules._coefficient_product_zero(g.comps[v], f.comps[v]) || return false
     end
     return true
 end
@@ -213,7 +187,7 @@ standard cover cache for `Q`. Internal callers should pass a concrete
 end
 
 @inline _cheap_wrapper_prefers_fast_auto_cache(field::AbstractCoeffField) =
-    (field isa PrimeField) || (field isa RealField)
+    field isa PrimeField
 
 """
     _peek_cover_cache(Q) -> Union{CoverCache,Nothing}
@@ -254,7 +228,7 @@ Best practice:
 
 Public `cache=:auto` resolution branch for AbelianCategories entrypoints.
 
-For cheap wrapper calls over `PrimeField` and `RealField`, this first checks for
+For cheap wrapper calls over prime fields, this first checks for
 an already-live cache before forcing construction. For exact-arithmetic hot
 paths, it falls back to the standard `_get_cover_cache(Q)` behavior.
 """
@@ -268,18 +242,17 @@ paths, it falls back to the standard `_get_cover_cache(Q)` behavior.
 end
 
 """
-    _selector_rows_from_basis(field, B) -> Union{Vector{Int},Nothing}
+    _selector_rows_from_basis(B) -> Union{Vector{Int},Nothing}
 
 Detect whether the columns of `B` form a coordinate-selector basis.
 
 Returns a vector of selected row indices when each column of `B` is a distinct
-standard basis vector (up to the exact/tolerant field semantics), and `nothing`
-otherwise.
+standard basis vector, and `nothing` otherwise.
 
 This is an internal fast-path detector used to replace generic solves with
 direct row/column extraction in kernel/image/cokernel transport.
 """
-@inline function _selector_rows_from_basis(field::AbstractCoeffField, B::SparseMatrixCSC)
+@inline function _selector_rows_from_basis(B::SparseMatrixCSC)
     k = size(B, 2)
     k == 0 && return Int[]
     rows = Vector{Int}(undef, k)
@@ -291,7 +264,7 @@ direct row/column extraction in kernel/image/cokernel transport.
         p0 == p1 || return nothing
         row = B.rowval[p0]
         seen[row] && return nothing
-        _is_one_coeff(field, B.nzval[p0]) || return nothing
+        isone(B.nzval[p0]) || return nothing
         rows[j] = row
         seen[row] = true
     end
@@ -299,14 +272,14 @@ direct row/column extraction in kernel/image/cokernel transport.
 end
 
 """
-    _selector_rows_from_basis(field, B::AbstractMatrix) -> Union{Vector{Int},Nothing}
+    _selector_rows_from_basis(B::AbstractMatrix) -> Union{Vector{Int},Nothing}
 
 Dense-matrix fallback for `_selector_rows_from_basis`.
 
 The return contract is the same as for the sparse overload: selected row
 indices when `B` is a coordinate-selector basis, and `nothing` otherwise.
 """
-@inline function _selector_rows_from_basis(field::AbstractCoeffField, B::AbstractMatrix)
+@inline function _selector_rows_from_basis(B::AbstractMatrix)
     k = size(B, 2)
     k == 0 && return Int[]
     rows = Vector{Int}(undef, k)
@@ -315,8 +288,8 @@ indices when `B` is a coordinate-selector basis, and `nothing` otherwise.
         row = 0
         for i in 1:size(B, 1)
             Bij = B[i, j]
-            _is_zero_coeff(field, Bij) && continue
-            if row == 0 && _is_one_coeff(field, Bij)
+            iszero(Bij) && continue
+            if row == 0 && isone(Bij)
                 row = i
             else
                 return nothing
@@ -401,35 +374,6 @@ pushout transport code when only selected columns are needed.
 end
 
 """
-    _is_zero_coeff(field, x) -> Bool
-
-Internal field-aware scalar zero test.
-
-Returns exact zero for exact fields and tolerance-based zero for `RealField`.
-"""
-@inline function _is_zero_coeff(field::AbstractCoeffField, x)
-    if field isa RealField
-        return abs(x) <= field.atol + field.rtol * abs(x)
-    end
-    return iszero(x)
-end
-
-"""
-    _is_one_coeff(field, x) -> Bool
-
-Internal field-aware scalar one test.
-
-Returns exact equality to `one(x)` for exact fields and a tolerance-based test
-for `RealField`.
-"""
-@inline function _is_one_coeff(field::AbstractCoeffField, x)
-    if field isa RealField
-        return abs(x - one(x)) <= field.atol + field.rtol * max(abs(x), one(abs(x)))
-    end
-    return x == one(x)
-end
-
-"""
     _is_partial_permutation(field, A) -> Bool
 
 Return `true` when each column of `A` is either zero or a single `1`, with no
@@ -439,7 +383,6 @@ This internal structural detector enables specialized exact kernel/cokernel
 construction without generic nullspace computation.
 """
 @inline function _is_partial_permutation(field::AbstractCoeffField, A::SparseMatrixCSC)
-    field isa RealField && return false
     m, n = size(A)
     (m == 0 || n == 0) && return true
     @inbounds for j in 1:n
@@ -450,7 +393,7 @@ construction without generic nullspace computation.
         elseif e != s
             return false
         end
-        _is_one_coeff(field, A.nzval[s]) || return false
+        isone(A.nzval[s]) || return false
     end
     return true
 end
@@ -464,16 +407,15 @@ Returns `true` exactly when each column of `A` is either zero or a single unit
 entry and no column contains more than one nonzero.
 """
 @inline function _is_partial_permutation(field::AbstractCoeffField, A::AbstractMatrix)
-    field isa RealField && return false
     m, n = size(A)
     @inbounds for j in 1:n
         nz = 0
         for i in 1:m
             v = A[i, j]
-            _is_zero_coeff(field, v) && continue
+            iszero(v) && continue
             nz += 1
             nz == 1 || return false
-            _is_one_coeff(field, v) || return false
+            isone(v) || return false
         end
     end
     return true
@@ -723,7 +665,7 @@ the length already matches.
 end
 
 """
-    _is_appended_zero_matrix(field, prev, curr) -> Bool
+    _is_appended_zero_matrix(prev, curr) -> Bool
 
 Return `true` when `curr` extends `prev` only by appending zero rows and/or zero
 columns.
@@ -732,7 +674,6 @@ This is used by the incremental kernel/cokernel builders to cheaply extend a
 previous basis/projection instead of recomputing it from scratch.
 """
 @inline function _is_appended_zero_matrix(
-    field::AbstractCoeffField,
     prev::AbstractMatrix,
     curr::AbstractMatrix,
 )
@@ -747,12 +688,12 @@ previous basis/projection instead of recomputing it from scratch.
     end
     @inbounds for i in (m1 + 1):m2
         for j in 1:n2
-            _is_zero_coeff(field, curr[i, j]) || return false
+            iszero(curr[i, j]) || return false
         end
     end
     @inbounds for i in 1:m1
         for j in (n1 + 1):n2
-            _is_zero_coeff(field, curr[i, j]) || return false
+            iszero(curr[i, j]) || return false
         end
     end
     return true
@@ -858,7 +799,7 @@ function _kernel_with_inclusion_cached(
                     B = prev_basis
                 elseif size(prev, 1) <= size(fi, 1) &&
                        size(prev, 2) <= size(fi, 2) &&
-                       _is_appended_zero_matrix(f.dom.field, prev, fi)
+                       _is_appended_zero_matrix(prev, fi)
                     B = _extend_kernel_basis_appended(K, prev_basis, size(prev, 2), size(fi, 2))
                 end
             end
@@ -876,7 +817,7 @@ function _kernel_with_inclusion_cached(
         end
         basisK[i] = B
         K_dims[i] = size(B, 2)
-        rows = _selector_rows_from_basis(f.dom.field, B)
+        rows = _selector_rows_from_basis(B)
         if rows === nothing
             selector_rows[i] = empty_selector
         else
@@ -1025,7 +966,7 @@ function _image_with_inclusion_cached(f::PMorphism{K}, cc::CoverCache) where {K}
         B = FieldLinAlg.colspace(f.dom.field, f.comps[i])
         bases[i] = B
         dims[i]  = size(B, 2)
-        rows = _selector_rows_from_basis(f.dom.field, B)
+        rows = _selector_rows_from_basis(B)
         if rows === nothing
             selector_rows[i] = empty_selector
         else
@@ -1235,7 +1176,7 @@ function _cokernel_module_cached(
                     q_reused[i] = true
                 elseif size(prev, 1) <= size(ii, 1) &&
                        size(prev, 2) <= size(ii, 2) &&
-                       _is_appended_zero_matrix(field, prev, ii)
+                       _is_appended_zero_matrix(prev, ii)
                     qi = _extend_cokernel_q_appended(K, prev_q, size(prev, 1), size(ii, 1))
                     q_reused[i] = true
                 end
@@ -1344,7 +1285,7 @@ function _cokernel_module_cached(
             qti = transpose(qcomps[i])
             qtrans[i] = qti isa Matrix{K} ? qti : Matrix(qti)
             if !use_active_frontier_fastpath || active_succ_mask[i]
-                rows = _selector_rows_from_basis(field, qtrans[i])
+                rows = _selector_rows_from_basis(qtrans[i])
                 if rows === nothing
                     selector_rows[i] = empty_selector
                 else
@@ -1981,9 +1922,6 @@ end
 
 Return `true` exactly when every stalk component of `f` is the zero matrix.
 
-This check is field-aware: exact fields use exact comparison, while
-`RealField` uses the project-wide tolerance semantics inside `_is_zero_matrix`.
-
 Best practice:
 - use this predicate for contract checks and algorithm guards,
 - do not infer anything stronger than pointwise zero from it.
@@ -1991,7 +1929,7 @@ Best practice:
 function is_zero_morphism(f::PMorphism{K}) where {K}
     field = f.dom.field
     for A in f.comps
-        _is_zero_matrix(field, A) || return false
+        iszero(A) || return false
     end
     return true
 end
@@ -2002,7 +1940,6 @@ end
 Check whether f is a monomorphism in the functor category of P-modules.
 For these representations, this is equivalent to f_i being injective for every vertex i.
 
-This method uses field-aware ranks (exact for exact fields, tolerance-based for RealField).
 """
 function _is_monomorphism(f::PMorphism{K}) where {K}
     Q = f.dom.Q
@@ -2019,7 +1956,6 @@ end
     _is_epimorphism(f) -> Bool
 
 Check whether f is an epimorphism (pointwise surjective).
-Implemented via field-aware ranks (exact for exact fields, tolerance-based for RealField).
 """
 function _is_epimorphism(f::PMorphism{K}) where {K}
     Q = f.dom.Q
@@ -2312,15 +2248,9 @@ function _right_inverse_full_row(field::AbstractCoeffField, Q::AbstractMatrix{K}
         return zeros(K, m, 0)
     end
     Qm = Q isa Matrix{K} ? Q : Matrix(Q)
-    # Only a well-conditioned independent column set is needed over RealField;
-    # preserve QR selection rather than computing a full row reduction.
-    Qp, piv = if field isa RealField
-        FieldLinAlg._colspace_with_pivots(field, Qm)
-    else
-        _, pivs = FieldLinAlg.rref(field, Qm)
-        cols = collect(pivs)
-        (Qm[:, cols], cols)
-    end
+    _, pivots = FieldLinAlg.rref(field, Qm)
+    piv = collect(pivots)
+    Qp = Qm[:, piv]
     length(piv) == r || error("_right_inverse_full_row: expected full row rank, got rank $(length(piv)) < $r")
     invQp = FieldLinAlg.solve_fullcolumn(field, Qp, eye(field, r))
 
@@ -2668,7 +2598,7 @@ function _pushout_cokernel_module(
     selector_is_std = falses(n)
     empty_selector = Int[]
     for i in 1:n
-        rows = _selector_rows_from_basis(field, qtrans[i])
+        rows = _selector_rows_from_basis(qtrans[i])
         if rows === nothing
             selector_rows[i] = empty_selector
         else
@@ -2893,7 +2823,7 @@ function _pullback_kernel_with_inclusion(
     selector_is_std = falses(n)
     empty_selector = Int[]
     for i in 1:n
-        rows = _selector_rows_from_basis(field, basisK[i])
+        rows = _selector_rows_from_basis(basisK[i])
         if rows === nothing
             selector_rows[i] = empty_selector
         else
@@ -3212,7 +3142,6 @@ If `check=true` (default), we verify:
 - p is an epimorphism (pointwise surjective)
 - im(i) = ker(p) as submodules of B (pointwise equality)
 
-The check is exact for exact fields and tolerance-based for RealField.
 
 This object caches `ker(p)` and `im(i)` once computed, since many downstream
 constructions (Ext/Tor LES, snake lemma, etc.) use them repeatedly.
@@ -3402,7 +3331,7 @@ function check_short_exact_sequence(ses::ShortExactSequence{K};
     repp.valid || append!(issues, "map p: " .* repp.issues)
     ses.i.cod === ses.p.dom || push!(issues, "expected i.cod === p.dom so that the maps are composable")
     if ses.i.cod === ses.p.dom
-        _zero_composition(ses.A.field, ses.p, ses.i) ||
+        _zero_composition(ses.p, ses.i) ||
             push!(issues, "expected the composite p circ i to be the zero morphism")
     end
     is_exact(ses; cache=cache) || push!(issues, "expected the stored sequence to be exact")
@@ -3447,8 +3376,7 @@ function is_exact(ses::ShortExactSequence{K}; cache::Union{Symbol,CoverCache}=:a
     cc = _resolve_public_cover_cache(B.Q, B.field, cache)
 
     # p o i = 0
-    field = B.field
-    _zero_composition(field, p, i) || (ses.checked = true; ses.exact = false; return false)
+    _zero_composition(p, i) || (ses.checked = true; ses.exact = false; return false)
 
     # i mono, p epi
     if !_is_monomorphism(i) || !_is_epimorphism(p)
@@ -3727,11 +3655,10 @@ function check_snake_lemma(sn::SnakeLemmaResult{K}; throw::Bool=false) where {K}
                    (:k2, sn.k2, :delta, sn.delta),
                    (:delta, sn.delta, :c1, sn.c1),
                    (:c1, sn.c1, :c2, sn.c2))
-    field = sn.k1.dom.field
     for (f_label, f, g_label, g) in consecutive
         f.cod === g.dom || push!(issues, "expected $(g_label) to be composable after $(f_label)")
         if f.cod === g.dom
-            _zero_composition(field, g, f) ||
+            _zero_composition(g, f) ||
                 push!(issues, "expected the consecutive composite $(g_label) circ $(f_label) to be zero")
         end
     end
@@ -3750,8 +3677,6 @@ end
 
 Check whether the square `g1 circ f1 = g2 circ f2` commutes at every stalk.
 
-Returns a field-aware Boolean result, using exact equality for exact fields and
-tolerance-aware equality for `RealField`.
 """
 function _check_commutative_square(g1::PMorphism{K}, f1::PMorphism{K},
                                    g2::PMorphism{K}, f2::PMorphism{K}) where {K}
@@ -3764,7 +3689,7 @@ function _check_commutative_square(g1::PMorphism{K}, f1::PMorphism{K},
     for u in 1:nvertices(Q)
         left = g1.comps[u] * f1.comps[u]
         right = g2.comps[u] * f2.comps[u]
-        _is_zero_matrix(field, left - right) || return false
+        left == right || return false
     end
     return true
 end

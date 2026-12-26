@@ -42,8 +42,7 @@ A structure map between two selected stalks of a fringe image. Obtain it with
 [`source_stalk`](@ref) and [`target_stalk`](@ref) carry embedded image bases.
 With these bases `B_source`, `B_target`, [`ambient_projection`](@ref) `R`, and
 [`induced_map`](@ref) `C`, the defining equation is
-`B_target * C = R * B_source`. It holds exactly over exact fields and under the
-coefficient field's numerical solve tolerance over `RealField`.
+`B_target * C = R * B_source`.
 
 This snapshot materializes only the selected pair. Empty maps retain their
 source and target dimensions. Use [`presentation_summary`](@ref) and
@@ -178,7 +177,7 @@ column IDs, their coefficient submatrix, the field and the image dimension.
 The default computes rank but no image basis. Set `basis=true` to obtain the
 embedded image basis used by `pmodule_from_fringe(H)`. Only the selected fiber
 is inspected; this does not construct all stalks or structure maps. The field
-object, including `RealField` tolerances, is retained unchanged.
+object is retained unchanged.
 
 `vertex` must be an integer ID in `1:nvertices(ambient_poset(H))`; Boolean,
 noninteger and out-of-range values raise `ArgumentError`. Empty active sets
@@ -247,26 +246,6 @@ function _presentation_projection(::Type{K}, rows_src::Vector{Int}, rows_tgt::Ve
                   length(rows_tgt), length(rows_src))
 end
 
-_presentation_basis_equation_holds(::AbstractCoeffField, B, C, Y) = B * C == Y
-
-function _presentation_basis_equation_holds(field::RealField, B, C, Y;
-                                          residual_atol=field.atol)
-    all(isfinite, B) && all(isfinite, C) && all(isfinite, Y) || return false
-    product = B * C
-    all(isfinite, product) || return false
-    # Match solve_fullcolumn's per-RHS contract and evaluation order. In
-    # particular, rtol=0 must not multiply an overflowing unused norm by zero.
-    relative = !iszero(field.rtol)
-    scaled_norm_B = relative ? field.rtol * norm(B) : zero(field.rtol)
-    for j in axes(Y, 2)
-        residual = norm(view(product, :, j) - view(Y, :, j))
-        bound = relative ? residual_atol + scaled_norm_B * norm(view(C, :, j)) +
-                           field.rtol * norm(view(Y, :, j)) : residual_atol
-        isfinite(bound) && residual <= bound || return false
-    end
-    return true
-end
-
 """
     presentation_map(H::FiniteFringe.FringeModule)
     presentation_map(H::FiniteFringe.FringeModule; source, target)
@@ -281,7 +260,7 @@ keyword raise `ArgumentError`. An equal pair is allowed and gives the identity
 in the chosen image basis, including the `0 x 0` identity of a zero stalk.
 
 The result satisfies `B_target * C = R * B_source` over the exact coefficient
-field, or the field's per-column numerical solve tolerance for `RealField`.
+field.
 In the example below, the three components at radius 0 have the same
 image at radius 2.
 
@@ -316,8 +295,8 @@ function presentation_map(H::FiniteFringe.FringeModule{K}; source=nothing, targe
         slots = _row_projection_slots(ds.rows, dt.rhs_rows)
         _indicator_cover_map_from_basis(H.field, ds.basis, dt.basis, slots, dt.factor)
     end
-    _presentation_basis_equation_holds(H.field, dt.basis, C, R * ds.basis) ||
-        throw(ArgumentError("presentation_map: projected source image is not contained in the target image at the field tolerance."))
+    dt.basis * C == R * ds.basis ||
+        throw(ArgumentError("presentation_map: projected source image is not contained in the target image."))
     return PresentationMap(s, t, R, C)
 end
 
@@ -401,11 +380,6 @@ embedded basis. The report has `valid` and `issues`; use
 This checks the snapshot's algebra, not equality to a subsequently modified
 original presentation. It may recompute rank and solve for basis coordinates;
 `presentation_summary` is the cheap inspection path.
-
-For `RealField`, the image basis may discard directions below the restricted
-matrix's rank tolerance `atol + rtol * opnorm(A, 1)`. Validation allows that
-per-column truncation residual, in addition to numerical solve error. Induced
-structure maps retain the stricter solve tolerance in `check_presentation_map`.
 """
 function check_presentation_stalk(s::PresentationStalk; throw::Bool=false)
     issues = String[]
@@ -417,10 +391,6 @@ function check_presentation_stalk(s::PresentationStalk; throw::Bool=false)
     size(s.coefficients) == (length(s.rows), length(s.columns)) ||
         push!(issues, "coefficient shape does not match the active IDs")
     coeff_type(s.field) == eltype(s.coefficients) || push!(issues, "coefficient type does not match the field")
-    if s.field isa RealField
-        isfinite(s.field.atol) && isfinite(s.field.rtol) && s.field.atol >= 0 && s.field.rtol >= 0 ||
-            push!(issues, "RealField tolerances must be finite and nonnegative")
-    end
     0 <= s.dimension <= min(length(s.rows), length(s.columns)) ||
         push!(issues, "image dimension is outside the possible rank range")
     B = s.embedded_basis
@@ -433,25 +403,10 @@ function check_presentation_stalk(s::PresentationStalk; throw::Bool=false)
             if B !== nothing
                 size(B, 2) == 0 || FieldLinAlg.rank(s.field, B) == s.dimension ||
                     push!(issues, "embedded basis columns are not independent")
-                # Literal equality is already a span certificate. Solving an
-                # identity coordinate problem can introduce roundoff that
-                # violates a deliberately strict absolute-only tolerance.
                 if isempty(issues) && B != s.coefficients
                     coordinates = s.dimension == 0 ? zeros(eltype(B), 0, size(s.coefficients, 2)) :
-                                  FieldLinAlg.solve_fullcolumn(s.field, B, s.coefficients;
-                                                              check_rhs=!(s.field isa RealField))
-                    spans_image = if s.field isa RealField
-                        # QR image selection uses the whole input's rank scale.
-                        # A discarded small column need not pass the stricter
-                        # per-RHS consistency contract for structure maps.
-                        image_atol = isempty(s.coefficients) || iszero(s.field.rtol) ? s.field.atol :
-                                     s.field.atol + s.field.rtol * opnorm(s.coefficients, 1)
-                        _presentation_basis_equation_holds(s.field, B, coordinates, s.coefficients;
-                                                           residual_atol=image_atol)
-                    else
-                        _presentation_basis_equation_holds(s.field, B, coordinates, s.coefficients)
-                    end
-                    spans_image ||
+                        FieldLinAlg.solve_fullcolumn(s.field, B, s.coefficients)
+                    B * coordinates == s.coefficients ||
                         push!(issues, "embedded basis does not span the restricted image")
                 end
             end
@@ -472,11 +427,10 @@ end
 Validate both stalk snapshots, their common field/poset and order, the labelled
 downset projection, and `B_target * C = R * B_source`. Active upset columns must
 persist from source to target, and overlapping original coefficients must agree
-exactly, including over `RealField`: they are restrictions of the same stored
+exactly, since they are restrictions of the same stored
 matrix. Equal vertex IDs must have identical active row and column lists.
 These checks establish consistency of the selected data, not equality to an
-unretained original presentation. Numerical basis equations use the retained
-`RealField` per-column solve tolerance, not exact equality.
+unretained original presentation.
 Return a structured report, or raise `ArgumentError` when `throw=true` and the
 snapshot is invalid. This is an explicit algebra check, not a cheap summary.
 """
@@ -516,8 +470,7 @@ function check_presentation_map(m::PresentationMap; throw::Bool=false)
             else
                 push!(issues, "active source upset columns must remain active at the target")
             end
-            _presentation_basis_equation_holds(s.field, t.embedded_basis, m.matrix,
-                                                R * s.embedded_basis) ||
+            t.embedded_basis * m.matrix == R * s.embedded_basis ||
                 push!(issues, "induced map does not satisfy the embedded image equation")
         catch err
             err isa InterruptException && rethrow()

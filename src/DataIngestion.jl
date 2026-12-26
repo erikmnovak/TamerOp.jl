@@ -16,7 +16,7 @@ using Dates
 import Polyhedra, CDDLib
 using Base.ScopedValues: ScopedValue, with
 
-using ..CoreModules: _foreach_workchunk, QQ, QQField, PrimeField, RealField, AbstractCoeffField, coeff_type, coerce,
+using ..CoreModules: _foreach_workchunk, QQ, QQField, PrimeField, AbstractCoeffField, coeff_type, coerce,
                      ResolutionCache, SessionCache, EncodingCache,
                      _encoding_cache!, _session_resolution_cache, _session_hom_cache, _set_session_hom_cache!,
                      _session_slice_plan_cache, _set_session_slice_plan_cache!,
@@ -5895,7 +5895,6 @@ end
     field isa PrimeField && field.p == 2 && return 2
     field isa PrimeField && field.p == 3 && return 3
     field isa PrimeField && field.p > 3 && return 4
-    field isa RealField && return 5
     return 0
 end
 

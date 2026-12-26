@@ -99,8 +99,6 @@ function _subquotient(Z::_Subspace{K}, B::Matrix{K}, coords) where {K}
 end
 
 # In a complex the two bases are already independent. Preserve them exactly.
-# A numerical field uses the original checked solve, since its tolerance on
-# the residual need not agree with a test on the product of differentials.
 function _cycle_quotient(cycles::AbstractMatrix{K}, boundaries::AbstractMatrix{K};
                          field=field_from_eltype(K), cycle_differential=nothing,
                          lazy_reps::Bool=true) where {K}
@@ -109,7 +107,7 @@ function _cycle_quotient(cycles::AbstractMatrix{K}, boundaries::AbstractMatrix{K
     size(Z.basis, 1) == size(B, 1) || throw(DimensionMismatch("different chain dimensions"))
     coords = if size(B, 2) == 0
         zeros(K, size(Z.basis, 2), 0)
-    elseif cycle_differential !== nothing && !(field isa RealField)
+    elseif cycle_differential !== nothing
         all(iszero, cycle_differential * B) || error("incoming boundaries are not cycles")
         nothing
     else
@@ -135,7 +133,7 @@ end
 
 Form `Z/B` from a basis of Z and possibly dependent generators of B.
 Both matrices use ambient coordinates in columns. Every generator must
-belong to Z. The supplied field and its tolerances apply to later queries.
+belong to Z.
 """
 function subquotient_data(Zbasis::AbstractMatrix{K}, Bgens::AbstractMatrix{K};
                           field::AbstractCoeffField=field_from_eltype(K)) where {K}

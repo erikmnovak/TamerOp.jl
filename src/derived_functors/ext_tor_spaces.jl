@@ -13,7 +13,7 @@ module ExtTorSpaces
     using LinearAlgebra: rank, I, mul!
     using SparseArrays
 
-    using ...CoreModules: AbstractCoeffField, RealField, QQ, ResolutionCache, ResolutionKey3, ResolutionKey4,
+    using ...CoreModules: AbstractCoeffField, QQ, ResolutionCache, ResolutionKey3, ResolutionKey4,
                           ExtProjectivePayload, ExtInjectivePayload, ExtUnifiedPayload,
                           TorFirstPayload, TorSecondPayload,
                           _resolution_key3, _resolution_key4, field_from_eltype
@@ -294,41 +294,6 @@ module ExtTorSpaces
         return PMorphism{K}(dom, cod, comps)
     end
 
-    # Numerical naturality equations must be reduced with the field's rank
-    # policy. Exact streaming elimination can turn rounding residuals into
-    # pivots and discard genuine morphisms even on well-conditioned modules.
-    function _hom_numerical_basis(M::PModule{K}, N::PModule{K}, offs::Vector{Int}) where {K}
-        rows, cols, vals = Int[], Int[], K[]
-        row = 0
-        storeM, storeN = M.edge_maps, N.edge_maps
-        for u in 1:nvertices(M.Q)
-            du, dNu = M.dims[u], N.dims[u]
-            for (j, v) in enumerate(storeM.succs[u])
-                dv, dNv = M.dims[v], N.dims[v]
-                Muv, Nuv = storeM.maps_to_succ[u][j], storeN.maps_to_succ[u][j]
-                for ii in 1:dNv, jj in 1:du
-                    row += 1
-                    for k in 1:dNu
-                        c = Nuv[ii, k]
-                        iszero(c) && continue
-                        push!(rows, row)
-                        push!(cols, offs[u] + k + (jj - 1) * dNu)
-                        push!(vals, c)
-                    end
-                    for l in 1:dv
-                        c = Muv[l, jj]
-                        iszero(c) && continue
-                        push!(rows, row)
-                        push!(cols, offs[v] + ii + (l - 1) * dNv)
-                        push!(vals, -c)
-                    end
-                end
-            end
-        end
-        equations = sparse(rows, cols, vals, row, offs[end])
-        return Matrix{K}(FieldLinAlg.nullspace(M.field, equations))
-    end
-
     """
         Hom(M::PModule{K}, N::PModule{K}) -> HomSpace{K}
 
@@ -339,10 +304,10 @@ module ExtTorSpaces
       call returns.
     - Ask for `basis(H)` only when you actually need explicit morphisms.
 
-    Exact fields use generator-image coordinates when these substantially
+    Use generator-image coordinates when these substantially
     reduce the system; other requests stream cover-edge naturality equations.
     Rational projective sources on rooted forests admit a factored transport
-    route. Numerical fields retain field-aware nullspaces and their tolerances.
+    route.
     `hom_summary(H)` reports the selected algorithm and number of unknowns.
 
     Every route returns the same Hom space, including full vertex-map bases.
@@ -361,10 +326,6 @@ module ExtTorSpaces
         if nvars == 0
             return HomSpace{K}(M, N, PMorphism{K}[], zeros(K, 0, 0), offs, :zero, 0)
         end
-        if M.field isa RealField
-            return HomSpace{K}(M, N, nothing, _hom_numerical_basis(M, N, offs), offs, :numerical, nvars)
-        end
-
         if _hom_generator_candidate(M, N, nvars)
             plan = _hom_generator_plan(M, N)
             if 4plan.offsets[end] <= nvars
@@ -1348,17 +1309,12 @@ module ExtTorSpaces
         return (maxdeg, resP, resE, DC, Tot, dims_blocks, offs_blocks, tot_offsets, tot_tmin, basesP0, activeP0)
     end
 
-    # The two models must describe inverse changes of Ext coordinates. Numerical
-    # solves need the coefficient field's tolerance; exact fields retain equality.
-    function _check_ext_comparison_inverses(field::AbstractCoeffField,
-                                            P2I::Matrix{K}, I2P::Matrix{K},
-                                            t::Int) where {K}
+    # The two models must describe inverse changes of Ext coordinates.
+    function _check_ext_comparison_inverses(P2I::Matrix{K}, I2P::Matrix{K}, t::Int) where {K}
         identity = Matrix{K}(I, size(P2I, 2), size(P2I, 2))
         for (left, right, label) in ((I2P, P2I, "I2P*P2I"), (P2I, I2P, "P2I*I2P"))
             product = left * right
-            valid = field isa RealField ?
-                isapprox(product, identity; atol=field.atol, rtol=field.rtol) : product == identity
-            valid || error("comparison: $(label) != identity at t=$(t)")
+            product == identity || error("comparison: $(label) != identity at t=$(t)")
         end
         return nothing
     end
@@ -1412,7 +1368,7 @@ module ExtTorSpaces
             if dp != di
                 error("comparison: dim mismatch at t=$(t): projective=$(dp), injective=$(di)")
             end
-            _check_ext_comparison_inverses(field, P2I, I2P, t)
+            _check_ext_comparison_inverses(P2I, I2P, t)
         end
 
         return P2I, I2P
@@ -1487,7 +1443,7 @@ module ExtTorSpaces
                 if dp != di
                     error("comparison: dim mismatch at t=$(t): projective=$(dp), injective=$(di)")
                 end
-                _check_ext_comparison_inverses(field, P2I[t + 1], I2P[t + 1], t)
+                _check_ext_comparison_inverses(P2I[t + 1], I2P[t + 1], t)
             end
         end
 

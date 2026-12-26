@@ -16,7 +16,7 @@ module Functoriality
     using SparseArrays
     using Base.Threads
 
-    using ...CoreModules: AbstractCoeffField, RealField, ResolutionCache,
+    using ...CoreModules: AbstractCoeffField, ResolutionCache,
                           ResolutionKey3, ResolutionKey5,
                           ExtDoubleComplexPayload, TorDoubleComplexPlanPayload, TorDoubleComplexPayload,
                           AbstractHomSystemCache,
@@ -36,6 +36,7 @@ module Functoriality
 
     import ..Utils
     import ..Utils: compose
+    import ..Utils: _ParticularSolvePlan, _particular_solve_plan, _solve_particular
     import ..ExtTorSpaces: ExtSpaceProjective, ExtSpaceInjective, ExtSpace,
         TorSpace, TorSpaceSecond, Ext, Tor, ExtInjective, HomSpace, Hom,
         _comparison_P2I, _comparison_I2P, _required_resolution_length,
@@ -99,10 +100,8 @@ module Functoriality
         post::Vector{_PostcomposeWorkspace{K}}
     end
 
-    abstract type _AbstractParticularSolvePlan{K} end
-
     struct _HomSolvePlanEntry{K}
-        plan::_AbstractParticularSolvePlan{K}
+        plan::_ParticularSolvePlan{K}
     end
 
     const _HOM_SOLVE_WORKSPACE_CACHE = Dict{UInt,Any}()
@@ -218,19 +217,6 @@ module Functoriality
         end::_HomSolvePlanEntry{K}
     end
 
-    struct _ExactParticularSolvePlan{K,F<:AbstractCoeffField} <: _AbstractParticularSolvePlan{K}
-        field::F
-        transform::Matrix{K}
-        pivcols::Vector{Int}
-        rank::Int
-        nvars::Int
-    end
-
-    struct _RealParticularSolvePlan{K,F<:AbstractCoeffField} <: _AbstractParticularSolvePlan{K}
-        field::F
-        A::Matrix{K}
-    end
-
     struct _SupportSolvePlanKey
         matrix_id::UInt
         support_hash::UInt
@@ -275,40 +261,7 @@ module Functoriality
             contract = (field=field, support=support === nothing ? nothing : collect(Int, support))
             _identity_cache_entry(owners, contract, _particular_solve_plan(field, A))
         end
-        return entry.value::_AbstractParticularSolvePlan{K}
-    end
-
-    @inline function _dense_identity(::Type{K}, n::Int) where {K}
-        I = zeros(K, n, n)
-        @inbounds for i in 1:n
-            I[i, i] = one(K)
-        end
-        return I
-    end
-
-    function _particular_solve_plan(field::RealField, A::AbstractMatrix{K}) where {K}
-        return _RealParticularSolvePlan{K,typeof(field)}(field, Matrix(A))
-    end
-
-    function _particular_solve_plan(field::AbstractCoeffField, A::AbstractMatrix{K}) where {K}
-        m, n = size(A)
-        Aug = hcat(Matrix(A), _dense_identity(K, m))
-        R, pivs_all = FieldLinAlg.rref(field, Aug)
-        pivs = Int[]
-        for p in pivs_all
-            p <= n && push!(pivs, p)
-        end
-        return _ExactParticularSolvePlan{K,typeof(field)}(
-            field,
-            Matrix(@view R[:, n+1:n+m]),
-            pivs,
-            length(pivs),
-            n,
-        )
-    end
-
-    function _solve_particular(plan::_RealParticularSolvePlan{K}, B::AbstractMatrix{K}) where {K}
-        return Utils.solve_particular(plan.field, plan.A, B)
+        return entry.value::_ParticularSolvePlan{K}
     end
 
     @inline function _projective_q0_step_inconsistent(err)
@@ -528,21 +481,6 @@ module Functoriality
         end
 
         return sparse(Ik, Jk, Vk, mk, nk)
-    end
-
-    function _solve_particular(plan::_ExactParticularSolvePlan{K}, B::AbstractMatrix{K}) where {K}
-        size(B, 1) == size(plan.transform, 2) || error("_solve_particular: row mismatch")
-        Y = FieldLinAlg._matmul(plan.transform, Matrix(B))
-        if plan.rank < size(Y, 1)
-            @inbounds for j in 1:size(Y, 2), i in (plan.rank + 1):size(Y, 1)
-                iszero(Y[i, j]) || error("solve_particular: inconsistent system")
-            end
-        end
-        X = zeros(K, plan.nvars, size(Y, 2))
-        @inbounds for (row, pcol) in enumerate(plan.pivcols)
-            X[pcol, :] = Y[row, :]
-        end
-        return X
     end
 
     struct _CoeffMapPlanKey

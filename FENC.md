@@ -626,7 +626,7 @@ single edge or point. Drawing these regions visits the source cells.
 The default limit is 10,000 cells for a classifier read from these cuts.
 
 The view preserves the bases in which selected vectors were given.
-When the exact encoding retains a finite Fringe presentation, the
+When the encoding retains a finite Fringe presentation, the
 embedded source stores it separately so that the same rows and columns
 can be selected again. The reader checks the field, labelled order,
 dimensions and ranks on covers. These checks alone cannot establish
@@ -634,10 +634,6 @@ an isomorphism. For example, two maps of rank one through a plane can
 have a composite of rank zero or one. Coarsening and Hom computations
 therefore use the saved diagram. The separate presentation supplies
 the supports for inspection.
-
-For numerical coefficients, the view stores the classifier separately from
-the matrices. A standalone Fenc file requires rational coefficients or
-a prime field.
 
 The classifier tells you which grades give the same label. It cannot
 tell you whether the author used every critical grade when choosing
@@ -970,12 +966,6 @@ $B_j L_{ij}=R_{g(i),g(j)}B_i$. For example, maps given by the scalars
 2 and 3 on a chain of two vertices commute with the changes of basis
 `B = [[2;;], [3;;]]` over the rationals. Equal dimensions and ranks alone
 do not check that equation.
-
-For `RealField` the checker verifies the equations and compares ranks
-using the exact binary values stored in the matrices. A proposed basis
-must also be invertible at the field tolerance so that `A.transport` can
-solve the reverse change of coordinates. A difference in numerical rank
-alone cannot rule out an isomorphism.
 
 With no supplied witness, pullback checks and `A.identification` first
 look for a retained identification. For two independently opened quotients

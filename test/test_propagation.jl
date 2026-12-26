@@ -12,7 +12,7 @@ end
 
 @testset "A104 selected vectors, subspaces and independent interval oracles" begin
     AC=TamerOp.AbelianCategories;V=TamerOp.Visualization
-    for field in (FIELD_QQ,CM.F2(),CM.F3(),CM.Fp(101),CM.RealField(Float64))
+    for field in (FIELD_QQ,CM.F2(),CM.F3(),CM.Fp(101))
         K=CM.coeff_type(field);a=_a104_squares(field)
         for X in (reshape(K[1,0],2,1),reshape(K[0,1],2,1),reshape(K[1,1],2,1),
                   K[1 0;0 1],K[1 2 0;1 2 0],zeros(K,2,0),zeros(K,2,1))
@@ -75,7 +75,7 @@ end
 
 @testset "A104 fields, nonsplitting, arbitrary labels and invalid contracts" begin
     AC=TamerOp.AbelianCategories;V=TamerOp.Visualization
-    for field in (FIELD_QQ,CM.F2(),CM.F3(),CM.Fp(101),CM.RealField(Float64))
+    for field in (FIELD_QQ,CM.F2(),CM.F3(),CM.Fp(101))
         K=CM.coeff_type(field);P=chain_poset(2)
         M=MD.PModule{K}(P,[2,1],Dict((1,2)=>reshape(K[1,1],1,2));field)
         r=AC.propagate(M;source=1,vectors=[1,1])
@@ -114,8 +114,6 @@ end
     @test !AC.check_propagation(bad).report.valid
     @test_throws ErrorException AC.check_propagation(bad;throw=true)
     @test_throws ErrorException AC.generated_submodule(bad)
-    real=_a104_squares(CM.RealField(Float64))
-    @test_throws ArgumentError AC.propagate(real.M;source=6,vectors=[Inf,1])
     @test TOA.VectorPropagation===AC.VectorPropagation
     @test TOA.propagation_image===AC.propagation_image
 end
@@ -138,8 +136,6 @@ end
 
 @testset "A104 explicit retained source homology basis" begin
     I=TamerOp.DataIngestion;AC=TamerOp.AbelianCategories
-    numerical=AC.propagate(_a104_squares(CM.RealField(Float64)).M;source=6,vectors=[1,1])
-    @test_throws r"require exact" I.propagation_source_chain(numerical;target=6,basis=I.SourceChain[])
     for field in (FIELD_QQ,CM.F2(),CM.F3())
         K=CM.coeff_type(field)
         G=TamerOp.DataTypes.GradedComplex([[1,2],[1]],[sparse(reshape([-1,1],2,1))],[(0,),(0,),(1,)])
@@ -163,7 +159,7 @@ end
 
 @testset "A104 path certificates, one square and subspace basis changes" begin
     AC=TamerOp.AbelianCategories
-    for field in (FIELD_QQ,CM.F2(),CM.F3(),CM.RealField(Float64))
+    for field in (FIELD_QQ,CM.F2(),CM.F3())
         K=CM.coeff_type(field);P=FF.ProductOfChainsPoset((2,2))
         maps=Dict((u,v)=>ones(K,1,1) for (u,v) in FF.cover_edges(P))
         maps[(3,4)]=zeros(K,1,1)
@@ -184,19 +180,16 @@ end
             end
         end
     end
-    F=CM.RealField(Float64;atol=1e-8,rtol=1e-8)
-    P=FF.ProductOfChainsPoset((2,2));maps=Dict((u,v)=>ones(1,1) for (u,v) in FF.cover_edges(P))
-    maps[(3,4)]=fill(1+1e-10,1,1)
-    M=MD.PModule{Float64}(P,ones(Int,4),maps;field=F)
-    @test AC.check_propagation(AC.propagate(M;source=1,vectors=[1])).report.valid
-    maps[(3,4)]=fill(1.1,1,1)
-    N=MD.PModule{Float64}(P,ones(Int,4),maps;field=F)
+    P=FF.ProductOfChainsPoset((2,2))
+    maps=Dict((u,v)=>ones(QQ,1,1) for (u,v) in FF.cover_edges(P))
+    maps[(3,4)] = fill(1 + QQ(1, 10^12), 1, 1)
+    N=MD.PModule{QQ}(P,ones(Int,4),maps;field=CM.QQField())
     @test_throws ArgumentError AC.propagate(N;source=1,vectors=[1])
 end
 
 @testset "A104 moderate chains and provenance" begin
     AC=TamerOp.AbelianCategories;rng=MersenneTwister(104)
-    for field in (FIELD_QQ,CM.F2(),CM.F3(),CM.Fp(101),CM.RealField(Float64))
+    for field in (FIELD_QQ,CM.F2(),CM.F3(),CM.Fp(101))
         K=CM.coeff_type(field);P=chain_poset(12);dims=rand(rng,0:4,12)
         maps=Dict((u,u+1)=>K.(rand(rng,-2:2,dims[u+1],dims[u])) for u in 1:11)
         M=MD.PModule{K}(P,dims,maps;field)

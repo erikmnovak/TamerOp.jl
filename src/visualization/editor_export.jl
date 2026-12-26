@@ -11,9 +11,7 @@ end
 function _editor_field_code(field)
     field isa CoreModules.QQField && return "C.QQField()"
     field isa CoreModules.PrimeField && return "C.Fp($(field.p))"
-    T=CoreModules.coeff_type(field)
-    T in (Float16,Float32,Float64) || throw(ArgumentError("Code export supports Float16/32/64 real fields; use owned view data for other precision types."))
-    "C.RealField($T; atol=$(repr(field.atol)), rtol=$(repr(field.rtol)))"
+    throw(ArgumentError("Code export requires a rational or prime field."))
 end
 """
     editor_code(editor) -> String
@@ -22,7 +20,7 @@ Generate a self-contained Julia construction of the current validated PModule
 or finite FringeModule using exact scalar literals and qualified owner APIs.
 No text entered in the editor is evaluated. Save with `write(path, editor_code(e))`
 and review/run it explicitly. Field changes are coefficient reinterpretations.
-Code export supports QQ, prime fields and Float16/32/64 real fields.
+Code export supports rational and prime fields.
 """
 function editor_code(s::ModuleEditorSession)
     lock(s.lock) do

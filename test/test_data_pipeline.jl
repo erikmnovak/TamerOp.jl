@@ -15,6 +15,15 @@ const MD = TamerOp.Modules
 const Inv = TamerOp.Invariants
 const AC = TamerOp.AbelianCategories
 
+@testset "Coefficient fields in saved presentations" begin
+    # Even trusted readers must reject a removed field before any conversion.
+    old = """{"coeff_field":{"kind":"real","T":"Float64","rtol":1e-8,"atol":0},
+               "poset":{"n":1,"leq":[[true]]},"U":[[true]],"D":[[true]],"phi":[[1.0]]}"""
+    for validation in (:strict, :trusted), field in (nothing, CM.QQField(), CM.F2())
+        @test_throws ArgumentError SER.parse_finite_fringe_json(old; validation, field)
+    end
+end
+
 @testset "Selected encoding queries" begin
     include("helpers/encoding_queries.jl")
 end
@@ -2182,11 +2191,6 @@ end
         @test_throws ArgumentError write_fringe(path, H; storage=:unknown)
         H.U[1].mask[2] = false
         @test_throws ArgumentError write_fringe(path, H)
-        numeric = CM.RealField(Float64)
-        @test_throws TOA.UnsupportedFringe write_fringe(path,
-            FF.one_by_one_fringe(P,U[2],D[2],1.0; field=numeric))
-        @test_throws TOA.UnsupportedFringe write_fringe(path,
-            FZ.Flange(2,flats,inj,ones(2,3); field=numeric))
         @test read(path,String) == saved
     end
 end
@@ -2779,7 +2783,6 @@ end
     end
     @test_throws ArgumentError read_scc(IOBuffer("scc2020\n1000000000\n0 0\n"))
     @test_throws ArgumentError read_scc(IOBuffer("scc2020\n1\n0 0\n--field QQ\n"); field=CM.F3())
-    @test_throws ArgumentError read_scc(IOBuffer("scc2020\n1\n0 0\n"); field=CM.RealField(Float64))
 end
 
 
@@ -6382,7 +6385,7 @@ end
     end
 
     function a06_zero(matrix, field)
-        return field isa CM.RealField ? all(x -> abs(x) <= 1e-10, matrix) : all(iszero, matrix)
+        return all(iszero, matrix)
     end
 
     function a06_betti(cells, field)
@@ -7866,7 +7869,7 @@ end
     active = [_a72_source_active(G, p, (1,1)) for p in queries]
     old_lazy = DI._ENCODING_RESULT_LAZY_MODULE[]
     try
-        for field in (FIELDS_FULL..., CM.RealField(Float64; atol=1e-11, rtol=1e-10))
+        for field in FIELDS_FULL
             K = CM.coeff_type(field)
             coerce_matrix(A) = K[CM.coerce(field,x) for x in A]
             reference = [_a72_reference_homology(G, a, 1, field) for a in active]
@@ -9150,7 +9153,7 @@ end
         function identify(N)
             merge = MD.map_leq(N, anchor, terminal)
             @test size(merge) == (1, 2)
-            pivot = findfirst(x -> field isa CM.RealField ? abs(x) > 1e-10 : !iszero(x), vec(merge))
+            pivot = findfirst(x -> !iszero(x), vec(merge))
             @test pivot !== nothing
             row = zeros(K, 1, 2)
             row[1, 3-pivot] = one(K)
@@ -9182,7 +9185,6 @@ end
                 end
             end
         end
-        field isa CM.RealField && continue
         mktemp() do path, io
             close(io)
             SER.write_fenc(path, enc)
@@ -9479,11 +9481,7 @@ end
             target = expected[v] == expected[u] ? Matrix{K}(I,expected[v],expected[u]) :
                                                 ones(K,expected[v],expected[u])
             actual = Matrix(MD.map_leq(M,u,v))
-            if field isa CM.RealField
-                @test isapprox(actual,target;atol=1e-12,rtol=0)
-            else
-                @test actual == target
-            end
+            @test actual == target
         end
     end
     AR = TamerOp.ExactReals.AlgebraicReal
@@ -10408,7 +10406,7 @@ end
     G = DT.GradedComplex([Int[],[1,2,3],[1]],
                          [spzeros(Int,0,3),sparse(reshape([1,-1,0],3,1))],
                          [(0,),(0,),(1,),(2,)])
-    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101),CM.RealField(Float64))
+    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101))
         enc = TamerOp.encode(G,DI.GradedFiltration();field,degree=1)
         A = TOA.structure_map(enc,(0,),(1,))
         B = TOA.structure_map(enc;source=2,target=3)
@@ -10426,7 +10424,7 @@ end
 end
 
 @testset "A31 lazy selected homology and Betti queries" begin
-    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101),CM.RealField(Float64)), degree in (1,2)
+    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101)), degree in (1,2)
         # One cycle killed independently in each parameter: H_t is a single
         # finite rectangle, with Betti numbers (1,2,1) at its four corners.
         cells=[Int[] for _ in 0:degree+1]
@@ -10465,7 +10463,7 @@ end
     end
     # Characteristic-dependent H1: boundary 2 kills the cycle except in F2.
     G=DT.GradedComplex([[1],[1],[1]],[spzeros(Int,1,1),sparse(reshape([2],1,1))],[(0,0),(0,0),(1,1)])
-    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101),CM.RealField(Float64))
+    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101))
         enc=TamerOp.encode(G,DI.GradedFiltration();field,degree=1)
         expected=zeros(Int,4,4);expected[1,1]=1
         field==CM.F2() || (expected[2,4]=1)
@@ -10536,7 +10534,7 @@ end
     B=sparse([1,2,1,2],[1,1,2,2],[-1,1,-1,1],2,2)
     G=DT.GradedComplex([[1,2],[1,2]],[B],[(0,0),(0,0),(1,0),(0,1)])
     expected=[2 0 0 0;0 1 1 0;0 0 0 1]
-    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101),CM.RealField(Float64))
+    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101))
         enc=TamerOp.encode(G,DI.GradedFiltration();field)
         # One constant component plus the simple at the lower corner.
         @test TamerOp.betti_table(enc;vertices=[4,1,3,4],pad_to=2)==expected[:,[4,1,3,4]]
@@ -10571,7 +10569,7 @@ end
               length(s)==3 ? (1,1) : (2,2) for group in simplices for s in group]
     filled = DT.GradedComplex([collect(eachindex(g)) for g in simplices],
         _a72_boundaries(simplices), grades)
-    for field in (FIELDS_FULL..., CM.RealField(Float64; atol=1e-11,rtol=1e-10)),
+    for field in FIELDS_FULL,
         (G,degree,axes) in ((relations,1,([0,1],[0,1])),
                            (redundant,1,([0,1],[0,1])),
                            (suspended,2,([0,1],[0,1])),
@@ -10589,7 +10587,7 @@ end
         @test H.dims == heavy.H.dims == actual.dims
         n = FF.nvertices(P)
         # Vanishing incoming boundaries use kernel shortcuts. Their bases
-        # need not agree with the frame bases, especially over RealField.
+        # need not agree with the frame bases.
         incoming, outgoing = MC._diff(C,-degree-1), MC._diff(C,-degree)
         actual_lifts = if AC.is_zero_morphism(incoming)
             AC.is_zero_morphism(outgoing) ?

@@ -48,22 +48,18 @@ end
     # This is the dual-number DGA C0=<u,v>, C1=<h,z>, d(h)=v,
     # d(z)=0, v^2=0, vh=hv=z, and C1*C1=0. Rational changes of basis
     # make its nonzero differential dense and nonintegral while retaining a
-    # known one-dimensional H0 and H1 and well-separated nonzero singular value.
+    # known one-dimensional H0 and H1.
     fieldQ = CM.QQField()
-    fieldR = CM.RealField(Float64; atol=1e-12, rtol=1e-10)
     B0 = QQ[1 1//3; 1//4 1]
     B1 = QQ[1 1//5; 1//7 1]
     D = B0 * QQ[0 0; 1 0] * inv(B1)
     P = chain_poset(2)
     Pop = FF.FinitePoset(transpose(FF.leq_matrix(P)))
     RQ = _chain_module(Pop, [0, 1], zeros(QQ, 0, 1), fieldQ)
-    RR = _chain_module(Pop, [0, 1], zeros(Float64, 0, 1), fieldR)
     LQ = _chain_module(P, [2, 2], D, fieldQ)
-    LR = _chain_module(P, [2, 2], Float64.(D), fieldR)
     options = OPT.DerivedFunctorOptions(maxdeg=2, model=:first)
-    TQ, TR = DF.Tor(RQ, LQ, options), DF.Tor(RR, LR, options)
+    TQ = DF.Tor(RQ, LQ, options)
     @test [DF.dim(TQ, s) for s in 0:2] == [1, 1, 0]
-    @test [DF.dim(TR, s) for s in 0:2] == [1, 1, 0]
     # The simple right-module resolution can choose either orientation.
     # Determine it once over QQ and retain exactly the same chain coordinates.
     pivot = findfirst(x -> !iszero(x), D)
@@ -73,28 +69,12 @@ end
     dual_product = QQ[1 0 0 0; 0 1 1 0]
     productsQ = Dict((p, q) => sparse(bases[p+q+1] * dual_product *
         kron(inv(bases[p+1]), inv(bases[q+1]))) for (p, q) in ((0, 0), (0, 1), (1, 0)))
-    productsR = Dict(pair => sparse(Float64.(product)) for (pair, product) in productsQ)
     u, v, h, z = B0[:, 1], B0[:, 2], bases[2][:, 1], bases[2][:, 2]
     AQ = DF.TorAlgebra(TQ; mu_chain=productsQ, unit_coords=DF.coordinates(TQ, 0, u))
-    AR = DF.TorAlgebra(TR; mu_chain=productsR, unit_coords=DF.coordinates(TR, 0, Float64.(u)))
-    residuals = Float64[]
-    function numerical_identity(X, Y)
-        residual, scale = norm(X - Y), max(norm(X), norm(Y))
-        push!(residuals, residual / max(1.0, scale))
-        @test isfinite(residual) && residual <= fieldR.atol + fieldR.rtol * scale
-    end
-    numerical_identity(TR.bd[1], Float64.(TQ.bd[1]))
-    @test all(H -> H.field == fieldR, TR.homol)
-    basis_conditions = [cond(Float64.(B)) for B in bases]
-    @test maximum(basis_conditions) < 3
-    singular_values = svdvals(Float64.(D))
-    @test singular_values[1] > 0.5
-    @test singular_values[2] < 1e-12
-    @test FL.rank(fieldQ, D) == FL.rank(fieldR, sparse(Float64.(D))) == 1
-    for (field, T, algebra, products) in ((fieldQ, TQ, AQ, productsQ),
-                                        (fieldR, TR, AR, productsR))
+    @test FL.rank(fieldQ, D) == 1
+    let field=fieldQ, T=TQ, algebra=AQ, products=productsQ
         K = CM.coeff_type(field)
-        same = (X, Y) -> field isa CM.RealField ? numerical_identity(X, Y) : (@test X == Y)
+        same = (X, Y) -> (@test X == Y)
         unit_class = DF.coordinates(T, 0, K.(u))
         positive_class = DF.coordinates(T, 1, K.(z))
         @test DF.check_tor_algebra(algebra; algebraic=true).valid
@@ -121,38 +101,20 @@ end
         end
     end
 
-    # Compare exact and numerical answers through explicit homology-coordinate
-    # transports, rather than assuming the two elimination methods pick the
-    # same normalized representatives.
-    transport = [reshape(DF.coordinates(TR, s,
-        Float64.(DF.representative(TQ, s, QQ[1]))), 1, 1) for s in 0:1]
-    @test all(J -> abs(only(J)) > 1e-2, transport)
-    for (p, q) in ((0, 0), (0, 1), (1, 0))
-        numerical_identity(transport[p+q+1] * Float64.(DF.multiplication_matrix(AQ, p, q)),
-            DF.multiplication_matrix(AR, p, q) * kron(transport[p+1], transport[q+1]))
-    end
     for a in QQ[0, 2//3, -3//2]
         G0 = bases[1] * QQ[1 0; 0 a] * inv(bases[1])
         G1 = bases[2] * QQ[a 0; 0 a*a] * inv(bases[2])
         @test G0 * TQ.bd[1] == TQ.bd[1] * G1
         fQ = MD.PMorphism(LQ, LQ, [G1, G0])
-        fR = MD.PMorphism(LR, LR, [Float64.(G1), Float64.(G0)])
         mapsQ = [DF.tor_map_second(TQ, TQ, fQ; s) for s in 0:1]
-        mapsR = [DF.tor_map_second(TR, TR, fR; s) for s in 0:1]
         @test mapsQ[1] == ones(QQ, 1, 1)
         @test mapsQ[2] == fill(a*a, 1, 1)
-        numerical_identity(mapsR[1], ones(1, 1))
-        numerical_identity(mapsR[2], fill(Float64(a*a), 1, 1))
-        for s in 0:1
-            numerical_identity(mapsR[s+1] * transport[s+1], transport[s+1] * Float64.(mapsQ[s+1]))
-        end
-        numerical_identity(mapsR[1] * one(AR).coords, one(AR).coords)
+        @test mapsQ[1] * one(AQ).coords == one(AQ).coords
         for (p, q) in ((0, 0), (0, 1), (1, 0))
-            product = DF.multiplication_matrix(AR, p, q)
-            numerical_identity(mapsR[p+q+1] * product, product * kron(mapsR[p+1], mapsR[q+1]))
+            product = DF.multiplication_matrix(AQ, p, q)
+            @test mapsQ[p+q+1] * product == product * kron(mapsQ[p+1], mapsQ[q+1])
         end
     end
-    @info "A74 numerical Tor diagnostics" basis_conditions=repr(basis_conditions) singular_values=repr(singular_values) max_scaled_residual=maximum(residuals) atol=fieldR.atol rtol=fieldR.rtol
 end
 
 
@@ -184,8 +146,7 @@ end
     try
         with_fields(FIELDS_FULL) do field
             K = CM.coeff_type(field)
-            same(A, B) = field isa CM.RealField ?
-                isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
+            same(A, B) = A == B
             P = chain_poset(1)
             M = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
             cache = DF.HomSystemCache(K)
@@ -299,8 +260,7 @@ end
         with_fields(FIELDS_FULL) do field
             F._clear_functoriality_caches!()
             K = CM.coeff_type(field)
-            same(A, B) = field isa CM.RealField ?
-                isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
+            same(A, B) = A == B
             P = chain_poset(1)
             M = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
             cache = DF.HomSystemCache(K)
@@ -346,13 +306,6 @@ end
             F._SUPPORT_SOLVE_PLAN_CACHE[key_right] = F._SUPPORT_SOLVE_PLAN_CACHE[key_left]
             right_plan = F._cached_particular_solve_plan(field, wide[:,right], wide, right)
             @test same(F._solve_particular(right_plan, rhs), reshape(K[-1,1], 2, 1))
-            if field isa CM.RealField
-                other_field = CM.RealField(Float64; rtol=1e-5, atol=1e-8)
-                other_plan = F._cached_particular_solve_plan(other_field, B, B, nothing)
-                @test other_plan !== second_plan
-                @test other_plan.field === other_field
-                @test same(F._solve_particular(other_plan, rhs), reshape(K[0,1], 2, 1))
-            end
 
             bases, offsets = [1,1], [0,2,4]
             ca, cb = sparse(identity), sparse(swap)
@@ -407,14 +360,6 @@ end
             changed_poset_module = typeof(M)(changed_fields...)
             @test changed_poset_module.map_compose === M.map_compose
             @test !DF._identity_cache_matches(module_entry, (changed_poset_module,))
-            if field isa CM.RealField
-                changed_fields = map(fieldnames(typeof(M))) do name
-                    name === :field ? CM.RealField(Float64; rtol=1e-4, atol=1e-6) : getfield(M, name)
-                end
-                changed_field_module = typeof(M)(changed_fields...)
-                @test changed_field_module.map_compose === M.map_compose
-                @test !DF._identity_cache_matches(module_entry, (changed_field_module,))
-            end
             # Matrix views are also immutable and share a parent; their exact
             # view identity, not just the parent's identity, distinguishes maps.
             parent = K[1 0 0 1; 0 1 1 0]
@@ -443,8 +388,7 @@ end
 @testset "A10 Ext maps share Hom spaces with independent input scratch" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same(A, B) = field isa CM.RealField ?
-            isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
+        same(A, B) = A == B
         P = chain_poset(2)
         M = _chain_module(P, [2, 0], zeros(K, 0, 2), field)
         N = _chain_module(P, [0, 2], zeros(K, 2, 0), field)
@@ -530,8 +474,7 @@ end
 @testset "A11 algebra caches publish concurrent products and survive replacement" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same(A, B) = field isa CM.RealField ?
-            isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
+        same(A, B) = A == B
 
         # Algebra products share these lazy additive models. This quotient has
         # cycles (e1+e4,e2,e3), boundary e1+e4 and quotient basis (e2,e3).
@@ -717,8 +660,7 @@ end
 @testset "A70 Tor products descend, satisfy DGA identities and respect induced maps" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same(A, B) = field isa CM.RealField ?
-            isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
+        same(A, B) = A == B
         P = chain_poset(2)
         Pop = FF.FinitePoset(transpose(FF.leq_matrix(P)))
         R = _chain_module(Pop, [0, 1], zeros(K, 0, 1), field)
@@ -884,8 +826,7 @@ end
 @testset "A70 Tor tensor order and strict algebra axioms on matrix algebras" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same(A, B) = field isa CM.RealField ?
-            isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
+        same(A, B) = A == B
         P = chain_poset(1)
         U = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}(); field)
         V = MD.PModule{K}(P, [4], Dict{Tuple{Int,Int},Matrix{K}}(); field)
@@ -931,7 +872,7 @@ end
     end
 end
 
-@testset "A70 Tor product input contracts and configured numerical tolerance" begin
+@testset "A70 Tor product input contracts" begin
     @test !isdefined(DF, :trivial_tor_product_generator)
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
@@ -970,58 +911,19 @@ end
         @test !DF.check_tor_algebra(malformed).valid
         @test_throws ArgumentError DF.check_tor_algebra(malformed; throw=true)
     end
-
-    # The same almost-cycle is accepted or rejected using the declared field
-    # tolerance, not a default tolerance reconstructed from Float64.
-    for (tol, accepted) in ((1e-14, false), (1e-8, true))
-        field = CM.RealField(Float64; atol=tol, rtol=tol)
-        P = chain_poset(2)
-        Pop = FF.FinitePoset(transpose(FF.leq_matrix(P)))
-        R = _chain_module(Pop, [0, 1], zeros(0, 1), field)
-        L = _chain_module(P, [2, 2], [1.0 0; -1 0], field)
-        T = DF.Tor(R, L, OPT.DerivedFunctorOptions(maxdeg=1))
-        z = [1e-11, 1.0]
-        @test T.homol[2].field === field
-        @test T.homol[2].quotient.choice.representatives === nothing
-        @test DF.coordinates(T, 1, zeros(2)) == zeros(1)
-        @test T.homol[2].quotient.choice.representatives === nothing
-        mu = sparse(z * transpose(kron([1.0, 1.0], [0.0, 1.0])))
-        A = DF.TorAlgebra(T; mu_chain=Dict((0, 1) => mu))
-        if accepted
-            @test isapprox(DF.multiplication_matrix(A, 0, 1), ones(1, 1); atol=tol, rtol=tol)
-        else
-            @test_throws ArgumentError DF.multiplication_matrix(A, 0, 1)
-        end
-    end
-
-    # Finite coefficients can still overflow during products or the comparison
-    # of two associative bracketings. Equal infinities are not a certificate.
-    field = CM.RealField(Float64)
-    P = chain_poset(1)
-    U = MD.PModule{Float64}(P, [1], Dict{Tuple{Int,Int},Matrix{Float64}}(); field)
-    T = DF.Tor(U, U, OPT.DerivedFunctorOptions(maxdeg=0))
-    A = DF.TorAlgebra(T; mu_chain=Dict((0, 0) => sparse(reshape([1e308], 1, 1))))
-    @test DF.multiplication_matrix(A, 0, 0) == reshape([1e308], 1, 1)
-    @test !DF.check_tor_algebra(A; algebraic=true).valid
-    @test_throws ArgumentError DF.multiply(A, DF.element(A, 0, [2.0]), DF.element(A, 0, [2.0]))
-    @test_throws ArgumentError DF.TorAlgebra(T; mu_chain=Dict((0, 0) => sparse(reshape([NaN], 1, 1))))
-    @test_throws ArgumentError DF.element(A, 0, [Inf])
 end
 
 @testset "A58 particular solve consumers preserve field and residual contracts" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same(A, B) = field isa CM.RealField ?
-            isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
-        s = field isa CM.RealField ? K(0.01) : one(K)
+        same(A, B) = A == B
+        s = one(K)
         A = K[s 0; s s; 0 0]
         X = K[1 -1; -1 1]
         Y = A * X
-        functor_plan = DF.Functoriality._particular_solve_plan(field, A)
-        downset_plan = DF.Resolutions._downset_particular_solve_plan(field, A)
+        plan = DF.Utils._particular_solve_plan(field, A)
         for solve in (B -> DF.Utils.solve_particular(field, A, B),
-                      B -> DF.Functoriality._solve_particular(functor_plan, B),
-                      B -> DF.Resolutions._downset_solve_particular(downset_plan, B))
+                      B -> DF.Utils._solve_particular(plan, B))
             @test same(solve(Y), X)
             @test same(solve(zeros(K, 3, 2)), zeros(K, 2, 2))
             @test size(solve(zeros(K, 3, 0))) == (2, 0)
@@ -1047,8 +949,7 @@ end
 with_fields(FIELDS_FULL) do field
 K = CM.coeff_type(field)
 c(x) = CM.coerce(field, x)
-same_coefficients(X, Y) = field isa CM.RealField ?
-    isapprox(X, Y; atol=field.atol, rtol=field.rtol) : X == Y
+same_coefficients(X, Y) = X == Y
 
 @testset "Ext functoriality (projective model) in both arguments" begin
     P = chain_poset(2)
@@ -1454,8 +1355,7 @@ end
 @testset "A70 Ext action: nonzero products, units, naturality and model contracts" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same(X, Y) = field isa CM.RealField ?
-            isapprox(X, Y; atol=field.atol, rtol=field.rtol) : X == Y
+        same(X, Y) = X == Y
         # The diamond's sum of all four simples has Ext dimensions (4,4,1).
         # Tensoring its minimal resolution with the right simple at the top
         # gives Tor dimensions (1,2,1). The two length-two paths give nonzero
@@ -1538,8 +1438,7 @@ end
 @testset "A75 lazy Ext maps preserve rectangular functoriality and comparisons" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same = (A, B) -> field isa CM.RealField ?
-            isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
+        same = (A, B) -> A == B
         P = chain_poset(2)
         simple_copies = function (vertex, multiplicity)
             dims = vertex == 1 ? [multiplicity, 0] : [0, multiplicity]
@@ -1640,8 +1539,7 @@ end
 @testset "A75 independent projective resolution coordinates preserve Ext and Tor maps" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same = (A, B) -> field isa CM.RealField ?
-            isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
+        same = (A, B) -> A == B
         P = chain_poset(2)
         Pop = FF.FinitePoset(transpose(FF.leq_matrix(P)))
         simple_copies = function (Q, vertex, multiplicity)
@@ -1706,9 +1604,9 @@ end
 
 @testset "A62 long-chain Hom and tensor coefficient maps preserve composition" begin
     F = DF.Functoriality
-    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(5),CM.RealField(Float64;atol=1e-12,rtol=1e-10))
+    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(5))
         K = CM.coeff_type(field)
-        same(A,B) = field isa CM.RealField ? isapprox(A,B;atol=1e-11,rtol=1e-10) : A==B
+        same(A,B) = A==B
         for dimension in (2,6)
             P = chain_poset(5)
             edge = CM.eye(field,dimension)

@@ -11,7 +11,6 @@ Kc = CM.coeff_type(field)
 @inline c(x) = CM.coerce(field, x)
 @inline zmat(m, n) = CM.zeros(field, m, n)
 @inline eye_mat(n) = CM.eye(field, n)
-@inline _is_real_field(f) = f isa CM.RealField
 
 # helper: simple 1 times 1 fringe module on interval [a,b]
 function interval_module(P::FF.FinitePoset, a::Int, b::Int)
@@ -157,12 +156,7 @@ end
     b = H0_int.B[:, 1]
     c0 = CC.homology_coordinates(H0_int, b)
     zero_class = zeros(Kc, H0_int.dimH, 1)
-    if field isa CM.RealField
-        # QR/SVD quotient coordinates can retain roundoff on an exact boundary.
-        @test isapprox(c0, zero_class; rtol=field.rtol, atol=field.atol)
-    else
-        @test c0 == zero_class
-    end
+    @test c0 == zero_class
 
     # ----------------
     # Filled triangle: C2=k, C1=k^3, C0=k^3
@@ -256,9 +250,8 @@ end
 end
 
 @testset "A58 pivot-only basis completion and right inverse oracles" begin
-    same(A, B) = field isa CM.RealField ?
-        isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
-    s = field isa CM.RealField ? Kc(0.01) : one(Kc)
+    same(A, B) = A == B
+    s = one(Kc)
     C = Kc[s 0; 0 s; s s; 0 0]
     for complete in (CC.extend_to_basis, CC.extend_to_basis_from_basis)
         B = complete(C)
@@ -269,8 +262,6 @@ end
     end
     @test same(CC.extend_to_basis_from_basis(C)[:, 1:2], C)
 
-    # Any independent columns give a right inverse; the numerical path should
-    # retain QR selection rather than inheriting the ordered RREF pivots.
     Q = Kc[s 0 1; 0 1 0]
     abelian = TamerOp.AbelianCategories
     for A in (Q, sparse(Q))
@@ -281,8 +272,7 @@ end
     @test size(abelian._right_inverse_full_row(field, zeros(Kc, 0, 3))) == (3, 0)
     @test_throws ErrorException abelian._right_inverse_full_row(field, Kc[1 0; 0 0])
 
-    # Augmented solve rows must be normalized; the RealField route independently
-    # solves and checks the residual instead of interpreting QR pivots as rows.
+    # Augmented solve rows must be normalized.
     A = Kc[s 0; s s; 0 0]
     X = Kc[1 -1; -1 1]
     Y = A * X
@@ -443,8 +433,7 @@ end
 end
 
 @testset "Module complexes / hyperExt / hyperTor" begin
-    same(A, B) = field isa CM.RealField ?
-        isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
+    same(A, B) = A == B
     same_blocks(A, B) = size(A) == size(B) && all(same(a, b) for (a, b) in zip(A, B))
 
     # --------------------------
@@ -688,8 +677,7 @@ end
 end
 
 @testset "A60 cohomological shifts and canonical module cone triangles" begin
-    same(A, B) = field isa CM.RealField ?
-        isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
+    same(A, B) = A == B
     P = chain_poset(1)
     vector_space(n) = MD.PModule{Kc}(P, [n], Dict{Tuple{Int,Int}, Matrix{Kc}}(); field=field)
     function module_complex(tmin, dims, matrices)
@@ -870,8 +858,7 @@ end
 end
 
 @testset "A60 shifts preserve hyperderived degrees and differentials" begin
-    same(A, B) = field isa CM.RealField ?
-        isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
+    same(A, B) = A == B
     # k -> k^2 by the first coordinate has H^1 = k. Over one vertex,
     # both resolutions terminate in degree zero, so these are exact oracles.
     M = one_vertex_module(1)
@@ -985,21 +972,6 @@ end
     @test !MCM.check_module_triangle(bad_naturality; throw=false).valid
     @test_throws ArgumentError MCM.check_module_triangle(bad_naturality; throw=true)
 
-    if field isa CM.RealField
-        # Decimal products introduce rounding despite mathematical naturality:
-        # 0.1 * 0.2 = 1 * 0.02. Preserve the module owner's tolerance contract.
-        source_module = MD.PModule{Kc}(P2, [1, 1], Dict((1, 2) => fill(0.02, 1, 1)); field=field)
-        target_module = MD.PModule{Kc}(P2, [1, 1], Dict((1, 2) => fill(0.1, 1, 1)); field=field)
-        g = MD.PMorphism(source_module, target_module, [fill(0.2, 1, 1), eye_mat(1)])
-        @test !iszero(0.1 * 0.2 - 0.02)
-        @test abs(0.1 * 0.2 - 0.02) <= field.atol
-        @test MD.check_morphism(g).valid
-        Cs = MCM.ModuleCochainComplex([source_module], MD.PMorphism[]; tmin=0)
-        Ds = MCM.ModuleCochainComplex([target_module], MD.PMorphism[]; tmin=0)
-        real_tri = MCM.mapping_cone_triangle(MCM.ModuleCochainMap(Cs, Ds, [g]))
-        @test MCM.check_module_triangle(real_tri).valid
-        @test MCM.check_module_triangle(real_tri; throw=true).valid
-    end
 end
 
 @testset "ModuleComplexes: negative degrees encode covariant cellular homology" begin
@@ -1734,11 +1706,7 @@ function _ab_morphism_equal(a::MD.PMorphism, b::MD.PMorphism)
     for i in eachindex(a.comps)
         A = a.comps[i]
         B = b.comps[i]
-        if field isa CM.RealField
-            isapprox(A, B; rtol=field.rtol, atol=field.atol) || return false
-        else
-            A == B || return false
-        end
+        A == B || return false
     end
     return true
 end
@@ -1747,11 +1715,7 @@ function _ab_pmodule_equal(A::MD.PModule, B::MD.PModule)
     A.dims == B.dims || return false
     for ((u, v), Muv) in A.edge_maps
         Nuv = B.edge_maps[u, v]
-        if field isa CM.RealField
-            isapprox(Muv, Nuv; rtol=field.rtol, atol=field.atol) || return false
-        else
-            Muv == Nuv || return false
-        end
+        Muv == Nuv || return false
     end
     return true
 end
@@ -2020,30 +1984,6 @@ end
     @test TO.coimage(f).dims == [1]
 end
 
-@testset "RealField cokernel/equalizer stability" begin
-    if field isa CM.RealField
-        n = 6
-        Z = zeros(Kc, 0, n)
-        N = FL.nullspace(field, Z)
-        @test size(N) == (n, n)
-        @test FL.rank(field, N) == n
-        @test isapprox(N, Matrix{Kc}(I, n, n); rtol=field.rtol, atol=field.atol)
-
-        P1 = chain_poset(1)
-        V = MD.PModule{Kc}(P1, [n], Dict{Tuple{Int,Int}, Matrix{Kc}}(); field=field)
-        z = TO.zero_morphism(V, V)
-        E, e = TO.equalizer(z, z)
-        Q, q = TO.coequalizer(z, z)
-
-        @test E.dims == [n]
-        @test Q.dims == [n]
-        @test FL.rank(field, e.comps[1]) == n
-        @test FL.rank(field, q.comps[1]) == n
-    else
-        @test true
-    end
-end
-
 @testset "Abelian sparse edge-store propagation" begin
     P = chain_poset(4)
     d = 3
@@ -2094,22 +2034,13 @@ end
         Aold = Cold.edge_maps[u, v]
         lhs = Anew * qnew.comps[u]
         rhs = qnew.comps[v] * B.edge_maps[u, v]
-        if field isa CM.RealField
-            @test isapprox(Anew, Aold; rtol=field.rtol, atol=field.atol)
-            @test isapprox(lhs, rhs; rtol=field.rtol, atol=field.atol)
-        else
-            @test Anew == Aold
-            @test lhs == rhs
-        end
+        @test Anew == Aold
+        @test lhs == rhs
     end
     # q * iota = 0 by cokernel property.
     for u in 1:FF.nvertices(P)
         Z = qnew.comps[u] * iota.comps[u]
-        if field isa CM.RealField
-            @test isapprox(Z, zeros(Kc, size(Z, 1), size(Z, 2)); rtol=field.rtol, atol=field.atol)
-        else
-            @test Z == zeros(Kc, size(Z, 1), size(Z, 2))
-        end
+        @test Z == zeros(Kc, size(Z, 1), size(Z, 2))
     end
 end
 
@@ -2166,13 +2097,8 @@ end
         lhs = inBnew.comps[u] * f.comps[u]
         rhs = inCnew.comps[u] * f.comps[u]
         zero_block = zeros(Kc, size(qnew.comps[u], 1), size(phinew.comps[u], 2))
-        if field isa CM.RealField
-            @test isapprox(lhs, rhs; rtol=field.rtol, atol=field.atol)
-            @test isapprox(qnew.comps[u] * phinew.comps[u], zero_block; rtol=field.rtol, atol=field.atol)
-        else
-            @test lhs == rhs
-            @test qnew.comps[u] * phinew.comps[u] == zero_block
-        end
+        @test lhs == rhs
+        @test qnew.comps[u] * phinew.comps[u] == zero_block
     end
 
     Kerf = TO.kernel(f)
@@ -2182,13 +2108,8 @@ end
         lhs = f.comps[u] * prBnew.comps[u]
         rhs = f.comps[u] * prCnew.comps[u]
         zero_block = zeros(Kc, size(psinew.comps[u], 1), size(iotanew.comps[u], 2))
-        if field isa CM.RealField
-            @test isapprox(lhs, rhs; rtol=field.rtol, atol=field.atol)
-            @test isapprox(psinew.comps[u] * iotanew.comps[u], zero_block; rtol=field.rtol, atol=field.atol)
-        else
-            @test lhs == rhs
-            @test psinew.comps[u] * iotanew.comps[u] == zero_block
-        end
+        @test lhs == rhs
+        @test psinew.comps[u] * iotanew.comps[u] == zero_block
     end
 end
 
@@ -2441,7 +2362,7 @@ _is_ascii(s::AbstractString) = all(c -> Int(c) <= 0x7f, s)
     p = MD.PMorphism(B, C, [reshape(Kc[0, 1], 1, 2)])
 
     # --- PModule show ---
-    field_label = field isa CM.QQField ? "QQ" : field isa CM.RealField ? "Real" : "F$(field.p)"
+    field_label = field isa CM.QQField ? "QQ" : "F$(field.p)"
     sA0 = sprint(show, A)
     @test occursin("PModule", sA0)
     @test occursin("vertices=1", sA0)
@@ -3488,11 +3409,7 @@ end
     # library's total-differential sign convention, not merely a nonzero map.
     d2 = CC.differential(ss, 2, (0,1))
     @test size(d2) == (1, 1)
-    if _is_real_field(field)
-        @test isapprox(d2[1,1], one(Kc); atol=field.atol, rtol=field.rtol)
-    else
-        @test d2[1,1] == one(Kc)
-    end
+    @test d2[1,1] == one(Kc)
 
     # After r=3, the page is stable and equals E_infty.
     @test CC.page(ss, 3)[(0,1)] == 0
@@ -4002,105 +3919,15 @@ end
 end
 end # with_fields
 
-@testset "A74: numerical fields survive homology and spectral construction" begin
-    numerical = CM.RealField(Float64; rtol=1e-10, atol=1e-12)
-    strict = CM.RealField(Float64; rtol=0.0, atol=0.0)
-    # Rational complex Q -> Q^3 -> Q: both maps have rank one and
-    # (1/3,1/7,-737/441) * (1/3,2/7,1/11) = 0. Thus H = (0,1,0).
-    entering_q = reshape(QQ[1//3, 2//7, 1//11], 3, 1)
-    leaving_q = reshape(QQ[1//3, 1//7, -737//441], 1, 3)
-    @test leaving_q * entering_q == zeros(QQ, 1, 1)
-    entering, leaving = sparse(Float64.(entering_q)), sparse(Float64.(leaving_q))
-    h = CC.homology_data(entering, leaving, 1; field=numerical)
-    @test CC.dimensions(h) == (ambient=3, cycles=2, boundaries=1, homology=1)
-    @test CC.describe(h).field === numerical
-    @test isapprox(CC.coordinates(h, Matrix(entering)), zeros(1, 1); atol=1e-10, rtol=1e-10)
-    @test isapprox(CC.coordinates(h, CC.basis(h)), ones(1, 1); atol=1e-10, rtol=1e-10)
-    @test isapprox(CC.induced_map_on_homology(h, h, 2.0 * Matrix{Float64}(I, 3, 3)),
-                   fill(2.0, 1, 1); atol=1e-10, rtol=1e-10)
-
-    numerator = Float64[1 0; 0 1; 0 0]
-    denominator = reshape(Float64[1, 0, 0], 3, 1)
-    quotient = CC.subquotient_data(numerator, denominator; field=numerical)
-    @test CC.dimensions(quotient) == (ambient=3, numerator=2, denominator=1, quotient=1)
-    @test CC.describe(quotient).field === numerical
-    @test isapprox(CC.coordinates(quotient, Float64[0, 1, 1e-14]), ones(1, 1); atol=1e-10, rtol=1e-10)
-    @test_throws ErrorException CC.coordinates(quotient, Float64[0, 0, 1])
-    # The zero quotient still requires numerator membership, using the stored
-    # tolerance. A zero numerator cannot silently swallow a nonzero denominator.
-    zero_quotient = CC.subquotient_data(denominator, denominator; field=numerical)
-    @test size(CC.coordinates(zero_quotient, Float64[1, 0, 1e-14])) == (0, 1)
-    @test_throws ErrorException CC.coordinates(zero_quotient, Float64[0, 0, 1])
-    zero_numerator = CC.subquotient_data(zeros(3, 0), zeros(3, 0); field=numerical)
-    @test size(CC.coordinates(zero_numerator, Float64[1e-14, 0, 0])) == (0, 1)
-    @test_throws ErrorException CC.subquotient_data(zeros(3, 0), denominator; field=numerical)
-    strict_zero = CC.subquotient_data(zeros(3, 0), zeros(3, 0); field=strict)
-    @test_throws ErrorException CC.coordinates(strict_zero, Float64[1e-14, 0, 0])
-    @test_throws ArgumentError CC.homology_data(entering, leaving, 1; field=CM.QQField())
-    @test_throws ArgumentError CC.subquotient_data(numerator, denominator; field=CM.QQField())
-
-    dims = reshape([1, 3, 1], 1, 3)
-    dv = reshape([entering, leaving, spzeros(0, 1)], 1, 3)
-    dh = reshape([spzeros(0, 1), spzeros(0, 3), spzeros(0, 1)], 1, 3)
-    dc = CC.DoubleComplex(0, 0, 0, 2, dims, dv, dh; field=numerical)
-    @test CC.check_bicomplex(dc).valid
-    @test CC.describe(dc).field === numerical
-    @test CC.total_complex(dc).field === numerical
-    @test CC.cohomology_dims(CC.total_complex(dc)) == [0, 1, 0]
-    @test_throws ArgumentError CC.DoubleComplex{Float64}(0, 0, 0, 2, dims, dv, dh; field=CM.QQField())
-    for first in (:vertical, :horizontal)
-        ss = CC.spectral_sequence(dc; output=:full, first=first)
-        @test CC.describe(ss).field === numerical
-        @test all(hd -> hd.field === numerical, ss.Htot)
-        @test ss.Htot_dims == [0, 1, 0]
-        @test CC.page_dims_dict(ss, 2) == Dict((0, 1) => 1)
-        @test CC.page_dims_dict(ss, :inf) == Dict((0, 1) => 1)
-        for page in (1, 2, :inf)
-            terms = CC.page_terms(ss, page)
-            @test all(sq -> sq.field === numerical, terms)
-            @test CC.E_r_terms(ss, page)[(9, 9)].field === numerical
-        end
-        term = CC.term(ss; page=2, p=0, q=1)
-        @test isapprox(CC.coordinates(term, CC.basis(term)), ones(1, 1); atol=1e-10, rtol=1e-10)
-        p = first == :vertical ? 0 : 1
-        graded = CC.filtration_subquotient(ss; filtration=p, degree=1)
-        @test graded.field === numerical
-        @test CC.dimensions(graded).quotient == 1
-        @test CC.filtration_subquotient(ss; filtration=p, degree=99).field === numerical
-        splitting = CC.split_total_cohomology(ss; degree=1)
-        @test isapprox(splitting.Binv * splitting.B, ones(1, 1); atol=1e-10, rtol=1e-10)
+@testset "Homology of a rational complex is invariant under boundary rescaling" begin
+    for scale in (QQ(1), QQ(10)^10, QQ(1) / 2^40)
+        H = CC.homology_data(reshape(QQ[scale, 0], 2, 1), zeros(QQ, 0, 2), 0)
+        @test CC.dimensions(H).homology == 1
+        @test CC.coordinates(H, CC.basis(H)) == ones(QQ, 1, 1)
+        @test iszero(CC.coordinates(H, QQ[1, 0]))
+        @test !iszero(CC.coordinates(H, QQ[0, 1]))
     end
-    for first in (:vertical, :horizontal), preserve_filtration in (true, false)
-        # The same rational complex, placed either in one filtration step
-        # (d0) or along p=t (d1). Swapping the convention exchanges the
-        # horizontal and vertical storage directions, never the linear maps.
-        pieces = preserve_filtration ? Dict((0, 0) => 1, (0, 1) => 3, (0, 2) => 1) :
-                                       Dict((0, 0) => 1, (1, 1) => 3, (2, 2) => 1)
-        maps = preserve_filtration ? Dict((0, 0) => entering, (0, 1) => leaving) :
-                                     Dict((0, 0) => entering, (1, 1) => leaving)
-        empty_maps = Dict{Tuple{Int,Int},SparseMatrixCSC{Float64,Int}}()
-        filtered = CC.filtered_cochain_complex(Float64; field=numerical, first=first,
-            pieces=pieces, d0=preserve_filtration ? maps : empty_maps,
-            d1=preserve_filtration ? empty_maps : maps)
-        @test filtered.field === numerical
-        @test CC.check_filtered_complex(filtered; first=first).valid
-        total = CC.total_complex(filtered)
-        @test CC.cohomology_dims(total) == [t == 1 ? 1 : 0 for t in total.tmin:total.tmax]
-        preserve_filtration && @test CC.cohomology_dims(total) == [0, 1, 0]
-        for ((p, t), matrix) in maps
-            a, b = first == :vertical ? (p, t - p) : (t - p, p)
-            ai, bi = a - filtered.amin + 1, b - filtered.bmin + 1
-            vertical = (first == :vertical) == preserve_filtration
-            @test (vertical ? filtered.dv[ai, bi] : filtered.dh[ai, bi]) == matrix
-        end
-    end
-
-    poset = chain_poset(1)
-    module_ = MD.PModule{Float64}(poset, [1], Dict{Tuple{Int,Int},Matrix{Float64}}(); field=numerical)
-    @test DF.ExtDoubleComplex(module_, module_).field === numerical
-    @test DF.TorDoubleComplex(module_, module_).field === numerical
-    @test DF.ExtSpectralSequence(module_, module_).DC.field === numerical
-    @test DF.wrapped_spectral_sequence(DF.TorSpectralSequence(module_, module_)).DC.field === numerical
+    @test_throws ArgumentError CC.homology_data(ones(2, 1), zeros(0, 2), 0)
 end
 
 @testset "A05 prime-field homology with large coefficients" begin
@@ -4216,11 +4043,7 @@ end
             @test Set(keys(ss.diff_cache)) == Set([1])
             dr = CC.differential(ss, r, (0, r - 1))
             @test size(dr) == (1, 1)
-            if field isa CM.RealField
-                @test isapprox(abs(dr[1, 1]), 1.0; atol=1e-10, rtol=1e-10)
-            else
-                @test !iszero(dr[1, 1])
-            end
+            @test !iszero(dr[1, 1])
             @test CC.page_dims_dict(ss, r + 1) == Dict{Tuple{Int,Int},Int}()
         end
     end
@@ -4259,8 +4082,7 @@ end
 @testset "A75 spectral higher differentials commute with explicit comparison maps" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same = (A, B) -> field isa CM.RealField ?
-            isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
+        same = (A, B) -> A == B
         for r in (2, 3)
             # Two parallel length-r staircases, with the last horizontal map
             # replaced by T. Its rank is one in every field: d_r kills one
@@ -4422,8 +4244,7 @@ end
 @testset "A75 algebra backends preserve quotient maps through explicit identifications" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same = (A, B) -> field isa CM.RealField ?
-            isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
+        same = (A, B) -> A == B
         # A unimodular change of basis of 0 -> k -> k^4 -> k -> 0,
         # with d0=e1 and d1=e4*. H^1 has the explicit basis e2,e3.
         G = K[1 1 0 0; 0 1 1 0; 0 0 1 1; 0 0 0 1]
@@ -4435,8 +4256,7 @@ end
         F = G * Fstandard * Ginv
         @test same(d1 * F, d1)
         @test same(F * d0, d0)
-        backends = field isa CM.RealField ? (:float_dense_svd, :float_sparse_qr) :
-                   field isa CM.QQField ? (:julia_exact, :julia_sparse, :nemo) :
+        backends = field isa CM.QQField ? (:julia_exact, :julia_sparse, :nemo) :
                    field == CM.Fp(5) ? (:julia_exact, :nemo) : (:auto,)
         spaces = CC.CohomologyData{K}[]
         for backend in backends
@@ -4445,10 +4265,9 @@ end
                 continue
             end
             storage = backend === :nemo ? A -> CM.BackendMatrix(A; backend=:nemo) :
-                      backend in (:julia_sparse, :float_sparse_qr) ? sparse : identity
+                      backend === :julia_sparse ? sparse : identity
             Z = Matrix(TamerOp.FieldLinAlg.nullspace(field, storage(d1); backend=backend))
-            image_backend = backend === :float_dense_svd ? :float_dense_qr : backend
-            B = Matrix(TamerOp.FieldLinAlg.colspace(field, storage(d0); backend=image_backend))
+            B = Matrix(TamerOp.FieldLinAlg.colspace(field, storage(d0); backend=backend))
             @test size(Z) == (4, 3)
             @test size(B) == (4, 1)
             @test same(d1 * Z, zeros(K, 1, 3))
@@ -4487,8 +4306,7 @@ end
 @testset "Shared subquotients give the same classes and induced maps in both gradings" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same(A, B) = field isa CM.RealField ?
-            isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
+        same(A, B) = A == B
 
         # B=<e1> inside Z=<e1,e2,e3> in k^4. In the classes of e2 and
         # e3 the action is known before any choices of kernel basis.
@@ -4566,27 +4384,17 @@ end
         CC._supported_subspace(field, 2, 1:0, zeros(QQ, 0, 0)), zeros(QQ, 0, 0))
     @test CC.coordinates(empty, zeros(QQ, 2, 1)) == zeros(QQ, 0, 1)
     @test_throws ErrorException CC.coordinates(empty, reshape(QQ[1, 0], 2, 1))
-    # A supported-row representation can also carry a numerical field. When
-    # omitted entries are nonzero, use the same full membership tolerance as
-    # an unrestricted quotient, rather than enforcing exact floating zeros.
-    numerical = CM.RealField(Float64; atol=1e-8, rtol=0.0)
-    Z = reshape([0.0, 1.0], 2, 1)
     restricted = CC._subquotient_from_coordinates(
-        CC._supported_subspace(numerical, 2, 2:2, ones(1, 1)), zeros(1, 0))
-    full = CC.subquotient_data(Z, zeros(2, 0); field=numerical)
-    for vector in ([0.0, 2.0], [1e-10, 2.0])
-        @test CC.coordinates(restricted, vector) == CC.coordinates(full, vector) == fill(2.0, 1, 1)
-    end
-    @test_throws ErrorException CC.coordinates(restricted, [1e-5, 2.0])
-    @test_throws ErrorException CC.coordinates(full, [1e-5, 2.0])
+        CC._supported_subspace(field, 2, 2:2, ones(QQ, 1, 1)), zeros(QQ, 1, 0))
+    @test CC.coordinates(restricted, QQ[0, 2]) == fill(QQ(2), 1, 1)
+    @test_throws ErrorException CC.coordinates(restricted, QQ[1//(2^40), 2])
 end
 
 
 @testset "Lazy cohomology boundary coordinates preserve quotient algebra" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same = (A, B) -> field isa CM.RealField ?
-            isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
+        same = (A, B) -> A == B
         # A unimodular change of basis of k -> k^4 -> k. The middle
         # cohomology has basis classes G*e2, G*e3 over every supported field.
         G = K[1 0 0 0; 1 1 0 0; 0 1 1 0; 0 0 1 1]
@@ -4605,9 +4413,7 @@ end
             @test CC.dimensions(H) == (ambient=4, cycles=3, boundaries=1, cohomology=2)
             @test H.field === field
             @test H.quotient.choice.representatives === nothing
-            if !(field isa CM.RealField)
-                @test H.quotient.choice.boundary === nothing
-            end
+            @test H.quotient.choice.boundary === nothing
             initial = H.quotient.choice.boundary
             @test CC.describe(H).dimensions == CC.dimensions(H)
             @test !isempty(sprint(show, MIME"text/plain"(), H))
@@ -4655,9 +4461,7 @@ end
         @test Hzero.dimH == 0
         @test size(CC.coordinates(Hzero, K[1, 0])) == (0, 1)
         @test_throws ErrorException CC.coordinates(Hzero, K[0, 1])
-        if !(field isa CM.RealField)
-            @test Hzero.quotient.choice.boundary === nothing
-        end
+        @test Hzero.quotient.choice.boundary === nothing
         @test same(Hzero.K * Hzero.Cx, Hzero.B)
         @test size(CC.basis(Hzero)) == (2, 0)
         @test size(Hzero.Bfull) == (1, 1)
@@ -4674,32 +4478,10 @@ end
     end
 end
 
-@testset "Lazy cohomology preserves RealField boundary membership tolerance" begin
-    numerical = CM.RealField(Float64; atol=1e-8, rtol=0.0)
-    for residual in (0.0, 1e-10, 1e-5)
-        d0 = sparse(reshape([0.0, residual, 1.0], 3, 1))
-        d1 = sparse(reshape([0.0, 1.0, 0.0], 1, 3))
-        C = CC.CochainComplex{Float64}(0, 2, [1, 3, 1], [d0, d1]; field=numerical)
-        if residual <= numerical.atol
-            H = CC.cohomology_data(C, 1)
-            @test H.field === numerical
-            @test H.dimH == 1
-            @test H.quotient.choice.boundary !== nothing
-            @test norm(H.K * H.Cx - H.B) <= numerical.atol
-            @test FL.rank(numerical, CC.coordinates(H, [1.0, 0.0, 0.0])) == 1
-            @test isapprox(CC.coordinates(H, CC.basis(H)), ones(1, 1))
-        else
-            @test_throws ErrorException CC.cohomology_data(C, 1)
-        end
-    end
-end
-
-
 @testset "Quotient representatives preserve selected-column ordering" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same = (A, B) -> field isa CM.RealField ?
-            isapprox(A, B; atol=field.atol, rtol=field.rtol) : A == B
+        same = (A, B) -> A == B
         I4 = Matrix{K}(I, 4, 4)
         # Z is the graph of a linear map k^4 -> k^2. Modding out its
         # second and fourth columns leaves the first and third, in that order.
@@ -5003,17 +4785,6 @@ end
         @test size(CC.coordinates(Hambient0, QQ[])) == (0, 1)
         @test size(CC.coordinates(Hambient0, zeros(QQ, 0, 3))) == (0, 3)
         @test size(CC.coordinates(Hambient0, zeros(QQ, 1, 0))) == (0, 1)
-    end
-
-    # Numerical membership continues using the configured solve residual;
-    # an exact graph check would wrongly reject the first small perturbation.
-    numerical = CM.RealField(Float64; atol=1e-8, rtol=0.0)
-    Zreal = reshape([1.0, 0.0], 2, 1)
-    for build in builders
-        H = build(0, CC._cycle_quotient(Zreal, zeros(2, 0); field=numerical))
-        @test isapprox(CC.coordinates(H, [2.0, 1e-10]), reshape([2.0], 1, 1))
-        @test_throws ErrorException CC.coordinates(H, [2.0, 1e-5])
-        @test H.quotient.choice.checked === nothing
     end
 end
 
@@ -5358,7 +5129,7 @@ end
     @test TOA.opposite_poset === FF.opposite_poset
     with_fields(FIELDS_FULL) do field
         K=CM.coeff_type(field)
-        same49(A,B)=field isa CM.RealField ? isapprox(A,B;atol=1e-7,rtol=1e-7) : A==B
+        same49(A,B)=A==B
         for P in (chain_poset(4), FF.ProductOfChainsPoset((2,2))), seed=49:51
             n=FF.nvertices(P); Q=FF.opposite_poset(P)
             @test FF.opposite_poset(Q) === P
@@ -5494,7 +5265,7 @@ end
 @testset "A49 naturality under changes of stalk bases" begin
     with_fields(FIELDS_FULL) do field
         K=CM.coeff_type(field); P=FF.ProductOfChainsPoset((2,2)); Q=FF.opposite_poset(P)
-        same49(A,B)=field isa CM.RealField ? isapprox(A,B;atol=1e-7,rtol=1e-7) : A==B
+        same49(A,B)=A==B
         C,_,_,S,Si=_a49_test_complex(field,P;seed=81)
         D,_,_,T,Ti=_a49_test_complex(field,P;seed=82)
         E,_,_,U,Ui=_a49_test_complex(field,P;seed=83)
@@ -5554,7 +5325,7 @@ end
 @testset "A49 derived pushforward cohomology coordinates" begin
     with_fields(FIELDS_FULL) do field
         K=CM.coeff_type(field); P=FF.ProductOfChainsPoset((2,2))
-        same49(A,B)=field isa CM.RealField ? isapprox(A,B;atol=1e-7,rtol=1e-7) : A==B
+        same49(A,B)=A==B
         C,_,repsC,S,Si=_a49_test_complex(field,P;tmin=-1,seed=81)
         D,_,repsD,T,Ti=_a49_test_complex(field,P;tmin=-1,seed=82)
         dual_id=MD.pointwise_dual(MD.id_morphism(C.terms[2]))
@@ -5593,19 +5364,15 @@ end
     end
 end
 
-@testset "Cohomology cycle coordinates preserve exact and numerical membership" begin
+@testset "Cohomology cycle coordinates preserve exact membership" begin
     for field in FIELDS_FULL
         K=CM.coeff_type(field)
         matrix(A)=K[CM.coerce(field,x) for x in A]
         Z=matrix([1 2;1 0;0 1;3 -1])
         X=matrix([2 3;5 7]);Y=Z*X
-        rows=MCM._cohomology_cycle_rows(field,Z)
-        if field isa CM.RealField
-            @test rows===nothing
-        else
-            @test Z[rows,:]==Matrix{K}(I,2,2)
-        end
-        same(A,B)=field isa CM.RealField ? isapprox(A,B;atol=1e-9,rtol=1e-9) : A==B
+        rows=MCM._cohomology_cycle_rows(Z)
+        @test Z[rows,:]==Matrix{K}(I,2,2)
+        same(A,B)=A==B
         @test same(MCM._cohomology_cycle_coordinates(field,Z,rows,Y),X)
         @test same(MCM._cohomology_cycle_coordinates(field,Z,rows,Y;check_rhs=true),X)
         # Selecting the correct rows alone would accept this non-cycle.
@@ -5613,9 +5380,9 @@ end
         @test_throws Exception MCM._cohomology_cycle_coordinates(field,Z,rows,bad;check_rhs=true)
     end
     Z=QQ[2 3;3 5;4 7];X=reshape(QQ[2,-1],2,1)
-    @test MCM._cohomology_cycle_rows(CM.QQField(),Z)===nothing
+    @test MCM._cohomology_cycle_rows(Z)===nothing
     @test MCM._cohomology_cycle_coordinates(CM.QQField(),Z,nothing,Z*X)==X
     emptyZ=zeros(QQ,3,0)
-    @test MCM._cohomology_cycle_rows(CM.QQField(),emptyZ)==Int[]
+    @test MCM._cohomology_cycle_rows(emptyZ)==Int[]
     @test MCM._cohomology_cycle_coordinates(CM.QQField(),emptyZ,Int[],zeros(QQ,3,2))==zeros(QQ,0,2)
 end

@@ -171,9 +171,7 @@ function _checked_coefficient(F,x)
     x isa Union{Integer,Rational,AbstractFloat} && isfinite(x) ||
         _encoding_error("expected a finite coefficient in the diagram field")
     F isa QQField && x isa AbstractFloat && return _binary_rational(x)
-    y = coerce(F,x)
-    y isa AbstractFloat && !isfinite(y) && _encoding_error("coefficient exceeds the range of the field")
-    return y
+    return coerce(F,x)
 end
 
 _basis_matrix(F,C) = coeff_type(F)[_checked_coefficient(F,C[r,c]) for r in axes(C,1), c in axes(C,2)]
@@ -184,25 +182,13 @@ struct _ComparisonObstruction <: Exception
     reason::String
 end
 
-# Certify equations on the actual stored coefficients. Floating products
-# can round two different answers to the same value (even to infinity),
-# and a numerical rank can change under an invertible change of basis.
-_certificate_matrix(::AbstractCoeffField, M) = M
-_certificate_matrix(F::RealField, M::_FringeMatrix) =
-    _FringeMatrix(M.shape,M.form,_certificate_matrix(F,M.values))
-function _certificate_matrix(::RealField, M)
-    all(isfinite,M) || _encoding_error("a comparison requires finite matrix entries")
-    return map(_binary_rational,M)
-end
-
 function _verify_squares(A,B,pairs,edges,bases,mode)
     F = Results._coefficient_field(A)
     F == Results._coefficient_field(B) || _encoding_error("different coefficient fields")
     left,right = Modules._query_diagram(A),Modules._query_diagram(B)
     bases === nothing || (bases isa Union{Tuple,AbstractVector} && length(bases)==length(pairs)) ||
         _encoding_error("witness.bases must give one matrix per comparison vertex")
-    field = F isa RealField ? QQField() : F
-    changes = Matrix{coeff_type(field)}[]
+    changes = Matrix{coeff_type(F)}[]
     for (i,(a,b)) in enumerate(pairs)
         n = Modules.dim_at(left,a)
         if n != Modules.dim_at(right,b)
@@ -214,23 +200,19 @@ function _verify_squares(A,B,pairs,edges,bases,mode)
         C = bases[i]
         C isa AbstractMatrix && size(C)==(n,n) || _encoding_error("invalid basis matrix at vertex $i")
         X = _basis_matrix(F,C)
-        exact = _certificate_matrix(F,X)
-        _matrix_rank(field,exact) == n || _encoding_error("singular basis matrix at vertex $i")
-        # Reverse transport must also be able to solve in the working field.
-        F isa RealField && _matrix_rank(F,X) != n &&
-            _encoding_error("basis matrix at vertex $i is singular at the field tolerance")
-        push!(changes,exact)
+        _matrix_rank(F,X) == n || _encoding_error("singular basis matrix at vertex $i")
+        push!(changes,X)
     end
     for (i,j) in edges
         a,b = pairs[i]
         c,d = pairs[j]
         FiniteFringe.leq(B.P,b,d) || _encoding_error("the assignment reverses or loses $i <= $j")
-        L = _certificate_matrix(F,Modules.structure_map(left;source=a,target=c))
-        R = _certificate_matrix(F,Modules.structure_map(right;source=b,target=d))
+        L = Modules.structure_map(left;source=a,target=c)
+        R = Modules.structure_map(right;source=b,target=d)
         ok = bases === nothing ? _same_map(L,R) :
             _same_map(_multiply_maps(changes[j],L),_multiply_maps(R,changes[i]))
         if !ok
-            if mode === :pullback && _matrix_rank(field,L) != _matrix_rank(field,R)
+            if mode === :pullback && _matrix_rank(F,L) != _matrix_rank(F,R)
                 throw(_ComparisonObstruction("different ranks on realized pairs ($a,$b) <= ($c,$d)"))
             end
             _encoding_error("basis changes do not commute on $i <= $j")
@@ -377,9 +359,7 @@ In `:encoding` mode, `witness.labels[i]` is the vertex corresponding to i
 and `witness.bases[i]` carries coordinates at i into that space. Omitting
 either means identity. All labels, including unused labels, must correspond.
 Coefficients must be finite. Over the rationals, a floating point entry
-denotes its exact stored value. For `RealField`, the equations and rank
-obstructions use the exact binary values of the entries. A supplied basis
-must also be invertible at the field tolerance for reverse transport.
+denotes its exact stored value.
 
 In `:pullback` mode supply only bases, in lexicographic order of realized
 label pairs. Alternatively supply `(grades=W,)` in the original finite

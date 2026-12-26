@@ -7,7 +7,7 @@ function _a42b_constant_module(P, d, field)
 end
 
 function _a42b_matrix_equal(field, A, B)
-    return field isa CM.RealField ? isapprox(A, B; atol=1e-9, rtol=1e-9) : A == B
+    return A == B
 end
 
 @testset "A42b morphism selection and request contracts" begin
@@ -287,7 +287,7 @@ end
         @test n.right == zeros(K, 1, 1)
         @test n.left == n.target_map * n.source_component
         @test n.right == n.target_component * n.source_map
-        @test n.exact == !(field isa CM.RealField)
+        @test n.exact
         @test V.check_visual_spec(spec).valid
         bad = MD.PMorphism(M, N, [copy(J), K[1 0]])
         failure = V.visual_spec(bad; kind=:naturality, pair=(1, 2))
@@ -315,19 +315,6 @@ end
     h = MD.PMorphism(D, D, [ones(QQ, 1, 1) for _ in 1:4])
     incomparable = V.visual_spec(h; kind=:naturality, pair=(1, 3)).metadata.naturality
     @test !incomparable.defined
-
-    for (atol, accepted) in ((1e-6, true), (1e-10, false))
-        field = CM.RealField(Float64; atol, rtol=0.0)
-        C = _a42b_constant_module(P, 1, field)
-        numerical = MD.PMorphism(C, C, [ones(1, 1), fill(1.0 + 1e-8, 1, 1)])
-        spec = V.visual_spec(numerical; kind=:naturality, pair=(1, 2))
-        data = spec.metadata.naturality
-        @test !data.exact
-        @test data.valid == accepted
-        @test isapprox(data.residual, 1e-8; atol=1e-15, rtol=0.0)
-        @test data.tolerance == atol
-        @test V.check_visual_spec(spec).valid
-    end
 end
 
 @testset "A42b exactness requires maps and fresh evidence" begin
@@ -379,20 +366,6 @@ end
             @test !V.check_visual_request(ses; options...).valid
             @test_throws ArgumentError V.visual_spec(ses; options...)
         end
-    end
-    for (atol, accepted) in ((1e-6, true), (1e-10, false))
-        field = CM.RealField(Float64; atol, rtol=0.0)
-        A = _a42b_constant_module(P, 1, field)
-        B = _a42b_constant_module(P, 2, field)
-        C = _a42b_constant_module(P, 1, field)
-        i = MD.PMorphism(A, B, [reshape([1.0, 0.0], 2, 1) for _ in 1:2])
-        p = MD.PMorphism(B, C, [[1e-8 1.0] for _ in 1:2])
-        numerical = V.visual_spec(AC.short_exact_sequence(i, p; check=false); vertex=1)
-        @test numerical.metadata.exact == accepted
-        @test !numerical.metadata.exact_arithmetic
-        @test numerical.metadata.component.equation.valid == accepted
-        @test numerical.metadata.component.equation.residual == 1e-8
-        @test numerical.metadata.component.equation.tolerance == atol
     end
 end
 

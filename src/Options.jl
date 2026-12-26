@@ -304,7 +304,7 @@ function PipelineOptions(; orientation=nothing,
     _validate_axes_policy("PipelineOptions", axes_policy)
     _validate_symbol_choice("PipelineOptions", "poset_kind", poset_kind, _PIPELINE_POSET_KINDS)
     (field === nothing || field isa AbstractCoeffField) ||
-        throw(ArgumentError("PipelineOptions: field must be nothing or a coefficient-field object such as QQField(), F2(), Fp(5), or RealField()."))
+        throw(ArgumentError("PipelineOptions: field must be nothing or a coefficient-field object such as QQField(), F2(), or Fp(5)."))
     (axis_kind === nothing || axis_kind in (:zn, :rn)) ||
         throw(ArgumentError("PipelineOptions: axis_kind must be nothing, :zn, or :rn."))
     if orientation !== nothing

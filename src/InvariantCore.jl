@@ -45,7 +45,6 @@ import Base: show, values
 using ..Options: InvariantOptions
 using ..EncodingCore: CompiledEncoding, locate, _rank_labels
 using ..FieldLinAlg
-using ..CoreModules: RealField
 import ..FiniteFringe: FringeModule, nvertices, build_cache!, _preds, leq
 import ..Modules: PModule, map_leq,
                  _get_cover_cache, _chosen_predecessor

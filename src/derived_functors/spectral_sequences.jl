@@ -13,7 +13,7 @@ module SpectralSequences
     using LinearAlgebra
     using SparseArrays
 
-    using ...CoreModules: AbstractCoeffField, RealField, ResolutionCache,
+    using ...CoreModules: AbstractCoeffField, ResolutionCache,
                           ResolutionKey3, ResolutionKey5,
                           ExtDoubleComplexPayload, TorDoubleComplexPlanPayload, TorDoubleComplexPayload,
                           _resolution_key3, _resolution_key5, field_from_eltype
@@ -268,7 +268,7 @@ module SpectralSequences
                               maxlen::Union{Nothing,Int}=nothing,
                               threads::Bool = (Threads.nthreads() > 1),
                               cache::Union{Nothing,ResolutionCache}=nothing) where {K}
-        M.field == N.field || throw(ArgumentError("ExtDoubleComplex requires the same coefficient field and tolerances."))
+        M.field == N.field || throw(ArgumentError("ExtDoubleComplex requires the same coefficient field."))
         maxlen === nothing || maxlen >= 0 || throw(ArgumentError("maxlen must be nonnegative."))
         cache_key = (cache === nothing || maxlen === nothing) ? nothing : _ext_doublecomplex_cache_key(M, N, maxlen)
         if cache_key !== nothing
@@ -298,7 +298,7 @@ module SpectralSequences
                               field::Union{Nothing,AbstractCoeffField}=nothing,
                               threads::Bool = (Threads.nthreads() > 1),
                               cache::Union{Nothing,ResolutionCache}=nothing) where {K}
-        # Attached modules carry the numerical contract. Bare indicator terms
+        # Attached modules carry the field. Bare indicator terms
         # have only a scalar type, so callers may supply their field explicitly.
         for terms in (F, E), presentation in terms
             presentation.H === nothing && continue
@@ -307,7 +307,7 @@ module SpectralSequences
                 field = attached_field
             else
                 field == attached_field || throw(ArgumentError(
-                    "ExtDoubleComplex requires indicator terms over the same coefficient field and tolerances."))
+                    "ExtDoubleComplex requires indicator terms over the same coefficient field."))
             end
         end
         field === nothing && (field = field_from_eltype(K))
@@ -357,7 +357,7 @@ module SpectralSequences
                                 maxlen::Union{Nothing,Int}=nothing,
                                 threads::Bool = (Threads.nthreads() > 1),
                                 cache::Union{Nothing,ResolutionCache}=nothing) where {K}
-        M.field == N.field || throw(ArgumentError("ExtSpectralSequence requires the same coefficient field and tolerances."))
+        M.field == N.field || throw(ArgumentError("ExtSpectralSequence requires the same coefficient field."))
         maxlen === nothing || maxlen >= 0 || throw(ArgumentError("maxlen must be nonnegative."))
         # Certified entries use negative keys, disjoint from raw capped
         # ExtDoubleComplex entries (nonnegative). Never let a cached truncated
@@ -450,7 +450,7 @@ module SpectralSequences
     end
 
     function _tor_resolutions(Rop, L, lenR, lenL; threads::Bool, cache)
-        Rop.field == L.field || throw(ArgumentError("Tor bicomplexes require the same coefficient field and tolerances."))
+        Rop.field == L.field || throw(ArgumentError("Tor bicomplexes require the same coefficient field."))
         resR = lenR === nothing ? _complete_projective_resolution(Rop; threads=threads, cache=cache) :
             projective_resolution(Rop, ResolutionOptions(maxlen=lenR); threads=threads, cache=cache)
         resL = lenL === nothing ? _complete_projective_resolution(L; threads=threads, cache=cache) :

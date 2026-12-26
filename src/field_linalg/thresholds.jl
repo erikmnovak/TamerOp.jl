@@ -81,7 +81,6 @@ const QQ_MODULAR_SOLVE_THRESHOLD_WIDE = Ref(120_000)
 const FP_NEMO_RANK_THRESHOLD = Ref(40_000)
 const FP_NEMO_NULLSPACE_THRESHOLD = Ref(60_000)
 const FP_NEMO_SOLVE_THRESHOLD = Ref(60_000)
-const FLOAT_NULLSPACE_SVD_THRESHOLD = Ref(180_000)
 const ZN_QQ_DIMAT_SUBMATRIX_WORK_THRESHOLD = Ref(48)
 const MODULAR_NULLSPACE_THRESHOLD = Ref(120_000)
 const MODULAR_SOLVE_THRESHOLD = Ref(120_000)
@@ -425,7 +424,6 @@ function _current_linalg_thresholds()
         "modular_max_primes" => Int(MODULAR_MAX_PRIMES[]),
         "rankqq_dim_small_threshold" => Int(RANKQQ_DIM_SMALL_THRESHOLD[]),
         "rankqq_restricted_words_nemo_threshold" => Int(RANKQQ_RESTRICTED_WORDS_NEMO_THRESHOLD[]),
-        "float_nullspace_svd_threshold" => Int(FLOAT_NULLSPACE_SVD_THRESHOLD[]),
         "zn_qq_dimat_submatrix_work_threshold" => Int(ZN_QQ_DIMAT_SUBMATRIX_WORK_THRESHOLD[]),
     )
 end
@@ -488,7 +486,6 @@ function _apply_linalg_thresholds!(vals)::Bool
         RANKQQ_DIM_SMALL_THRESHOLD[] = Int(get(vals, "rankqq_dim_small_threshold", RANKQQ_DIM_SMALL_THRESHOLD[]))
         RANKQQ_RESTRICTED_WORDS_NEMO_THRESHOLD[] = Int(get(vals, "rankqq_restricted_words_nemo_threshold",
                                                            RANKQQ_RESTRICTED_WORDS_NEMO_THRESHOLD[]))
-        FLOAT_NULLSPACE_SVD_THRESHOLD[] = Int(get(vals, "float_nullspace_svd_threshold", FLOAT_NULLSPACE_SVD_THRESHOLD[]))
         _set_zn_qq_dimat_submatrix_work_threshold!(
             Int(get(vals, "zn_qq_dimat_submatrix_work_threshold",
                     ZN_QQ_DIMAT_SUBMATRIX_WORK_THRESHOLD[])))

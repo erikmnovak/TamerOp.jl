@@ -41,8 +41,8 @@ function _editor_matrix(A,limits)
 end
 function _editor_normalize(d,limits)
     d.kind in (:module,:presentation) || throw(ArgumentError("Editor kind must be :module or :presentation."))
-    d.field isa Union{CoreModules.QQField,CoreModules.PrimeField,CoreModules.RealField} ||
-        throw(ArgumentError("The editor supports rational, prime and real coefficient fields."))
+    d.field isa Union{CoreModules.QQField,CoreModules.PrimeField} ||
+        throw(ArgumentError("The editor supports rational and prime coefficient fields."))
     d.order isa AbstractMatrix && all(x->x in (0,1),d.order) ||
         throw(ArgumentError("order must be a zero/one relation matrix, including its diagonal."))
     maximum(size(d.order);init=0)<=limits.max_vertices || throw(ArgumentError("Order exceeds max_vertices."))

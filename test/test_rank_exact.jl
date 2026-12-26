@@ -180,7 +180,6 @@ end
             @test_throws ArgumentError RX.rank_exact_resolution(M;budget=b)
         end
         @test_throws ArgumentError RX.RankExactBudget(max_entries=-1)
-        @test_throws ArgumentError RX.rank_exact_betti(_rx_indicator(Q,[1],CM.RealField(Float64)))
         @test_throws ArgumentError RX.hook_module(Q;birth=1,death=1)
         @test_throws ArgumentError RX.hook_module(Q;birth=2,death=3)
         @test_throws ArgumentError RX.hook_module(Q;birth=true)

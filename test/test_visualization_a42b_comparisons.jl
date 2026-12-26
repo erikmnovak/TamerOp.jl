@@ -36,7 +36,7 @@ end
 
 @testset "A42b cochain lifts, homotopies and nonzero induced maps" begin
     V, MC = TamerOp.Visualization, TamerOp.ModuleComplexes
-    for field in (CM.QQField(), CM.PrimeField(3), CM.RealField(Float64; atol=1e-8, rtol=1e-8))
+    for field in (CM.QQField(), CM.PrimeField(3))
         K = CM.coeff_type(field)
         c(x) = CM.coerce(field, x)
         P = FF.FinitePoset(trues(1, 1))
@@ -67,7 +67,7 @@ end
         @test witness_spec.metadata.matrices.left == K[c(0) c(0); c(0) c(1)]
         @test witness_spec.metadata.matrices.left == witness_spec.metadata.matrices.right
         @test witness_spec.metadata.induced_equality.valid
-        @test witness_spec.metadata.induced_equality.exact == !(field isa CM.RealField)
+        @test witness_spec.metadata.induced_equality.exact
         @test MD.component(witness_spec.metadata.induced_maps[1], 1) == reshape(K[c(1)], 1, 1)
         @test MD.component(witness_spec.metadata.induced_maps[2], 1) == reshape(K[c(1)], 1, 1)
         @test V.check_visual_spec(witness_spec).valid
@@ -86,14 +86,6 @@ end
         @test_throws ArgumentError V.visual_spec(f; induced=:yes)
         bad_h = MC.ModuleCochainHomotopy(f, g, [h0, MD.zero_morphism(C1, C0)]; check=false)
         @test_throws ArgumentError V.visual_spec(bad_h; degree=0)
-        if field isa CM.RealField
-            near_h1 = MD.PMorphism(C1, C0, [reshape([0.0, 1.0 + 1e-10], 2, 1)])
-            near = MC.ModuleCochainHomotopy(f, g, [h0, near_h1]; check=false)
-            near_spec = V.visual_spec(near; degree=0)
-            @test near_spec.metadata.validation.valid
-            @test !near_spec.metadata.validation.owner.valid
-            @test 0 < near_spec.metadata.equation.residual < near_spec.metadata.equation.tolerance
-        end
     end
 end
 

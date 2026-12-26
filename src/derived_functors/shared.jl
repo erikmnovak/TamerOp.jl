@@ -1,6 +1,6 @@
 # shared.jl -- owner-level cache/shared contracts for DerivedFunctors
 
-using ..CoreModules: AbstractCoeffField, RealField, coeff_type, field_from_eltype, coerce,
+using ..CoreModules: AbstractCoeffField, coeff_type, field_from_eltype, coerce,
                      AbstractHomSystemCache
 using ..Options: EncodingOptions, ResolutionOptions, DerivedFunctorOptions
 using ..FieldLinAlg

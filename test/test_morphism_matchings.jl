@@ -183,7 +183,6 @@ end
             @test_throws ArgumentError MM.additive_matching(f;budget=b)
         end
         @test_throws ArgumentError MM.AdditiveMatchingBudget(max_entries=-1)
-        @test_throws ArgumentError MM.additive_matching(_mm_fixture([(1,2)],[(1,2)],ones(Int,1,1),CM.RealField(Float64);n=2))
         @test_throws ArgumentError MM.matching_intervals(r;side=:wrong)
         @test_throws ArgumentError MM.unmatched_intervals(r;side=:wrong)
         @test MM.check_additive_matching(MM.additive_matching(f;chain=Int[])).valid

@@ -222,16 +222,6 @@ abstract type AbstractCoeffField end
 "Exact rationals (QQ)."
 struct QQField <: AbstractCoeffField end
 
-"Real (floating) field with tolerances."
-struct RealField{T<:AbstractFloat} <: AbstractCoeffField
-    rtol::T
-    atol::T
-end
-
-function RealField(::Type{T}; rtol::T = sqrt(eps(T)), atol::T = zero(T)) where {T<:AbstractFloat}
-    RealField{T}(rtol, atol)
-end
-
 # The seven witnesses are deterministic for n < 2^64, hence cover every
 # positive Int modulus. See Forisek--Jancina, Theorem 3:
 # https://ceur-ws.org/Vol-1326/020-Forisek.pdf
@@ -284,18 +274,7 @@ struct PrimeField <: AbstractCoeffField
 end
 
 Base.:(==)(::QQField, ::QQField) = true
-Base.:(==)(a::RealField{T}, b::RealField{T}) where {T<:AbstractFloat} =
-    (a.rtol == b.rtol) && (a.atol == b.atol)
 Base.:(==)(a::PrimeField, b::PrimeField) = a.p == b.p
-
-# Field identity uses tolerance values, including separately allocated BigFloats.
-# Equality already identifies signed zero; hash and isequal must agree with it.
-@inline _real_tolerance_key(x::T) where {T<:AbstractFloat} = iszero(x) ? zero(T) : x
-Base.isequal(a::RealField{T}, b::RealField{S}) where {T,S} =
-    T === S && isequal(_real_tolerance_key(a.rtol), _real_tolerance_key(b.rtol)) &&
-    isequal(_real_tolerance_key(a.atol), _real_tolerance_key(b.atol))
-Base.hash(F::RealField{T}, seed::UInt) where {T} =
-    hash((RealField, T, _real_tolerance_key(F.rtol), _real_tolerance_key(F.atol)), seed)
 
 F2() = PrimeField(2)
 F3() = PrimeField(3)
@@ -433,18 +412,16 @@ Base.:^(a::FpElem, exponent::FpElem) =
 
 "Return the scalar element type used for a given field."
 coeff_type(::QQField) = QQ
-coeff_type(::RealField{T}) where {T<:AbstractFloat} = T
 coeff_type(F::PrimeField) = FpElem{F.p}
 
 "Infer a coefficient field object from an element type."
 field_from_eltype(::Type{QQ}) = QQField()
 field_from_eltype(::Type{<:Rational}) = QQField()
-field_from_eltype(::Type{T}) where {T<:AbstractFloat} = RealField(T)
 function field_from_eltype(::Type{FpElem{p}}) where {p}
     return _prime_field(Val(p))
 end
 field_from_eltype(::Type{K}) where {K} =
-    throw(ArgumentError("no field mapping for element type $(K)"))
+    throw(ArgumentError("cannot infer a coefficient field from $K. Use rational or prime field elements."))
 
 "Field-aware zero/one."
 Base.zero(F::AbstractCoeffField) = zero(coeff_type(F))
@@ -456,12 +433,6 @@ coerce(::QQField, x::Rational) = QQ(x)
 coerce(::QQField, x::AbstractFloat) = rationalize(BigInt, x)
 coerce(::QQField, x::QQ) = x
 coerce(::QQField, x::FpElem{p}) where {p} = QQ(x.val)
-
-coerce(::RealField{T}, x::Integer) where {T<:AbstractFloat} = T(x)
-coerce(::RealField{T}, x::FpElem) where {T<:AbstractFloat} = T(x.val)
-coerce(::RealField{T}, x::Rational) where {T<:AbstractFloat} =
-    T(numerator(x)) / T(denominator(x))
-coerce(::RealField{T}, x::AbstractFloat) where {T<:AbstractFloat} = T(x)
 
 function coerce(F::PrimeField, x::Integer)
     K = coeff_type(F)
@@ -538,12 +509,11 @@ function rand(F::AbstractCoeffField, m::Integer, n::Integer; density::Real=1.0)
 end
 
 _rand_scalar(::QQField) = QQ(Base.rand(-5:5))
-_rand_scalar(::RealField{T}) where {T<:AbstractFloat} = Base.rand(T)
 _rand_scalar(F::PrimeField) = FpElem{F.p}(Base.rand(0:F.p-1))
 
 end # module CoeffFields
 
-using .CoeffFields: AbstractCoeffField, QQField, RealField, PrimeField,
+using .CoeffFields: AbstractCoeffField, QQField, PrimeField,
     F2, F3, Fp, coeff_type, coerce, FpElem, field_from_eltype,
     eye, zeros, ones, rand
 
@@ -1242,8 +1212,6 @@ const _FIELD_CACHE_SEED = UInt(0x9E37_79B9_7F4A_7C15)
 @inline _field_cache_key(::QQField)::UInt = UInt(0x514F_514F_514F_514F)
 @inline _field_cache_key(F::PrimeField)::UInt =
     xor(UInt(0x4650_5F00_0000_0001), UInt(F.p))
-@inline _field_cache_key(F::RealField{T}) where {T<:AbstractFloat} =
-    UInt(hash(F, _FIELD_CACHE_SEED))
 @inline _field_cache_key(field::AbstractCoeffField)::UInt =
     UInt(hash(field, _FIELD_CACHE_SEED))
 

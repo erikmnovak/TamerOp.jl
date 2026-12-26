@@ -78,7 +78,6 @@ end
     for d in 0:8;tables[(0,d)]=Matrix{Int}(I,ds[d+1],ds[d+1]);tables[(d,0)]=copy(tables[(0,d)]);end
     tables[(2,2)]=ones(Int,1,1);tables[(4,4)]=ones(Int,1,1)
     @test_throws ArgumentError CP.cohomology_algebra(ds,tables;unit=[1])
-    @test_throws ArgumentError CP.cohomology_algebra([1],Dict();unit=[1],field=CM.RealField(Float64))
     @test_throws ArgumentError CP.CupProductBudget(max_cells=-1)
 end
 

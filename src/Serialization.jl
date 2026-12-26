@@ -69,7 +69,7 @@ using ..FiniteEncodings: _Presentation, _Model, _model, _original_model, _from_s
     _QuotientPresentation, _fringe_diagram, _matrix_diagram,
     _build_classifier, _assemble_model, _encoding_result
 using ..FiniteEncodings: _classifier_view, _foreach_label_run, _native_diagram, _cover_data,
-    _independent_classifier, _attach_classifier, _check_retained_fringe,
+    _independent_classifier, _check_retained_fringe,
     _identification_steps, _restore_identification
 
 import ..DerivedFunctors: basis, coordinates
@@ -80,7 +80,7 @@ import ..FiniteFringe
 import ..Modules, ..EncodingCore, ..Results
 import ..FiniteFringe: field, fringe_summary, fringe_coefficients
 import ..SimplicialReduction
-using ..CoreModules: QQ, AbstractCoeffField, QQField, RealField, PrimeField,
+using ..CoreModules: QQ, AbstractCoeffField, QQField, PrimeField,
     coeff_type, coerce, FpElem, rational_to_string, string_to_rational
 import ..FlangeZn: Flange
 import ..FiniteFringe: AbstractPoset, FinitePoset, ProductOfChainsPoset, GridPoset, ProductPoset,

@@ -55,7 +55,7 @@ _transport_module(x::Union{Modules.PModule,EncodingResult})=Modules._query_diagr
 _transport_module(::Nothing)=nothing
 function _transport_module_equal(A,B)
     A.Q === B.Q && A.field==B.field && A.dims==B.dims || return false
-    return all(_algebra_equation(A.field,Modules.structure_map(A;source=p,target=q),
+    return all(_algebra_equation(Modules.structure_map(A;source=p,target=q),
         Modules.structure_map(B;source=p,target=q)).valid for (p,q) in FiniteFringe.cover_edges(A.Q))
 end
 function _transport_validate_module(M,P)

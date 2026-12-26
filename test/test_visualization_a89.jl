@@ -15,7 +15,7 @@ end
 
 @testset "A89 cycles, boundaries and noncycles" begin
     V=TamerOp.Visualization
-    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(5),CM.RealField(Float64))
+    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(5))
         K=CM.coeff_type(field);C=_a89_complex(field)
         cheap=V.visual_spec(C;degree=1)
         @test !cheap.metadata.quotient_computed
@@ -77,9 +77,8 @@ end
     end
     C=_a89_complex()
     @test_throws ArgumentError V.visual_spec(C;degree=1,vector=[0.0,1.0,0.0])
-    R=_a89_complex(CM.RealField(Float64))
-    @test_throws ArgumentError V.visual_spec(R;degree=1,vector=[0.0,NaN,0.0])
-    @test_throws ArgumentError V.visual_spec(R;degree=1,vector=[0.0,Inf,0.0])
+    @test_throws ArgumentError V.visual_spec(C;degree=1,vector=[0.0,NaN,0.0])
+    @test_throws ArgumentError V.visual_spec(C;degree=1,vector=[0.0,Inf,0.0])
     @test V.visual_spec(_a89_complex(CM.F3());degree=1,vector=[0,1//2,0]).metadata.selection.is_cycle
     bad=deepcopy(C);bad.d[2][1,1]=1
     @test_throws Exception V.visual_spec(bad;degree=1)
@@ -185,7 +184,7 @@ end
 
 @testset "A89 module stalks, induced maps and supplied homotopy" begin
     V,MC=TamerOp.Visualization,TamerOp.ModuleComplexes
-    for field in (CM.QQField(),CM.F3(),CM.RealField(Float64))
+    for field in (CM.QQField(),CM.F3())
         K=CM.coeff_type(field);P=FF.FinitePoset(trues(1,1))
         M=MD.PModule{K}(P,[2],Dict{Tuple{Int,Int},Matrix{K}}();field)
         N=MD.PModule{K}(P,[1],Dict{Tuple{Int,Int},Matrix{K}}();field)
@@ -276,7 +275,7 @@ end
     end
 end
 
-@testset "A89 homotopy naturality and numerical tolerance" begin
+@testset "A89 homotopy naturality" begin
     V,MC=TamerOp.Visualization,TamerOp.ModuleComplexes
     field=CM.QQField();K=CM.coeff_type(field);P=FF.FinitePoset(Bool[1 1;0 1])
     M=MD.PModule{K}(P,[1,1],Dict((1,2)=>reshape(K[1],1,1));field)
@@ -287,15 +286,6 @@ end
     H=MC.ModuleCochainHomotopy(z,z,[MD.zero_morphism(M,Z),incompatible];check=false)
     @test MC.check_module_homotopy(H).valid
     @test_throws ArgumentError V.visual_spec(z;kind=:chain_inspector,homotopy=H)
-    field=CM.RealField(Float64);K=Float64;P=FF.FinitePoset(trues(1,1))
-    M=MD.PModule{K}(P,[1],Dict{Tuple{Int,Int},Matrix{K}}();field);Z=MD.zero_pmodule(P;field)
-    C=MC.ModuleCochainComplex([M,M],[MD.id_morphism(M)])
-    f=MC.ModuleCochainMap(C,C,[MD.id_morphism(M),MD.id_morphism(M)])
-    g=MC.ModuleCochainMap(C,C,[MD.zero_morphism(M,M),MD.zero_morphism(M,M)])
-    H=MC.ModuleCochainHomotopy(f,g,[MD.zero_morphism(M,Z),MD.PMorphism(M,M,[reshape([1+1e-10],1,1)])];check=false)
-    q=V.visual_spec(f;kind=:chain_inspector,degree=1,homotopy=H,vector=[1.0])
-    @test q.metadata.map_data.witness.equation.valid
-    @test q.metadata.map_data.witness.equation.residual>0
 end
 
 @testset "A89 display budgets preserve the represented algebra" begin

@@ -164,8 +164,6 @@ end
         end
         @test_throws ArgumentError JI.JordanBudget(max_vertices=-1)
         @test_throws ArgumentError JI.JordanBudget(max_entries=true)
-        R=_ji_chain(CM.RealField(Float64),3,[(1,3)])
-        @test_throws ArgumentError JI.jordan_type(R;slices)
         Q=FF.ProductOfChainsPoset((2,2));K=CM.coeff_type(F)
         maps=Dict(e=>ones(K,1,1) for e in FF.cover_edges(Q));maps[1,2].=0
         broken=MD.PModule{K}(Q,ones(Int,4),maps;field=F)

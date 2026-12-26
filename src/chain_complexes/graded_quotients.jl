@@ -17,8 +17,7 @@ end
     CohomologyData{K}
 
 Cohomology in degree t. Exact differentials certify containment without
-computing boundary coordinates. Numerical fields use a checked solve with
-the supplied tolerance. Representatives are shared and computed on demand.
+computing boundary coordinates. Representatives are shared and computed on demand.
 """
 struct CohomologyData{K} <: _GradedQuotient{K}
     t::Int

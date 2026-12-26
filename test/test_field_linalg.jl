@@ -94,8 +94,6 @@ end
         @test sum(A) == K(3)
         @test isfinite(K(1))
         @test CM.coerce(CM.QQField(), K(p - 1)) == (p - 1) // big(1)
-        @test CM.coerce(CM.RealField(Float64), K(p - 1)) == Float64(p - 1)
-        @test CM.coerce(CM.RealField(BigFloat), K(p - 1)) == BigFloat(p - 1)
         P = chain_poset(2)
         H = FF.one_by_one_fringe(P, FF.principal_upset(P, 1),
             FF.principal_downset(P, 2), K(p - 1); field=field)
@@ -111,48 +109,20 @@ end
     end
 end
 
-@testset "A79 real-field key identity follows tolerance values" begin
-    for T in (Float64, BigFloat)
-        make_field(rtol, atol) = CM.RealField(T; rtol=T(rtol), atol=T(atol))
-        equal_pairs = (
-            (make_field(0.1, 0.01), make_field(0.1, 0.01)),
-            (make_field(0.0, -0.0), make_field(-0.0, 0.0)),
-            (make_field(NaN, 0.0), make_field(NaN, -0.0)),
-        )
-        for (a, b) in equal_pairs
-            @test isequal(a, a)
-            @test isequal(a, b)
-            @test isequal(b, a)
-            if !isnan(a.rtol)
-                @test a == b
-            end
-            for seed in (UInt(0), UInt(17))
-                @test hash(a, seed) == hash(b, seed)
-            end
-            @test CM._field_cache_key(a) == CM._field_cache_key(b)
-            for (first, second) in ((a, b), (b, a))
-                dictionary = Dict{Any,Symbol}(first => :first)
-                @test dictionary[second] == :first
-                dictionary[second] = :replacement
-                @test length(dictionary) == 1
-                @test dictionary[first] == :replacement
-                @test length(Set{Any}((first, second))) == 1
-            end
-        end
-        a = make_field(0.1, 0.01)
-        for b in (make_field(0.2, 0.01), make_field(0.1, 0.02))
-            @test a != b
-            @test !isequal(a, b)
-            @test !isequal(b, a)
-            @test length(Set{Any}((a, b))) == 2
-        end
+@testset "Exact coefficient fields and rank" begin
+    for T in (Float16, Float32, Float64, BigFloat)
+        @test_throws ArgumentError CM.field_from_eltype(T)
     end
-    a = CM.RealField(Float64; rtol=0.0, atol=0.0)
-    b = CM.RealField(BigFloat; rtol=BigFloat(0), atol=BigFloat(0))
-    @test a != b
-    @test !isequal(a, b)
-    @test !isequal(b, a)
-    @test length(Set{Any}((a, b))) == 2
+    A = QQ[1 0; 0 1//(2^40)]
+    @test FL.rank(CM.QQField(), A) == 2
+    @test FL.rank_dim(CM.QQField(), sparse(A)) == 2
+    @test size(FL.nullspace(CM.QQField(), A)) == (2, 0)
+
+    # With an explicit rational field, convert before elimination. In Float64
+    # the product (1 - e) * (1 + e) rounds to 1 and loses the second pivot.
+    e = eps(Float64)
+    B = [1.0 (1 + e); (1 - e) 1.0]
+    @test FL.rank(CM.QQField(), B) == 2
 end
 
 @testset "A79 backend matrices check public indexing" begin
@@ -262,146 +232,6 @@ end
     end
 end
 
-@testset "A74 RealField rational matrix and numerical-rank oracles" begin
-    FL = TamerOp.FieldLinAlg
-    real = CM.RealField(Float64; atol=0.0, rtol=1e-10)
-    # A = C*R has rank two. R is already reduced and C has full column rank.
-    # The two displayed kernel columns solve R*x=0 by inspection.
-    Cq = QQ[1 0; 0 1; 1 1; 2 -1]
-    Rq = QQ[1 0 2 -1; 0 1 -1 3]
-    Aq = Cq * Rq
-    Zq = QQ[-2 1; 1 -3; 1 0; 0 1]
-    @test Aq * Zq == zeros(QQ, 4, 2)
-    @test FL.rank(CM.QQField(), Aq) == 2
-    expected_rref = Float64.(vcat(Rq, zeros(QQ, 2, 4)))
-    for scale in (1e-6, 1.0, 1e6), storage in (identity, sparse)
-        A = storage(scale .* Float64.(Aq))
-        sigmas = svdvals(Matrix(A))
-        condition = sigmas[1] / sigmas[2]
-        @test condition < 10
-        @test sigmas[2] > 1e6 * FL._float_tol(real, A)
-        for backend in (:auto, :float_dense_qr, :float_sparse_qr, :float_dense_svd)
-            @test FL.rank(real, A; backend=backend) == 2
-            @test FL.rank_dim(real, A; backend=backend) == 2
-            N = FL.nullspace(real, A; backend=backend)
-            @test size(N) == (4, 2)
-            residual = norm(A * N) / (norm(A) * norm(N))
-            @test residual <= 1e-12
-            @test norm(N * (N \ Float64.(Zq)) - Float64.(Zq)) <= 1e-12 * norm(Float64.(Zq))
-            println("A74 matrix backend=", backend, " sparse=", issparse(A),
-                " scale=", scale, " nonzero_condition=", condition,
-                " relative_kernel_residual=", residual)
-        end
-        for backend in (:float_dense_rref, :float_sparse_rref)
-            reduced, pivots = FL.rref(real, A; backend=backend)
-            @test pivots == (1, 2)
-            @test isapprox(Matrix(reduced), expected_rref; atol=1e-12, rtol=1e-12)
-        end
-        for backend in (:float_dense_qr, :float_sparse_qr)
-            image = FL.colspace(real, A; backend=backend)
-            @test size(image) == (4, 2)
-            @test norm(image * (image \ Matrix(A)) - A) <= 1e-12 * norm(A)
-            routed = FL._real_backend_matrix(real, A, backend)
-            @test issparse(routed) == (backend == :float_sparse_qr)
-        end
-    end
-
-    @testset "Sparse QR tolerance is applied before pivot selection" begin
-        cutoff = CM.RealField(Float64; atol=1e-8, rtol=0.0)
-        for values in ([1.0, 1e-12, 2.0], [1e-12, 1.0, 2.0], [1.0, 2.0, 1e-12])
-            A = sparse(Diagonal(values))
-            small = argmin(values)
-            for backend in (:auto, :float_sparse_qr, :float_dense_qr, :float_dense_svd)
-                @test FL.rank(cutoff, A; backend=backend) == 2
-                @test FL.rank_dim(cutoff, A; backend=backend) == 2
-                @test FL.rank_restricted(cutoff, A, collect(1:3), collect(1:3); backend=backend) == 2
-                N = FL.nullspace(cutoff, A; backend=backend)
-                @test size(N) == (3, 1)
-                @test abs(N[small, 1]) > 0.9
-                @test norm(A * N) <= 1.01e-12
-            end
-            image = FL.colspace(cutoff, A)
-            @test size(image) == (3, 2)
-            @test all(iszero, image[small, :])
-            @test sort(vec(sum(abs.(image); dims=1))) == [1.0, 2.0]
-        end
-        # Both rank decisions are legitimate here: QR tests individual column
-        # residuals, whereas SVD detects their collective singular magnitude.
-        A = [0.8e-8 0.8e-8; 0.0 0.0]
-        @test FL.rank_dim(cutoff, A; backend=:float_dense_qr) == 0
-        @test FL.rank_dim(cutoff, A; backend=:float_dense_svd) == 1
-        @test length(last(FL.rref(cutoff, A))) == 0
-        for value in (prevfloat(1e-8), 1e-8, nextfloat(1e-8))
-            A = sparse(Diagonal([1.0, value]))
-            expected = 1 + (value > 1e-8)
-            for backend in (:float_sparse_qr, :float_dense_qr, :float_dense_svd)
-                @test FL.rank_dim(cutoff, A; backend=backend) == expected
-            end
-        end
-        @test_throws ArgumentError FL.nullspace(cutoff, sparse(ones(2, 2)); backend=:float_sparse_svds)
-    end
-
-    @testset "Full-column solves use per-RHS backward errors" begin
-        Xq = QQ[1//3 -2; -4//5 3//7]
-        Yq = Cq * Xq
-        @test FL.solve_fullcolumn(CM.QQField(), Cq, Yq) == Xq
-        @test cond(Float64.(Cq)) < 2
-        for backend in (:float_dense_qr, :float_sparse_qr), storage in (identity, sparse),
-            scale in (1e-12, 1.0, 1e12), cached in (false, true)
-            B = storage(Float64.(Cq))
-            expected = scale .* Float64.(Xq)
-            Y = scale .* Float64.(Yq)
-            for rhs in (Y, Y[:, 1])
-                X = FL.solve_fullcolumn(real, B, rhs; backend=backend, cache=cached)
-                target = rhs isa AbstractVector ? expected[:, 1] : expected
-                @test size(X) == size(target)
-                @test isapprox(X, target; atol=0.0, rtol=1e-12)
-                residual = norm(B * X - rhs) / (norm(B) * norm(X) + norm(rhs))
-                @test residual <= 1e-12
-                println("A74 solve backend=", backend, " sparse=", issparse(B),
-                    " cache=", cached, " scale=", scale, " rhs_columns=", size(rhs, 2),
-                    " condition=", cond(Matrix(B)), " backward_error=", residual)
-            end
-            # This small column lies in the orthogonal complement of im(C).
-            # The other, large valid RHS must not mask its inconsistency.
-            mixed = hcat(1e12 .* Float64.(Yq[:, 1]), [-1.0, -1.0, 1.0, 0.0])
-            @test_throws ErrorException FL.solve_fullcolumn(real, B, mixed; backend=backend, cache=cached)
-        end
-        # Reusing one sparse matrix under a new tolerance must refactor it.
-        B = sparse(Diagonal([1.0, 1e-9]))
-        strict = CM.RealField(Float64; atol=1e-12, rtol=0.0)
-        loose = CM.RealField(Float64; atol=1e-8, rtol=0.0)
-        @test FL.solve_fullcolumn(strict, B, B * ones(2)) == ones(2)
-        @test_throws ArgumentError FL.solve_fullcolumn(loose, B, B * ones(2))
-        @test FL.solve_fullcolumn(strict, B, B * ones(2)) == ones(2)
-        @test FL._FLOAT_SPARSE_FACTOR_CACHE[FL._float_sparse_cache_key(B)].tolerance == strict.atol
-        # With an absolute-only tolerance, overflowing norms must not enter
-        # the backward-error bound through an undefined 0*Inf product.
-        absolute = CM.RealField(Float64; atol=1e-12, rtol=0.0)
-        huge = 1e308 .* Matrix{Float64}(I, 4, 4)
-        @test FL._verify_float_solution(absolute, huge, ones(4, 1), fill(1e308, 4, 1)) === nothing
-        for backend in (:float_dense_qr, :float_sparse_qr)
-            @test_throws ArgumentError FL.solve_fullcolumn(real, zeros(2, 1), zeros(2); backend=backend)
-            @test_throws DimensionMismatch FL.solve_fullcolumn(real, ones(2, 1), ones(3); backend=backend)
-            @test_throws ArgumentError FL.solve_fullcolumn(real, ones(2, 1), [NaN, 1.0]; backend=backend, check_rhs=false)
-            @test FL.solve_fullcolumn(real, zeros(2, 0), zeros(2); backend=backend) == Float64[]
-            @test_throws ErrorException FL.solve_fullcolumn(real, zeros(2, 0), ones(2); backend=backend)
-        end
-    end
-
-    @testset "Numerical backend and input contracts" begin
-        for storage in (identity, sparse), op in (FL.rank, FL.rank_dim, FL.nullspace, FL.colspace)
-            @test_throws ArgumentError op(real, storage(ones(2, 2)); backend=:not_a_backend)
-            for invalid in (NaN, Inf, -Inf)
-                @test_throws ArgumentError op(real, storage([invalid 0.0; 0.0 1.0]))
-            end
-            for invalid in (CM.RealField(Float64; atol=-1.0), CM.RealField(Float64; rtol=NaN))
-                @test_throws ArgumentError op(invalid, storage(ones(2, 2)))
-            end
-        end
-    end
-end
-
 @testset "FieldLinAlg engines" begin
     FL = TamerOp.FieldLinAlg
     F2 = CM.F2()
@@ -456,10 +286,6 @@ end
             words[wd] |= UInt64(1) << ((idx - 1) & 63)
         end
         return words
-    end
-
-    function _tol(field, A)
-        return (field isa CM.RealField) ? (field.atol + field.rtol * opnorm(Matrix(A), 2)) : 0.0
     end
 
     @testset "F2 rank + rank_dim (dense)" begin
@@ -1306,15 +1132,6 @@ end
     @testset "FieldLinAlg contract tests (all fields)" begin
         rng = MersenneTwister(20250202)
 
-        function _is_real(field)
-            return field isa CM.RealField
-        end
-
-        function _contract_tol(field, A)
-            field isa CM.RealField || return zero(eltype(A))
-            return field.atol + field.rtol * opnorm(Matrix(A), 1)
-        end
-
         with_fields(FIELDS_FULL) do field
             K = CM.coeff_type(field)
             @testset "contracts over $(field)" begin
@@ -1328,11 +1145,7 @@ end
                 N = FL.nullspace(field, A)
                 @test size(N, 1) == n
                 @test size(N, 2) == n - r
-                if _is_real(field)
-                    @test norm(Matrix(A) * N) <= _contract_tol(field, A) + 1e-8
-                else
-                    @test A * N == zeros(K, m, size(N, 2))
-                end
+                @test A * N == zeros(K, m, size(N, 2))
 
                 C = FL.colspace(field, A)
                 @test FL.rank(field, C) == r
@@ -1344,11 +1157,7 @@ end
                 X = CM.rand(field, ncol, 2)
                 Y = B * X
                 Xhat = FL.solve_fullcolumn(field, B, Y)
-                if _is_real(field)
-                    @test norm(Matrix(B) * Xhat - Matrix(Y)) <= _contract_tol(field, B) + 1e-8
-                else
-                    @test B * Xhat == Y
-                end
+                @test B * Xhat == Y
             end
         end
     end
@@ -1386,13 +1195,7 @@ end
                 @test size(Cd_words, 1) == length(rows)
                 @test size(Cd_words, 2) == rd_ref
                 ref_pivots = cols[collect(last(FL.rref(field, A[rows, cols]; pivots=true)))]
-                if field isa CM.RealField
-                    @test length(cpiv_words) == rd_ref
-                    @test FL.rank(field, A[rows, cpiv_words]) == rd_ref
-                    @test norm(Matrix(Cd_words) - Matrix(A[rows, cpiv_words])) <= _tol(field, A[rows, cpiv_words]) + 1e-8
-                else
-                    @test cpiv_words == ref_pivots
-                end
+                @test cpiv_words == ref_pivots
 
                 tiny_rows = [2, 5]
                 tiny_cols = [3, 6]
@@ -1429,13 +1232,7 @@ end
                 @test size(Cs_words, 1) == length(rows)
                 @test size(Cs_words, 2) == rs_ref
                 ref_pivots_s = cols[collect(last(FL.rref(field, A[rows, cols]; pivots=true)))]
-                if field isa CM.RealField
-                    @test length(cspiv_words) == rs_ref
-                    @test FL.rank(field, A[rows, cspiv_words]) == rs_ref
-                    @test norm(Matrix(Cs_words) - Matrix(A[rows, cspiv_words])) <= _tol(field, A[rows, cspiv_words]) + 1e-8
-                else
-                    @test cspiv_words == ref_pivots_s
-                end
+                @test cspiv_words == ref_pivots_s
 
                 @test FL.rank_restricted_words(field, A, row_words, zeros(UInt64, length(col_words)), length(rows), 0;
                                                nrows=size(A, 1), ncols=size(A, 2)) == 0
@@ -1453,8 +1250,6 @@ end
         rng = MersenneTwister(20260206)
         with_fields(FIELDS_FULL) do field
             K = CM.coeff_type(field)
-            is_real = field isa CM.RealField
-            tol = is_real ? (field.atol + field.rtol + 1e-8) : 0.0
 
             @testset "restricted nullspace/solve over $(field)" begin
                 Aint = [
@@ -1472,13 +1267,8 @@ end
                 Nd = FL.nullspace_restricted(field, A, rows, cols)
                 Ns = FL.nullspace_restricted(field, As, rows, cols)
                 Aref = A[rows, cols]
-                if is_real
-                    @test norm(Matrix(Aref) * Nd) <= tol
-                    @test norm(Matrix(Aref) * Ns) <= tol
-                else
-                    @test Aref * Nd == zeros(K, length(rows), size(Nd, 2))
-                    @test Aref * Ns == zeros(K, length(rows), size(Ns, 2))
-                end
+                @test Aref * Nd == zeros(K, length(rows), size(Nd, 2))
+                @test Aref * Ns == zeros(K, length(rows), size(Ns, 2))
                 @test size(Nd, 1) == length(cols)
                 @test size(Ns, 1) == length(cols)
 
@@ -1500,17 +1290,10 @@ end
                 Xsw = FL.solve_fullcolumn_restricted_words(field, sparse(Bfull[srows, scols]), Yfull,
                                                           row_words, col_words, length(srows), length(ycols);
                                                           nrows=size(Bfull, 1), ncols=size(Yfull, 2))
-                if is_real
-                    @test norm(Matrix(Bfull[srows, scols]) * Xd - Matrix(Yfull[srows, :])) <= tol
-                    @test norm(Matrix(Bfull[srows, scols]) * Xs - Matrix(Yfull[srows, :])) <= tol
-                    @test norm(Matrix(Bfull[srows, scols]) * Xdw - Matrix(Yfull[srows, :])) <= tol
-                    @test norm(Matrix(Bfull[srows, scols]) * Xsw - Matrix(Yfull[srows, :])) <= tol
-                else
-                    @test Bfull[srows, scols] * Xd == Yfull[srows, :]
-                    @test Bfull[srows, scols] * Xs == Yfull[srows, :]
-                    @test Bfull[srows, scols] * Xdw == Yfull[srows, :]
-                    @test Bfull[srows, scols] * Xsw == Yfull[srows, :]
-                end
+                @test Bfull[srows, scols] * Xd == Yfull[srows, :]
+                @test Bfull[srows, scols] * Xs == Yfull[srows, :]
+                @test Bfull[srows, scols] * Xdw == Yfull[srows, :]
+                @test Bfull[srows, scols] * Xsw == Yfull[srows, :]
 
                 @test size(FL.nullspace_restricted(field, A, Int[], cols), 2) == length(cols)
                 @test size(FL.nullspace_restricted(field, As, rows, Int[])) == (0, 0)
@@ -2361,425 +2144,6 @@ end
         @test_throws DimensionMismatch FL._solve_fullcolumn_modularQQ(B, zeros(QQ, 4, 1); primes=Int[])
     end
 
-    @testset "Real RREF ordered row-reduction oracles" begin
-        F = CM.RealField(Float64; rtol=1e-10, atol=0.0)
-        fixtures = (
-            (reshape([2.0], 1, 1), ones(1, 1), (1,)),
-            ([0.0 2 4; 0 0 3], [0.0 1 0; 0 0 1], (2, 3)),
-            ([1.0 2 3; 2 4 6; 0 1 1], [1.0 0 1; 0 1 1; 0 0 0], (1, 2)),
-            ([0.0 2 4; 3 0 6; 6 0 12; 0 0 0], [1.0 0 2; 0 1 2; 0 0 0; 0 0 0], (1, 2)),
-            ([2.0 4 0 6; 0 0 3 9], [1.0 2 0 3; 0 0 1 3], (1, 3)),
-            ([0.01 1.0 0; 0 0 1], [1.0 100 0; 0 0 1], (1, 3)),
-            (zeros(3, 4), zeros(3, 4), ()),
-            (zeros(0, 4), zeros(0, 4), ()),
-            (zeros(3, 0), zeros(3, 0), ()),
-            (zeros(0, 0), zeros(0, 0), ()),
-        )
-        for (A, expected, expected_pivots) in fixtures
-            padded = zeros(size(A, 1) + 2, size(A, 2) + 2)
-            padded[2:end-1, 2:end-1] .= A
-            spadded = sparse(padded)
-            inputs = (A, sparse(A), view(padded, 2:size(A, 1)+1, 2:size(A, 2)+1),
-                      view(spadded, 2:size(A, 1)+1, 2:size(A, 2)+1),
-                      transpose(sparse(transpose(A))), adjoint(sparse(adjoint(A))))
-            for input in inputs, backend in (:auto, :float_dense_rref, :float_sparse_rref)
-                before = copy(input)
-                R, piv = FL.rref(F, input; backend=backend)
-                @test piv == expected_pivots
-                @test isapprox(Matrix(R), expected; atol=1e-12, rtol=1e-12)
-                @test input == before
-                @test FL.rref(F, input; backend=backend, pivots=false) == R
-                @test issparse(R) == (backend == :float_sparse_rref || (backend == :auto && issparse(input)))
-                @test eltype(R) == Float64
-                @test isapprox(FL.rref(F, R; pivots=false), R; atol=1e-12, rtol=1e-12)
-            end
-        end
-
-        # Random row-equivalent fixtures are checked against exact rational
-        # elimination, not another floating-point implementation.
-        rng = MersenneTwister(580059)
-        for (m, n, r) in ((4, 7, 2), (8, 5, 3), (6, 6, 6)), trial in 1:8
-            base = hcat(Matrix{Int}(I, r, r), rand(rng, -3:3, r, n-r))
-            mix = vcat(Matrix{Int}(I, r, r), rand(rng, -3:3, m-r, r))
-            Aint = (mix * base)[randperm(rng, m), randperm(rng, n)]
-            exact, pivots = FL.rref(CM.QQField(), QQ.(Aint); backend=:julia_exact)
-            for scale in (1e-100, 1.0, 1e100), storage in (identity, sparse)
-                A = storage(scale .* Aint)
-                R, piv = FL.rref(F, A)
-                @test piv == pivots
-                @test isapprox(Matrix(R), Float64.(exact); atol=1e-10, rtol=1e-10)
-                @test length(piv) == r
-                @test isapprox(Matrix(R[:, collect(piv)]), vcat(Matrix{Float64}(I, r, r), zeros(m-r, r)); atol=1e-12)
-            end
-        end
-
-        # Tolerance applies to unreduced candidates, not normalized unit pivots
-        # or small but meaningful coordinates in a retained row.
-        for storage in (identity, sparse)
-            @test FL.rref(F, storage([2e12 0.0; 0 3e12]); pivots=false) == Matrix{Float64}(I, 2, 2)
-            @test FL.rref(F, storage(reshape([2.0, 1e-14], 1, 2)); pivots=false) == reshape([1.0, 5e-15], 1, 2)
-            cutoff = CM.RealField(Float64; atol=1e-8, rtol=0.0)
-            R, piv = FL.rref(cutoff, storage([1e-9 0 0; 0 2.0 0; 0 0 2e-8]))
-            @test piv == (2, 3)
-            @test Matrix(R) == [0.0 1 0; 0 0 1; 0 0 0]
-        end
-        for T in (Float32, Float64, BigFloat), storage in (identity, sparse)
-            field = CM.RealField(T)
-            R, piv = FL.rref(field, storage([2 4 0; 0 0 3]))
-            @test eltype(R) == T
-            @test Matrix(R) == T[1 2 0; 0 0 1]
-            @test piv == (1, 3)
-        end
-        for storage in (identity, sparse)
-            for x in (NaN, Inf, -Inf)
-                @test_throws ArgumentError FL.rref(F, storage(reshape([x], 1, 1)))
-            end
-            for bad in (CM.RealField(Float64; atol=-1.0), CM.RealField(Float64; rtol=-1.0),
-                        CM.RealField(Float64; atol=Inf), CM.RealField(Float64; rtol=NaN))
-                @test_throws ArgumentError FL.rref(bad, storage(ones(1, 1)))
-            end
-        end
-        exact_float = CM.RealField(Float64; atol=0.0, rtol=0.0)
-        huge_range = [1e-300 1e300 1e-300; 1e-300 -1e300 1e-300]
-        for storage in (identity, sparse)
-            @test_throws ArgumentError FL.rref(exact_float, storage(huge_range))
-        end
-        for backend in (:float_dense_qr, :float_sparse_qr, :float_dense_svd, :unknown)
-            @test_throws ArgumentError FL.rref(F, ones(2, 2); backend=backend)
-        end
-        @test FL._choose_linalg_backend(F, ones(2, 2); op=:rref) == :float_dense_rref
-        @test FL._choose_linalg_backend(F, sparse(ones(2, 2)); op=:rref) == :float_sparse_rref
-
-        # Image selection remains QR-based and independent of ordered RREF.
-        A = [0.01 1.0 0; 0 0 1]
-        for input in (A, sparse(A), view(sparse(A), :, :))
-            C, piv = FL._colspace_with_pivots(F, input)
-            @test C == A[:, piv]
-            @test FL.rank(F, C) == 2
-            @test length(piv) == 2
-        end
-    end
-
-    @testset "Real engine parity" begin
-        F = CM.RealField(Float64; rtol=1e-10, atol=1e-12)
-        A = [1.0 2.0 3.0;
-             2.0 4.0 6.0;
-             0.0 1.0 1.0]
-        r = FL.rank(F, A)
-        @test r == 2
-        @test FL.rank_dim(F, A) == 2
-
-        N = FL.nullspace(F, A)
-        @test size(N, 1) == size(A, 2)
-        @test norm(A * N) <= 1e-8
-
-        B = [1.0 0.0;
-             0.0 1.0;
-             1.0 1.0]
-        x_true = [1.0, 2.0]
-        y = B * x_true
-        x = FL.solve_fullcolumn(F, B, y)
-        @test norm(B * x - y) <= 1e-10
-
-        R, pivs = FL.rref(F, A; pivots=true)
-        @test length(pivs) == r
-        @test size(R) == size(A)
-
-        C = FL.colspace(F, A)
-        @test size(C, 1) == size(A, 1)
-        @test FL.rank(F, C) == r
-
-        As = sparse(A)
-        rs = FL.rank(F, As)
-        @test rs == r
-
-        Ns = FL.nullspace(F, As)
-        @test size(Ns, 1) == size(A, 2)
-        @test norm(As * Ns) <= 1e-8
-
-        Bs = sparse(B)
-        empty!(FL._FLOAT_SPARSE_FACTOR_CACHE)
-        xs = FL.solve_fullcolumn(F, Bs, y; backend=:float_sparse_qr)
-        @test norm(Bs * xs - y) <= 1e-10
-        @test haskey(FL._FLOAT_SPARSE_FACTOR_CACHE, FL._float_sparse_cache_key(Bs))
-
-        Rs, pivss = FL.rref(F, As; pivots=true)
-        @test length(pivss) == rs
-        @test size(Rs) == size(As)
-
-        Cs = FL.colspace(F, As)
-        @test size(Cs, 1) == size(As, 1)
-        @test FL.rank(F, Cs) == rs
-
-        @test FL._choose_linalg_backend(F, As; op=:rank) == :float_sparse_qr
-    end
-
-    @testset "Real sparse-backed view rank and nullspace oracles" begin
-        field = CM.RealField(Float64; rtol=1e-10, atol=1e-12)
-        # All rows are combinations of the first two independent rows.
-        A = [1.0 0 1 0 2 0 0;
-             0 1 0 1 0 3 0;
-             1 1 1 1 2 3 0;
-             2 0 2 0 4 0 0;
-             0 0 0 0 0 0 0;
-             0 2 0 2 0 6 0]
-        S = sparse(A)
-        V = view(S, [1, 3, 2, 4], [1, 4, 2, 3, 7])
-        dense_view = view(A, 1:4, 1:5)
-        @test FL._real_sparse_input(S) === S
-        @test FL._real_sparse_input(dense_view) === dense_view
-        @test FL._real_sparse_input(V) isa SparseMatrixCSC
-
-        for (B, expected_rank) in ((V, 2), (transpose(V), 2), (adjoint(V), 2),
-                                   (view(S, 1:6, 1:7), 2),
-                                   (view(S, Int[], 1:5), 0),
-                                   (view(S, 1:5, Int[]), 0))
-            @test FL.rank(field, B) == expected_rank
-            @test FL.rank_dim(field, B) == expected_rank
-            @test FL.rank(field, B; backend=:float_sparse_qr) == expected_rank
-            for backend in (:auto, :float_sparse_qr)
-                Z = FL.nullspace(field, B; backend=backend)
-                @test size(Z) == (size(B, 2), size(B, 2) - expected_rank)
-                @test norm(B * Z) <= 1e-9
-                @test FL.rank(field, Z) == size(Z, 2)
-            end
-        end
-
-        # Dense views and an explicit dense-SVD request retain their paths.
-        for (B, backend) in ((dense_view, :auto), (V, :float_dense_svd))
-            Z = FL.nullspace(field, B; backend=backend)
-            @test size(Z) == (size(B, 2), size(B, 2) - 2)
-            @test norm(B * Z) <= 1e-9
-        end
-        # For V, the equations are x1+x4=0 and x2+x3=0; x5 is free.
-        known_kernel = [1.0 0 0; 0 1 0; 0 -1 0; -1 0 0; 0 0 1]
-        Z = FL.nullspace(field, V)
-        @test norm(Z * (Z \ known_kernel) - known_kernel) <= 1e-9
-    end
-
-    @testset "Real engine algorithmic oracles" begin
-        F = CM.RealField(Float64; rtol=1e-10, atol=1e-12)
-
-        # Oracle 1: rank is known exactly from construction.
-        Adep = [
-            1.0 2.0 3.0 4.0;
-            0.0 1.0 1.0 0.0;
-            1.0 3.0 4.0 4.0; # row1 + row2
-            2.0 4.0 6.0 8.0  # 2*row1
-        ]
-        @test FL.rank(F, Adep; backend=:float_dense_qr) == 2
-        @test FL.rank(F, Adep; backend=:float_dense_svd) == 2
-
-        # Oracle 2: near-diagonal matrix with unambiguous rank outcomes.
-        Ahi = Matrix(Diagonal([1.0, 1e-6, 0.0]))
-        Alo = Matrix(Diagonal([1.0, 1e-14, 0.0]))
-        @test FL.rank(F, Ahi; backend=:float_dense_qr) == 2
-        @test FL.rank(F, Ahi; backend=:float_dense_svd) == 2
-        @test FL.rank(F, Alo; backend=:float_dense_qr) == 1
-        @test FL.rank(F, Alo; backend=:float_dense_svd) == 1
-
-        # Oracle 3: known nullspace direction span{[1,-2,1,0]}.
-        Ak = [
-            1.0 2.0 3.0 0.0;
-            2.0 4.0 6.0 0.0;
-            0.0 1.0 1.0 0.0
-        ]
-        vk = [-1.0, -1.0, 1.0, 0.0]
-        Nq = FL.nullspace(F, Ak; backend=:float_dense_qr)
-        Ns = FL.nullspace(F, Ak; backend=:float_dense_svd)
-        @test size(Nq, 2) == 2
-        @test size(Ns, 2) == 2
-        @test norm(Ak * Nq) <= 1e-8
-        @test norm(Ak * Ns) <= 1e-8
-        # Oracle vector must lie in the span of each returned nullspace basis.
-        cq = Nq \ vk
-        cs = Ns \ vk
-        @test norm(Nq * cq - vk) <= 1e-8
-        @test norm(Ns * cs - vk) <= 1e-8
-
-        # Oracle 4: solve with known exact RHS/solution across dense/sparse QR backends.
-        B = [
-            1.0 0.0 0.0;
-            0.0 1.0 0.0;
-            0.0 0.0 1.0;
-            1.0 1.0 0.0;
-            0.0 1.0 1.0;
-            1.0 0.0 1.0
-        ]
-        Xtrue = [
-            1.0  2.0;
-            -1.0 3.0;
-            0.5 -2.0
-        ]
-        Y = B * Xtrue
-        Xd = FL.solve_fullcolumn(F, B, Y; backend=:float_dense_qr)
-        Xs = FL.solve_fullcolumn(F, sparse(B), Y; backend=:float_sparse_qr)
-        @test norm(Xd - Xtrue) <= 1e-10
-        @test norm(Xs - Xtrue) <= 1e-10
-
-        # Oracle 5: sparse restricted rank with a known submatrix rank.
-        Abase = sparse([
-            1.0 0.0 0.0 0.0 1.0 0.0;
-            0.0 1.0 0.0 0.0 0.0 1.0;
-            0.0 0.0 1.0 0.0 1.0 1.0;
-            0.0 0.0 0.0 1.0 1.0 1.0;
-            1.0 1.0 0.0 0.0 1.0 1.0;
-            0.0 0.0 1.0 1.0 2.0 2.0
-        ])
-        rows = [1, 2, 5, 6]
-        cols = [1, 2, 5, 6]
-        # Submatrix:
-        # [1 0 1 0
-        #  0 1 0 1
-        #  1 1 1 1
-        #  0 0 2 2] has rank 3.
-        @test FL.rank_restricted(F, Abase, rows, cols; backend=:float_sparse_qr) == 3
-
-
-    end
-
-    @testset "Fp sparse adversarial oracle families (larger)" begin
-        F5 = CM.Fp(5)
-        F5Elem = CM.FpElem{5}
-        rng = MersenneTwister(20260216)
-
-        function _sparse_planted_rank_fp(rng::AbstractRNG, m::Int, n::Int, r::Int)
-            U = zeros(Int, m, r)
-            V = zeros(Int, r, n)
-            @inbounds for i in 1:r
-                U[i, i] = 1
-                V[i, i] = 1
-            end
-            # Sparse low-density fill to keep structure adversarial but controlled.
-            fill_u = max(1, div((m - r) * r, 14))
-            fill_v = max(1, div(r * (n - r), 14))
-            for _ in 1:fill_u
-                i = rand(rng, r+1:m)
-                j = rand(rng, 1:r)
-                U[i, j] = rand(rng, 1:4)
-            end
-            for _ in 1:fill_v
-                i = rand(rng, 1:r)
-                j = rand(rng, r+1:n)
-                V[i, j] = rand(rng, 1:4)
-            end
-            Aint = (U * V) .% 5
-            return sparse(F5Elem.(Aint))
-        end
-
-        for (m, n, r) in ((80, 120, 45), (96, 144, 51))
-            A = _sparse_planted_rank_fp(rng, m, n, r)
-            @test FL.rank(F5, A; backend=:fp_sparse) == r
-            @test FL.rank(F5, A; backend=:auto) == r
-
-            N = FL.nullspace(F5, A; backend=:fp_sparse)
-            @test size(N) == (n, n - r)
-            @test A * N == zeros(F5Elem, m, n - r)
-
-            Rt, pivs = FL.rref(F5, transpose(A); pivots=true, backend=:fp_sparse)
-            @test length(pivs) == r
-            @test size(Rt) == size(transpose(A))
-
-            C = FL.colspace(F5, A; backend=:fp_sparse)
-            @test size(C, 1) == m
-            @test size(C, 2) == r
-            @test FL.rank(F5, C; backend=:fp_sparse) == r
-        end
-    end
-
-    @testset "Real numerically delicate oracle fixtures (backend-specific envelopes)" begin
-        F = CM.RealField(Float64; rtol=1e-10, atol=1e-12)
-        rng = MersenneTwister(20260217)
-
-        function _orthonormal(rng::AbstractRNG, n::Int)
-            Q = qr(randn(rng, n, n)).Q
-            return Matrix(Q)
-        end
-
-        function _matrix_with_singulars(rng::AbstractRNG, sig::Vector{Float64})
-            n = length(sig)
-            U = _orthonormal(rng, n)
-            V = _orthonormal(rng, n)
-            return U * Diagonal(sig) * V'
-        end
-
-        # Tolerance envelope under F: tol ~= 1e-10 (scaled by opnorm).
-        # So sigma=1e-8 should count, sigma=1e-12 should not.
-        A4 = _matrix_with_singulars(rng, [1.0, 1e-2, 1e-5, 1e-8, 0.0])
-        A3 = _matrix_with_singulars(rng, [1.0, 1e-2, 1e-5, 1e-12, 0.0])
-
-        @test FL.rank(F, A4; backend=:float_dense_qr) == 4
-        @test FL.rank(F, A4; backend=:float_dense_svd) == 4
-        @test FL.rank(F, A3; backend=:float_dense_qr) == 3
-        @test FL.rank(F, A3; backend=:float_dense_svd) == 3
-
-        N4q = FL.nullspace(F, A4; backend=:float_dense_qr)
-        N4s = FL.nullspace(F, A4; backend=:float_dense_svd)
-        @test size(N4q, 2) == 1
-        @test size(N4s, 2) == 1
-        @test norm(A4 * N4q) <= 5e-7
-        @test norm(A4 * N4s) <= 5e-7
-
-        # Sparse delicate fixture with known nullity.
-        As = sparse(A3)
-        Ns_qr = FL.nullspace(F, As; backend=:float_sparse_qr)
-        @test size(Ns_qr, 2) == 2
-        @test norm(As * Ns_qr) <= 1e-6
-
-    end
-
-    @testset "Real sparse extreme conditioning oracles (larger scale)" begin
-        F = CM.RealField(Float64; rtol=1e-10, atol=1e-12)
-        rng = MersenneTwister(20260218)
-
-        function _sparse_rect_diag(diagvals::AbstractVector{<:Real}, m::Int, n::Int)
-            d = min(length(diagvals), m, n)
-            I = collect(1:d)
-            J = collect(1:d)
-            V = Float64.(diagvals[1:d])
-            return sparse(I, J, V, m, n)
-        end
-
-        # Oracle family 1: tiny-pivot transition around tolerance envelope.
-        # For F (rtol=1e-10, atol=1e-12), sigma=1e-6 counts, sigma=1e-14 drops.
-        m = 220
-        n = 320
-        rbase = 170
-        dhi = vcat(ones(rbase), [1e-6], zeros(m - rbase - 1))
-        dlo = vcat(ones(rbase), [1e-14], zeros(m - rbase - 1))
-        Ahi = _sparse_rect_diag(dhi, m, n)
-        Alo = _sparse_rect_diag(dlo, m, n)
-
-        @test FL.rank(F, Ahi; backend=:float_sparse_qr) == rbase + 1
-        @test FL.rank(F, Alo; backend=:float_sparse_qr) == rbase
-
-        Nhi_qr = FL.nullspace(F, Ahi; backend=:float_sparse_qr)
-        Nlo_qr = FL.nullspace(F, Alo; backend=:float_sparse_qr)
-        @test size(Nhi_qr, 2) == n - (rbase + 1)
-        @test size(Nlo_qr, 2) == n - rbase
-        @test norm(Ahi * Nhi_qr) <= 1e-7
-        @test norm(Alo * Nlo_qr) <= 1e-7
-
-        # Oracle family 2: large sparse ill-conditioned full-column solve.
-        # We validate by residual envelope rather than exact X recovery.
-        nb = 160
-        mb = 260
-        scales = 10.0 .^ range(0, -8, length=nb)
-        Btop = _sparse_rect_diag(scales, nb, nb)
-        extra_nnz = 8 * (mb - nb)
-        I = rand(rng, 1:(mb - nb), extra_nnz)
-        J = rand(rng, 1:nb, extra_nnz)
-        V = randn(rng, extra_nnz) .* 1e-2
-        Bbot = sparse(I, J, V, mb - nb, nb)
-        B = vcat(Btop, Bbot)
-
-        Xtrue = randn(rng, nb, 3)
-        Y = B * Xtrue
-        Xhat = FL.solve_fullcolumn(F, B, Y; backend=:float_sparse_qr)
-        rel_res = norm(B * Xhat - Y) / max(1.0, norm(Y))
-        @test rel_res <= 1e-7
-    end
-
     @testset "backend-forced rref/colspace oracle checks (large sparse)" begin
         # QQ sparse oracle.
         qf = CM.QQField()
@@ -2806,17 +2170,6 @@ end
         C5 = FL.colspace(F5, A5; backend=:fp_sparse)
         @test size(C5, 2) == r5
         @test FL.rank(F5, C5; backend=:fp_sparse) == r5
-
-        # Real sparse oracle.
-        F = CM.RealField(Float64; rtol=1e-10, atol=1e-12)
-        mr, nr, rr = 82, 124, 49
-        Ar = sparse(vcat(Matrix{Float64}(I, rr, rr), zeros(Float64, mr - rr, rr)) *
-                    hcat(Matrix{Float64}(I, rr, rr), zeros(Float64, rr, nr - rr)))
-        Rr, pivr = FL.rref(F, Ar; pivots=true, backend=:float_sparse_rref)
-        @test length(pivr) == rr
-        Cr = FL.colspace(F, Ar; backend=:float_sparse_qr)
-        @test size(Cr, 2) == rr
-        @test FL.rank(F, Cr; backend=:float_sparse_qr) == rr
     end
 
     @testset "linalg threshold persistence + fingerprint gating" begin
@@ -3167,7 +2520,6 @@ end
     @testset "Tiny <=4x4 fast-path parity" begin
         for field in FIELDS_FULL
             K = CM.coeff_type(field)
-            tol = field isa CM.RealField ? (field.atol + 10 * field.rtol) : 0.0
 
             cmat(A::AbstractMatrix{<:Integer}) = begin
                 m, n = size(A)
@@ -3199,28 +2551,16 @@ end
             ])
             Y = B * Xtrue
             Xhat = FL.solve_fullcolumn(field, B, Y)
-            if field isa CM.RealField
-                @test norm(B * Xhat - Y) <= max(tol, 1e-10)
-            else
-                @test Xhat == Xtrue
-            end
+            @test Xhat == Xtrue
 
             yv = Y[:, 1]
             xv = FL.solve_fullcolumn(field, B, yv)
-            if field isa CM.RealField
-                @test norm(B * xv - yv) <= max(tol, 1e-10)
-            else
-                @test xv == Xtrue[:, 1]
-            end
+            @test xv == Xtrue[:, 1]
 
             L = cmat([1 2 0; 0 1 1])
             Rm = cmat([1 0; 2 1; 0 1])
             Mtiny = FL._matmul(L, Rm)
-            if field isa CM.RealField
-                @test norm(Mtiny - (L * Rm)) <= max(tol, 1e-10)
-            else
-                @test Mtiny == L * Rm
-            end
+            @test Mtiny == L * Rm
 
             As = sparse(A)
             rows = [1, 3]
@@ -3317,47 +2657,6 @@ end
         @test !haskey(changed.meta,:presentation)
         @test changed.meta.source_meta.presentation === :historical
     end
-
-    # Real-field acceptance follows target tolerances, not sqrt(eps(eltype)).
-    loose = CM.RealField(Float64;atol=1e-6,rtol=0.)
-    strict = CM.RealField(Float64;atol=1e-12,rtol=0.)
-    delta = 1e-8
-    approximate = MD.PModule{Float64}(diamond,ones(Int,4),Dict(
-        (1,2)=>ones(1,1),(2,4)=>fill(1+delta,1,1),
-        (1,3)=>ones(1,1),(3,4)=>ones(1,1));field=loose)
-    @test CM.change_field(approximate,loose).field == loose
-    @test_throws ArgumentError CM.change_field(approximate,strict)
-    float_dom = MD.PModule{Float64}(chain,[1,1],Dict((1,2)=>ones(1,1));field=loose)
-    float_cod = MD.PModule{Float64}(chain,[1,1],Dict((1,2)=>fill(1+delta,1,1));field=loose)
-    approximate_map = MD.PMorphism(float_dom,float_cod,[ones(1,1),ones(1,1)])
-    @test CM.change_field(approximate_map,loose).dom.field == loose
-    @test_throws ArgumentError CM.change_field(approximate_map,strict)
-    float_one = MD.PModule{Float64}(point,[1],Dict{Tuple{Int,Int},Matrix{Float64}}();field=loose)
-    float_two = MD.PModule{Float64}(point,[2],Dict{Tuple{Int,Int},Matrix{Float64}}();field=loose)
-    float_d0 = MD.PMorphism(float_one,float_two,[reshape([1.,-1.],2,1)])
-    float_d1 = MD.PMorphism(float_two,float_one,[reshape([1.0, 1.0 + delta],1,2)])
-    approximate_complex = TamerOp.ModuleComplexes.ModuleCochainComplex(
-        [float_one,float_two,float_one],[float_d0,float_d1];check=false)
-    @test CM.change_field(approximate_complex,loose).terms[1].field == loose
-    @test_throws ArgumentError CM.change_field(approximate_complex,strict)
-    nonfinite = MD.PModule{Float64}(chain,[1,1],Dict((1,2)=>fill(Inf,1,1));field=loose)
-    @test_throws ArgumentError CM.change_field(nonfinite,loose)
-    nonfinite_map = MD.PMorphism(float_one,float_one,[fill(NaN,1,1)])
-    @test_throws ArgumentError CM.change_field(nonfinite_map,loose)
-
-    # Relative tolerance must use factor scale when a product cancels to zero.
-    relative = CM.RealField(Float64)
-    relative_strict = CM.RealField(Float64;atol=0.,rtol=1e-12)
-    cancellation = MD.PModule{Float64}(diamond,[1,2,1,1],Dict(
-        (1,2)=>ones(2,1),(2,4)=>reshape([1.0, -1.0 + 1e-9],1,2),
-        (1,3)=>zeros(1,1),(3,4)=>ones(1,1));field=relative)
-    @test CM.change_field(cancellation,relative).field == relative
-    @test_throws ArgumentError CM.change_field(cancellation,relative_strict)
-    cancel_dom = MD.PModule{Float64}(chain,[1,1],Dict((1,2)=>zeros(1,1));field=relative)
-    cancel_cod = MD.PModule{Float64}(chain,[2,1],Dict((1,2)=>reshape([1.0, -1.0 + 1e-9],1,2));field=relative)
-    cancel_map = MD.PMorphism(cancel_dom,cancel_cod,[ones(2,1),zeros(1,1)])
-    @test CM.change_field(cancel_map,relative).dom.field == relative
-    @test_throws ArgumentError CM.change_field(cancel_map,relative_strict)
 
     # Lazy and materialized encoded complexes share exactly the same field
     # conversion and provenance contract. Integral RP2 chains reduce modulo 2.
@@ -3803,8 +3102,8 @@ end
         @test_throws ArgumentError FL._matmul(B,A)
         @test_throws ArgumentError FL._matmul!(dst,A,B)
         @test dst == fill(K(37),1,1)
-        @test_throws ArgumentError MD._coefficient_product_zero(field,A,B)
-        @test_throws ArgumentError MD._coefficient_products_equal(field,A,B,B,B)
+        @test_throws ArgumentError MD._coefficient_product_zero(A,B)
+        @test_throws ArgumentError MD._coefficient_products_equal(A,B,B,B)
     end
     @test_throws ArgumentError FL._matmul(invalid,zeros(K,1))
     @test_throws ArgumentError FL._matmul(z,K[1//0])

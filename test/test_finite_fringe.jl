@@ -40,7 +40,6 @@ K = CM.coeff_type(field)
         located = zeros(Int,length(points))
         EC.locate_many!(located, pi, hcat(collect.(reps)...))
         @test located == collect(eachindex(points))
-        field isa CM.RealField && continue
         mktemp() do path, io
             close(io)
             SER.write_fenc(path,M)
@@ -869,19 +868,14 @@ end
         # We realize I[a,b] as the image of k[U_a] -> k[D_b] with phi = 1, where:
         #   U_a = principal upset at a  (degrees >= a)
         #   D_b = principal downset at b (degrees <= b)
-        if field isa CM.RealField
-            # This theorem-level integer-dimension characterization is exact-field specific.
-            @test true
-        else
-        n = 4
-        P = chain_poset(n)
+    n = 4
+    P = chain_poset(n)
 
-        function interval_module(a::Int, b::Int)
-            @assert 1 <= a <= b <= n
-            U = FF.principal_upset(P, a)
-            D = FF.principal_downset(P, b)
-            return one_by_one_fringe(P, U, D; field=field)
-        end
+    function interval_module(a::Int, b::Int)
+        @assert 1 <= a <= b <= n
+        U = FF.principal_upset(P, a)
+        D = FF.principal_downset(P, b)
+        return one_by_one_fringe(P, U, D; field=field)
 
         intervals = [(a, b) for a in 1:n for b in a:n]
         mods = Dict{Tuple{Int,Int}, FF.FringeModule{K}}()
@@ -893,8 +887,7 @@ end
             M = mods[(a, b)]
             N = mods[(c, d)]
 
-            verify_exact = !(field isa CM.RealField)
-            ext = DF.ext_dimensions_via_indicator_resolutions(M, N; maxlen=5, verify=verify_exact)
+            ext = DF.ext_dimensions_via_indicator_resolutions(M, N; maxlen=5, verify=true)
 
             # Hom(I[a,b], I[c,d]) is 1 iff c <= a <= d <= b, else 0.
             expected_hom = (c <= a && a <= d && d <= b) ? 1 : 0

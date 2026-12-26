@@ -37,15 +37,6 @@ end
 # - one_by_one_fringe(P, U, D)
 # - boolean_lattice_B3_poset()
 
-function _is_real_field(field)
-    return field isa CM.RealField
-end
-
-function _field_tol(field)
-    field isa CM.RealField || return 0.0
-    return field.atol + field.rtol
-end
-
 function _derived_window_interval(Q, u, v, field)
     K = CM.coeff_type(field)
     return IR.pmodule_from_fringe(one_by_one_fringe(
@@ -62,7 +53,7 @@ function _derived_window_chain(field)
 end
 
 @testset "Ext dimensions defer quotient data without losing maps and products" begin
-    with_fields(filter(field -> !(field isa CM.RealField), FIELDS_FULL)) do field
+    with_fields(FIELDS_FULL) do field
         P = diamond_poset()
         K = CM.coeff_type(field)
         c(x) = CM.coerce(field, x)
@@ -159,11 +150,10 @@ end
             with_fields(FIELDS_FULL) do field
                 K = CM.coeff_type(field)
                 c(x) = CM.coerce(field, x)
-                same(x, y) = field isa CM.RealField ?
-                    isapprox(x, y; atol=field.atol, rtol=field.rtol) : x == y
+                same(x, y) = x == y
                 # Nonintegral, determinant-one gauges mix the simple and
                 # constant summands. Denominator seven is invertible in every
-                # tested exact field, and the Real64 matrices stay well conditioned.
+                # tested field.
                 gauge, inverse_gauge = Matrix{K}[], Matrix{K}[]
                 for v in 1:P.n
                     a, b = c((mod(v, 3) - 1) // 7), c((mod(v + 1, 3) - 1) // 7)
@@ -264,8 +254,7 @@ end
 @testset "Unified Ext bases retain canonical coordinates and independent copies" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
-        same(x, y) = field isa CM.RealField ?
-            isapprox(x, y; atol=field.atol, rtol=field.rtol) : x == y
+        same(x, y) = x == y
         P = diamond_poset()
         # Four simples plus the constant projective-injective summand give
         # independently known Ext dimensions (7,4,1), with nonzero boundaries.
@@ -360,182 +349,9 @@ end
         end
     end
 
-    # The public RealField case above exercises roundoff in actual comparison
-    # solves. These controlled inverse pairs also test the tolerance boundary,
-    # both product directions, and rejection of nonfinite or exact discrepancies.
     check_inverse = DF.ExtTorSpaces._check_ext_comparison_inverses
-    numerical = CM.RealField(Float64; atol=1e-12, rtol=1e-10)
-    I2 = Matrix{Float64}(I, 2, 2)
-    @test check_inverse(numerical, I2, I2 + 1e-12 .* I2, 0) === nothing
-    @test_throws ErrorException check_inverse(numerical, I2, I2 + 1e-8 .* I2, 0)
-    strict = CM.RealField(Float64; atol=0.0, rtol=0.0)
-    @test_throws ErrorException check_inverse(strict, I2, I2 + eps(Float64) .* I2, 0)
-    # AB is within tolerance, while conjugation by A amplifies BA's residual.
-    # Testing only one inverse direction would incorrectly accept this pair.
-    forward = [100.0 0.0; 0.0 1.0]
-    backward = [0.01 1e-11; 0.0 1.0]
-    @test isapprox(backward * forward, I2; atol=numerical.atol, rtol=numerical.rtol)
-    @test_throws ErrorException check_inverse(numerical, forward, backward, 0)
-    for bad in (Inf, NaN)
-        invalid = copy(I2)
-        invalid[1, 1] = bad
-        @test_throws ErrorException check_inverse(numerical, I2, invalid, 0)
-    end
-    @test_throws ErrorException check_inverse(CM.QQField(), Matrix{QQ}(I, 1, 1),
+    @test_throws ErrorException check_inverse(Matrix{QQ}(I, 1, 1),
                                              fill(QQ(1) + QQ(1, 10^12), 1, 1), 0)
-end
-
-@testset "A74 numerical Ext on rationally conjugated diamond modules" begin
-    # M is the sum of the four simples and the constant projective-injective
-    # module on the diamond. Rational changes of basis mix these summands at
-    # each stalk without changing Ext dimensions (7,4,1).
-    P = diamond_poset()
-    gauge = [QQ[1 1//(v+2); 1//(v+3) 1] for v in 1:4]
-    inverses = inv.(gauge)
-    edge_exact = Dict((u, v) => gauge[v] * QQ[0 0; 0 1] * inverses[u]
-                      for (u, v) in FF.cover_edges(P))
-    real = CM.RealField(Float64; atol=1e-12, rtol=1e-10)
-    rational = CM.QQField()
-    MQ = MD.PModule{QQ}(P, fill(2, 4), edge_exact; field=rational)
-    MR = MD.PModule{Float64}(P, fill(2, 4),
-        Dict(e => Float64.(m) for (e, m) in edge_exact); field=real)
-    basis_conditions = [cond(Float64.(g)) for g in gauge]
-    @test maximum(basis_conditions) < 3
-    opts = OPT.DerivedFunctorOptions(maxdeg=2, model=:projective)
-    AQ, AR = DF.ExtAlgebra(MQ, opts), DF.ExtAlgebra(MR, opts)
-    EQ, ER = AQ.E, AR.E
-    @test ER.complex.field == real
-    @test all(H -> H.field == real, ER.cohom)
-    @test [DF.dim(EQ, t) for t in 0:2] == [7, 4, 1]
-    @test [DF.dim(ER, t) for t in 0:2] == [7, 4, 1]
-    injective = DF.Ext(MR, MR, OPT.DerivedFunctorOptions(maxdeg=2, model=:injective))
-    @test [DF.dim(injective, t) for t in 0:2] == [7, 4, 1]
-    @test injective.complex.field == real
-    @test all(H -> H.field == real, injective.cohom)
-
-    residuals = Float64[]
-    function numerical_identity(X, Y)
-        residual, scale = norm(X - Y), max(norm(X), norm(Y))
-        push!(residuals, residual / max(1.0, scale))
-        @test isfinite(residual) && residual <= real.atol + real.rtol * scale
-    end
-    # The Hom differentials have ranks 3 and 1; both are nonzero, so d^2=0
-    # tests an actual cancellation rather than a zero-dimensional product.
-    differential_conditions = Float64[]
-    for (index, expected_rank) in enumerate((3, 1))
-        @test FL.rank(rational, EQ.complex.d[index]) == expected_rank
-        @test FL.rank(real, ER.complex.d[index]) == expected_rank
-        singular_values = svdvals(Matrix(ER.complex.d[index]))
-        @test singular_values[expected_rank] > 1e-2
-        push!(differential_conditions, singular_values[1] / singular_values[expected_rank])
-        @test differential_conditions[end] < 20
-    end
-    @test iszero(EQ.complex.d[2] * EQ.complex.d[1])
-    numerical_identity(ER.complex.d[2] * ER.complex.d[1], zeros(2, 10))
-    for t in 0:2
-        for coordinate in eachcol(Matrix{Float64}(I, DF.dim(ER, t), DF.dim(ER, t)))
-            cocycle = DF.representative(ER, t, coordinate)
-            numerical_identity(DF.coordinates(ER, t, cocycle), coordinate)
-            numerical_identity(ER.complex.d[t + 1] * cocycle,
-                               zeros(ER.complex.dims[t + 2]))
-        end
-    end
-
-    # Diagonal endomorphisms in the known summand decomposition have explicit
-    # eigenvalues on Ext, regardless of the bases picked by QR or exact RREF.
-    lambdas = QQ[2//3, 3//2, 5//4, 7//6]
-    mu = QQ(4//3)
-    blocks = [gauge[v] * QQ[lambdas[v] 0; 0 mu] * inverses[v] for v in 1:4]
-    fQ = MD.PMorphism(MQ, MQ, blocks)
-    fR = MD.PMorphism(MR, MR, [Float64.(block) for block in blocks])
-    first_eigenvalues = (vcat(lambdas, [mu, mu, lambdas[4]]),
-                        lambdas[[1, 1, 2, 3]], lambdas[[1]])
-    second_eigenvalues = (vcat(lambdas, [mu, lambdas[1], mu]),
-                         lambdas[[2, 3, 4, 4]], lambdas[[4]])
-    first_maps, second_maps = Matrix{Float64}[], Matrix{Float64}[]
-    for t in 0:2
-        FQ = DF.ext_map_first(EQ, EQ, fQ; t)
-        GQ = DF.ext_map_second(EQ, EQ, fQ; t)
-        F = Matrix(DF.ext_map_first(ER, ER, fR; t))
-        G = Matrix(DF.ext_map_second(ER, ER, fR; t))
-        push!(first_maps, F)
-        push!(second_maps, G)
-        for (XQ, X, expected) in ((FQ, F, first_eigenvalues[t+1]),
-                                 (GQ, G, second_eigenvalues[t+1]))
-            for power in 1:length(expected)
-                @test tr(XQ^power) == sum(expected .^ power)
-                numerical_identity([tr(X^power)], [Float64(sum(expected .^ power))])
-            end
-        end
-        numerical_identity(F * G, G * F)
-    end
-
-    @testset "Public Hom on the same nonintegral module" begin
-        HQ, HR = DF.Hom(MQ, MQ), DF.Hom(MR, MR)
-        @test DF.dim(HQ) == 7
-        @test DF.dim(HR) == 7
-        for (H, exact) in ((HQ, true), (HR, false))
-            for morphism in DF.basis(H), (u, v) in FF.cover_edges(P)
-                edge = exact ? edge_exact[(u, v)] : Float64.(edge_exact[(u, v)])
-                left = edge * MD.component(morphism, u)
-                right = MD.component(morphism, v) * edge
-                exact ? (@test left == right) : numerical_identity(left, right)
-            end
-        end
-        flatten(morphism) = reduce(vcat, (vec(MD.component(morphism, v)) for v in 1:4))
-        BQ, BR = hcat(flatten.(DF.basis(HQ))...), hcat(flatten.(DF.basis(HR))...)
-        # A known summand-diagonal endomorphism must reconstruct from each
-        # Hom basis, and the QQ basis transports to the same numerical space.
-        qcoords = FL.solve_fullcolumn(rational, BQ, flatten(fQ))
-        rcoords = FL.solve_fullcolumn(real, BR, flatten(fR))
-        @test BQ * qcoords == flatten(fQ)
-        numerical_identity(BR * rcoords, flatten(fR))
-        transport = FL.solve_fullcolumn(real, BR, Float64.(BQ))
-        numerical_identity(BR * transport, Float64.(BQ))
-        @test FL.rank(real, transport) == 7
-    end
-
-    # Build the bilinear matrix from the public coordinate-product operation.
-    # The second basis index varies fastest, matching kron(x,y).
-    function product_matrix(A, p, q)
-        K = CM.coeff_type(DF.algebra_field(A))
-        left = Matrix{K}(I, DF.dim(A, p), DF.dim(A, p))
-        right = Matrix{K}(I, DF.dim(A, q), DF.dim(A, q))
-        result = zeros(K, DF.dim(A, p+q), size(left, 2) * size(right, 2))
-        for i in axes(left, 2), j in axes(right, 2)
-            result[:, (i-1)*size(right, 2)+j] =
-                DF.multiply(A, p, left[:, i], q, right[:, j])
-        end
-        return result
-    end
-    products = Dict((p, q) => product_matrix(AR, p, q) for p in 0:2 for q in 0:(2-p))
-    unit_coords = DF.unit(AR).coords
-    for p in 0:2, q in 0:(2-p)
-        product = products[(p, q)]
-        Ip, Iq = Matrix{Float64}(I, DF.dim(AR, p), DF.dim(AR, p)),
-                 Matrix{Float64}(I, DF.dim(AR, q), DF.dim(AR, q))
-        numerical_identity(second_maps[p+q+1] * product,
-                           product * kron(second_maps[p+1], Iq))
-        numerical_identity(first_maps[p+q+1] * product,
-                           product * kron(Ip, first_maps[q+1]))
-        numerical_identity(product * kron(first_maps[p+1], Iq),
-                           product * kron(Ip, second_maps[q+1]))
-        if p == 0
-            numerical_identity(product * kron(reshape(unit_coords, :, 1), Iq), Iq)
-        end
-        if q == 0
-            numerical_identity(product * kron(Ip, reshape(unit_coords, :, 1)), Ip)
-        end
-        for r in 0:(2-p-q)
-            Ir = Matrix{Float64}(I, DF.dim(AR, r), DF.dim(AR, r))
-            numerical_identity(products[(p+q, r)] * kron(product, Ir),
-                products[(p, q+r)] * kron(Ip, products[(q, r)]))
-        end
-    end
-    @test FL.rank(real, products[(1, 1)]) == 1
-    @test FL.rank(rational, product_matrix(AQ, 1, 1)) == 1
-
-    @info "A74 numerical Ext diagnostics" basis_conditions=repr(basis_conditions) differential_conditions=repr(differential_conditions) max_scaled_residual=maximum(residuals) atol=real.atol rtol=real.rtol
 end
 
 @testset "Derived functors respect requested degree windows" begin
@@ -599,11 +415,7 @@ end
         K = CM.coeff_type(field)
         (; S1, S2, R2) = _derived_window_chain(field)
         function test_equal_matrix(A, B)
-            if _is_real_field(field)
-                @test isapprox(Matrix(A), Matrix(B); atol=field.atol, rtol=field.rtol)
-            else
-                @test A == B
-            end
+            @test A == B
         end
         scalar_map(M, c) = MD.PMorphism(M, M, [c .* CM.eye(field, d) for d in M.dims])
         for canon in (:projective, :injective)
@@ -625,7 +437,7 @@ end
             test_equal_matrix(DF.ext_map_second(E, E, scalar_map(S2, c); t=1), c .* CM.eye(field, 1))
             coords = K[one(K)]
             recovered = DF.coordinates(E, 1, DF.representative(E, 1, coords))
-            @test _is_real_field(field) ? isapprox(recovered, coords; atol=field.atol, rtol=field.rtol) : recovered == coords
+            @test recovered == coords
         end
         for model in (:first, :second)
             T = DF.Tor(R2, S1, OPT.DerivedFunctorOptions(maxdeg=1, model=model))
@@ -634,90 +446,22 @@ end
             test_equal_matrix(DF.tor_map_second(T, T, scalar_map(S1, c); s=1), c .* CM.eye(field, 1))
             coords = K[one(K)]
             recovered = DF.coordinates(T, 1, DF.representative(T, 1, coords))
-            @test _is_real_field(field) ? isapprox(recovered, coords; atol=field.atol, rtol=field.rtol) : recovered == coords
+            @test recovered == coords
         end
 
     end
 end
 
-@testset "Real particular solves preserve coefficient pivots and residuals" begin
-    field = CM.RealField(Float64; rtol=1e-10, atol=1e-12)
-    solve(A, B) = DF.Utils.solve_particular(field, A, B)
-    planned(A, B) = DF.Functoriality._solve_particular(
-        DF.Functoriality._particular_solve_plan(field, A), B)
-    # An augmented QR can incorrectly pivot on the larger RHS column.
-    # Scaling A must change the solution, not the meaning of a pivot row.
-    @test solve([1.0;;], [2.0;;]) == [2.0;;]
-    @test solve([2.0;;], [2.0;;]) == [1.0;;]
-
-    A = [1.0 2.0; 2.0 4.0]
-    B = [3.0 0.0 -1.0; 6.0 0.0 -2.0]
-    X = solve(A, B)
-    @test size(X) == (2, 3)
-    @test isapprox(A * X, B; atol=field.atol, rtol=field.rtol)
-    @test isapprox(planned(A, B), X; atol=field.atol, rtol=field.rtol)
-    @test isapprox(solve(sparse(A), sparse(B)), X; atol=field.atol, rtol=field.rtol)
-    @test isapprox(planned(sparse(A), sparse(B)), X; atol=field.atol, rtol=field.rtol)
-    # The second RHS is outside the column space; a compatible first RHS
-    # must not hide it, including in the cached-plan route.
-    incompatible = [3.0 1.0; 6.0 3.0]
-    @test_throws ErrorException solve(A, incompatible)
-    @test_throws ErrorException planned(A, incompatible)
-
-    # A moderate rank-two square system exercises the same free-variable
-    # convention where a direct square solve would be singular.
-    A9 = zeros(9, 9)
-    A9[1, :] = [1.0, 0.0, 2.0, -1.0, 0.0, 3.0, 0.0, 1.0, 0.0]
-    A9[2, :] = [0.0, 1.0, 0.0, 2.0, -2.0, 0.0, 1.0, 0.0, 3.0]
-    B9 = zeros(9, 3)
-    B9[1:2, :] = [2.0 -1.0 0.0; -3.0 4.0 0.0]
-    X9 = solve(A9, B9)
-    @test size(X9) == (9, 3)
-    @test isapprox(A9 * X9, B9; atol=field.atol, rtol=field.rtol)
-    @test isapprox(planned(A9, B9), X9; atol=field.atol, rtol=field.rtol)
-    @test isapprox(solve(sparse(A9), B9), X9; atol=field.atol, rtol=field.rtol)
-    bad9 = copy(B9)
-    bad9[3, 2] = 1.0
-    @test_throws ErrorException solve(A9, bad9)
-    @test_throws ErrorException planned(A9, bad9)
-
-    for (empty_A, empty_B, shape) in ((zeros(2, 3), zeros(2, 2), (3, 2)),
-            (zeros(2, 0), zeros(2, 2), (0, 2)),
-            (zeros(0, 3), zeros(0, 2), (3, 2)),
-            (ones(2, 3), zeros(2, 0), (3, 0)))
-        @test solve(empty_A, empty_B) == zeros(shape)
-        @test planned(empty_A, empty_B) == zeros(shape)
-    end
-    @test_throws ErrorException solve(zeros(2, 3), ones(2, 1))
-    @test_throws ErrorException planned(zeros(2, 3), ones(2, 1))
-    @test_throws ErrorException solve(zeros(2, 0), ones(2, 1))
-    @test_throws DimensionMismatch solve(ones(2, 1), ones(3, 1))
-    @test_throws DimensionMismatch planned(ones(2, 1), ones(3, 1))
-
-    tolerant = CM.RealField(Float64; rtol=0.0, atol=1e-8)
-    tolerated = DF.Utils.solve_particular(tolerant, [1.0; 0.0;;], [2.0; 5e-9;;])
-    @test isapprox(tolerated, [2.0;;]; atol=1e-8, rtol=0.0)
-    @test_throws ErrorException DF.Utils.solve_particular(tolerant, [1.0; 0.0;;], [2.0; 2e-8;;])
-    @test DF.Utils.solve_particular(tolerant, [5e-9;;], [5e-9;;]) == [0.0;;]
-    @test_throws ErrorException DF.Utils.solve_particular(tolerant, [5e-9;;], [2e-8;;])
-end
-
 @testset "Hom solve caches validate basis identity and field contracts" begin
     functor = DF.Functoriality
     finite = CM.F3()
-    real = CM.RealField(Float64; rtol=1e-10, atol=1e-12)
-    loose = CM.RealField(Float64; rtol=0.0, atol=1e-8)
+    rational = CM.QQField()
     M3 = _derived_window_chain(finite).S1
-    Mr = _derived_window_chain(real).S1
-    Mother = _derived_window_chain(real).S1
-    Mloose = _derived_window_chain(loose).S1
-    H3, Hr, Hother, Hloose = DF.Hom(M3, M3), DF.Hom(Mr, Mr),
-        DF.Hom(Mother, Mother), DF.Hom(Mloose, Mloose)
-    # Sharing this exact basis is valid for both tolerance choices. Only the
-    # field contract changes, so the cached solver must still be rebuilt.
-    Hloose.basis_matrix = Hr.basis_matrix
+    Mr = _derived_window_chain(rational).S1
+    Mother = _derived_window_chain(rational).S1
+    H3, Hr, Hother = DF.Hom(M3, M3), DF.Hom(Mr, Mr), DF.Hom(Mother, Mother)
     f3 = MD.PMorphism(M3, M3, [CM.coerce(finite, 2) .* CM.eye(finite, d) for d in M3.dims])
-    fr = MD.PMorphism(Mr, Mr, [2.0 .* CM.eye(real, d) for d in Mr.dims])
+    fr = MD.PMorphism(Mr, Mr, [QQ(2) .* CM.eye(rational, d) for d in Mr.dims])
     old_plan = functor._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[]
     old_workspace = functor._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[]
     try
@@ -744,30 +488,25 @@ end
                 # integer objectid across fields, without depending on GC.
                 for induce in (functor._precompose_matrix, functor._postcompose_matrix)
                     write_payload(keyr, finite_payload)
-                    @test isapprox(induce(Hr, Hr, fr), [2.0;;]; atol=real.atol, rtol=real.rtol)
-                    real_entry = entry(Hr)
-                    @test use_plan ? real_entry.plan isa functor._AbstractParticularSolvePlan{Float64} :
-                        real_entry isa functor._HomSolveWorkspaceEntry{Float64}
-                    @test entry(Hr) === real_entry
+                    @test induce(Hr, Hr, fr) == QQ[2;;]
+                    rational_entry = entry(Hr)
+                    @test use_plan ? rational_entry.plan isa functor._ParticularSolvePlan{QQ} :
+                        rational_entry isa functor._HomSolveWorkspaceEntry{QQ}
+                    @test entry(Hr) === rational_entry
                     @test induce(H3, H3, f3) == CM.coerce(finite, 2) .* CM.eye(finite, 1)
                 end
 
-                real_entry = entry(Hr)
+                rational_entry = entry(Hr)
                 write_payload(keyother, read_payload(keyr))
-                @test entry(Hother) !== real_entry
+                @test entry(Hother) !== rational_entry
                 @test entry(Hother) === entry(Hother)
                 # A dead weak identity witness must invalidate even a value
                 # whose coefficient type and field happen to be correct.
-                write_payload(keyr, functor._HomSolveCacheEntry(WeakRef(nothing), real, real_entry))
+                write_payload(keyr, functor._HomSolveCacheEntry(WeakRef(nothing), rational, rational_entry))
                 rebuilt = entry(Hr)
-                @test rebuilt !== real_entry
+                @test rebuilt !== rational_entry
                 @test entry(Hr) === rebuilt
-                loose_entry = entry(Hloose)
-                @test loose_entry !== rebuilt
-                @test entry(Hloose) === loose_entry
-                @test entry(Hr) !== loose_entry
-                @test isapprox(functor._precompose_matrix(Hr, Hr, fr), [2.0;;];
-                    atol=real.atol, rtol=real.rtol)
+                @test functor._precompose_matrix(Hr, Hr, fr) == QQ[2;;]
             finally
                 lock(cache_lock) do
                     for (key, value) in saved
@@ -779,7 +518,7 @@ end
         functor._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[] = false
         functor._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] = false
         for induce in (functor._precompose_matrix, functor._postcompose_matrix)
-            @test isapprox(induce(Hr, Hr, fr), [2.0;;]; atol=real.atol, rtol=real.rtol)
+            @test induce(Hr, Hr, fr) == QQ[2;;]
             @test induce(H3, H3, f3) == CM.coerce(finite, 2) .* CM.eye(finite, 1)
         end
     finally
@@ -845,9 +584,7 @@ end
             @test [DF.dim(A, t) for t in 0:1] == [3, 0]
             x = DF.element(A, 0, K[1, 2, 1])
             for product in (one(A) * x, x * one(A))
-                @test field isa CM.RealField ?
-                    isapprox(product.coords, x.coords; atol=field.atol, rtol=field.rtol) :
-                    product.coords == x.coords
+                @test product.coords == x.coords
             end
             DF.Resolutions._clear_resolution_plan_caches!()
             DF.Functoriality._clear_functoriality_caches!()
@@ -910,8 +647,8 @@ end
             x = DF.element(algebra, 0, K[one(K), c, one(K)])
             left = (one(algebra) * x).coords
             right = (x * one(algebra)).coords
-            @test _is_real_field(field) ? isapprox(left, x.coords; atol=field.atol, rtol=field.rtol) : left == x.coords
-            @test _is_real_field(field) ? isapprox(right, x.coords; atol=field.atol, rtol=field.rtol) : right == x.coords
+            @test left == x.coords
+            @test right == x.coords
         end
 
     end
@@ -1214,8 +951,6 @@ end
         ext11 = DF.ext_dimensions_via_indicator_resolutions(S1, S1; maxlen=3)
         ext22 = DF.ext_dimensions_via_indicator_resolutions(S2, S2; maxlen=3)
 
-        # These zero/identity matrices are separated from every numerical
-        # rank threshold. The same hand-derived answer applies over reals.
         @test [get(ext12, t, 0) for t in 0:3] == [0, 1, 0, 0]
         @test [get(ext21, t, 0) for t in 0:3] == [0, 0, 0, 0]
         @test [get(ext11, t, 0) for t in 0:3] == [1, 0, 0, 0]
@@ -1623,7 +1358,7 @@ end
 @testset "A13 result provenance and coefficient-change correctness" begin
     @test TamerOp.provenance === RES.provenance
     @test TOA.provenance === RES.provenance
-    for field in (CM.QQField(), CM.F2(), CM.F3(), CM.Fp(5), CM.RealField(Float64))
+    for field in (CM.QQField(), CM.F2(), CM.F3(), CM.Fp(5))
         K = CM.coeff_type(field)
         P = FF.FinitePoset(reshape(Bool[1], 1, 1))
         M = MD.PModule{K}(P, [1], Dict{Tuple{Int,Int},Matrix{K}}(); field=field)
@@ -2556,9 +2291,7 @@ end
         # The signed diamond relation is the relation dual to the commutative
         # square: the two oriented length-two extension products sum to zero.
         # In odd characteristic this distinguishes the relation from equality.
-        @test _is_real_field(field) ?
-            isapprox(coords_2, -coords_3; atol=field.atol, rtol=field.rtol) :
-            coords_2 == -coords_3
+        @test coords_2 == -coords_3
     end
 end
 
@@ -2679,8 +2412,7 @@ end
         # equality, with no sign ambiguity (including over odd prime fields).
         @test left[1] != 0
         @test right[1] != 0
-        @test _is_real_field(field) ?
-            isapprox(left, right; atol=field.atol, rtol=field.rtol) : left == right
+        @test left == right
     end
 end
 
@@ -2693,8 +2425,7 @@ end
         A = DF.ExtAlgebra(M, OPT.DerivedFunctorOptions(maxdeg=0))
         E = DF.underlying_ext_space(A)
         @test DF.dim(A, 0) == 4
-        equal_coefficients(x, y) = _is_real_field(field) ?
-            isapprox(x, y; atol=field.atol, rtol=field.rtol) : x == y
+        equal_coefficients(x, y) = x == y
         # Hom(M,M) is Mat_2(k). Products are left-after-right composition,
         # so the two elementary nilpotents multiply to different idempotents.
         X = K[0 1; 0 0]
@@ -2715,8 +2446,7 @@ end
     with_fields(FIELDS_FULL) do field
         P = diamond_poset()
         K = CM.coeff_type(field)
-        equal_coefficients(x, y) = _is_real_field(field) ?
-            isapprox(x, y; atol=field.atol, rtol=field.rtol) : x == y
+        equal_coefficients(x, y) = x == y
         simple(v) = _derived_window_interval(P, v, v, field)
         S1, S2, S4 = simple(1), simple(2), simple(4)
         P1 = _derived_window_interval(P, 1, 4, field)
@@ -2870,11 +2600,7 @@ end
         EMC = DF.Ext(resM, C)
 
         delta2 = DF.connecting_hom(EMA, EMB, EMC, i, p; t=2)
-        if _is_real_field(field)
-            @test norm(Matrix(delta2)) <= _field_tol(field)
-        else
-            @test all(delta2 .== 0)
-        end
+        @test all(delta2 .== 0)
 
         # -------------------------------------------------------------------------
         # First argument LES: 0 -> A -> A oplus C -> C -> 0
@@ -2891,11 +2617,7 @@ end
         EC = TO.ExtInjective(C1, resN)
 
         delta1 = DF.connecting_hom_first(EA, EB, EC, i1, p1; t=1)
-        if _is_real_field(field)
-            @test norm(Matrix(delta1)) <= _field_tol(field)
-        else
-            @test all(delta1 .== 0)
-        end
+        @test all(delta1 .== 0)
     end
 end
 
@@ -3431,9 +3153,7 @@ end
         les = TO.ExtLongExactSequenceSecond(S1, S2, I12, S1, i, p, TO.DerivedFunctorOptions(maxdeg=0))
         @test FL.rank(field, delta0) == 1
         @test FL.rank(field, les.delta[1]) == 1
-        @test _is_real_field(field) ?
-            isapprox(les.delta[1], delta0; atol=field.atol, rtol=field.rtol) :
-            les.delta[1] == delta0
+        @test les.delta[1] == delta0
     end
 end
 
@@ -3467,8 +3187,7 @@ end
         for t in 0:E.tmax
             @test DF.dim(A, t) == DF.dim(E, t)
         end
-        equal_coordinates(x, y) = _is_real_field(field) ?
-            isapprox(x, y; atol=field.atol, rtol=field.rtol) : x == y
+        equal_coordinates(x, y) = x == y
         @test [DF.dim(A, t) for t in 0:2] == [3, 2, 1]
 
         # The unit should act as both-sided identity on every homogeneous degree <= tmax.
@@ -4076,17 +3795,13 @@ end
     @test all(H -> H.t == 0 || H.dimH == 0, ss.Htot)
 end
 
-@testset "A71 module complex numerical chain identities" begin
+@testset "A71 module complex chain identities" begin
     MC = TO.ModuleComplexes
     P = chain_poset(1)
     # A two-term complex and a map from k concentrated in degree zero.
-    # The map condition is [1 -1+delta]*[1;1]=0. Its exact oracle has delta=0;
-    # Float64 cancellation at machine precision must use the product factors
-    # for its relative scale, including when the absolute tolerance is zero.
+    # The map condition is [1 -1+delta]*[1;1]=0 exactly when delta=0.
     for (field, delta, valid) in (
-        (CM.RealField(Float64), nextfloat(-1.0) + 1.0, true),
-        (CM.RealField(Float64), 1e-3, false),
-        (CM.RealField(Float64; rtol=0.0, atol=0.0), nextfloat(-1.0) + 1.0, false),
+        (CM.QQField(), 0, true),
         (CM.QQField(), 1 // big(10)^20, false),
     )
         K = CM.coeff_type(field)
@@ -4116,35 +3831,12 @@ end
             @test_throws ArgumentError MC.check_module_complex(C; throw=true)
         end
     end
-
-    # Comparing two nonzero sides has the same field-aware contract. Overflow
-    # and Inf==Inf are never certificates of a chain equation.
-    field = CM.RealField(Float64)
-    M = MD.PModule{Float64}(P, [1], Dict{Tuple{Int,Int},Matrix{Float64}}(); field=field)
+    field = CM.QQField()
+    M = MD.PModule{QQ}(P, [1], Dict{Tuple{Int,Int},Matrix{QQ}}(); field)
     I = MD.id_morphism(M)
     C = MC.ModuleCochainComplex([M, M], [I])
-    almost_I = MD.PMorphism(M, M, [fill(nextfloat(1.0), 1, 1)])
-    f = MC.ModuleCochainMap(C, C, [I, almost_I])
-    @test MC.check_module_complex_map(f).valid
-    for bad in (Inf, NaN)
-        bad_map = MD.PMorphism(M, M, [fill(bad, 1, 1)])
-        @test_throws ErrorException MC.ModuleCochainMap(C, C, [bad_map, bad_map])
-        unchecked = MC.ModuleCochainMap(C, C, [bad_map, bad_map]; check=false)
-        @test !MC.check_module_complex_map(unchecked).valid
-        @test_throws ErrorException MC.ModuleCochainComplex([M, M, M], [bad_map, I])
-        unchecked_complex = MC.ModuleCochainComplex([M, M, M], [bad_map, I]; check=false)
-        @test !MC.check_module_complex(unchecked_complex).valid
-    end
-
-    strict = CM.RealField(Float64; rtol=0.0, atol=0.0)
-    N = MD.PModule{Float64}(P, [1], Dict{Tuple{Int,Int},Matrix{Float64}}(); field=strict)
-    D = MC.ModuleCochainComplex([N, N], [MD.id_morphism(N)])
-    @test_throws ErrorException MC.ModuleCochainMap(C, D, [I, I])
-    unchecked = MC.ModuleCochainMap(C, D, [I, I]; check=false)
-    @test !MC.check_module_complex_map(unchecked).valid
-    @test_throws ArgumentError MC.check_module_complex_map(unchecked; throw=true)
     other_poset = chain_poset(1)
-    other_module = MD.PModule{Float64}(other_poset, [1], Dict{Tuple{Int,Int},Matrix{Float64}}(); field=field)
+    other_module = MD.PModule{QQ}(other_poset, [1], Dict{Tuple{Int,Int},Matrix{QQ}}(); field)
     other_complex = MC.ModuleCochainComplex([other_module, other_module], [MD.id_morphism(other_module)])
     unchecked = MC.ModuleCochainMap(C, other_complex, [I, I]; check=false)
     @test !MC.check_module_complex_map(unchecked).valid
@@ -4185,11 +3877,7 @@ end
             p2i, i2p = forward[2], backward[2]
             @test E.Eproj !== nothing && E.Einj !== nothing
             @test size(p2i) == size(i2p) == (1, 1)
-            if field isa CM.RealField
-                @test isapprox(i2p * p2i, ones(K, 1, 1); atol=1e-10, rtol=1e-10)
-            else
-                @test i2p * p2i == ones(K, 1, 1)
-            end
+            @test i2p * p2i == ones(K, 1, 1)
             @test forward[2] === p2i
             @test comparison.P2I[1] === nothing
             @test comparison.I2P[1] === nothing
@@ -4302,7 +3990,7 @@ end
                 @test DF.provenance(E).model == model
                 cycle = DF.representative(E, 1, ones(K, 1))
                 coords = DF.coordinates(E, 1, cycle)
-                @test field isa CM.RealField ? isapprox(coords, ones(K, 1); atol=1e-10, rtol=1e-10) : coords == ones(K, 1)
+                @test coords == ones(K, 1)
             end
             other = model === :projective ? :injective : :projective
             @test_throws ArgumentError DF.Ext(fixture.S1, fixture.S2,
@@ -4316,7 +4004,7 @@ end
             @test DF.dim(DF.projective_model(E), 1) == DF.dim(DF.injective_model(E), 1) == 1
             p2i = DF.comparison_isomorphism(E, 1; from=:projective, to=:injective)
             i2p = DF.comparison_isomorphism(E, 1; from=:injective, to=:projective)
-            @test field isa CM.RealField ? isapprox(p2i * i2p, ones(K, 1, 1); atol=1e-10, rtol=1e-10) : p2i * i2p == ones(K, 1, 1)
+            @test p2i * i2p == ones(K, 1, 1)
         end
         @test_throws ArgumentError DF.ExtSpace(fixture.S1, fixture.S2,
             OPT.DerivedFunctorOptions(maxdeg=1, model=:unified, canon=:none))
@@ -4557,10 +4245,10 @@ end
 end
 
 @testset "Batched Yoneda products preserve ordering units and validation" begin
-    for field in (CM.QQField(), CM.PrimeField(2), CM.PrimeField(3), CM.PrimeField(101), CM.RealField(Float64))
+    for field in (CM.QQField(), CM.PrimeField(2), CM.PrimeField(3), CM.PrimeField(101))
         K = CM.coeff_type(field)
         P = diamond_poset()
-        eq(x,y) = field isa CM.RealField ? isapprox(x,y;atol=field.atol,rtol=field.rtol) : x == y
+        eq(x,y) = x == y
         simple(v) = _derived_window_interval(P,v,v,field)
         S1, S2, S4 = simple(1), simple(2), simple(4)
         M = MD.direct_sum(MD.direct_sum(S1,S2), S4)
@@ -4649,33 +4337,9 @@ function _a48_composition_resolutions(field, A, B)
     return ps, ins, f, g
 end
 
-@testset "A48 resolution relations retain numerical operand scales" begin
+@testset "A48 resolution relations require exact vanishing" begin
     AB = TamerOp.AbelianCategories
-    for T in (Float32,Float64), storage in (identity,sparse)
-        field = CM.RealField(T)
-        for scale in T.((1e-10,1,1e10)), delta in (eps(T),T(0.05))
-            A, B = storage(scale .* T[1 1]), storage(scale .* reshape(T[-1,1+delta],2,1))
-            ps, ins, f, g = _a48_composition_resolutions(field,A,B)
-            valid = delta == eps(T)
-            for p in ps
-                @test DF.check_projective_resolution(p).valid == valid
-                valid || @test_throws ArgumentError DF.check_projective_resolution(p;throw=true)
-            end
-            for r in ins
-                @test DF.check_injective_resolution(r).valid == valid
-                valid || @test_throws ArgumentError DF.check_injective_resolution(r;throw=true)
-            end
-            @test AB._zero_composition(field,g,f) == valid
-            # Standalone nonzero maps have no operand scale to borrow.
-            valid && scale == 1 && @test !AB.is_zero_morphism(DF.Utils.compose(g,f))
-        end
-    end
     for (field,delta,valid) in (
-        (CM.RealField(Float64;rtol=0.0),eps(),false),
-        (CM.RealField(Float64;rtol=0.0,atol=1e-10),1e-12,true),
-        (CM.RealField(Float64;rtol=0.0,atol=1e-10),1e-6,false),
-        (CM.RealField(Float64),NaN,false),
-        (CM.RealField(Float64),Inf,false),
         (CM.QQField(),1//10^12,false),
         (CM.F2(),1,false),(CM.F3(),1,false),(CM.Fp(101),1,false))
         K = CM.coeff_type(field)
@@ -4684,14 +4348,14 @@ end
         @test all(p -> DF.check_projective_resolution(p).valid == valid,ps)
         @test all(r -> DF.check_injective_resolution(r).valid == valid,ins)
     end
-    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101),CM.RealField(Float64))
+    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101))
         K = CM.coeff_type(field)
         ps, ins, _, _ = _a48_composition_resolutions(field,K[1 1],reshape(K[-1,1],2,1))
         @test all(p -> DF.check_projective_resolution(p;throw=true).valid,ps)
         @test all(r -> DF.check_injective_resolution(r;throw=true).valid,ins)
     end
-    field = CM.RealField(Float64)
-    ps, ins, f, g = _a48_composition_resolutions(field,[1.0 1.0],reshape([-1.0,nextfloat(1.0)],2,1))
+    field = CM.QQField()
+    ps, ins, f, g = _a48_composition_resolutions(field,QQ[1 1],reshape(QQ[-1,1],2,1))
     ses = AB.short_exact_sequence(f,g)
     @test AB.is_exact(ses)
     @test AB.check_short_exact_sequence(ses).valid
@@ -4826,14 +4490,6 @@ end
         tasks = [Threads.@spawn DF.Hom(M,N) for _ in 1:8]
         @test all(T -> fetch(T).basis_matrix == H.basis_matrix, tasks)
     end
-    # Numerical tolerance policy stays on the numerical kernel.
-    field = CM.RealField(Float64;atol=1e-12,rtol=1e-10)
-    P = chain_poset(32)
-    M = _a47_interval_sum(P,field,fill((1,32),2),MersenneTwister(47))
-    H = DF.Hom(M,M)
-    @test H.algorithm == :numerical
-    @test DF.dim(H) == 4
-    @test all(f -> MD.check_morphism(f).valid,DF.basis(H))
 end
 
 @testset "A47 generator gate and projective forest hypotheses" begin
@@ -4972,7 +4628,7 @@ function _a31_boxes(P, boxes, field)
 end
 
 @testset "A31 local Koszul Betti oracle" begin
-    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101),CM.RealField(Float64))
+    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101))
         K=CM.coeff_type(field)
         for P in (FF.ProductOfChainsPoset((3,3)),
                   FF.ProductOfChainsPoset((3,3);orientation=(-1,1)),
@@ -5024,7 +4680,7 @@ end
 
 @testset "A31 presentation Betti and query locality" begin
     P=FF.ProductOfChainsPoset((3,3))
-    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101),CM.RealField(Float64))
+    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101))
         K=CM.coeff_type(field)
         # Nonprincipal source supports, a zero column and overlapping rows.
         U=[FF.Upset(P,BitVector([v!=1 for v in 1:9])), FF.principal_upset(P,1),FF.principal_upset(P,5)]
@@ -5038,12 +4694,12 @@ end
         @test TOA.dim_at(H,5) == TOA.dim_at(M,5)
         projected = TOA.structure_map(H;source=2,target=9)
         full = TOA.structure_map(M;source=2,target=9)
-        @test field isa CM.RealField ? isapprox(projected,full;atol=1e-10,rtol=1e-10) : projected==full
+        @test projected==full
         for i in 1:5,j in 1:5
             FF.leq(localM.Q,i,j) || continue
             original=[2,5,6,8,9]
             A,B=MD.map_leq(localM,i,j),MD.map_leq(M,original[i],original[j])
-            @test field isa CM.RealField ? isapprox(A,B;atol=1e-10,rtol=1e-10) : A==B
+            @test A==B
         end
         if Threads.nthreads()>1
             tasks=[Threads.@spawn DF.betti_table(H;vertices=[1,5,8],pad_to=3) for _ in 1:4]

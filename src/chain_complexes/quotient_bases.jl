@@ -23,8 +23,7 @@ function _quotient_pivots(field, coords::Matrix{K}) where {K}
     r == 0 && return _QuotientPivots{K}(collect(1:n), Int[], nothing)
     r == n && return _QuotientPivots{K}(Int[], collect(1:n), nothing)
     rows = Matrix(transpose(coords))
-    reduced, indices = field isa RealField ? FieldLinAlg._colspace_with_pivots(field, rows) :
-                                            FieldLinAlg.rref(field, rows; pivots=true)
+    reduced, indices = FieldLinAlg.rref(field, rows; pivots=true)
     length(indices) == r || error("dependent denominator basis")
     # Some elimination backends return a tuple, others return a vector.
     pivots = collect(Int, indices)

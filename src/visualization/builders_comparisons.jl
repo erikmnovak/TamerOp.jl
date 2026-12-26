@@ -94,7 +94,7 @@ ambient field. Units must agree for shared coordinates and barcodes.
 Dimensions are prepared without structure maps. Rank views request only the
 selected source-to-probe row; unrepresented and unordered queries are masked,
 not set to zero. Exact ranks use individual rank queries. Matrix inspection
-and numerical sensitivity use the maps between the selected probes.
+uses the maps between the selected probes.
 Differences subtract the selected baseline's integer
 observable, never coefficient matrices or matched bars. Barcode colors and
 member IDs are local to each case; no class matching is inferred.
@@ -243,12 +243,12 @@ end
 
 function _comparison_rank(c::ComparisonCase,prepared,probes,domain,i,j;retain=false)
     p,q=probes[i],probes[j]
-    missing=(;value=nothing,status=:unrepresented,matrix=nothing,sensitivity=nothing)
+    missing=(;value=nothing,status=:unrepresented,matrix=nothing)
     if domain===:ordinary
         data=prepared.payload
         _comparison_covered(data,p) && _comparison_covered(data,q) || return missing
         ordered=data.order===:sublevel ? p<=q : q<=p
-        return ordered ? (;value=_comparison_bar_rank(data,p,q),status=:defined,matrix=nothing,sensitivity=nothing) :
+        return ordered ? (;value=_comparison_bar_rank(data,p,q),status=:defined,matrix=nothing) :
             merge(missing,(;status=:unordered))
     end
     a,b=prepared.labels[i],prepared.labels[j]
@@ -263,29 +263,23 @@ function _comparison_rank(c::ComparisonCase,prepared,probes,domain,i,j;retain=fa
     field=_comparison_field(c)
     # Identity/zero dimensions answer the cheap paths without matrix requests.
     if !retain && (a==b || prepared.dims[i]==0 || prepared.dims[j]==0)
-        return (;value=a==b ? prepared.dims[i] : 0,status=:defined,matrix=nothing,sensitivity=nothing)
+        return (;value=a==b ? prepared.dims[i] : 0,status=:defined,matrix=nothing)
     end
     M=Modules._query_diagram(obj)
-    if !retain && !(field isa CoreModules.RealField)
-        return (;value=InvariantCore.rank_map(M,a,b),status=:defined,matrix=nothing,sensitivity=nothing)
+    if !retain
+        return (;value=InvariantCore.rank_map(M,a,b),status=:defined,matrix=nothing)
     end
     A=Modules.structure_map(M;source=a,target=b)
     # Retaining the identity's matrix must not change the structural rank
     # already reported by the dimension-only path.
     value=a==b ? prepared.dims[i] : isempty(A) ? 0 : FieldLinAlg.rank(field,A)
-    sensitivity=if field isa CoreModules.RealField && a!=b && !isempty(A)
-        T=CoreModules.coeff_type(field)
-        ranks=Tuple(FieldLinAlg.rank(CoreModules.RealField(T;atol=T(factor)*field.atol,rtol=T(factor)*field.rtol),A) for factor in (0.5,2))
-        (;atol=field.atol,rtol=field.rtol,factors=(0.5,2.0),ranks,
-            sensitive=any(!=(value),ranks),meaning=:tolerance_sensitivity_not_error_bound)
-    else;nothing;end
-    (;value,status=:defined,matrix=retain ? copy(A) : nothing,sensitivity)
+    (;value,status=:defined,matrix=copy(A))
 end
 
 function _comparison_values(c,o)
     map(c.cases,c.prepared,c.probes) do case,p,qs
         if o.view!==:rank
-            [(;value=v,status=v===nothing ? :unrepresented : :defined,matrix=nothing,sensitivity=nothing) for v in p.dims]
+            [(;value=v,status=v===nothing ? :unrepresented : :defined,matrix=nothing) for v in p.dims]
         else
             [_comparison_rank(case,p,qs,c.domain,o.source,j) for j in eachindex(qs)]
         end
@@ -397,9 +391,6 @@ function _comparison_spec(c,o,data)
             cutoff=get(payload.metadata,:restriction_window,nothing)
             cutoff===nothing || push!(lines,"  query coverage: $cutoff; terminal bars survive only to the recorded cutoff")
         end
-        numerical=_comparison_field(case) isa CoreModules.RealField
-        numerical && push!(lines,"  numerical dimensions/ranks depend on tolerances; no exact-rank certificate.")
-        r.sensitivity===nothing || push!(lines,"  ranks at half/double tolerance: $(r.sensitivity.ranks); sensitive=$(r.sensitivity.sensitive)")
         if o.matrix && s.matrix!==nothing
             A=s.matrix;rs=1:min(size(A,1),o.matrix_limit[1]);cols=1:min(size(A,2),o.matrix_limit[2])
             panel=VisualizationSpec(:comparison_matrix;title="$name: selected structure map",

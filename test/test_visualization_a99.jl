@@ -15,7 +15,7 @@ end
 
 @testset "A99 path witnesses agree with independent path enumeration" begin
     V,C,FF,MO=TamerOp.Visualization,TamerOp.CoreModules,TamerOp.FiniteFringe,TamerOp.Modules
-    for field in (C.QQField(),C.F2(),C.F3(),C.Fp(101),C.RealField(Float64))
+    for field in (C.QQField(),C.F2(),C.F3(),C.Fp(101))
         editor=_a99_diamond(;field);object=V.editor_object(editor)
         @test MO.module_path_witness(object)===nothing
         @test MO.structure_map(object;source=1,target=4)==fill(C.coerce(field,1),1,1)
@@ -153,7 +153,7 @@ end
 
 @testset "A99 matrix edits publish one coherent selection to linked viewers" begin
     V,C=TamerOp.Visualization,TamerOp.CoreModules
-    for field in (C.QQField(),C.F2(),C.F3(),C.Fp(5),C.RealField(Float64))
+    for field in (C.QQField(),C.F2(),C.F3(),C.Fp(5))
         editor=_a99_diamond(;field)
         before=V.inspection_selection(editor)
         observed=NamedTuple[]
@@ -219,7 +219,7 @@ end
     @test_throws ArgumentError V._editor_parse_matrix("1";shape=(10^8,10^8))
     @test_throws ArgumentError V._editor_parse_matrix("";shape=(10^8,0))
     # Non-square and zero-dimensional matrices retain orientation and shape.
-    for field in (C.QQField(),C.F2(),C.F3(),C.Fp(101),C.RealField(Float64))
+    for field in (C.QQField(),C.F2(),C.F3(),C.Fp(101))
         editor=V.module_editor(;order=Bool[1 1;0 1],dimensions=[3,2],maps=Dict((1,2)=>[1 2 3;4 5 6]),field)
         A=TamerOp.Modules.structure_map(V.editor_object(editor);source=1,target=2)
         @test A==C.coerce.(Ref(field),[1 2 3;4 5 6])
@@ -232,15 +232,11 @@ end
     empty=V.module_editor(;order=falses(0,0),dimensions=Int[],maps=Dict())
     @test V.check_module_editor(empty).valid
     @test V.check_visual_spec(V.inspection_snapshot(empty)).valid
-    numerical=V.module_editor(;order=Bool[1 1;0 1],dimensions=[1,1],maps=Dict((1,2)=>[Inf;;]),field=C.RealField(Float64))
-    @test !V.check_module_editor(numerical).valid
-    raw=TamerOp.Modules.PModule{Float64}(FF.FinitePoset(Bool[1 1;0 1]),[1,1],Dict((1,2)=>[Inf;;]);field=C.RealField(Float64))
-    @test_throws ArgumentError TamerOp.Modules.module_path_witness(raw)
 end
 
 @testset "A99 code and saved draft round trips" begin
     V,C=TamerOp.Visualization,TamerOp.CoreModules
-    for field in (C.QQField(),C.F2(),C.F3(),C.Fp(101),C.RealField(Float64))
+    for field in (C.QQField(),C.F2(),C.F3(),C.Fp(101))
         e=_a99_diamond(;field)
         code=V.editor_code(e)
         result=Base.include_string(Module(:EditorCodeFixture),code)
@@ -301,12 +297,6 @@ end
             @test !ui.closed[]
             ext._dispose_inspection_ui!(app)
             @test V.inspection_summary(e).closed
-            for T in (Float16,Float32,Float64)
-                numeric=_a99_diamond(;field=TamerOp.CoreModules.RealField(T))
-                viewer=V.visualize(numeric;backend=:wglmakie)
-                @test ext._inspection_ui(viewer).controls.field.value[]=="Real($T)"
-                ext._dispose_inspection_ui!(viewer)
-            end
         end
     end
 end

@@ -170,8 +170,7 @@ function _cochain_checked_map(f)
 end
 
 function _comparison_equation_panel(title, equation, report)
-    label = report.exact ? (report.valid ? "Verified in the coefficient field." : "The identity fails.") :
-        "Residual $(report.residual); tolerance $(report.tolerance); within tolerance: $(report.valid)."
+    label = report.valid ? "Verified in the coefficient field." : "The identity fails."
     return _inspection_text_panel(title, [equation, label]; metadata=(; equation, report))
 end
 
@@ -260,7 +259,7 @@ function _visual_spec(f::ModuleComplexes.ModuleCochainMap, kind::Symbol;
     F, Fnext = _cochain_stalk(f, t, q), _cochain_stalk(f, t + 1, q)
     DC, DD = _cochain_differential_stalk(C, t, q), _cochain_differential_stalk(D, t, q)
     left, right = DD * F, Fnext * DC
-    equation = _algebra_equation(field, left, right)
+    equation = _algebra_equation(left, right)
     panels = VisualizationSpec[
         _algebra_square_diagram(t, t+1, (size(F, 2), size(Fnext, 2)),
             (size(F, 1), size(Fnext, 1)); title="The selected cochain-map square",
@@ -297,16 +296,16 @@ function _visual_spec(f::ModuleComplexes.ModuleCochainMap, kind::Symbol;
             degree_convention=:cohomological, provenance=ModuleComplexes.provenance(f), layout...))
 end
 
-function _comparison_same_module(field, M, N)
+function _comparison_same_module(M, N)
     M.Q === N.Q && M.field == N.field && dimensions(M).stalks == dimensions(N).stalks || return false
-    return all(_algebra_equation(field,
+    return all(_algebra_equation(
         Modules.structure_map(M; source=u, target=v),
         Modules.structure_map(N; source=u, target=v)).valid for (u, v) in FiniteFringe.cover_edges(M.Q))
 end
 
-function _comparison_same_morphism(field, a, b)
-    _comparison_same_module(field, a.dom, b.dom) && _comparison_same_module(field, a.cod, b.cod) || return false
-    return all(_algebra_equation(field, Modules.component(a, q), Modules.component(b, q)).valid
+function _comparison_same_morphism(a, b)
+    _comparison_same_module(a.dom, b.dom) && _comparison_same_module(a.cod, b.cod) || return false
+    return all(_algebra_equation(Modules.component(a, q), Modules.component(b, q)).valid
                for q in 1:nvertices(a.dom.Q))
 end
 
@@ -315,18 +314,13 @@ function _homotopy_equations(H)
     C, D = ModuleComplexes.source(f), ModuleComplexes.target(f)
     ModuleComplexes.source(g) === C && ModuleComplexes.target(g) === D ||
         throw(ArgumentError("Homotopic maps must have the same source and target complexes."))
-    field = _cochain_plot_field(f)
-    # The owner validator supplies structural/endpoint diagnostics. Its current
-    # homotopy equality is literal; RealField additionally gets residual tests.
     owner = ModuleComplexes.check_module_homotopy(H)
-    if !(field isa CoreModules.RealField)
-        _comparison_checked_report(owner, "Supplied homotopy")
-    end
+    _comparison_checked_report(owner, "Supplied homotopy")
     for t in ModuleComplexes.degree_range(H)
         h = ModuleComplexes.component(H, t)
         _comparison_checked_report(_algebra_morphism_validation(h), "Homotopy component h^$t")
-        _comparison_same_module(field, h.dom, ModuleComplexes.component(C, t)) &&
-        _comparison_same_module(field, h.cod, ModuleComplexes.component(D, t - 1)) ||
+        _comparison_same_module(h.dom, ModuleComplexes.component(C, t)) &&
+        _comparison_same_module(h.cod, ModuleComplexes.component(D, t - 1)) ||
             throw(ArgumentError("Homotopy component h^$t has incompatible source or target coordinates."))
     end
     reports = NamedTuple[]
@@ -334,7 +328,7 @@ function _homotopy_equations(H)
         F, G = _cochain_stalk(f, t, q), _cochain_stalk(g, t, q)
         A = _cochain_differential_stalk(D, t - 1, q) * _cochain_stalk(H, t, q)
         B = _cochain_stalk(H, t + 1, q) * _cochain_differential_stalk(C, t, q)
-        report = _algebra_equation(field, F - G, A + B)
+        report = _algebra_equation(F - G, A + B)
         push!(reports, (; degree=t, vertex=q, report))
     end
     all(x -> x.report.valid, reports) || throw(ArgumentError("The supplied homotopy does not satisfy f-g=d h+h d over the represented degrees and vertices."))
@@ -348,7 +342,7 @@ end
 
 Compare the two supplied cochain maps and the actual witness
 `f^t-g^t = d_D^(t-1) h^t + h^(t+1) d_C^t`. The whole represented witness is
-validated; selected matrices, residuals and exact/numerical status are retained.
+validated. The report retains the selected matrices and equation checks.
 
 `induced=true` computes their cohomology maps. Alternatively, `induced_maps=(a,b)`
 supplies maps to be checked against that same computation in the owner's chosen
@@ -371,7 +365,7 @@ function _visual_spec(H::ModuleComplexes.ModuleCochainHomotopy, kind::Symbol;
     h, hnext = _cochain_stalk(H, t, q), _cochain_stalk(H, t + 1, q)
     DC, DDprev = _cochain_differential_stalk(C, t, q), _cochain_differential_stalk(D, t - 1, q)
     left, right = F - G, DDprev * h + hnext * DC
-    equation = _algebra_equation(field, left, right)
+    equation = _algebra_equation(left, right)
     panels = VisualizationSpec[
         _algebra_matrix_panel(F, "First lift f^$t", field, matrix_limit; source="C^$t", target="D^$t"),
         _algebra_matrix_panel(G, "Second lift g^$t", field, matrix_limit; source="C^$t", target="D^$t"),
@@ -387,12 +381,12 @@ function _visual_spec(H::ModuleComplexes.ModuleCochainHomotopy, kind::Symbol;
         actual = (ModuleComplexes.induced_map_on_cohomology_modules(f, t),
                   ModuleComplexes.induced_map_on_cohomology_modules(g, t))
         if induced_maps !== nothing
-            all(_comparison_same_morphism(field, induced_maps[i], actual[i]) for i in 1:2) ||
+            all(_comparison_same_morphism(induced_maps[i], actual[i]) for i in 1:2) ||
                 throw(ArgumentError("Supplied induced maps do not match the actual maps in the owner's cohomology coordinates."))
         end
         maps = induced_maps === nothing ? actual : induced_maps
         A, B = copy(Modules.component(maps[1], q)), copy(Modules.component(maps[2], q))
-        induced_equality = _algebra_equation(field, A, B)
+        induced_equality = _algebra_equation(A, B)
         push!(panels, _algebra_matrix_panel(A, "H^$t(f)", field, matrix_limit;
             source="H^$t(C)", target="H^$t(D)"))
         push!(panels, _algebra_matrix_panel(B, "H^$t(g)", field, matrix_limit;
@@ -459,19 +453,7 @@ function _resolution_coefficient_map(dom, cod, dom_generators, cod_generators, A
         push!(components, Matrix(A[rows, cols]))
     end
     f = Modules.PMorphism(dom, cod, components)
-    # Public validators give useful structural diagnostics. Numerical identities
-    # are also checked with the declared field tolerances rather than symbolic ==.
-    report = Modules.check_morphism(f)
-    if !(dom.field isa CoreModules.RealField)
-        _comparison_checked_report(report, label)
-    else
-        for (u, v) in FiniteFringe.cover_edges(Q)
-            lhs = Modules.structure_map(cod; source=u, target=v) * Modules.component(f, u)
-            rhs = Modules.component(f, v) * Modules.structure_map(dom; source=u, target=v)
-            _algebra_equation(dom.field, lhs, rhs).valid ||
-                throw(ArgumentError("$label fails naturality on the cover $u \u2192 $v."))
-        end
-    end
+    _comparison_checked_report(Modules.check_morphism(f), label)
     return f
 end
 
@@ -512,16 +494,15 @@ function _resolution_validate_lift(res, target, f, coefficients, name)
                                         coefficients[k], "$name degree $(k-1)") for k in eachindex(coefficients)]
     aug_source, aug_target = DerivedFunctors.augmentation_map(res), DerivedFunctors.augmentation_map(target)
     ds, dt = DerivedFunctors.resolution_differentials(res), DerivedFunctors.resolution_differentials(target)
-    field = f.dom.field
     checks = NamedTuple[]
     for q in 1:nvertices(f.dom.Q)
         lhs = Modules.component(aug_target, q) * Modules.component(maps[1], q)
         rhs = Modules.component(f, q) * Modules.component(aug_source, q)
-        push!(checks, (; degree=0, vertex=q, kind=:augmentation, equation=_algebra_equation(field, lhs, rhs)))
+        push!(checks, (; degree=0, vertex=q, kind=:augmentation, equation=_algebra_equation(lhs, rhs)))
         for k in 2:length(maps)
             lhs = Modules.component(dt[k-1], q) * Modules.component(maps[k], q)
             rhs = Modules.component(maps[k-1], q) * Modules.component(ds[k-1], q)
-            push!(checks, (; degree=k-1, vertex=q, kind=:chain_map, equation=_algebra_equation(field, lhs, rhs)))
+            push!(checks, (; degree=k-1, vertex=q, kind=:chain_map, equation=_algebra_equation(lhs, rhs)))
         end
     end
     all(x -> x.equation.valid, checks) || throw(ArgumentError("$name fails an augmented-chain-map equation."))
@@ -568,9 +549,7 @@ function _resolution_lift_spec(res::DerivedFunctors.ProjectiveResolution;
                 throw(ArgumentError("A supplied augmentation is not pointwise surjective; it cannot identify the displayed underlying module map."))
         end
     end
-    if !(field isa CoreModules.RealField)
-        _comparison_checked_report(validation.morphism, "Underlying module morphism")
-    end
+    _comparison_checked_report(validation.morphism, "Underlying module morphism")
     maps, checks = _resolution_validate_lift(res, target, f, lift, "First lift")
     second_maps, second_checks = comparison_lift === nothing ? (nothing, nothing) :
         _resolution_validate_lift(res, target, f, comparison_lift, "Second lift")
@@ -590,7 +569,7 @@ function _resolution_lift_spec(res::DerivedFunctors.ProjectiveResolution;
             k <= length(dt) && (right += Modules.component(dt[k], q) * Modules.component(witness_maps[k], q))
             k > 1 && (right += Modules.component(witness_maps[k-1], q) * Modules.component(ds[k-1], q))
             push!(witness_checks, (; degree=k-1, vertex=q,
-                equation=_algebra_equation(field, left, right), left=copy(left), right=copy(right)))
+                equation=_algebra_equation(left, right), left=copy(left), right=copy(right)))
         end
         all(x -> x.equation.valid, witness_checks) || throw(ArgumentError("The supplied resolution homotopy fails f-g=d h+h d."))
     end

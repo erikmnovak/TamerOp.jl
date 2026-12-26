@@ -6,7 +6,7 @@ Owner module for coefficient-field-aware linear algebra in TamerOp.
 
 Scope:
 - backend routing and threshold state,
-- exact and floating-point kernels,
+- exact rational and prime field kernels,
 - sparse elimination utilities,
 - public rank/nullspace/solve APIs.
 
@@ -21,7 +21,7 @@ Implementation is split across private include files in `src/field_linalg/`.
 # - `backend_routing.jl` owns backend choice, conversion, and routing helpers.
 # - `qq_engine.jl` owns exact rational dense/sparse kernels, modular fallbacks,
 #   and QQ-specific solve/rank/nullspace implementations.
-# - `nonqq_engines.jl` owns F2/F3/Fp/RealField kernels and their solve/rref
+# - `nonqq_engines.jl` owns F2/F3/Fp kernels and their solve/rref
 #   variants.
 # - `sparse_rref.jl` owns shared sparse elimination primitives used by both QQ
 #   and non-QQ engines.
@@ -36,7 +36,7 @@ using TOML
 using Dates
 using Statistics
 
-using ..CoreModules: AbstractCoeffField, QQField, PrimeField, RealField, FpElem,
+using ..CoreModules: AbstractCoeffField, QQField, PrimeField, FpElem,
                      BackendMatrix, coeff_type, eye, QQ,
                      _unwrap_backend_matrix, _backend_kind, _backend_payload,
                      _set_backend_payload!
@@ -55,6 +55,5 @@ _register_runtime_cache!(:nemo_rational_factors, _NEMO_FULLCOLUMN_FACTOR_CACHE_Q
 _register_runtime_cache!(:nemo_prime_factors, _NEMO_FULLCOLUMN_FACTOR_CACHE_FP; retention=:weak_matrix)
 _register_runtime_cache!(:f2_factors, _F2_FULLCOLUMN_FACTOR_CACHE; retention=:weak_matrix)
 _register_runtime_cache!(:f3_factors, _F3_FULLCOLUMN_FACTOR_CACHE; retention=:weak_matrix)
-_register_runtime_cache!(:floating_sparse_factors, _FLOAT_SPARSE_FACTOR_CACHE; retention=:bounded)
 
 end # module FieldLinAlg

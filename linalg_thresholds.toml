@@ -31,7 +31,6 @@ qq_nemo_sparse_solve_threshold_square_high = 31
 fp_nemo_rank_threshold = 4096
 qq_nemo_solve_threshold_tall = 18817
 qq_nemo_nullspace_threshold_tall = 512
-float_nullspace_svd_threshold = 180000
 qq_modular_nullspace_threshold_wide = 512
 rankqq_restricted_words_nemo_threshold = 16
 qq_nemo_sparse_solve_threshold_tall_low = 47

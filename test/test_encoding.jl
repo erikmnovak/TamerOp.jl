@@ -650,36 +650,34 @@ end
     # -------------------------------------------------------------------------
     # Derived functors vanish for collapse with terminal/initial objects
     # -------------------------------------------------------------------------
-    if !(field isa CM.RealField)
-        Lmods = TO.derived_pushforward_left(pi, M, OPT.DerivedFunctorOptions(maxdeg=2))
-        Rmods = TO.derived_pushforward_right(pi, M, OPT.DerivedFunctorOptions(maxdeg=2))
+    Lmods = TO.derived_pushforward_left(pi, M, OPT.DerivedFunctorOptions(maxdeg=2))
+    Rmods = TO.derived_pushforward_right(pi, M, OPT.DerivedFunctorOptions(maxdeg=2))
 
-        @test Lmods[1].dims == Lan.dims
-        @test Lmods[2].dims == [0]
-        @test Lmods[3].dims == [0]
+    @test Lmods[1].dims == Lan.dims
+    @test Lmods[2].dims == [0]
+    @test Lmods[3].dims == [0]
 
-        @test Rmods[1].dims == Ran.dims
-        @test Rmods[2].dims == [0]
-        @test Rmods[3].dims == [0]
+    @test Rmods[1].dims == Ran.dims
+    @test Rmods[2].dims == [0]
+    @test Rmods[3].dims == [0]
 
-        # Workflow's curated root bindings preserve native module/morphism
-        # calls, positional and keyword options, and owner cache keywords.
-        opts0 = OPT.DerivedFunctorOptions(maxdeg=0)
-        sc = CM.SessionCache()
-        for (root_op, owner_op, expected) in
-            ((TO.derived_pushforward_left, TO.ChangeOfPosets.derived_pushforward_left, f2),
-             (TO.derived_pushforward_right, TO.ChangeOfPosets.derived_pushforward_right, reshape(f1, 1, 1)))
-            pushed = only(root_op(pi, M; opts=opts0, threads=false, session_cache=sc))
-            owner = only(owner_op(pi, M, opts0; threads=false, session_cache=sc))
-            @test pushed.dims == [size(expected, 1)]
-            @test pushed.dims == owner.dims
-            keyword_map = only(root_op(pi, f; opts=opts0, threads=false, session_cache=sc))
-            positional_map = only(root_op(pi, f, opts0; threads=false, session_cache=sc))
-            owner_map = only(owner_op(pi, f, opts0; threads=false, session_cache=sc))
-            @test Matrix(keyword_map.comps[1]) == expected
-            @test Matrix(positional_map.comps[1]) == expected
-            @test Matrix(owner_map.comps[1]) == expected
-        end
+    # Workflow's curated root bindings preserve native module/morphism
+    # calls, positional and keyword options, and owner cache keywords.
+    opts0 = OPT.DerivedFunctorOptions(maxdeg=0)
+    sc = CM.SessionCache()
+    for (root_op, owner_op, expected) in
+        ((TO.derived_pushforward_left, TO.ChangeOfPosets.derived_pushforward_left, f2),
+         (TO.derived_pushforward_right, TO.ChangeOfPosets.derived_pushforward_right, reshape(f1, 1, 1)))
+        pushed = only(root_op(pi, M; opts=opts0, threads=false, session_cache=sc))
+        owner = only(owner_op(pi, M, opts0; threads=false, session_cache=sc))
+        @test pushed.dims == [size(expected, 1)]
+        @test pushed.dims == owner.dims
+        keyword_map = only(root_op(pi, f; opts=opts0, threads=false, session_cache=sc))
+        positional_map = only(root_op(pi, f, opts0; threads=false, session_cache=sc))
+        owner_map = only(owner_op(pi, f, opts0; threads=false, session_cache=sc))
+        @test Matrix(keyword_map.comps[1]) == expected
+        @test Matrix(positional_map.comps[1]) == expected
+        @test Matrix(owner_map.comps[1]) == expected
     end
 
 end
@@ -730,77 +728,73 @@ end
     @test Matrix(Rf_s.comps[2]) == Matrix(Rf_t.comps[2])
 
     # Derived functors parity on collapse (uses resolutions internally).
-    if !(field isa CM.RealField)
-        df = OPT.DerivedFunctorOptions(maxdeg=1)
-        Ls = TO.derived_pushforward_left(pi, M, df; threads=false)
-        Lt = TO.derived_pushforward_left(pi, M, df; threads=true)
-        @test [L.dims for L in Ls] == [L.dims for L in Lt]
+    df = OPT.DerivedFunctorOptions(maxdeg=1)
+    Ls = TO.derived_pushforward_left(pi, M, df; threads=false)
+    Lt = TO.derived_pushforward_left(pi, M, df; threads=true)
+    @test [L.dims for L in Ls] == [L.dims for L in Lt]
 
-        Rs = TO.derived_pushforward_right(pi, M, df; threads=false)
-        Rt = TO.derived_pushforward_right(pi, M, df; threads=true)
-        @test [R.dims for R in Rs] == [R.dims for R in Rt]
+    Rs = TO.derived_pushforward_right(pi, M, df; threads=false)
+    Rt = TO.derived_pushforward_right(pi, M, df; threads=true)
+    @test [R.dims for R in Rs] == [R.dims for R in Rt]
+end
+
+@testset "ChangeOfPosets right-Kan selector fast path parity" begin
+Qtri = triangle_boundary_poset()
+Ppt = chain_poset(1)
+pi = EN.EncodingMap(Qtri, Ppt, fill(1, Qtri.n))
+
+dims = ones(Int, Qtri.n)
+edge_maps = Dict{Tuple{Int,Int}, SparseMatrixCSC{K,Int}}()
+for (a,b) in FF.cover_edges(Qtri)
+    edge_maps[(a,b)] = sparse(fill(c(1), 1, 1))
+end
+M = MD.PModule{K}(Qtri, dims, edge_maps)
+f = MD.PMorphism(M, M, [fill(c(2), 1, 1) for _ in 1:Qtri.n])
+
+function _same_module(A::MD.PModule, B::MD.PModule)
+    @test A.dims == B.dims
+    for (u, v) in FF.cover_edges(A.Q)
+        @test Matrix(A.edge_maps[u, v]) == Matrix(B.edge_maps[u, v])
     end
 end
 
-if !(field isa CM.RealField)
-@testset "ChangeOfPosets right-Kan selector fast path parity" begin
-    Qtri = triangle_boundary_poset()
-    Ppt = chain_poset(1)
-    pi = EN.EncodingMap(Qtri, Ppt, fill(1, Qtri.n))
-
-    dims = ones(Int, Qtri.n)
-    edge_maps = Dict{Tuple{Int,Int}, SparseMatrixCSC{K,Int}}()
-    for (a,b) in FF.cover_edges(Qtri)
-        edge_maps[(a,b)] = sparse(fill(c(1), 1, 1))
+function _same_morphism(g::MD.PMorphism, h::MD.PMorphism)
+    @test g.dom.dims == h.dom.dims
+    @test g.cod.dims == h.cod.dims
+    for u in eachindex(g.comps)
+        @test Matrix(g.comps[u]) == Matrix(h.comps[u])
     end
-    M = MD.PModule{K}(Qtri, dims, edge_maps)
-    f = MD.PMorphism(M, M, [fill(c(2), 1, 1) for _ in 1:Qtri.n])
+end
 
-    function _same_module(A::MD.PModule, B::MD.PModule)
-        @test A.dims == B.dims
-        for (u, v) in FF.cover_edges(A.Q)
-            @test Matrix(A.edge_maps[u, v]) == Matrix(B.edge_maps[u, v])
-        end
-    end
+old_min_vars = TO.ChangeOfPosets._CHANGE_OF_POSETS_RIGHT_KAN_SELECTOR_MIN_VARIABLES[]
+old_right_blocks = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_ACTIVE_BLOCKS[]
+old_selector = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_SELECTOR_FASTPATH[]
+old_summary = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_QQ_SUMMARY_SELECTOR[]
+old_direct_csc = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_DIRECT_CSC[]
+try
+    TO.ChangeOfPosets._CHANGE_OF_POSETS_RIGHT_KAN_SELECTOR_MIN_VARIABLES[] = 0
+    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_ACTIVE_BLOCKS[] = false
+    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_SELECTOR_FASTPATH[] = false
+    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_QQ_SUMMARY_SELECTOR[] = false
+    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_DIRECT_CSC[] = false
+    Rmod_fallback = TO.pushforward_right(pi, M; threads=false)
+    Rmor_fallback = TO.pushforward_right(pi, f; threads=false)
 
-    function _same_morphism(g::MD.PMorphism, h::MD.PMorphism)
-        @test g.dom.dims == h.dom.dims
-        @test g.cod.dims == h.cod.dims
-        for u in eachindex(g.comps)
-            @test Matrix(g.comps[u]) == Matrix(h.comps[u])
-        end
-    end
+    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_SELECTOR_FASTPATH[] = true
+    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_QQ_SUMMARY_SELECTOR[] = true
+    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_DIRECT_CSC[] = true
+    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_ACTIVE_BLOCKS[] = true
+    Rmod_fast = TO.pushforward_right(pi, M; threads=false)
+    Rmor_fast = TO.pushforward_right(pi, f; threads=false)
 
-    old_min_vars = TO.ChangeOfPosets._CHANGE_OF_POSETS_RIGHT_KAN_SELECTOR_MIN_VARIABLES[]
-    old_right_blocks = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_ACTIVE_BLOCKS[]
-    old_selector = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_SELECTOR_FASTPATH[]
-    old_summary = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_QQ_SUMMARY_SELECTOR[]
-    old_direct_csc = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_DIRECT_CSC[]
-    try
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_RIGHT_KAN_SELECTOR_MIN_VARIABLES[] = 0
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_ACTIVE_BLOCKS[] = false
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_SELECTOR_FASTPATH[] = false
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_QQ_SUMMARY_SELECTOR[] = false
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_DIRECT_CSC[] = false
-        Rmod_fallback = TO.pushforward_right(pi, M; threads=false)
-        Rmor_fallback = TO.pushforward_right(pi, f; threads=false)
-
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_SELECTOR_FASTPATH[] = true
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_QQ_SUMMARY_SELECTOR[] = true
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_DIRECT_CSC[] = true
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_ACTIVE_BLOCKS[] = true
-        Rmod_fast = TO.pushforward_right(pi, M; threads=false)
-        Rmor_fast = TO.pushforward_right(pi, f; threads=false)
-
-        _same_module(Rmod_fallback, Rmod_fast)
-        _same_morphism(Rmor_fallback, Rmor_fast)
-    finally
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_RIGHT_KAN_SELECTOR_MIN_VARIABLES[] = old_min_vars
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_ACTIVE_BLOCKS[] = old_right_blocks
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_SELECTOR_FASTPATH[] = old_selector
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_QQ_SUMMARY_SELECTOR[] = old_summary
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_DIRECT_CSC[] = old_direct_csc
-    end
+    _same_module(Rmod_fallback, Rmod_fast)
+    _same_morphism(Rmor_fallback, Rmor_fast)
+finally
+    TO.ChangeOfPosets._CHANGE_OF_POSETS_RIGHT_KAN_SELECTOR_MIN_VARIABLES[] = old_min_vars
+    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_ACTIVE_BLOCKS[] = old_right_blocks
+    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_SELECTOR_FASTPATH[] = old_selector
+    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_QQ_SUMMARY_SELECTOR[] = old_summary
+    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_DIRECT_CSC[] = old_direct_csc
 end
 end
 
@@ -1642,7 +1636,7 @@ end
     inv2(A) = [A[2, 2] -A[1, 2]; -A[2, 1] A[1, 1]] / (A[1, 1] * A[2, 2] - A[1, 2] * A[2, 1])
     for field in FIELDS_FULL
         K = CM.coeff_type(field)
-        equal(A, B) = field isa CM.RealField ? isapprox(A, B; atol=2e-9, rtol=2e-9) : A == B
+        equal(A, B) = A == B
         G = [CM.coerce.(Ref(field), A) for A in integral_bases]
         Gi = inv2.(G)
         M = MD.PModule{K}(P, fill(2, 4), Dict((u, v) => G[v] * Gi[u] for (u, v) in FF.cover_edges(P)); field=field)
@@ -1652,7 +1646,6 @@ end
         g = MD.PMorphism(M, M, [G[q] * B * Gi[q] for q in 1:4])
         @test MD.check_morphism(f).valid && MD.check_morphism(g).valid
         @test A * B != B * A
-        field isa CM.RealField && continue
         enc = RES.EncodingResult(P, M, pi)
         mktempdir() do dir
             path = joinpath(dir, "encoding.fenc")
@@ -1727,7 +1720,7 @@ end
     pi = EC.GridEncodingMap(P, P.coords)
     for field in FIELDS_FULL
         K = CM.coeff_type(field)
-        equal(A, B) = field isa CM.RealField ? isapprox(A, B; atol=2e-9, rtol=2e-9) : A == B
+        equal(A, B) = A == B
         G = K[1 1; 1 2]
         Gi = K[2 -1; -1 1]
         M = MD.PModule{K}(P, [1, 2, 1, 0], Dict(
@@ -1737,7 +1730,6 @@ end
         f = MD.PMorphism(M, M, [ones(K, 1, 1), G * K[1 0; 0 2] * Gi,
                                       fill(CM.coerce(field, 2), 1, 1), zeros(K, 0, 0)])
         @test MD.check_morphism(f).valid
-        field isa CM.RealField && continue
         mktemp() do path, io
             close(io)
             SER.write_fenc(path, RES.EncodingResult(P, M, pi))
@@ -1825,7 +1817,7 @@ end
 
 with_fields(FIELDS_FULL) do field
     K = CM.coeff_type(field)
-    a71_equal(A, B) = field isa CM.RealField ? isapprox(A, B; atol=1e-9, rtol=1e-9) : A == B
+    a71_equal(A, B) = A == B
 
     @testset "A71 finite joint encoding and factorization maps" begin
         CO = TO.ChangeOfPosets
@@ -2118,7 +2110,7 @@ with_fields(FIELDS_FULL) do field
         @test MD.check_morphism(f).valid
         # Colim(M)=k+k, Colim(C)=k, and the induced map is the fold [1 1].
         # Express its two columns using canonical comparison maps, so this
-        # oracle is independent of the chosen quotient basis (also for RealField).
+        # oracle is independent of the chosen quotient basis.
         lan_f = CO.pushforward_left(pi, f; threads=false)
         eta_M = CO.kan_unit(pi, M; threads=false)
         eps_V = CO.kan_counit(pi, V; threads=false)
@@ -2171,7 +2163,7 @@ with_fields(FIELDS_FULL) do field
                 @test target_groups[index].dims == [2]
                 coordinates = hcat(inclusion1[index].comps[1], inclusion2[index].comps[1])
                 determinant = coordinates[1, 1] * coordinates[2, 2] - coordinates[1, 2] * coordinates[2, 1]
-                @test field isa CM.RealField ? abs(determinant) > 1e-9 : !iszero(determinant)
+                @test !iszero(determinant)
                 @test a71_equal(inducedA[index].comps[1] * coordinates, coordinates * A)
                 @test a71_equal(inducedB[index].comps[1] * coordinates, coordinates * B)
                 @test a71_equal(inducedBA[index].comps[1] * coordinates, coordinates * B * A)
@@ -2353,9 +2345,9 @@ end
 
 @testset "A32 Kan universal-map oracles" begin
     owner = TamerOp.ChangeOfPosets
-    with_fields((CM.QQField(), CM.F2(), CM.F3(), CM.Fp(101), CM.RealField(Float64))) do field
+    with_fields((CM.QQField(), CM.F2(), CM.F3(), CM.Fp(101))) do field
         K = CM.coeff_type(field)
-        eq(A, B) = field isa CM.RealField ? isapprox(Matrix(A), Matrix(B); atol=1e-8, rtol=1e-8) : A == B
+        eq(A, B) = A == B
         # A cycle face poset and a separate component. The target includes an
         # empty lower fiber and nontrivial inclusions of disconnected fibers.
         order = Matrix{Bool}(I, 7, 7)

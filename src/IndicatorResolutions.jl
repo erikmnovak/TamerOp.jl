@@ -19,7 +19,7 @@ using ..FiniteFringe
 using ..IndicatorTypes: UpsetPresentation, DownsetCopresentation,
                         check_upset_presentation, check_downset_copresentation
 import ..IndicatorTypes: presentation_matrix
-using ..CoreModules: _foreach_workchunk, AbstractCoeffField, QQField, PrimeField, RealField,
+using ..CoreModules: _foreach_workchunk, AbstractCoeffField, QQField, PrimeField,
                      ResolutionCache, ResolutionKey3, _resolution_key3,
                      IndicatorResolutionPayload, coeff_type, eye, field_from_eltype
 using ..FieldLinAlg
@@ -132,21 +132,15 @@ const _INDICATOR_INCREMENTAL_LINALG_MIN_MAPS_QQ = 6
 const _INDICATOR_INCREMENTAL_LINALG_MIN_ENTRIES_QQ = 8_192
 const _INDICATOR_INCREMENTAL_LINALG_MIN_MAPS_PRIME = 8
 const _INDICATOR_INCREMENTAL_LINALG_MIN_ENTRIES_PRIME = 16_384
-const _INDICATOR_INCREMENTAL_LINALG_MIN_MAPS_REAL = 8
-const _INDICATOR_INCREMENTAL_LINALG_MIN_ENTRIES_REAL = 12_288
 
 const _INDICATOR_INCREMENTAL_VERTEX_CACHE_MIN_VERTICES_QQ = 128
 const _INDICATOR_INCREMENTAL_VERTEX_CACHE_MIN_TOTAL_DIMS_QQ = 384
 const _INDICATOR_INCREMENTAL_VERTEX_CACHE_MIN_VERTICES_PRIME = 160
 const _INDICATOR_INCREMENTAL_VERTEX_CACHE_MIN_TOTAL_DIMS_PRIME = 640
-const _INDICATOR_INCREMENTAL_VERTEX_CACHE_MIN_VERTICES_REAL = 160
-const _INDICATOR_INCREMENTAL_VERTEX_CACHE_MIN_TOTAL_DIMS_REAL = 512
 const _INDICATOR_DOWNSET_INCREMENTAL_LINALG_MIN_MAPS_QQ = 16
 const _INDICATOR_DOWNSET_INCREMENTAL_LINALG_MIN_ENTRIES_QQ = 49_152
 const _INDICATOR_DOWNSET_INCREMENTAL_LINALG_MIN_MAPS_PRIME = 14
 const _INDICATOR_DOWNSET_INCREMENTAL_LINALG_MIN_ENTRIES_PRIME = 40_960
-const _INDICATOR_DOWNSET_INCREMENTAL_LINALG_MIN_MAPS_REAL = 12
-const _INDICATOR_DOWNSET_INCREMENTAL_LINALG_MIN_ENTRIES_REAL = 32_768
 
 const _IncrementalVertexCacheEntry{K} = AbelianCategories._VertexIncrementalCacheEntry{K}
 
@@ -291,8 +285,6 @@ end
         return _INDICATOR_INCREMENTAL_LINALG_MIN_MAPS_QQ, _INDICATOR_INCREMENTAL_LINALG_MIN_ENTRIES_QQ
     elseif field isa PrimeField
         return _INDICATOR_INCREMENTAL_LINALG_MIN_MAPS_PRIME, _INDICATOR_INCREMENTAL_LINALG_MIN_ENTRIES_PRIME
-    elseif field isa RealField
-        return _INDICATOR_INCREMENTAL_LINALG_MIN_MAPS_REAL, _INDICATOR_INCREMENTAL_LINALG_MIN_ENTRIES_REAL
     end
     return maps, entries
 end
@@ -310,9 +302,6 @@ end
     elseif field isa PrimeField
         return _INDICATOR_DOWNSET_INCREMENTAL_LINALG_MIN_MAPS_PRIME,
                _INDICATOR_DOWNSET_INCREMENTAL_LINALG_MIN_ENTRIES_PRIME
-    elseif field isa RealField
-        return _INDICATOR_DOWNSET_INCREMENTAL_LINALG_MIN_MAPS_REAL,
-               _INDICATOR_DOWNSET_INCREMENTAL_LINALG_MIN_ENTRIES_REAL
     end
     return maps, entries
 end
@@ -334,9 +323,6 @@ end
     elseif field isa PrimeField
         return _INDICATOR_INCREMENTAL_VERTEX_CACHE_MIN_VERTICES_PRIME,
                _INDICATOR_INCREMENTAL_VERTEX_CACHE_MIN_TOTAL_DIMS_PRIME
-    elseif field isa RealField
-        return _INDICATOR_INCREMENTAL_VERTEX_CACHE_MIN_VERTICES_REAL,
-               _INDICATOR_INCREMENTAL_VERTEX_CACHE_MIN_TOTAL_DIMS_REAL
     end
     return min_vertices, min_total_dims
 end
@@ -1397,7 +1383,6 @@ end
 
 @inline _indicator_resolution_field_label(::QQField) = "QQ"
 @inline _indicator_resolution_field_label(field::PrimeField) = "Fp($(field.p))"
-@inline _indicator_resolution_field_label(field::RealField{T}) where {T<:AbstractFloat} = "RealField($(T))"
 @inline _indicator_resolution_field_label(field::AbstractCoeffField) = string(nameof(typeof(field)))
 
 @inline generator_vertices(gens::ProjectiveGenerators) = gens.plan.active_birth_vertices
@@ -2762,21 +2747,7 @@ end
     beta <= 0 && return Int[]
 
     A = Matrix{K}(undef, d, r + d)
-    if r > 0
-        prefix = @view A[:, 1:r]
-        if field isa RealField
-            # Img is already an accepted independent basis. Appending I must
-            # not erase that span merely because Img has small coordinate
-            # scale. Use its thin orthonormal basis for complement selection.
-            fill!(prefix, zero(K))
-            @inbounds for j in 1:r
-                prefix[j, j] = one(K)
-            end
-            lmul!(qr(Matrix(Img)).Q, prefix)
-        else
-            prefix .= Img
-        end
-    end
+    @views A[:, 1:r] .= Img
     @views fill!(A[:, (r + 1):(r + d)], zero(K))
     @inbounds for j in 1:d
         A[j, r + j] = one(K)
@@ -2811,8 +2782,6 @@ end
 
 id_morphism(H::FiniteFringe.FringeModule{K}) where {K} =
     id_morphism(pmodule_from_fringe(H))
-
-@inline _is_exact_field(field::AbstractCoeffField) = !(field isa RealField)
 
 @inline function _indicator_use_threads(
     requested::Bool,
@@ -2897,14 +2866,6 @@ end
     finally
         Base.unlock(cache.lock)
     end
-end
-
-function _is_zero_matrix(field::AbstractCoeffField, M)
-    if field isa RealField
-        tol = field.atol + field.rtol * opnorm(M, 1)
-        return norm(M) <= tol
-    end
-    return nnz(M) == 0
 end
 
 function _rank_restricted_field(field::AbstractCoeffField, A, rows, cols)
@@ -3793,10 +3754,6 @@ function _left_inverse_full_column(field::AbstractCoeffField, S::AbstractMatrix{
     if s == 0
         return zeros(K, 0, m)
     end
-    if field isa RealField
-        return A \ eye(field, m)
-    end
-
     Aug = hcat(A, eye(field, m))
     R, pivs_all = FieldLinAlg.rref(field, Aug)
     pivs = Int[]
@@ -5971,7 +5928,7 @@ function verify_upset_resolution(F::AbstractVector{<:UpsetPresentation{K}},
         for a in 1:(length(dF)-1)
             C = dF[a+1] * dF[a]
             dropzeros!(C)
-            if !_is_zero_matrix(field, C)
+            if !iszero(C)
                 error("Upset resolution: dF[$(a+1)]*dF[$a] != 0 (nnz=$(nnz(C)))")
             end
         end
@@ -6062,7 +6019,7 @@ function verify_downset_resolution(E::AbstractVector{<:DownsetCopresentation{K}}
         for b in 1:(length(dE)-1)
             C = dE[b+1] * dE[b]
             dropzeros!(C)
-            if !_is_zero_matrix(field, C)
+            if !iszero(C)
                 error("Downset resolution: dE[$(b+1)]*dE[$b] != 0 (nnz=$(nnz(C)))")
             end
         end

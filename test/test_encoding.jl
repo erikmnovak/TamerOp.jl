@@ -1496,7 +1496,7 @@ end
     P = chain_poset(3)
     dims = [1,1,1]
     edge_maps = Dict{Tuple{Int,Int}, Matrix{K}}()
-    for (u,v) in IR.cover_edges(P)
+    for (u,v) in FF.cover_edges(P)
         edge_maps[(u,v)] = K[1;;]
     end
 

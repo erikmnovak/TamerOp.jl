@@ -3156,59 +3156,16 @@ end
         L_generic = DI._lazy_cochain_complex_from_graded_complex(G, P, axes; field=CM.F2())
         M_generic = DI._cohomology_module_from_lazy(L_generic, 1)
 
-        @test M_fast.dims == M_generic.dims
+        # The circle appears with the edges. On this grid, the grade
+        # 1/2 lies between 9/19 and 10/19 and is placed at 9/19 (index 10).
+        expected = [Int(i >= 10) for i in eachindex(axes[1])]
+        @test M_fast.dims == M_generic.dims == expected
         for (u, v) in FF.cover_edges(M_fast.Q)
-            @test TamerOp.FieldLinAlg.rank(M_fast.edge_maps[u, v]) ==
-                  TamerOp.FieldLinAlg.rank(M_generic.edge_maps[u, v])
+            @test FL.rank(M_fast.edge_maps[u,v]) ==
+                  FL.rank(M_generic.edge_maps[u,v]) == expected[u]
         end
     finally
         DI._H1_KERNEL_FASTPATH[] = old_h1
-    end
-end
-
-@testset "Data pipeline: solve-check fast path parity (generic H1)" begin
-    n = 30
-    cells0 = collect(1:n)
-    cells1 = collect(1:n)
-    I = Int[]
-    J = Int[]
-    V = Int[]
-    sizehint!(I, 2n)
-    sizehint!(J, 2n)
-    sizehint!(V, 2n)
-    for e in 1:(n - 1)
-        push!(I, e); push!(J, e); push!(V, 1)
-        push!(I, e + 1); push!(J, e); push!(V, -1)
-    end
-    push!(I, 1); push!(J, n); push!(V, 1)
-    push!(I, n); push!(J, n); push!(V, -1)
-    B = sparse(I, J, V, n, n)
-    grades = [i <= n ? [0.0] : [0.5] for i in 1:(n + n)]
-    G = TamerOp.GradedComplex([cells0, cells1], [B], grades)
-    axes = (collect(range(0.0, stop=1.0, length=20)),)
-    P = DI.poset_from_axes(axes)
-
-    old_h1 = DI._H1_KERNEL_FASTPATH[]
-    old_solve = AC._FAST_SOLVE_NO_CHECK[]
-    try
-        DI._H1_KERNEL_FASTPATH[] = false
-
-        AC._FAST_SOLVE_NO_CHECK[] = true
-        L_fast = DI._lazy_cochain_complex_from_graded_complex(G, P, axes; field=CM.F2())
-        M_fast = DI._cohomology_module_from_lazy(L_fast, 1)
-
-        AC._FAST_SOLVE_NO_CHECK[] = false
-        L_base = DI._lazy_cochain_complex_from_graded_complex(G, P, axes; field=CM.F2())
-        M_base = DI._cohomology_module_from_lazy(L_base, 1)
-
-        @test M_fast.dims == M_base.dims
-        for (u, v) in FF.cover_edges(M_fast.Q)
-            @test FL.rank(M_fast.edge_maps[u, v]) ==
-                  FL.rank(M_base.edge_maps[u, v])
-        end
-    finally
-        DI._H1_KERNEL_FASTPATH[] = old_h1
-        AC._FAST_SOLVE_NO_CHECK[] = old_solve
     end
 end
 

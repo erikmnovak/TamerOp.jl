@@ -260,21 +260,41 @@ function CoverEdgeMapStore{K,MatT}(
         end
     end
 
-    # Outgoing storage holds references to the same matrices as maps_from_pred.
-    maps_to_succ = [Vector{MatT}(undef, length(succs[u])) for u in 1:n]
-    @inbounds for u in 1:n
-        su = succs[u]
-        mu = maps_to_succ[u]
-        slot = _pred_slots_of_succ(cc, u)
-        for j in eachindex(su)
-            v = su[j]
-            i = slot[j]
-            mu[j] = maps_from_pred[v][i]
+    return CoverEdgeMapStore{K,MatT}(cc, preds, succs, maps_from_pred; outgoing=false)
+end
+
+# Each cover map occurs in two adjacency lists. Build the missing index
+# from the slots in the cover cache so both lists refer to the same matrix.
+function CoverEdgeMapStore{K,MatT}(cc::CoverCache, preds, succs,
+                                    maps::Vector{Vector{MatT}}; outgoing::Bool) where {K,MatT}
+    neighbors, opposite = outgoing ? (succs, preds) : (preds, succs)
+    other = [Vector{MatT}(undef, length(vertices)) for vertices in opposite]
+    for u in eachindex(neighbors)
+        slots = outgoing ? _pred_slots_of_succ(cc, u) : _succ_slots_of_pred(cc, u)
+        for (i, v) in enumerate(neighbors[u])
+            other[v][slots[i]] = maps[u][i]
         end
     end
+    incoming_maps, outgoing_maps = outgoing ? (other, maps) : (maps, other)
+    return CoverEdgeMapStore{K,MatT}(preds, succs, incoming_maps, outgoing_maps, cc.nedges)
+end
 
-    nedges = sum(length, succs; init=0)
-    return CoverEdgeMapStore{K,MatT}(preds, succs, maps_from_pred, maps_to_succ, nedges)
+# Each worker owns a whole list, so no synchronization is needed.
+function _outgoing_cover_maps(build, ::Type{MatT}, succs; threaded::Bool=false) where {MatT}
+    maps = [Vector{MatT}(undef, length(vertices)) for vertices in succs]
+    function fill_edges!(u)
+        for (j, v) in enumerate(succs[u])
+            maps[u][j] = build(u, v, j)
+        end
+    end
+    if threaded
+        Threads.@threads for u in eachindex(succs)
+            fill_edges!(u)
+        end
+    else
+        foreach(fill_edges!, eachindex(succs))
+    end
+    return maps
 end
 
 function CoverEdgeMapStore{K,MatT}(
@@ -295,13 +315,12 @@ function CoverEdgeMapStore{K,MatT}(
         end
 
         n = nvertices(Q)
-        preds = [_preds(cc, v) for v in 1:n]
         if length(edge_maps.maps_from_pred) != n
             error("edge_maps store has wrong size (expected $n vertices)")
         end
 
         for v in 1:n
-            pv = preds[v]
+            pv = edge_maps.preds[v]
             mv = edge_maps.maps_from_pred[v]
             dv = dims[v]
             if length(mv) != length(pv)
@@ -661,6 +680,14 @@ function PModule{K}(Q::AbstractPoset, dims::Vector{Int}, store::CoverEdgeMapStor
     end
     checked = CoverEdgeMapStore{K,MatT}(Q, dims, store; cache=cc, check_sizes)
     return _pmodule_from_store(Q, dims, checked)
+end
+
+# Reuse validated neighbor lists. The PModule constructor checks the new sizes.
+function _module_from_cover_maps(M::PModule{K}, dims, maps::Vector{Vector{MatT}},
+                                 cc::CoverCache; outgoing::Bool) where {K,MatT}
+    store = M.edge_maps
+    edges = CoverEdgeMapStore{K,MatT}(cc, store.preds, store.succs, maps; outgoing)
+    return PModule{K}(M.Q, dims, edges; opts=ModuleOptions(cache=cc))
 end
 
 _edge_coefficient_type(::CoverEdgeMapStore{K}) where {K} = K
@@ -2638,66 +2665,30 @@ Best practices
   projections,
 - both modules must live on the same poset and use the same field.
 """
-function direct_sum(A::PModule{K,MatA}, B::PModule{K,MatB}) where {K,MatA,MatB}
-    Q = A.Q
-    n = nvertices(Q)
-    @assert B.Q === Q
-
-    dims = [A.dims[i] + B.dims[i] for i in 1:n]
-    OutMatT = _direct_sum_mat_type(K, A, B)
-
-    # Fast path: traverse cover edges via store-aligned succ lists and grab maps
-    # by index (no tuple allocation, no search).
-    cc = _get_cover_cache(Q)
-    if (all(A.edge_maps.succs[u] == _succs(cc, u) for u in 1:n) &&
-        all(A.edge_maps.preds[v] == _preds(cc, v) for v in 1:n) &&
-        all(B.edge_maps.succs[u] == _succs(cc, u) for u in 1:n) &&
-        all(B.edge_maps.preds[v] == _preds(cc, v) for v in 1:n))
-
-        preds = [_preds(cc, v) for v in 1:n]
-        succs = [_succs(cc, u) for u in 1:n]
-
-        maps_from_pred = [Vector{OutMatT}(undef, length(preds[v])) for v in 1:n]
-        maps_to_succ   = [Vector{OutMatT}(undef, length(succs[u])) for u in 1:n]
-
-        @inbounds for u in 1:n
-            su = succs[u]
-            pred_slots = _pred_slots_of_succ(cc, u)
-            Au = A.edge_maps.maps_to_succ[u]
-            Bu = B.edge_maps.maps_to_succ[u]
-            outu = maps_to_succ[u]
-
-            aU, bU = A.dims[u], B.dims[u]
-
-            for j in eachindex(su)
-                v = su[j]
-                aV, bV = A.dims[v], B.dims[v]
-
-                Muv = _direct_sum_edge_map(OutMatT, Au[j], Bu[j], aU, bU, aV, bV)
-
-                outu[j] = Muv
-                ip = pred_slots[j]
-                @inbounds maps_from_pred[v][ip] = Muv
-            end
-        end
-
-        store = CoverEdgeMapStore{K,OutMatT}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-        return PModule(Q, dims, store)
+function direct_sum(A::PModule{K}, B::PModule{K}) where {K}
+    A.Q === B.Q || throw(ArgumentError("direct_sum requires modules on the same poset"))
+    Out = _direct_sum_mat_type(K, A, B)
+    dims = A.dims + B.dims
+    maps = _outgoing_cover_maps(Out, A.edge_maps.succs) do u, v, i
+        left = A.edge_maps.maps_to_succ[u][i]
+        right = B.edge_maps.maps_to_succ[u][i]
+        _direct_sum_edge_map(Out, left, right, A.dims[u], B.dims[u], A.dims[v], B.dims[v])
     end
-
-    # Fallback (rare): use keyed access.
-    edge = Dict{Tuple{Int,Int}, OutMatT}()
-    sizehint!(edge, length(A.edge_maps))
-    for (u, v) in cover_edges(Q)
-        Au = A.edge_maps[u, v]
-        Bu = B.edge_maps[u, v]
-        aU, bU = A.dims[u], B.dims[u]
-        aV, bV = A.dims[v], B.dims[v]
-        edge[(u, v)] = _direct_sum_edge_map(OutMatT, Au, Bu, aU, bU, aV, bV)
-    end
-    return PModule{K}(Q, dims, edge)
+    return _module_from_cover_maps(A, dims, maps, _get_cover_cache(A.Q); outgoing=true)
 end
 
+# The summand M starts after offsets[v] coordinates inside S at vertex v.
+function _summand_map(S::PModule{K}, M::PModule{K}, offsets; projection::Bool) where {K}
+    dom, cod = projection ? (S, M) : (M, S)
+    comps = [zeros(K, m, n) for (m, n) in zip(cod.dims, dom.dims)]
+    for v in eachindex(comps)
+        block = projection ? transpose(comps[v]) : comps[v]
+        for j in 1:M.dims[v]
+            block[offsets[v]+j, j] = one(K)
+        end
+    end
+    return PMorphism(dom, cod, comps)
+end
 
 """
     direct_sum_with_maps(A,B) -> (S, iA, iB, pA, pB)
@@ -2706,48 +2697,13 @@ Direct sum together with canonical injections/projections.
 """
 function direct_sum_with_maps(A::PModule{K}, B::PModule{K}) where {K}
     S = direct_sum(A, B)
-    Q = A.Q
-    n = nvertices(Q)
-    @assert B.Q === Q
-
-    iA_comps = Vector{Matrix{K}}(undef, n)
-    iB_comps = Vector{Matrix{K}}(undef, n)
-    pA_comps = Vector{Matrix{K}}(undef, n)
-    pB_comps = Vector{Matrix{K}}(undef, n)
-
-    @inbounds for u in 1:n
-        a = A.dims[u]
-        b = B.dims[u]
-
-        iA = zeros(K, a + b, a)
-        iB = zeros(K, a + b, b)
-        pA = zeros(K, a, a + b)
-        pB = zeros(K, b, a + b)
-
-        for t in 1:a
-            iA[t, t] = one(K)
-            pA[t, t] = one(K)
-        end
-        for t in 1:b
-            iB[a + t, t] = one(K)
-            pB[t, a + t] = one(K)
-        end
-
-        iA_comps[u] = iA
-        iB_comps[u] = iB
-        pA_comps[u] = pA
-        pB_comps[u] = pB
-    end
-
-    iA = PMorphism(A, S, iA_comps)
-    iB = PMorphism(B, S, iB_comps)
-    pA = PMorphism(S, A, pA_comps)
-    pB = PMorphism(S, B, pB_comps)
+    start = zeros(Int, length(A.dims))
+    iA = _summand_map(S, A, start; projection=false)
+    iB = _summand_map(S, B, A.dims; projection=false)
+    pA = _summand_map(S, A, start; projection=true)
+    pB = _summand_map(S, B, A.dims; projection=true)
     return S, iA, iB, pA, pB
 end
-
-
-
 
 @inline function _scratch_pool_lookup!(current::Matrix{K},
                                        pool::Vector{Matrix{K}},

@@ -41,6 +41,31 @@ elements.
 element. An ordinary integer still gives a rational presentation by
 default. Pass `field` to choose how to interpret the scalar.
 
+### Abelian constructions
+
+`pushout(f, g)` takes the cokernel of the signed map into a direct sum.
+`pullback(f, g)` takes the kernel of the signed map out of a direct sum.
+Passing the same morphism twice can give different bases from earlier
+versions. The two comparison maps and both witnesses use those bases.
+
+`quotient(i)` now checks that `i` is injective, as
+`quotient_with_projection(i)` does. For a general morphism `f`, use
+`cokernel(f)` to divide its codomain by its image. A supplied cover
+cache must belong to the poset of the input module.
+
+### Resolutions and presentations
+
+Explicit and indicator resolutions now use the same sequence of covers
+or hulls. With `maxlen=0` they construct only the initial map. A positive
+limit counts differentials. Bounded explicit resolutions still pad with
+zero terms after termination. Indicator resolutions stop at the last
+nonzero term and retain the initial presentation even for the zero module.
+Negative limits now raise `ArgumentError`.
+
+The individual upset presentation and downset copresentation come from
+the first step of the corresponding resolution and retain the original
+fringe presentation.
+
 ### Spectral sequences and quotient coordinates
 
 `page_terms_dict` and `page_dims_dict` now include the same bidegrees by

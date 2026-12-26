@@ -81,7 +81,7 @@ import ..ModuleComplexes
 import ..FieldLinAlg
 using ..ModuleComplexes: ModuleCochainComplex, cohomology_module
 import ..AbelianCategories
-using ..AbelianCategories: kernel_with_inclusion, _cokernel_module, is_zero_morphism
+using ..AbelianCategories: kernel_with_inclusion, cokernel, is_zero_morphism
 
 using ..FlangeZn: Face, IndFlat, IndInj, Flange
 import ..Workflow: encode, fringe_presentation, flange_presentation, _specialized_betti_table, _normalize_encoding_output
@@ -5773,7 +5773,7 @@ end
 # The covariant H0 module is a cokernel of the edge boundary. Kernel of
 # the vertex coboundary would require contravariant restriction maps.
 function _cohomology_module_h0_lowdim_from_lazy(L::LazyModuleCochainComplex)
-    H, _ = _cokernel_module(_lazy_diff(L, -1))
+    H = cokernel(_lazy_diff(L, -1))
     return H
 end
 

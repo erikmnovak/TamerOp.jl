@@ -54,7 +54,7 @@ import ..IndicatorResolutions
 import ..AbelianCategories
 import ..ChainComplexes
 import ..Results: provenance, _result_payload_poset
-using ..AbelianCategories: kernel_with_inclusion, image_with_inclusion, _cokernel_module
+using ..AbelianCategories: kernel_with_inclusion, image_with_inclusion, cokernel_with_projection
 
 
 import ..ChainComplexes:
@@ -1453,27 +1453,9 @@ function cohomology_module_data(C::ModuleCochainComplex{K}, t::Int) where {K}
     end
     j = PMorphism(B,Z,jcomps)
 
-    H, q = _cokernel_module(j)
+    H, q = cokernel_with_projection(j)
 
     return (Z=Z, iZ=iZ, B=B, iB=iB, j=j, H=H, q=q)
-end
-
-# An exact cycle basis often contains an identity minor at its free rows.
-# Those rows read off coordinates without elimination or an inverse.
-function _cohomology_cycle_rows(Z)
-    m, n = size(Z)
-    row_columns = zeros(Int, m)
-    @inbounds for j in 1:n, i in 1:m
-        value = Z[i,j]
-        iszero(value) && continue
-        row_columns[i] = row_columns[i] == 0 && isone(value) ? j : -1
-    end
-    rows = zeros(Int, n)
-    @inbounds for i in 1:m
-        j = row_columns[i]
-        j > 0 && rows[j] == 0 && (rows[j] = i)
-    end
-    return all(!iszero, rows) ? rows : nothing
 end
 
 function _cohomology_cycle_coordinates(Z, rows, Y; check_rhs::Bool=false)
@@ -1483,9 +1465,8 @@ end
 
 function _cohomology_stalk(A::AbstractMatrix{K}, B::AbstractMatrix{K}, n::Int) where {K}
     n == 0 && return (Z=zeros(K,0,0), q=zeros(K,0,0), lift=zeros(K,0,0), rows=Int[])
-    Z = AbelianCategories._is_partial_permutation(B) ?
-        AbelianCategories._kernel_basis_partial_permutation(K,B) : FieldLinAlg.nullspace(B)
-    cycle_rows = _cohomology_cycle_rows(Z)
+    cycles = AbelianCategories._kernel_stalk(B)
+    Z, cycle_rows = cycles.basis, cycles.rows
     J = if cycle_rows === nothing
         boundaries = FieldLinAlg.colspace(A)
         _cohomology_cycle_coordinates(Z, cycle_rows, boundaries)
@@ -1495,11 +1476,8 @@ function _cohomology_stalk(A::AbstractMatrix{K}, B::AbstractMatrix{K}, n::Int) w
         # separate column-space elimination; dependent generators are valid.
         A[cycle_rows,:]
     end
-    q = AbelianCategories._is_partial_permutation(J) ?
-        AbelianCategories._cokernel_q_partial_permutation(K,J) :
-        Matrix{K}(transpose(FieldLinAlg.nullspace(
-            J isa SparseMatrixCSC ? copy(transpose(J)) : transpose(J))))
-    rows = _cohomology_cycle_rows(transpose(q))
+    quotient = AbelianCategories._cokernel_stalk(J)
+    q, rows = copy(transpose(quotient.basis)), quotient.rows
     lift = rows === nothing ? FieldLinAlg._matmul(Z,FieldLinAlg.right_inverse(q)) : Z[:,rows]
     return (Z=Z, q=q, lift=lift, rows=cycle_rows)
 end

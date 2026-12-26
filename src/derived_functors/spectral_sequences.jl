@@ -597,13 +597,12 @@ module SpectralSequences
         pg::ChainComplexes.SpectralPage{K}
     end
 
-    # Reindexing: term at (a,b) corresponds to underlying (-a,-b).
-    Base.getindex(P::TorSpectralPage, a::Int, b::Int) = P.pg[-a, -b]
-
-
-    # ---------------------------------------------------------------------------
-    # Term-level access for Tor spectral sequences (SubquotientData pages)
-    # ---------------------------------------------------------------------------
+    # Passing a tuple selects a bidegree. Two integers on the underlying
+    # page instead select a matrix entry, whose indices start at one.
+    _tor_bidegree(ab::Tuple{Int,Int}) = (-ab[1], -ab[2])
+    _tor_bidegree(::Nothing) = nothing
+    Base.getindex(P::TorSpectralPage, ab::Tuple{Int,Int}) = P.pg[_tor_bidegree(ab)]
+    Base.getindex(P::TorSpectralPage, a::Int, b::Int) = P[(a, b)]
 
     """
         TorSpectralTermsPage
@@ -616,12 +615,12 @@ module SpectralSequences
     terms (object-level access).
     """
     struct TorSpectralTermsPage{K} <: AbstractMatrix{ChainComplexes.SubquotientData{K}}
-        pg::ChainComplexes.SpectralTermsPage
+        pg::ChainComplexes.SpectralTermsPage{K}
     end
 
     Base.size(P::TorSpectralTermsPage) = size(P.pg)
     Base.getindex(P::TorSpectralTermsPage, i::Int, j::Int) = P.pg[i, j]
-    Base.getindex(P::TorSpectralTermsPage, ab::Tuple{Int,Int}) = P.pg[(-ab[1], -ab[2])]
+    Base.getindex(P::TorSpectralTermsPage, ab::Tuple{Int,Int}) = P.pg[_tor_bidegree(ab)]
 
     function ChainComplexes.E_r_terms(TSS::TorSpectralSequence{K}, r::Union{Int,Symbol}) where {K}
         return TorSpectralTermsPage{K}(ChainComplexes.E_r_terms(TSS.ss, r))
@@ -632,67 +631,39 @@ module SpectralSequences
     # Convenience: allow `page_terms(TSS, r)` in Tor indexing convention.
     ChainComplexes.page_terms(TSS::TorSpectralSequence, r::Union{Int,Symbol}) = ChainComplexes.E_r_terms(TSS, r)
 
-    function ChainComplexes.page_terms_dict(TSS::TorSpectralSequence{K}, r::Union{Int,Symbol}; nonzero_only::Bool=true) where {K}
-        base = ChainComplexes.page_terms_dict(TSS.ss, r; nonzero_only=nonzero_only)
-        out = Dict{Tuple{Int,Int}, ChainComplexes.SubquotientData{K}}()
-        for ((A, B), sq) in base
-            out[(-A, -B)] = sq
-        end
-        return out
+    function _tor_dictionary(entries::Dict{Tuple{Int,Int},T}) where {T}
+        return Dict{Tuple{Int,Int},T}(_tor_bidegree(ab) => value for (ab, value) in entries)
+    end
+
+    function ChainComplexes.page_terms_dict(TSS::TorSpectralSequence, r::Union{Int,Symbol}; nonzero_only::Bool=true)
+        return _tor_dictionary(ChainComplexes.page_terms_dict(TSS.ss, r; nonzero_only))
     end
 
     function ChainComplexes.page_dims_dict(TSS::TorSpectralSequence, r::Union{Int,Symbol}; nonzero_only::Bool=true)
-        base = ChainComplexes.page_dims_dict(TSS.ss, r; nonzero_only=nonzero_only)
-        out = Dict{Tuple{Int,Int}, Int}()
-        for ((A, B), d) in base
-            out[(-A, -B)] = d
-        end
-        return out
+        return _tor_dictionary(ChainComplexes.page_dims_dict(TSS.ss, r; nonzero_only))
     end
 
+    ChainComplexes.page(TSS::TorSpectralSequence, r::Union{Int,Symbol}) =
+        TorSpectralPage(ChainComplexes.page(TSS.ss, r))
+    ChainComplexes.E_r(TSS::TorSpectralSequence, r::Union{Int,Symbol}) = ChainComplexes.page(TSS, r)
 
+    ChainComplexes.term(TSS::TorSpectralSequence, r::Union{Int,Symbol}, ab::Tuple{Int,Int}) =
+        ChainComplexes.term(TSS.ss, r, _tor_bidegree(ab))
+    ChainComplexes.differential(TSS::TorSpectralSequence, r::Union{Int,Symbol}, ab::Tuple{Int,Int}) =
+        ChainComplexes.differential(TSS.ss, r, _tor_bidegree(ab))
 
-    # Extend the ChainComplexes spectral sequence API for the Tor wrapper.
-    function ChainComplexes.E_r(TSS::TorSpectralSequence{K}, r::Int) where {K}
-        return TorSpectralPage{K}(ChainComplexes.E_r(TSS.ss, r))
-    end
-
-    ChainComplexes.page(TSS::TorSpectralSequence{K}, r::Int) where {K} = ChainComplexes.E_r(TSS, r)
-
-    function ChainComplexes.term(TSS::TorSpectralSequence, r::Int, ab::Tuple{Int, Int})
-        a, b = ab
-        return ChainComplexes.term(TSS.ss, r, (-a, -b))
-    end
-
-    function ChainComplexes.differential(TSS::TorSpectralSequence, r::Int, ab::Tuple{Int, Int})
-        a, b = ab
-        return ChainComplexes.differential(TSS.ss, r, (-a, -b))
-    end
-
-    function ChainComplexes.dr_target(TSS::TorSpectralSequence, r::Int, ab::Tuple{Int, Int})
-        a, b = ab
-        target = ChainComplexes.dr_target(TSS.ss, r, (-a, -b))
-        return target === nothing ? nothing : (-target[1], -target[2])
-    end
-
-    function ChainComplexes.dr_source(TSS::TorSpectralSequence, r::Int, ab::Tuple{Int, Int})
-        a, b = ab
-        source = ChainComplexes.dr_source(TSS.ss, r, (-a, -b))
-        return source === nothing ? nothing : (-source[1], -source[2])
-    end
+    ChainComplexes.dr_target(TSS::TorSpectralSequence, r::Int, ab::Tuple{Int,Int}) =
+        _tor_bidegree(ChainComplexes.dr_target(TSS.ss, r, _tor_bidegree(ab)))
+    ChainComplexes.dr_source(TSS::TorSpectralSequence, r::Int, ab::Tuple{Int,Int}) =
+        _tor_bidegree(ChainComplexes.dr_source(TSS.ss, r, _tor_bidegree(ab)))
 
     ChainComplexes.convergence_report(TSS::TorSpectralSequence) = ChainComplexes.convergence_report(TSS.ss)
     ChainComplexes.convergence_page(TSS::TorSpectralSequence) = ChainComplexes.convergence_page(TSS.ss)
 
-    function ChainComplexes.edge_inclusion(TSS::TorSpectralSequence, ab::Tuple{Int, Int})
-        a, b = ab
-        return ChainComplexes.edge_inclusion(TSS.ss, (-a, -b))
-    end
-
-    function ChainComplexes.edge_projection(TSS::TorSpectralSequence, ab::Tuple{Int, Int})
-        a, b = ab
-        return ChainComplexes.edge_projection(TSS.ss, (-a, -b))
-    end
+    ChainComplexes.edge_inclusion(TSS::TorSpectralSequence, ab::Tuple{Int,Int}) =
+        ChainComplexes.edge_inclusion(TSS.ss, _tor_bidegree(ab))
+    ChainComplexes.edge_projection(TSS::TorSpectralSequence, ab::Tuple{Int,Int}) =
+        ChainComplexes.edge_projection(TSS.ss, _tor_bidegree(ab))
 
     function TorSpectralSequence(Rop::PModule{K}, L::PModule{K};
                                  maxlen=nothing, maxlenR=nothing, maxlenL=nothing, first=:vertical,

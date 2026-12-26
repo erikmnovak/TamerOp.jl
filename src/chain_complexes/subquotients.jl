@@ -16,7 +16,7 @@ struct _CheckedQuotientCoordPlan{K}
 end
 
 # Compute coordinates, representatives and membership equations independently.
-# For example, a rational projection does not need a full basis completion.
+# Projection does not require a full basis completion over any field.
 mutable struct _QuotientBasis{K}
     lock::ReentrantLock
     boundary::Union{Nothing,Matrix{K}}
@@ -25,7 +25,8 @@ mutable struct _QuotientBasis{K}
     representatives::Union{Nothing,Matrix{K}}
     projection::Union{Nothing,_QuotientProjection{K}}
     checked::Union{Nothing,_CheckedQuotientCoordPlan{K}}
-    factor::FieldLinAlg.FactorSlot{K}
+    # For callers explicitly solving in the completed basis (S.Bfull_factor).
+    completion_factor::FieldLinAlg.FactorSlot{K}
 end
 
 """
@@ -62,7 +63,7 @@ end
     name === :Zsolve_rows && return Z.rows
     name === :Zsolve_basis && return Z.block
     name === :Zsolve_factor && return Z.factor
-    name === :Bfull_factor && return getfield(S, :choice).factor
+    name === :Bfull_factor && return getfield(S, :choice).completion_factor
     return _coefficient_property(S, name, K)
 end
 
@@ -128,14 +129,9 @@ function subquotient_data(Zbasis::AbstractMatrix{K}, Bgens::AbstractMatrix{K}) w
     Z = _subspace(Zbasis)
     # Solving for generators also checks the rank of Z. The empty list
     # needs its own check, since it never enters a solver.
-    if size(Bgens, 2) == 0 && FieldLinAlg.rank(Z.basis) != size(Zbasis, 2)
-        throw(ArgumentError("subquotient_data: the numerator basis must have independent columns"))
-    end
-    return _subquotient_from_generators(Z, Bgens)
-end
-
-function _subquotient_from_generators(Z::_Subspace{K}, Bgens::AbstractMatrix{K}) where {K}
     if size(Bgens, 2) == 0
+        FieldLinAlg.rank(Z.basis) == size(Zbasis, 2) ||
+            throw(ArgumentError("subquotient_data: the numerator basis must have independent columns"))
         return _subquotient(Z, zeros(K, size(Z.basis, 1), 0), zeros(K, size(Z.basis, 2), 0))
     end
     coords = try
@@ -144,7 +140,10 @@ function _subquotient_from_generators(Z::_Subspace{K}, Bgens::AbstractMatrix{K})
         err isa ErrorException || rethrow()
         error("subquotient_data: expected denominator generators to lie in the span of the numerator basis")
     end
-    return _subquotient_from_coordinates(Z, coords)
+    # Z * coords == Bgens, so the pivot columns identify both bases.
+    # Check every input column above, including the ones discarded here.
+    basis, pivots = FieldLinAlg._colspace_with_pivots(coords)
+    return _subquotient(Z, _concrete_mat(Bgens[:, pivots]), basis)
 end
 
 function _zero_subquotient(::Type{K}, n::Int) where {K}

@@ -2780,7 +2780,7 @@ end
     @test CC.check_bicomplex(DC).valid
     @test CC.check_filtered_complex(FDC; first=:vertical).valid
 
-    Cbad = CC.CochainComplex{Kc,Any}(0, 1, [1, 1], [spzeros(Kc, 2, 1)], [Int[], Int[]], nothing, field)
+    Cbad = CC.CochainComplex{Kc,Any}(0, 1, [1, 1], [spzeros(Kc, 2, 1)], [Int[], Int[]], nothing)
     creport = CC.check_complex(Cbad)
     @test !creport.valid
     @test any(occursin("expected d^0", msg) for msg in creport.issues)
@@ -3108,139 +3108,154 @@ end
     end
 end
 
-@testset "ChainComplexes: exact spectral coordinate and cache modes preserve outputs" begin
-    if field isa CM.QQField
-        dims = [1 1;
-                1 1]
-
-        dv = Array{SparseMatrixCSC{Kc,Int},2}(undef, 2, 2)
-        dh = Array{SparseMatrixCSC{Kc,Int},2}(undef, 2, 2)
-        dv[1,1] = sparse([1],[1],[one(Kc)], 1, 1)
-        dv[2,1] = spzeros(Kc, 1, 1)
-        dv[1,2] = spzeros(Kc, 0, 1)
-        dv[2,2] = spzeros(Kc, 0, 1)
-        dh[1,1] = sparse([1],[1],[one(Kc)], 1, 1)
-        dh[1,2] = spzeros(Kc, 1, 1)
-        dh[2,1] = spzeros(Kc, 0, 1)
-        dh[2,2] = spzeros(Kc, 0, 1)
-
-        DC = CC.DoubleComplex{Kc}(0, 1, 0, 1, dims, dv, dh)
-        Tot, blocks = CC._total_complex_with_blocks(DC)
-
-        old_diff = CC._spectral_exact_diff_mode[]
-        old_cache = CC._spectral_exact_filtimg_cache_mode[]
-        old_basis = CC._spectral_exact_filtimg_basis_mode[]
-        try
-            pg = CC._ss_compute_page_data(DC, Tot, blocks, :vertical, 2)
-            pg_ambient = CC._ss_compute_page_data_ambient(DC, Tot, blocks, :vertical, 2)
-            @test pg.dims == pg_ambient.dims
-            ss_pg2 = CC.spectral_sequence(DC; output=:full, first=:vertical)
-            pg2 = CC._ss_compute_page2_data(ss_pg2)
-            @test pg2.dims == pg_ambient.dims
-
-            idx = argmax([sq.dimH for sq in pg.spaces])
-            sq_exact = pg.spaces[CartesianIndices(pg.spaces)[idx]]
-            sq_ambient = pg_ambient.spaces[CartesianIndices(pg_ambient.spaces)[idx]]
-            @test sq_exact.dimZ == sq_ambient.dimZ
-            @test sq_exact.dimB == sq_ambient.dimB
-            @test sq_exact.dimH == sq_ambient.dimH
-            if sq_exact.dimH > 0
-                cea = CC.subquotient_coordinates(sq_ambient, sq_exact.Hrep)
-                cae = CC.subquotient_coordinates(sq_exact, sq_ambient.Hrep)
-                @test size(cea, 2) == sq_exact.dimH
-                @test size(cae, 2) == sq_ambient.dimH
-            end
-
-            CC._spectral_exact_diff_mode[] = :coords
-            d_coords = CC._ss_compute_differential(DC, Tot, :vertical, pg, 2)
-            CC._spectral_exact_diff_mode[] = :ambient
-            d_ambient = CC._ss_compute_differential(DC, Tot, :vertical, pg, 2)
-            @test Matrix(d_coords[1,2]) == Matrix(d_ambient[1,2])
-
-            CC._spectral_exact_filtimg_cache_mode[] = :off
-            ss_off = CC.spectral_sequence(DC; output=:full, first=:vertical)
-            CC._spectral_exact_filtimg_cache_mode[] = :on
-            ss_on = CC.spectral_sequence(DC; output=:full, first=:vertical)
-            CC._spectral_exact_filtimg_basis_mode[] = :auto
-            ss_auto = CC.spectral_sequence(DC; output=:full, first=:horizontal)
-            CC._spectral_exact_filtimg_basis_mode[] = :full
-            ss_fullh = CC.spectral_sequence(DC; output=:full, first=:horizontal)
-            @test ss_off.E1_dims == ss_on.E1_dims
-            @test ss_off.E2_dims == ss_on.E2_dims
-            @test ss_off.Einf_dims == ss_on.Einf_dims
-            @test CC.filtration_dims(ss_off, 0) == CC.filtration_dims(ss_on, 0)
-            @test ss_auto.E1_dims == ss_fullh.E1_dims
-            @test ss_auto.E2_dims == ss_fullh.E2_dims
-            @test ss_auto.Einf_dims == ss_fullh.Einf_dims
-            @test ss_auto.filt_img.value !== nothing
-            @test ss_fullh.filt_img.value !== nothing
-            @test ss_off.filt_img.value === nothing
-            ss_auto.Einf_spaces.value = nothing
-            ss_auto.filt_img.value = nothing
-            for lv in ss_auto.filt_img_cols
-                lv.value = nothing
-            end
-            _ = CC.page_terms(ss_auto, :inf)
-            @test ss_auto.filt_img.value !== nothing
-
-            ssv = CC.spectral_sequence(DC; output=:full, first=:vertical)
-            @test ssv.filt_img.value === nothing
-            @test sum(length, ssv.filt_img_summary_cache) > 0
-            @test CC.filtration_dims(ssv, 0, 1) == 1
-            @test ssv.filt_img.value === nothing
-            use_col = CC._use_exact_columnwise_filtimg_basis(ssv, 2)
-            _ = CC.filtration_basis(ssv, 0, 1)
-            if use_col
-                @test ssv.filt_img.value === nothing
-                @test ssv.filt_img_cols[2].value !== nothing
-            else
-                @test ssv.filt_img.value !== nothing
-            end
-
-            CC._spectral_exact_filtimg_basis_mode[] = :full
-            ss_full = CC.spectral_sequence(DC; output=:full, first=:vertical)
-            B_full = CC.filtration_basis(ss_full, 0, 1)
-            @test ss_full.filt_img.value !== nothing
-            CC._spectral_exact_filtimg_basis_mode[] = :columnwise
-            ss_col = CC.spectral_sequence(DC; output=:full, first=:vertical)
-            B_col = CC.filtration_basis(ss_col, 0, 1)
-            @test ss_col.filt_img.value === nothing
-            @test Matrix(B_full) == Matrix(B_col)
-            Einf_full = CC.page_terms(ss_full, :inf)
-            Einf_col = CC.page_terms(ss_col, :inf)
-            @test [sq.dimH for sq in Einf_full] == [sq.dimH for sq in Einf_col]
-            @test ss_col.filt_img.value === nothing
-
-            oldsum = CC._spectral_exact_filtimg_summary_reuse[]
-            try
-                CC._spectral_exact_filtimg_summary_reuse[] = true
-                ss_sum = CC.spectral_sequence(DC; output=:full, first=:vertical)
-                Einf_sum = CC.page_terms(ss_sum, :inf)
-                @test sum(length, ss_sum.filt_img_summary_cache) > 0
-
-                CC._spectral_exact_filtimg_summary_reuse[] = false
-                ss_nosum = CC.spectral_sequence(DC; output=:full, first=:vertical)
-                CC._ss_clear_filtimg_summary_cache!(ss_nosum)
-                Einf_nosum = CC.page_terms(ss_nosum, :inf)
-                @test [sq.dimH for sq in Einf_sum] == [sq.dimH for sq in Einf_nosum]
-            finally
-                CC._spectral_exact_filtimg_summary_reuse[] = oldsum
-            end
-
-            delete!(ss_pg2.page_cache, 2)
-            terms2 = CC.page_terms(ss_pg2, 2)
-            @test [sq.dimH for sq in terms2] == [sq.dimH for sq in pg_ambient.spaces]
-            if haskey(ss_pg2.page_cache, 2)
-                @test [sq.dimH for sq in ss_pg2.page_cache[2].spaces] == [sq.dimH for sq in pg_ambient.spaces]
-            end
-        finally
-            CC._spectral_exact_diff_mode[] = old_diff
-            CC._spectral_exact_filtimg_cache_mode[] = old_cache
-            CC._spectral_exact_filtimg_basis_mode[] = old_basis
-        end
-    else
-        @test true
+@testset "Dependent generators and quotient projection over exact fields" begin
+    Z = Kc[1 0 0 0; 0 1 0 0; 0 0 1 0; 0 0 0 1; 1 -1 1 0; 0 1 1 0]
+    C = Kc[1 0; 1 0; 1 1; 0 -1]
+    B = Z * C
+    # The independent generators are columns 2 and 4. In the quotient,
+    # e3 = e4 and e1 = -e2-e4, with representatives e2 and e4.
+    G = hcat(zeros(Kc, 6), B[:, 1], -B[:, 1], B[:, 2], B[:, 1]+B[:, 2])
+    expected = Kc[-1 1 0 0; -1 0 1 1]
+    bad = Kc[0, 0, 0, 0, 0, 1]
+    for generators in (G, view(G, :, :), sparse(G))
+        S = CC.subquotient_data(Z, generators)
+        @test S.Bbasis == B
+        @test S.Bcoords == C
+        @test CC.subquotient_coordinates(S, Z) == expected
+        @test CC.subquotient_coordinates(S, G) == zeros(Kc, 2, 5)
+        @test CC.subquotient_coordinates(S, Z[:, 1]) == expected[:, 1:1]
+        @test S.Hrep == Z[:, [2, 4]]
+        @test CC.induced_map_on_subquotients(S, S, eye_mat(6)) == eye_mat(2)
+        @test S.choice.completion === nothing
+        @test S.Bfull_factor[] === nothing
+        @test_throws ErrorException CC.subquotient_coordinates(S, bad)
+        @test S.Bfull == hcat(C, eye_mat(4)[:, [2, 4]])
     end
+    @test_throws ErrorException CC.subquotient_data(Z, hcat(G, bad))
+    S = CC.subquotient_data(Z, Z)
+    @test_throws ErrorException CC.subquotient_coordinates(S, bad)
+    @test size(CC.subquotient_coordinates(S, Z)) == (0, 4)
+    @test S.choice.completion === nothing
+end
+
+@testset "Spectral sequence page selection and dictionary support" begin
+    # The vertical isomorphism kills exactly (0,0) and (0,1).
+    dims = ones(Int, 3, 2)
+    dv = [spzeros(Kc, j == 2 ? 0 : 1, 1) for i in 1:3, j in 1:2]
+    dh = [spzeros(Kc, i == 3 ? 0 : 1, 1) for i in 1:3, j in 1:2]
+    dv[1, 1][1, 1] = one(Kc)
+    dc = CC.DoubleComplex{Kc}(0, 2, 0, 1, dims, dv, dh)
+    ss = CC.spectral_sequence(dc; output=:full)
+    initial = CC.describe(ss)
+    for bad in (0, -1, :typo)
+        @test_throws ErrorException CC.spectral_sequence(dc; page=bad, output=:full)
+        @test_throws ErrorException CC.page(ss, bad)
+        @test_throws ErrorException CC.page_terms(ss, bad)
+        @test_throws ErrorException CC.term(ss, bad, (0, 0))
+        @test_throws ErrorException CC.differential(ss, bad)
+        @test_throws ErrorException CC.page_differentials(ss, bad)
+        @test_throws ErrorException CC.page_terms_dict(ss, bad)
+        @test_throws ErrorException CC.page_dims_dict(ss, bad)
+    end
+    @test CC.describe(ss) == initial
+    @test ss.Einf_spaces.value === nothing
+
+    expected = Dict((a, b) => 1 for a in 1:2 for b in 0:1)
+    @test CC.page_dims_dict(ss, 2) == CC.page_dims_dict(ss, :inf) == expected
+    maps = CC.page_differentials(ss, 2)
+    @test size(maps[(0, 1)]) == (1, 0)
+    @test !haskey(maps, (0, 0))
+    @test length(maps) == 5
+    @test !haskey(ss.page_cache, 2)
+    @test haskey(ss.diff_cache, 2)
+    @test all(iszero, values(CC.page_differentials(ss, :inf)))
+    @test ss.Einf_spaces.value === nothing
+    for r in (1, 2, :inf, :infty, 3, typemax(Int))
+        @test CC.page_dims_dict(ss, r) == expected
+        @test keys(CC.page_terms_dict(ss, r)) == keys(expected)
+        terms = CC.page_terms_dict(ss, r; nonzero_only=false)
+        @test length(terms) == 6
+        @test Dict(k => v.dimH for (k, v) in terms) == CC.page_dims_dict(ss, r; nonzero_only=false)
+        @test CC.term(ss, r, (0, 0)).dimH == 0
+        @test CC.term(ss, r, (1, 0)) === CC.page_terms(ss, r)[2, 1]
+    end
+    @test CC.page_terms(ss, 3) === CC.page_terms(ss, :infty) === CC.page_terms(ss, :inf)
+    @test CC.E_r_terms(ss, :infty).r === CC.page(ss, 3).r === :inf
+    @test keys(CC.spectral_sequence(dc; output=:terms)) == keys(expected)
+    @test Set(keys(ss.page_cache)) == Set((1, 2))
+end
+
+@testset "Spectral sequence filtration images and ordered denominators" begin
+    # In total degree 5, the four basis vectors have first degrees 0,1,2,5.
+    # The only relation is e1 + e2. While both vectors and the relation
+    # survive, the quotient keeps e2. The final horizontal step keeps e1
+    # alone, so the chosen vector changes even though the rank stays 1.
+    dims = zeros(Int, 6, 6)
+    for i in (1, 2, 3, 6)
+        dims[i, 7-i] = 1
+    end
+    dims[1, 5] = 1
+    dv = [spzeros(Kc, j == 6 ? 0 : dims[i, j+1], dims[i, j]) for i in 1:6, j in 1:6]
+    dh = [spzeros(Kc, i == 6 ? 0 : dims[i+1, j], dims[i, j]) for i in 1:6, j in 1:6]
+    dv[1, 5][1, 1] = dh[1, 5][1, 1] = one(Kc)
+    dc = CC.DoubleComplex{Kc}(0, 5, 0, 5, dims, dv, dh)
+    for first in (:vertical, :horizontal)
+        ss = CC.spectral_sequence(dc; first, output=:full)
+        @test ss.Htot_dims[6] == 3
+        I4 = Matrix{Kc}(I, 4, 4)
+        classes = CC.coordinates(ss.Htot[6], I4)
+        @test classes == Kc[-1 1 0 0; 0 0 1 0; 0 0 0 1]
+        ordered = first === :vertical ?
+            ([2, 3, 4], [2, 3, 4], [3, 4], [4], [4], [4], Int[]) :
+            ([2, 3, 4], [2, 3], [2, 3], [2, 3], [2], [1], Int[])
+        for p in -1:7
+            cols = ordered[clamp(p, 0, 6) + 1]
+            @test CC.filtration_basis(ss, p, 5) == classes[:, cols]
+            @test CC.filtration_dims(ss, p, 5) == length(cols)
+        end
+        @test ss.Einf_spaces.value === nothing
+        @test sum(CC.page_dims(ss, :inf)) == 3
+        if first === :vertical
+            # Incoming boundary first, then the three deeper directions.
+            s = CC.term(ss, 1, (0, 5))
+            @test s.Bbasis == hcat(Kc[1, 1, 0, 0], I4[:, 2:4])
+            @test s.Zbasis * s.Bcoords == s.Bbasis
+            @test s.dimH == 0
+        end
+        for p in 0:5
+            a, b = first === :vertical ? (p, 5-p) : (5-p, p)
+            sq = CC.term(ss, :inf, (a, b))
+            @test sq.dimH == length(ordered[p+1]) - length(ordered[p+2])
+            if sq.dimH > 0
+                @test sq.Zbasis == classes[:, ordered[p+1]]
+                @test sq.Bbasis == classes[:, ordered[p+2]]
+            end
+        end
+    end
+end
+
+@testset "Tor page wrappers use homological bidegrees" begin
+    dims = [1 2; 3 4; 5 6]
+    dv = [spzeros(Kc, j == 2 ? 0 : dims[i, j+1], dims[i, j]) for i in 1:3, j in 1:2]
+    dh = [spzeros(Kc, i == 3 ? 0 : dims[i+1, j], dims[i, j]) for i in 1:3, j in 1:2]
+    dc = CC.DoubleComplex{Kc}(-2, 0, -1, 0, dims, dv, dh)
+    tor = DF.TorSpectralSequence{Kc}(CC.spectral_sequence(dc; output=:full))
+    for r in (1, 2, :inf, :infty)
+        pg, ts = CC.page(tor, r), CC.page_terms(tor, r)
+        @test size(ts) == size(dims)
+        @test ts[1, 2].dimH == dims[1, 2]
+        for a in 0:2, b in 0:1
+            ab = (a, b)
+            n = dims[3-a, 2-b]
+            @test pg[a, b] == pg[ab] == ts[ab].dimH == CC.term(tor, r, ab).dimH == n
+            @test CC.page_dims_dict(tor, r)[ab] == CC.page_terms_dict(tor, r)[ab].dimH == n
+            @test size(CC.differential(tor, r, ab), 2) == n
+        end
+    end
+    @test CC.dr_target(tor, 1, (2, 0)) == (1, 0)
+    @test CC.dr_source(tor, 1, (1, 0)) == (2, 0)
+    @test CC.dr_target(tor, 1, (0, 0)) === nothing
+    @test_throws ErrorException CC.term(tor, :typo, (0, 0))
 end
 
 @testset "Spectral sequence: horizontal identity forces E2 = 0 and Htot = 0" begin
@@ -3609,7 +3624,7 @@ end
         @test P2[(0,0)].dimH == CC.term(ss, 2, (0,0)).dimH
 
         # Dict helpers keyed by bidegree
-        d2 = CC.page_terms_dict(ss, 2)
+        d2 = CC.page_terms_dict(ss, 2; nonzero_only=false)
         @test haskey(d2, (0,0))
         @test d2[(0,0)].dimH == CC.term(ss, 2, (0,0)).dimH
 
@@ -4019,9 +4034,7 @@ end
             # Every cache remains unchanged by printing, summaries, provenance,
             # and the already stored E1/E2/infinity dimension queries.
             initial_state = (copy(ss.page_cache), copy(ss.diff_cache), copy(ss.split_cache),
-                             ss.filt_img.value, ss.Einf_spaces.value,
-                             map(x -> x.value, ss.filt_img_cols),
-                             copy.(ss.filt_img_summary_cache),
+                             deepcopy(ss.filt_img), ss.Einf_spaces.value,
                              map(H -> H.quotient.choice.representatives, ss.Htot))
             for pass in 1:2
                 for object in (ss, wrapped)
@@ -4038,8 +4051,7 @@ end
                 @test CC.spectral_sequence_summary(ss).convergence_page === nothing
                 @test DF.spectral_sequence_summary(wrapped).convergence_page === nothing
                 @test (ss.page_cache, ss.diff_cache, ss.split_cache,
-                       ss.filt_img.value, ss.Einf_spaces.value,
-                       map(x -> x.value, ss.filt_img_cols), ss.filt_img_summary_cache,
+                       ss.filt_img, ss.Einf_spaces.value,
                        map(H -> H.quotient.choice.representatives, ss.Htot)) == initial_state
             end
 
@@ -4181,7 +4193,7 @@ end
                 gsrc = CC.term(sg, page, source)
                 gdst = CC.term(sg, page, target)
                 JS, JD = CC.coordinates(src, lift), CC.coordinates(dst, endpoint_target)
-                if field isa CM.QQField && page == 2
+                if page == 2
                     # Exact filtered terms solve only on their supported rows.
                     # A vector outside that filtration must not be silently
                     # projected before its quotient coordinates are computed.
@@ -4217,16 +4229,10 @@ end
                     FD = CC.coordinates(gdst, total(r, :gauge) * CC.basis(dst))
                     @test gauged_d * FS == FD * dpage
                     @test CC.differential(ss, page, source) === dpage
-                    if field isa CM.QQField
-                        previous = CC._spectral_exact_diff_mode[]
-                        try
-                            CC._spectral_exact_diff_mode[] = :ambient
-                            fresh = CC.spectral_sequence(dc; output=:full)
-                            @test CC.differential(fresh, page, source) == dpage
-                        finally
-                            CC._spectral_exact_diff_mode[] = previous
-                        end
-                    end
+                    # Check the supported multiplication against the full
+                    # ambient differential and a checked coordinate query.
+                    image = CC.differential(ss.Tot, r-1) * CC.basis(src)
+                    @test CC.coordinates(dst, image) == dpage
                 end
             end
             # Explicit endpoint kernel/cokernel generators identify the stable
@@ -4988,6 +4994,8 @@ end
             @test CC.coordinates(H,sparse(cycles)) == weights
             @test CC.coordinates(H,B) == zeros(K,2,2)
             @test CC.basis(H) == reps
+            @test H.quotient.choice.completion === nothing
+            @test H.Bfull_factor[] === nothing
             @test ref[] === fac
             @test_throws ErrorException CC.coordinates(H,invalid)
             @test CC.coordinates(H,zeros(K,6,0)) == zeros(K,2,0)

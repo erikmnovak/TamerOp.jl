@@ -20,7 +20,7 @@ end
 
 function _selection(S::SubquotientData{K}) where {K}
     return _basis_entry!(S.choice, :selection) do
-        FieldLinAlg.basis_selection(S.Bcoords; relations=K === QQ)
+        FieldLinAlg.basis_selection(S.Bcoords; relations=true)
     end::FieldLinAlg.BasisSelection{K}
 end
 
@@ -43,14 +43,15 @@ end
 # If R is the row reduction of the transposed denominator coordinates,
 # write I for its pivots and J for their ordered complement. Since R[:,I]
 # is the identity, the class of alpha has coordinates
-# alpha[J] - transpose(R[:,J]) * alpha[I]. Apply this formula to the
-# inverse cycle basis, so later queries only need the selected input rows.
-function _projection_matrix(S::SubquotientData{QQ}, inverse_cycle::Matrix{QQ})
-    S.dimB == 0 && return inverse_cycle
+# alpha[J] - transpose(R[:,J]) * alpha[I]. Over QQ we apply the same
+# operation once to the inverse minor and reuse it for later queries.
+function _project_coordinates(S::SubquotientData{K}, alpha::Matrix{K}) where {K}
+    S.dimH == 0 && return zeros(K, 0, size(alpha, 2))
+    S.dimB == 0 && return alpha
     selection = _selection(S)
-    projection = inverse_cycle[selection.columns, :]
-    relations = selection.relations::Matrix{QQ}
-    correction = FieldLinAlg._mulQQ(transpose(relations), view(inverse_cycle, selection.pivots, :))
+    projection = alpha[selection.columns, :]
+    relations = selection.relations::Matrix{K}
+    correction = FieldLinAlg._matmul(transpose(relations), view(alpha, selection.pivots, :))
     @inbounds for i in eachindex(projection, correction)
         c = correction[i]
         iszero(c) || (projection[i] -= c)
@@ -67,7 +68,7 @@ function _quotient_projection(S::SubquotientData{QQ})
         end
         Z = S.numerator
         factor = FieldLinAlg.fullcolumn_factor!(Z.block, Z.factor)
-        proj = _projection_matrix(S, factor.invB)
+        proj = _project_coordinates(S, factor.invB)
         _QuotientProjection(factor.rows, proj)
     end::_QuotientProjection{QQ}
 end
@@ -87,11 +88,7 @@ function _quotient_coordinates(S::SubquotientData{QQ}, z::AbstractMatrix{QQ})
 end
 
 function _quotient_coordinates(S::SubquotientData{K}, z::AbstractMatrix{K}) where {K}
-    alpha = _subspace_coordinates(S.numerator, z)
-    S.dimH == 0 && return zeros(K, 0, size(z, 2))
-    S.dimB == 0 && return alpha
-    gamma = FieldLinAlg.solve_fullcolumn(S.Bfull, alpha, S.Bfull_factor)
-    return gamma[S.dimB+1:end, :]
+    return _project_coordinates(S, _subspace_coordinates(S.numerator, z))
 end
 
 # Used only when a chain map or the filtration already certifies membership.

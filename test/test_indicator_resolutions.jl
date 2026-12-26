@@ -251,8 +251,6 @@ end
     Phi[1, 2] = CM.coerce(field, 1)
     H = FF.FringeModule{K}(P, U, D, Phi)
 
-    old_store_edges = IR.INDICATOR_PMODULE_DIRECT_STORE_MIN_EDGES[]
-    old_store_work = IR.INDICATOR_PMODULE_DIRECT_STORE_MIN_WORK[]
     old_up_inc = IR.INDICATOR_INCREMENTAL_LINALG[]
     old_up_inc_maps = IR.INDICATOR_INCREMENTAL_LINALG_MIN_MAPS[]
     old_up_inc_entries = IR.INDICATOR_INCREMENTAL_LINALG_MIN_ENTRIES[]
@@ -260,20 +258,15 @@ end
     old_down_inc_entries = IR.INDICATOR_DOWNSET_INCREMENTAL_LINALG_MIN_ENTRIES[]
 
     try
-        M_base = IR.pmodule_from_fringe(H)
-
-        IR.INDICATOR_PMODULE_DIRECT_STORE_MIN_EDGES[] = typemax(Int)
-        IR.INDICATOR_PMODULE_DIRECT_STORE_MIN_WORK[] = typemax(Int)
-        M_dict = IR.pmodule_from_fringe(H)
-
-        IR.INDICATOR_PMODULE_DIRECT_STORE_MIN_EDGES[] = 0
-        IR.INDICATOR_PMODULE_DIRECT_STORE_MIN_WORK[] = 0
         M_store = IR.pmodule_from_fringe(H)
-
-        @test M_base.dims == M_store.dims
-        @test M_base.edge_maps == M_store.edge_maps
-        @test M_dict.dims == M_store.dims
-        @test M_dict.edge_maps == M_store.edge_maps
+        @test M_store.dims == [0,1,1,1]
+        @test MD.check_module_functoriality(M_store).valid
+        for (u, v) in FF.cover_edges(P)
+            @test FL.rank(M_store.edge_maps[u,v]) == M_store.dims[u]
+            i = findfirst(==(u), M_store.edge_maps.preds[v])
+            j = findfirst(==(v), M_store.edge_maps.succs[u])
+            @test M_store.edge_maps.maps_from_pred[v][i] === M_store.edge_maps.maps_to_succ[u][j]
+        end
 
         FF.build_cache!(P; cover=true, updown=true)
         cc = MD._get_cover_cache(P)
@@ -305,8 +298,6 @@ end
             @test same_colspace(dense_soc[i], inc_soc[i])
         end
     finally
-        IR.INDICATOR_PMODULE_DIRECT_STORE_MIN_EDGES[] = old_store_edges
-        IR.INDICATOR_PMODULE_DIRECT_STORE_MIN_WORK[] = old_store_work
         IR.INDICATOR_INCREMENTAL_LINALG[] = old_up_inc
         IR.INDICATOR_INCREMENTAL_LINALG_MIN_MAPS[] = old_up_inc_maps
         IR.INDICATOR_INCREMENTAL_LINALG_MIN_ENTRIES[] = old_up_inc_entries
@@ -456,18 +447,32 @@ end
     end
 
     if Threads.nthreads() > 1
-        F0t, pi0t, _ = IR.projective_cover(M; threads=true)
-        @test F0t.dims == F0s.dims
-        @test pi0t.comps == pi0s.comps
-        for (u, v) in FF.cover_edges(P)
-            @test F0t.edge_maps[u, v] == F0s.edge_maps[u, v]
-        end
+        # Force both cover constructions through their threaded loops on
+        # this small example, then restore the normal scheduling policy.
+        thresholds = (IR.INDICATOR_THREADS_MIN_VERTICES, IR.INDICATOR_THREADS_MIN_TOTAL_DIMS,
+                      IR.INDICATOR_THREADS_MIN_WORK)
+        saved = map(x -> x[], thresholds)
+        try
+            for threshold in thresholds
+                threshold[] = 0
+            end
+            F0t, pi0t, _ = IR.projective_cover(M; threads=true)
+            @test F0t.dims == F0s.dims
+            @test pi0t.comps == pi0s.comps
+            for (u, v) in FF.cover_edges(P)
+                @test F0t.edge_maps[u, v] == F0s.edge_maps[u, v]
+            end
 
-        E0t, iotat, _ = IR._injective_hull(M; threads=true)
-        @test E0t.dims == E0s.dims
-        @test iotat.comps == iotas.comps
-        for (u, v) in FF.cover_edges(P)
-            @test E0t.edge_maps[u, v] == E0s.edge_maps[u, v]
+            E0t, iotat, _ = IR._injective_hull(M; threads=true)
+            @test E0t.dims == E0s.dims
+            @test iotat.comps == iotas.comps
+            for (u, v) in FF.cover_edges(P)
+                @test E0t.edge_maps[u, v] == E0s.edge_maps[u, v]
+            end
+        finally
+            for (threshold, value) in zip(thresholds, saved)
+                threshold[] = value
+            end
         end
     end
 
@@ -510,17 +515,14 @@ end
     @test gens_sparse == gens_full
 
     AB = TamerOp.AbelianCategories
-    C_full, q_full = AB._cokernel_module(iota_full; cache=:auto)
-    C_sparse, q_sparse = AB._cokernel_module(iota_sparse; cache=:auto, active_vertices=support)
+    C_full, q_full = AB.cokernel_with_projection(iota_full; cache=:auto)
+    C_sparse, q_sparse = AB.cokernel_with_projection(iota_sparse; cache=:auto)
     @test C_sparse.dims == C_full.dims
     @test C_sparse.edge_maps == C_full.edge_maps
     @test q_sparse.comps == q_full.comps
 
-    support_mask = IR._vertex_mask(FF.nvertices(P), support)
-    C_mask, q_mask = AB._cokernel_module(iota_sparse; cache=:auto, active_vertices=support, active_mask=support_mask)
-    @test C_mask.dims == C_full.dims
-    @test C_mask.edge_maps == C_full.edge_maps
-    @test q_mask.comps == q_full.comps
+    @test MD.check_morphism(q_sparse).valid
+    @test all(iszero(Q * I) for (Q, I) in zip(q_sparse.comps, iota_sparse.comps))
 end
 
 @testset "IndicatorResolutions packed injective plan parity" begin
@@ -629,7 +631,7 @@ end
     end
 end
 
-@testset "IndicatorResolutions downset cokernel transport reuse parity" begin
+@testset "IndicatorResolutions downset socle reuse parity" begin
     P = diamond_poset()
     field = CM.QQField()
     K = CM.coeff_type(field)
@@ -643,15 +645,15 @@ end
     M = MD.PModule{K}(P, [2, 1, 1, 0], edge)
     FF.build_cache!(P; cover=true, updown=true)
     cc = MD._get_cover_cache(P)
-    old = IR._INDICATOR_DOWNSET_COKERNEL_TRANSPORT_REUSE[]
-    old_min_vertices = IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_VERTICES[]
-    old_min_total_dims = IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_TOTAL_DIMS[]
+    old = IR._INDICATOR_DOWNSET_INJECTIVE_REUSE[]
+    old_min_vertices = IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_VERTICES[]
+    old_min_total_dims = IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_TOTAL_DIMS[]
     try
-        IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_VERTICES[] = 0
-        IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_TOTAL_DIMS[] = 0
-        IR._INDICATOR_DOWNSET_COKERNEL_TRANSPORT_REUSE[] = false
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_VERTICES[] = 0
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_TOTAL_DIMS[] = 0
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE[] = false
         E_old, dE_old = IR.downset_resolution(M; maxlen=2, cache=cc, threads=false)
-        IR._INDICATOR_DOWNSET_COKERNEL_TRANSPORT_REUSE[] = true
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE[] = true
         E_new, dE_new = IR.downset_resolution(M; maxlen=2, cache=cc, threads=false)
         @test length(E_new) == length(E_old)
         @test length(dE_new) == length(dE_old)
@@ -659,56 +661,41 @@ end
         @test [Ei.D1 for Ei in E_new] == [Ei.D1 for Ei in E_old]
         @test dE_new == dE_old
     finally
-        IR._INDICATOR_DOWNSET_COKERNEL_TRANSPORT_REUSE[] = old
-        IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_VERTICES[] = old_min_vertices
-        IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_TOTAL_DIMS[] = old_min_total_dims
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE[] = old
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_VERTICES[] = old_min_vertices
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_TOTAL_DIMS[] = old_min_total_dims
     end
 end
 
-@testset "IndicatorResolutions cached cover-graph parity" begin
+@testset "IndicatorResolutions reuse follows the actual outgoing maps" begin
     P = diamond_poset()
-    AB = TamerOp.AbelianCategories
-    field = CM.QQField()
-    K = CM.coeff_type(field)
-    c(x) = CM.coerce(field, x)
-    edge = Dict{Tuple{Int,Int}, Matrix{K}}(
-        (1, 2) => reshape(K[c(1), c(0)], 1, 2),
-        (1, 3) => reshape(K[c(0), c(1)], 1, 2),
-        (2, 4) => zeros(K, 0, 1),
-        (3, 4) => zeros(K, 0, 1),
-    )
-    M = MD.PModule{K}(P, [2, 1, 1, 0], edge)
-    FF.build_cache!(P; cover=true, updown=true)
-    cc = MD._get_cover_cache(P)
-    graph_lists = AB._cover_graph_lists(cc)
-    support0 = IR._nonzero_dim_vertices(M.dims)
-
-    E0_ref, iota0_ref, gens0_ref = IR._injective_hull(M; cache=cc, support_vertices=support0, threads=false)
-    E0_new, iota0_new, gens0_new = IR._injective_hull(M; cache=cc, support_vertices=support0, graph_lists=graph_lists, threads=false)
-    @test E0_new.dims == E0_ref.dims
-    @test E0_new.edge_maps == E0_ref.edge_maps
-    @test iota0_new.comps == iota0_ref.comps
-    @test gens0_new == gens0_ref
-
-    C0_ref, q0_ref = AB._cokernel_module(iota0_ref; cache=cc, active_vertices=support0)
-    C0_new, q0_new = AB._cokernel_module(iota0_new; cache=cc, active_vertices=support0, graph_lists=graph_lists)
-    @test C0_new.dims == C0_ref.dims
-    @test C0_new.edge_maps == C0_ref.edge_maps
-    @test q0_new.comps == q0_ref.comps
-
-    support1 = IR._nonzero_dim_vertices(C0_ref.dims)
-    E1_ref, j_ref, gens1_ref = IR._injective_hull(C0_ref; cache=cc, support_vertices=support1, threads=false)
-    E1_new, j_new, gens1_new = IR._injective_hull(C0_new; cache=cc, support_vertices=support1, graph_lists=graph_lists, threads=false)
-    @test E1_new.dims == E1_ref.dims
-    @test E1_new.edge_maps == E1_ref.edge_maps
-    @test j_new.comps == j_ref.comps
-    @test gens1_new == gens1_ref
-
-    C1_ref, q1_ref = AB._cokernel_module(j_ref; cache=cc, active_vertices=support1)
-    C1_new, q1_new = AB._cokernel_module(j_new; cache=cc, active_vertices=support1, graph_lists=graph_lists)
-    @test C1_new.dims == C1_ref.dims
-    @test C1_new.edge_maps == C1_ref.edge_maps
-    @test q1_new.comps == q1_ref.comps
+    K = CM.QQ
+    cache = IR._InjectiveHullReuseCache{K}(nothing, Matrix{K}[])
+    function module_with_row(row)
+        maps = Dict((1,2) => reshape(row, 1, 2), (1,3) => zeros(K, 1, 2),
+                    (2,4) => zeros(K, 0, 1), (3,4) => zeros(K, 0, 1))
+        return MD.PModule{K}(P, [2,1,1,0], maps)
+    end
+    # The dimensions and socle multiplicities agree, but the socle at
+    # vertex 1 moves from the second coordinate to the first.
+    M = module_with_row(K[1,0])
+    N = module_with_row(K[0,1])
+    IR._injective_hull(M; reuse_cache=cache, threads=false)
+    old = cache.coordinates
+    E, j, gens = IR._injective_hull(N; reuse_cache=cache, threads=false)
+    E_ref, j_ref, gens_ref = IR._injective_hull(N; threads=false)
+    @test cache.coordinates[1] != old[1]
+    @test cache.coordinates[2] === old[2]
+    @test E.dims == E_ref.dims
+    @test E.edge_maps == E_ref.edge_maps
+    @test j.comps == j_ref.comps
+    @test gens == gens_ref
+    @test MD.check_morphism(j).valid
+    C, q = TamerOp.AbelianCategories.cokernel_with_projection(j)
+    @test MD.check_morphism(q).valid
+    for (u, v) in FF.cover_edges(P)
+        @test C.edge_maps[u,v] * q.comps[u] == q.comps[v] * E.edge_maps[u,v]
+    end
 end
 
 @testset "IndicatorResolutions injective generator plan parity" begin
@@ -783,7 +770,6 @@ end
     FF.build_cache!(P_small; cover=true, updown=true)
     small = zero_edge_module(P_small, 1)
     prof_small = IR._indicator_downset_auto_profile(small; maxlen=2)
-    @test prof_small.transport_reuse == false
     @test prof_small.injective_reuse == false
     @test prof_small.prefix_cache == false
 
@@ -791,7 +777,6 @@ end
     FF.build_cache!(P_mid; cover=true, updown=true)
     mid = zero_edge_module(P_mid, 2)
     prof_mid = IR._indicator_downset_auto_profile(mid; maxlen=2)
-    @test prof_mid.transport_reuse == true
     @test prof_mid.injective_reuse == true
     @test prof_mid.prefix_cache == false
 
@@ -799,18 +784,17 @@ end
     FF.build_cache!(P_big; cover=true, updown=true)
     big = zero_edge_module(P_big, 2)
     prof_big = IR._indicator_downset_auto_profile(big; maxlen=3)
-    @test prof_big.transport_reuse == true
     @test prof_big.injective_reuse == true
     @test prof_big.prefix_cache == false
 end
 
 @testset "A02 downset truncation keeps socle recomputation valid" begin
-    old_reuse = IR._INDICATOR_DOWNSET_COKERNEL_TRANSPORT_REUSE[]
-    old_vertices = IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_VERTICES[]
-    old_dims = IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_TOTAL_DIMS[]
+    old_reuse = IR._INDICATOR_DOWNSET_INJECTIVE_REUSE[]
+    old_vertices = IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_VERTICES[]
+    old_dims = IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_TOTAL_DIMS[]
     try
-        IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_VERTICES[] = 0
-        IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_TOTAL_DIMS[] = 0
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_VERTICES[] = 0
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_TOTAL_DIMS[] = 0
         with_fields(FIELDS_FULL) do field
             K = CM.coeff_type(field)
             P = diamond_poset()
@@ -821,7 +805,7 @@ end
             # At vertex 1 successive cokernels retain dimension one but their
             # outgoing maps change: the final socle must be recomputed.
             for reuse in (false, true)
-                IR._INDICATOR_DOWNSET_COKERNEL_TRANSPORT_REUSE[] = reuse
+                IR._INDICATOR_DOWNSET_INJECTIVE_REUSE[] = reuse
                 for cap in (nothing, 0, 1, 2, 3)
                     res = IR.downset_resolution(S4; maxlen=cap, threads=false)
                     E, dE = res
@@ -836,7 +820,7 @@ end
                         @test iszero(dE[2] * dE[1])
                     end
                     prof = IR._indicator_downset_auto_profile(S4; maxlen=cap)
-                    @test prof.injective_reuse == prof.transport_reuse == (reuse && (cap === nothing || cap > 1))
+                    @test prof.injective_reuse == (reuse && (cap === nothing || cap > 1))
                     if cap !== nothing
                         dims = DF.ext_dimensions_via_indicator_resolutions(P1f, S4f; maxlen=cap, verify=true)
                         expected_top = cap == 0 ? -1 : cap == 1 ? 0 : 2
@@ -851,9 +835,9 @@ end
             end
         end
     finally
-        IR._INDICATOR_DOWNSET_COKERNEL_TRANSPORT_REUSE[] = old_reuse
-        IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_VERTICES[] = old_vertices
-        IR._INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_TOTAL_DIMS[] = old_dims
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE[] = old_reuse
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_VERTICES[] = old_vertices
+        IR._INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_TOTAL_DIMS[] = old_dims
     end
 end
 
@@ -923,60 +907,6 @@ end
     @test dF_opt == dF_ref
     @test length(E_opt) == length(E_ref)
     @test dE_opt == dE_ref
-end
-
-@testset "IndicatorResolutions downset support narrowing parity" begin
-    P = diamond_poset()
-    field = CM.QQField()
-    K = CM.coeff_type(field)
-
-    U = [FF.principal_upset(P, 2), FF.principal_upset(P, 3)]
-    D = [FF.principal_downset(P, 4)]
-    Phi = spzeros(K, 1, 2)
-    Phi[1, 1] = CM.coerce(field, 1)
-    Phi[1, 2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi)
-    M = IR.pmodule_from_fringe(H)
-
-    old = IR._INDICATOR_DOWNSET_SUPPORT_NARROWING[]
-    try
-        IR._INDICATOR_DOWNSET_SUPPORT_NARROWING[] = false
-        E_off, dE_off = IR.downset_resolution(M; maxlen=3, threads=false)
-        IR._INDICATOR_DOWNSET_SUPPORT_NARROWING[] = true
-        E_on, dE_on = IR.downset_resolution(M; maxlen=3, threads=false)
-        @test length(E_on) == length(E_off)
-        @test dE_on == dE_off
-        @test [length(E.D0) for E in E_on] == [length(E.D0) for E in E_off]
-    finally
-        IR._INDICATOR_DOWNSET_SUPPORT_NARROWING[] = old
-    end
-end
-
-@testset "IndicatorResolutions downset frontier-vertices parity" begin
-    P = diamond_poset()
-    field = CM.QQField()
-    K = CM.coeff_type(field)
-
-    U = [FF.principal_upset(P, 2), FF.principal_upset(P, 3)]
-    D = [FF.principal_downset(P, 4)]
-    Phi = spzeros(K, 1, 2)
-    Phi[1, 1] = CM.coerce(field, 1)
-    Phi[1, 2] = CM.coerce(field, 1)
-    H = FF.FringeModule{K}(P, U, D, Phi)
-    M = IR.pmodule_from_fringe(H)
-
-    old = IR._INDICATOR_DOWNSET_FRONTIER_VERTICES[]
-    try
-        IR._INDICATOR_DOWNSET_FRONTIER_VERTICES[] = false
-        E_off, dE_off = IR.downset_resolution(M; maxlen=3, threads=false)
-        IR._INDICATOR_DOWNSET_FRONTIER_VERTICES[] = true
-        E_on, dE_on = IR.downset_resolution(M; maxlen=3, threads=false)
-        @test length(E_on) == length(E_off)
-        @test dE_on == dE_off
-        @test [length(E.D0) for E in E_on] == [length(E.D0) for E in E_off]
-    finally
-        IR._INDICATOR_DOWNSET_FRONTIER_VERTICES[] = old
-    end
 end
 
 @testset "IndicatorResolutions upset active-source delta parity" begin
@@ -1396,7 +1326,7 @@ end
     AB = TamerOp.AbelianCategories
 
     Kmod, iota = AB.kernel_with_inclusion(f)
-    Cmod, q = AB._cokernel_module(f)
+    Cmod, q = AB.cokernel_with_projection(f)
 
     @test Kmod.dims == [1, 1]
     @test Cmod.dims == [1, 1]
@@ -1415,7 +1345,7 @@ end
     T[1, 2] = one(K)
     g = MD.PMorphism{K}(Dom, Cod, [T, T])
     K2, i2 = AB.kernel_with_inclusion(g)
-    C2, q2 = AB._cokernel_module(g)
+    C2, q2 = AB.cokernel_with_projection(g)
     @test K2.dims == [1, 1]
     @test C2.dims == [1, 1]
     @test size(i2.comps[1]) == (2, 1)
@@ -1451,6 +1381,19 @@ end
     @test K_inc.dims == K_ref.dims
     @test i_inc.comps == i_ref.comps
 
+    i_inc.comps[1][1,1] = one(K)
+    _, again = AB.kernel_with_inclusion(f2; incremental_cache=kcache)
+    @test again.comps == i_ref.comps
+
+    # With two equal unit columns, appending a zero column changes where
+    # the relation appears in the ordinary basis ordering.
+    repeated = MD.PMorphism(dom1, cod1, [K[1 1; 0 0] for _ in 1:2])
+    extended = MD.PMorphism(dom2, cod2, [K[1 1 0; 0 0 0; 0 0 0] for _ in 1:2])
+    cache = Any[]
+    AB.kernel_with_inclusion(repeated; incremental_cache=cache)
+    _, updated = AB.kernel_with_inclusion(extended; incremental_cache=cache)
+    @test updated.comps == last(AB.kernel_with_inclusion(extended)).comps
+
     m1 = MD.PModule{K}(P, [2, 2], Dict{Tuple{Int,Int}, Matrix{K}}((1, 2) => I2))
     e1 = MD.PModule{K}(P, [2, 2], Dict{Tuple{Int,Int}, Matrix{K}}((1, 2) => I2))
     iota1 = MD.PMorphism{K}(m1, e1, [S, S])
@@ -1460,11 +1403,25 @@ end
     iota2 = MD.PMorphism{K}(m2, e2, [S3, S3])
 
     ccache = Any[]
-    AB._cokernel_module(iota1; incremental_cache=ccache)
-    C_inc, q_inc = AB._cokernel_module(iota2; incremental_cache=ccache)
-    C_ref, q_ref = AB._cokernel_module(iota2)
+    AB.cokernel_with_projection(iota1; incremental_cache=ccache)
+    C_inc, q_inc = AB.cokernel_with_projection(iota2; incremental_cache=ccache)
+    C_ref, q_ref = AB.cokernel_with_projection(iota2)
     @test C_inc.dims == C_ref.dims
     @test q_inc.comps == q_ref.comps
+
+    # A cache must not take object identity as evidence of unchanged entries.
+    for (f, compute, cache) in ((f2, AB.kernel_with_inclusion, kcache),
+                                (iota2, AB.cokernel_with_projection, ccache))
+        for A in f.comps
+            A[2,2] = one(K)
+        end
+        changed, witness = compute(f; incremental_cache=cache)
+        fresh, expected = compute(f)
+        @test changed.dims == fresh.dims == [1,1]
+        @test changed.edge_maps == fresh.edge_maps
+        @test witness.comps == expected.comps
+        @test MD.check_morphism(witness).valid
+    end
 end
 
 @testset "IndicatorResolutions map batch plan reuse in workspace" begin

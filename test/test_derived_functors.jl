@@ -3519,7 +3519,7 @@ end
         gens = [DF._flatten_gens_at(gens0)]
         d_mor = MD.PMorphism{K}[]
 
-        C0, pi0 = IR._cokernel_module(iota0; cache=cc, incremental_cache=cokernel_cache, active_vertices=full)
+        C0, pi0 = TO.cokernel_with_projection(iota0; cache=cc, incremental_cache=cokernel_cache)
         prevC, prevPi = C0, pi0
 
         for _ in 1:maxlen
@@ -3535,7 +3535,7 @@ end
             push!(Emods, En)
             push!(gens, DF._flatten_gens_at(gensn))
             push!(d_mor, DF.compose(iotan, prevPi))
-            Cn, pin = IR._cokernel_module(iotan; cache=cc, incremental_cache=cokernel_cache, active_vertices=full)
+            Cn, pin = TO.cokernel_with_projection(iotan; cache=cc, incremental_cache=cokernel_cache)
             prevC, prevPi = Cn, pin
         end
 

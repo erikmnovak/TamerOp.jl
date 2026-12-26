@@ -41,6 +41,18 @@ elements.
 element. An ordinary integer still gives a rational presentation by
 default. Pass `field` to choose how to interpret the scalar.
 
+### Abelian constructions
+
+`pushout(f, g)` and `pullback(f, g)` now use the cokernel and kernel of the
+signed map on a direct sum. Passing the same morphism twice can give
+different bases from earlier versions. The returned injections or
+projections and the two witnesses use the new bases consistently.
+
+`quotient(i)` now checks that `i` is injective, as
+`quotient_with_projection(i)` does. For a general morphism `f`, use
+`cokernel(f)` to divide its codomain by its image. A supplied cover
+cache must belong to the poset of the input module.
+
 ### Spectral sequences and quotient coordinates
 
 `page_terms_dict` and `page_dims_dict` now include the same bidegrees by

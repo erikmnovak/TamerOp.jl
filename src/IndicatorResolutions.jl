@@ -27,20 +27,18 @@ import ..Results: provenance
 import ..Results
 
 using ..Modules: CoverCache, _get_cover_cache, _clear_cover_cache!,
-                 CoverEdgeMapStore, _find_sorted_index,
+                 CoverEdgeMapStore, _find_sorted_index, _module_from_cover_maps, _outgoing_cover_maps,
                  PModule, PMorphism, dim_at,
                  zero_pmodule, zero_morphism, map_leq, map_leq_many, map_leq_many!,
                  MapLeqQueryBatch, prepare_map_leq_batch, id_morphism,
                  check_module, check_morphism
 import ..Modules: id_morphism, _restricted_diagram
 
-import ..AbelianCategories
-using ..AbelianCategories: kernel_with_inclusion, _cokernel_module, _CoverGraphLists, _cover_graph_lists
+using ..AbelianCategories: kernel_with_inclusion, cokernel_with_projection, _VertexIncrementalCacheEntry
 
 import ..FiniteFringe: AbstractPoset, FinitePoset, Upset, Downset,
                        principal_upset, principal_downset,
-                       cover_edges, nvertices, leq, _succs, _preds,
-                       _pred_slots_of_succ,
+                       nvertices, leq, _succs, _preds,
                        upset_indices, downset_indices
 import ..FiniteFringe: build_cache!
 import Base.Threads
@@ -56,8 +54,6 @@ const INDICATOR_MAP_PLAN_MIN_VERTICES = Ref(32)
 const INDICATOR_MAP_PLAN_MIN_PAIRS = Ref(256)
 const INDICATOR_PREFIX_CACHE_SHARDS = Ref(8)
 const INDICATOR_BIRTH_PLAN_CACHE_SHARDS = Ref(8)
-const INDICATOR_PMODULE_DIRECT_STORE_MIN_EDGES = Ref(128)
-const INDICATOR_PMODULE_DIRECT_STORE_MIN_WORK = Ref(8_192)
 const INDICATOR_PMODULE_TARGET_FACTOR_MIN_ROWS_SAVED = Ref(8)
 const INDICATOR_PMODULE_TARGET_FACTOR_MIN_SHRINK = Ref(2)
 const INDICATOR_UPSET_PREFIX_CACHE_MIN_STEPS = Ref(3)
@@ -76,49 +72,16 @@ const _INDICATOR_INJECTIVE_PACKED_PLAN_MIN_TOTAL_GENS = Ref(48)
 const _INDICATOR_INJECTIVE_PACKED_PLAN_MIN_TOTAL_HULL_DIMS = Ref(900)
 const _INDICATOR_DOWNSET_RHO_VALUE_ONLY_REUSE = Ref(true)
 const _INDICATOR_DOWNSET_RHO_SPARSE_WORKSPACE = Ref(true)
-const _INDICATOR_DOWNSET_COKERNEL_TRANSPORT_REUSE = Ref(true)
-const _INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_VERTICES = Ref(25)
-const _INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_TOTAL_DIMS = Ref(96)
-const _INDICATOR_DOWNSET_SUPPORT_NARROWING = Ref(true)
-const _INDICATOR_DOWNSET_FRONTIER_VERTICES = Ref(true)
+const _INDICATOR_DOWNSET_INJECTIVE_REUSE = Ref(true)
+const _INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_VERTICES = Ref(25)
+const _INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_TOTAL_DIMS = Ref(96)
 
-@inline function _new_downset_cokernel_transport_cache(::Type{K}, n::Int) where {K}
-    return AbelianCategories._new_cokernel_transport_cache(K, n)
-end
-
+# Keep only the preceding step of this resolution. The socle at u depends
+# exactly on the source dimension and the outgoing maps, including their
+# coordinates. A change in any of those inputs invalidates its left inverse.
 mutable struct _InjectiveHullReuseCache{K}
-    soc::Vector{Matrix{K}}
-    linv::Vector{Matrix{K}}
-    mult::Vector{Int}
-    valid::BitVector
-end
-
-@inline function _new_injective_hull_reuse_cache(::Type{K}, n::Int) where {K}
-    return _InjectiveHullReuseCache{K}(
-        [zeros(K, 0, 0) for _ in 1:n],
-        [zeros(K, 0, 0) for _ in 1:n],
-        zeros(Int, n),
-        falses(n),
-    )
-end
-
-@inline function _ensure_injective_hull_reuse_cache!(cache::_InjectiveHullReuseCache{K}, n::Int) where {K}
-    oldn = length(cache.soc)
-    if oldn != n
-        resize!(cache.soc, n)
-        resize!(cache.linv, n)
-        resize!(cache.mult, n)
-        resize!(cache.valid, n)
-        if n > oldn
-            @inbounds for i in (oldn + 1):n
-                cache.soc[i] = zeros(K, 0, 0)
-                cache.linv[i] = zeros(K, 0, 0)
-                cache.mult[i] = 0
-                cache.valid[i] = false
-            end
-        end
-    end
-    return cache
+    previous::Union{Nothing,PModule{K}}
+    coordinates::Vector{Matrix{K}}
 end
 
 const _INDICATOR_INCREMENTAL_LINALG_MIN_MAPS_DEFAULT = 4
@@ -142,8 +105,6 @@ const _INDICATOR_DOWNSET_INCREMENTAL_LINALG_MIN_ENTRIES_QQ = 49_152
 const _INDICATOR_DOWNSET_INCREMENTAL_LINALG_MIN_MAPS_PRIME = 14
 const _INDICATOR_DOWNSET_INCREMENTAL_LINALG_MIN_ENTRIES_PRIME = 40_960
 
-const _IncrementalVertexCacheEntry{K} = AbelianCategories._VertexIncrementalCacheEntry{K}
-
 struct _BirthPlans
     upset::Vector{Vector{Int}}
     downset::Vector{Vector{Int}}
@@ -155,10 +116,6 @@ const _INDICATOR_BIRTH_PLAN_LOCKS = [Base.ReentrantLock() for _ in 1:INDICATOR_B
 const _INDICATOR_BIRTH_PLAN_SHARDS = [IdDict{AbstractPoset,_BirthPlans}() for _ in 1:INDICATOR_BIRTH_PLAN_CACHE_SHARDS[]]
 
 @inline _indicator_shard_index(x, nshards::Int) = Int(mod(UInt(objectid(x)), UInt(nshards))) + 1
-@inline _indicator_use_direct_pmodule_store(nedges::Int, total_work::Int, nverts::Int=0) =
-    nedges >= INDICATOR_PMODULE_DIRECT_STORE_MIN_EDGES[] &&
-    total_work >= INDICATOR_PMODULE_DIRECT_STORE_MIN_WORK[] &&
-    total_work >= 4 * max(1, nverts)
 @inline _indicator_use_target_factor_plan(full_rows::Int, reduced_rows::Int) =
     full_rows - reduced_rows >= INDICATOR_PMODULE_TARGET_FACTOR_MIN_ROWS_SAVED[] &&
     full_rows >= INDICATOR_PMODULE_TARGET_FACTOR_MIN_SHRINK[] * max(1, reduced_rows)
@@ -169,98 +126,6 @@ const _INDICATOR_BIRTH_PLAN_SHARDS = [IdDict{AbstractPoset,_BirthPlans}() for _ 
         push!(verts, Int(u))
     end
     return verts
-end
-
-@inline function _vertex_mask(n::Int, verts::AbstractVector{Int})
-    mask = falses(n)
-    @inbounds for u in verts
-        mask[u] = true
-    end
-    return mask
-end
-
-@inline function _downset_injective_recompute_mask(
-    cc::CoverCache,
-    support_mask::BitVector,
-    frontier_mask::BitVector,
-    changed_vertices::Vector{Int},
-)
-    n = length(support_mask)
-    mask = copy(frontier_mask)
-    @inbounds for u in changed_vertices
-        mask[u] = true
-        for p in _preds(cc, u)
-            mask[p] = true
-        end
-    end
-    @inbounds for u in 1:n
-        mask[u] &= support_mask[u]
-    end
-    return mask
-end
-
-@inline function _downset_injective_recompute_mask(
-    cc::CoverCache,
-    support_mask::BitVector,
-    frontier_vertices::Vector{Int},
-    changed_vertices::Vector{Int},
-)
-    n = length(support_mask)
-    mask = falses(n)
-    @inbounds for u in frontier_vertices
-        mask[u] = true
-    end
-    @inbounds for u in changed_vertices
-        mask[u] = true
-        for p in _preds(cc, u)
-            mask[p] = true
-        end
-    end
-    @inbounds for u in 1:n
-        mask[u] &= support_mask[u]
-    end
-    return mask
-end
-
-@inline function _downset_injective_support_vertices(
-    cc::CoverCache,
-    support_vertices::Vector{Int},
-    support_mask::BitVector,
-    prev_active_socle_vertices::Vector{Int},
-    changed_vertices::Vector{Int},
-)
-    if !_INDICATOR_DOWNSET_SUPPORT_NARROWING[] ||
-       isempty(changed_vertices)
-        return support_vertices, support_mask
-    end
-
-    n = length(support_mask)
-    mask = falses(n)
-    @inbounds for u in prev_active_socle_vertices
-        support_mask[u] || continue
-        mask[u] = true
-    end
-    @inbounds for u in changed_vertices
-        if support_mask[u]
-            mask[u] = true
-        end
-        for p in _preds(cc, u)
-            support_mask[p] || continue
-            mask[p] = true
-        end
-    end
-
-    if count(mask) == length(support_vertices)
-        return support_vertices, support_mask
-    end
-
-    verts = Int[]
-    sizehint!(verts, count(mask))
-    @inbounds for u in support_vertices
-        mask[u] || continue
-        push!(verts, u)
-    end
-    return verts, mask
 end
 
 @inline _indicator_incremental_linalg_enabled(::Val{:upset}) = INDICATOR_INCREMENTAL_LINALG[]
@@ -423,16 +288,16 @@ end
     )
 end
 
-@inline function _indicator_use_downset_transport_reuse(
+@inline function _indicator_use_downset_injective_reuse(
     n::Int,
     total_dims::Int,
     maxlen::Union{Nothing,Int},
 )
-    _INDICATOR_DOWNSET_COKERNEL_TRANSPORT_REUSE[] || return false
+    _INDICATOR_DOWNSET_INJECTIVE_REUSE[] || return false
     maxlen !== nothing && maxlen <= 1 && return false
     if maxlen !== nothing
-        n >= _INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_VERTICES[] ||
-            total_dims >= _INDICATOR_DOWNSET_TRANSPORT_REUSE_MIN_TOTAL_DIMS[] || return false
+        n >= _INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_VERTICES[] ||
+            total_dims >= _INDICATOR_DOWNSET_INJECTIVE_REUSE_MIN_TOTAL_DIMS[] || return false
     end
     return true
 end
@@ -441,15 +306,14 @@ end
     field = M.field
     n = nvertices(M.Q)
     total_dims = sum(M.dims)
-    transport_reuse = _indicator_use_downset_transport_reuse(n, total_dims, maxlen)
+    injective_reuse = _indicator_use_downset_injective_reuse(n, total_dims, maxlen)
     return (
         n=n,
         total_dims=total_dims,
         vertex_cache=false,
         prefix_cache=(maxlen !== nothing &&
                       _indicator_use_prefix_cache(field, n, total_dims, maxlen, Val(:downset))),
-        transport_reuse=transport_reuse,
-        injective_reuse=transport_reuse,
+        injective_reuse=injective_reuse,
         incremental_linalg_thresholds=_indicator_incremental_union_thresholds(field, Val(:downset)),
     )
 end
@@ -2171,7 +2035,7 @@ mutable struct _ResolutionWorkspace{K}
     missing_pairs_buf::Vector{Tuple{Int,Int}}
     fetched_buf::Vector{AbstractMatrix{K}}
     map_batch_cache::Dict{UInt64,MapLeqQueryBatch}
-    kernel_vertex_cache::Vector{_IncrementalVertexCacheEntry{K}}
+    kernel_vertex_cache::Vector{_VertexIncrementalCacheEntry{K}}
 end
 
 @inline function _new_resolution_workspace(::Type{K}, _n::Int) where {K}
@@ -2196,7 +2060,7 @@ end
         Tuple{Int,Int}[],
         AbstractMatrix{K}[],
         Dict{UInt64,MapLeqQueryBatch}(),
-        _IncrementalVertexCacheEntry{K}[],
+        _VertexIncrementalCacheEntry{K}[],
     )
 end
 
@@ -3000,76 +2864,15 @@ function _fringe_image(H::FiniteFringe.FringeModule{K}; embeddings=nothing) wher
     # The same image bases determine transport from a presented module.
     embeddings === nothing || append!(embeddings, (d.basis for d in descs))
 
-    # Build one packed row-projection plan per cover edge so the hot path does
-    # not rescan row label vectors for every map assembly.
-    proj_slots_to_succ = [Vector{Vector{Int}}(undef, length(succs[u])) for u in 1:n]
-    @inbounds for u in 1:n
-        rows_u = descs[u].rows
-        su = succs[u]
-        plans_u = proj_slots_to_succ[u]
-        for j in eachindex(su)
-            v = su[j]
-            if dims[u] == 0 || dims[v] == 0
-                plans_u[j] = Int[]
-            else
-                plans_u[j] = _row_projection_slots(rows_u, descs[v].rhs_rows)
-            end
-        end
+    # Project onto the target rows once per edge, in cover order.
+    maps = _outgoing_cover_maps(Matrix{K}, succs) do u, v, _
+        (dims[u] == 0 || dims[v] == 0) && return zeros(K, dims[v], dims[u])
+        src, dst = descs[u], descs[v]
+        slots = _row_projection_slots(src.rows, dst.rhs_rows)
+        return _indicator_cover_map_from_basis(src.basis, dst.basis, slots, dst.factor)
     end
-
-    # Structure maps on cover edges, aligned with the cover cache store so later
-    # kernels can traverse cover edges without dict lookups.
-    total_work = 0
-    @inbounds for u in 1:n
-        du = dims[u]
-        du == 0 && continue
-        for v in _succs(cc, u)
-            total_work += du * dims[v]
-        end
-    end
-
-    if !_indicator_use_direct_pmodule_store(cc.nedges, total_work, n)
-        edge_maps = Dict{Tuple{Int,Int},Matrix{K}}()
-        sizehint!(edge_maps, cc.nedges)
-        @inbounds for u in 1:n
-            su = succs[u]
-            plans_u = proj_slots_to_succ[u]
-            for j in eachindex(su)
-                v = su[j]
-                du = dims[u]
-                dv = dims[v]
-                X = if du == 0 || dv == 0
-                    zeros(K, dv, du)
-                else
-                    _indicator_cover_map_from_basis(descs[u].basis, descs[v].basis, plans_u[j], descs[v].factor)
-                end
-                edge_maps[(u, v)] = X
-            end
-        end
-        return PModule{K}(Q, dims, edge_maps)
-    end
-
-    maps_from_pred = [Vector{Matrix{K}}(undef, length(preds[v])) for v in 1:n]
-    maps_to_succ = [Vector{Matrix{K}}(undef, length(succs[u])) for u in 1:n]
-
-    @inbounds for u in 1:n
-        su = succs[u]
-        plans_u = proj_slots_to_succ[u]
-        for j in eachindex(su)
-            v = su[j]
-            du = dims[u]
-            dv = dims[v]
-            X = if du == 0 || dv == 0
-                zeros(K, dv, du)
-            else
-                _indicator_cover_map_from_basis(descs[u].basis, descs[v].basis, plans_u[j], descs[v].factor)
-            end
-            maps_to_succ[u][j] = X
-            maps_from_pred[v][_pred_slots_of_succ(cc, u)[j]] = X
-        end
-    end
-    store = CoverEdgeMapStore{K,Matrix{K}}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-    return PModule(Q, dims, store)
+    store = CoverEdgeMapStore{K,Matrix{K}}(cc, preds, succs, maps; outgoing=true)
+    return PModule{K}(Q, dims, store)
 end
 
 include("indicator_resolutions/presentation_inspection.jl")
@@ -3218,58 +3021,14 @@ function projective_cover(M::PModule{K};
     plan = _build_projective_generator_plan(Q, chosen_at)
     counts = plan.counts
 
-        # F0 as a direct sum of principal upsets.
-    #
-    # IMPORTANT CORRECTNESS NOTE
-    # On a general finite poset, the cover-edge maps of a direct sum of principal
-    # upsets are NOT given by a "rectangular identity" unless the chosen basis at
-    # every vertex extends the basis at each predecessor as a prefix.
-    #
-    # We therefore build the cover-edge maps by matching generator labels (p,j)
-    # across vertices. This agrees with the representable functor structure and is
-    # independent of the arbitrary ordering of vertices.
+    # Match generator labels across each edge. A predecessor's basis need
+    # not be a prefix of the basis at its successor.
     F0_dims = plan.Fdims
     active_sources = plan.active_sources
-
-    F0_edges = Dict{Tuple{Int,Int}, SparseMatrixCSC{K,Int}}()
-    if threaded
-        edges = cover_edges(Q)
-        mats = Vector{SparseMatrixCSC{K,Int}}(undef, length(edges))
-        Threads.@threads for idx in eachindex(edges)
-            local u, v, Muv
-            u, v = edges[idx]
-            Muv = _subsequence_identity_sparse_blocks(
-                K,
-                active_sources,
-                v,
-                u,
-                counts,
-                F0_dims[v],
-                F0_dims[u],
-            )
-            mats[idx] = Muv
-        end
-        for idx in eachindex(edges)
-            F0_edges[edges[idx]] = mats[idx]
-        end
-    else
-        @inbounds for u in 1:n
-            su = _succs(cc, u)
-            for v in su
-                Muv = _subsequence_identity_sparse_blocks(
-                    K,
-                    active_sources,
-                    v,
-                    u,
-                    counts,
-                    F0_dims[v],
-                    F0_dims[u],
-                )
-                F0_edges[(u, v)] = Muv
-            end
-        end
+    edges = _outgoing_cover_maps(SparseMatrixCSC{K,Int}, M.edge_maps.succs; threaded) do u, v, _
+        _subsequence_identity_sparse_blocks(K, active_sources, v, u, counts, F0_dims[v], F0_dims[u])
     end
-    F0 = PModule{K}(Q, F0_dims, F0_edges)
+    F0 = _module_from_cover_maps(M, F0_dims, edges, cc; outgoing=true)
 
 
     # pi0 : F0 -> M
@@ -3747,73 +3506,14 @@ end
     return D
 end
 
-@inline function _support_slot_vector(n::Int, support_vertices::Vector{Int})
-    slots = zeros(Int, n)
-    @inbounds for (idx, u) in enumerate(support_vertices)
-        slots[u] = idx
+function _socle_coordinates(M::PModule{K}, u, cc, reuse) where {K}
+    previous = reuse === nothing ? nothing : reuse.previous
+    if previous !== nothing && previous.Q === M.Q && previous.dims[u] == M.dims[u] &&
+       previous.edge_maps.maps_to_succ[u] == M.edge_maps.maps_to_succ[u]
+        return reuse.coordinates[u]
     end
-    return slots
-end
-
-@inline function _refresh_support_vertex!(
-    support_vertices::Vector{Int},
-    support_mask::BitVector,
-    support_slots::Vector{Int},
-    dims::Vector{Int},
-    u::Int,
-)
-    new_active = dims[u] != 0
-    old_active = support_mask[u]
-    new_active == old_active && return nothing
-    if new_active
-        push!(support_vertices, u)
-        support_slots[u] = length(support_vertices)
-        support_mask[u] = true
-    else
-        idx = support_slots[u]
-        last = support_vertices[end]
-        support_vertices[idx] = last
-        support_slots[last] = idx
-        pop!(support_vertices)
-        support_slots[u] = 0
-        support_mask[u] = false
-    end
-    return nothing
-end
-
-@inline function _update_support_state!(
-    support_vertices::Vector{Int},
-    support_mask::BitVector,
-    support_slots::Vector{Int},
-    dims::Vector{Int},
-    changed_vertices::Vector{Int},
-    frontier_mask::BitVector,
-)
-    @inbounds for u in changed_vertices
-        _refresh_support_vertex!(support_vertices, support_mask, support_slots, dims, u)
-    end
-    @inbounds for u in eachindex(frontier_mask)
-        frontier_mask[u] || continue
-        _refresh_support_vertex!(support_vertices, support_mask, support_slots, dims, u)
-    end
-    return support_vertices
-end
-
-@inline function _update_support_state!(
-    support_vertices::Vector{Int},
-    support_mask::BitVector,
-    support_slots::Vector{Int},
-    dims::Vector{Int},
-    changed_vertices::Vector{Int},
-    frontier_vertices::Vector{Int},
-)
-    @inbounds for u in changed_vertices
-        _refresh_support_vertex!(support_vertices, support_mask, support_slots, dims, u)
-    end
-    @inbounds for u in frontier_vertices
-        _refresh_support_vertex!(support_vertices, support_mask, support_slots, dims, u)
-    end
-    return support_vertices
+    S = _socle_basis(M, u; cache=cc)
+    return size(S,2) == 0 ? zeros(K, 0, M.dims[u]) : FieldLinAlg.left_inverse(S)
 end
 
 # Build the injective (downset) hull:  iota : M into E  where
@@ -3824,9 +3524,7 @@ function _injective_hull(M::PModule{K};
                          map_memo::Union{Nothing,AbstractVector{Union{Nothing,Matrix{K}}}}=nothing,
                          workspace::Union{Nothing,_ResolutionWorkspace{K}}=nothing,
                          support_vertices::Union{Nothing,Vector{Int}}=nothing,
-                         graph_lists::Union{Nothing,_CoverGraphLists}=nothing,
                          reuse_cache::Union{Nothing,_InjectiveHullReuseCache{K}}=nothing,
-                         recompute_mask::Union{Nothing,BitVector}=nothing,
                          materialize_gens::Bool=true,
                          threads::Bool = (Threads.nthreads() > 1)) where {K}
     Q = M.Q; n = nvertices(Q)
@@ -3841,57 +3539,22 @@ function _injective_hull(M::PModule{K};
         ws = _new_resolution_workspace(K, n)
     end
 
-    # socle bases at each vertex and their multiplicities
-    Soc = Vector{Matrix{K}}(undef, n)
-    mult = zeros(Int, n)
     support = support_vertices === nothing ? _nonzero_dim_vertices(M.dims) : support_vertices
-    reuse_cache === nothing || _ensure_injective_hull_reuse_cache!(reuse_cache, n)
-    @inbounds for u in 1:n
-        Soc[u] = zeros(K, M.dims[u], 0)
-    end
+    Linv = [zeros(K, 0, d) for d in M.dims]
     if threaded
-        Threads.@threads for idx in eachindex(support)
-            local u, can_reuse, Su
-            u = support[idx]
-            can_reuse = reuse_cache !== nothing &&
-                        reuse_cache.valid[u] &&
-                        (recompute_mask === nothing || !recompute_mask[u]) &&
-                        size(reuse_cache.soc[u], 1) == M.dims[u]
-            if can_reuse
-                Soc[u] = reuse_cache.soc[u]
-                mult[u] = reuse_cache.mult[u]
-            else
-                Su = _socle_basis(M, u; cache=cc)
-                Soc[u] = Su
-                mult[u] = size(Su, 2)
-                if reuse_cache !== nothing
-                    reuse_cache.soc[u] = Su
-                    reuse_cache.mult[u] = mult[u]
-                    reuse_cache.valid[u] = true
-                end
-            end
+        Threads.@threads for u in support
+            Linv[u] = _socle_coordinates(M, u, cc, reuse_cache)
         end
     else
         for u in support
-            can_reuse = reuse_cache !== nothing &&
-                        reuse_cache.valid[u] &&
-                        (recompute_mask === nothing || !recompute_mask[u]) &&
-                        size(reuse_cache.soc[u], 1) == M.dims[u]
-            if can_reuse
-                Soc[u] = reuse_cache.soc[u]
-                mult[u] = reuse_cache.mult[u]
-            else
-                Su = _socle_basis(M, u; cache=cc)
-                Soc[u] = Su
-                mult[u] = size(Su, 2)
-                if reuse_cache !== nothing
-                    reuse_cache.soc[u] = Su
-                    reuse_cache.mult[u] = mult[u]
-                    reuse_cache.valid[u] = true
-                end
-            end
+            Linv[u] = _socle_coordinates(M, u, cc, reuse_cache)
         end
     end
+    if reuse_cache !== nothing
+        reuse_cache.previous = M
+        reuse_cache.coordinates = Linv
+    end
+    mult = [size(L,1) for L in Linv]
     active_socle_vertices = Int[]
     @inbounds for u in support
         mult[u] == 0 && continue
@@ -3932,86 +3595,19 @@ function _injective_hull(M::PModule{K};
 
     # E structure maps along cover edges u<v are coordinate projections:
     # keep exactly those generators that are still active at v.
-    preds = graph_lists === nothing ? [_preds(cc, v) for v in 1:n] : graph_lists.preds
-    succs = graph_lists === nothing ? [_succs(cc, u) for u in 1:n] : graph_lists.succs
-    maps_from_pred = [Vector{SparseMatrixCSC{K,Int}}(undef, length(preds[v])) for v in 1:n]
-    maps_to_succ = [Vector{SparseMatrixCSC{K,Int}}(undef, length(succs[u])) for u in 1:n]
-    zero_from_empty = Vector{SparseMatrixCSC{K,Int}}(undef, n)
-    zero_to_empty = Vector{SparseMatrixCSC{K,Int}}(undef, n)
-    @inbounds for v in 1:n
-        zero_from_empty[v] = spzeros(K, Edims[v], 0)
-        zero_to_empty[v] = spzeros(K, 0, Edims[v])
-    end
-
-    if threaded
-        Threads.@threads for u in 1:n
-            local su, pred_slots, local_maps, v
-            su = succs[u]
-            pred_slots = graph_lists === nothing ? _pred_slots_of_succ(cc, u) : graph_lists.pred_slot_of_succ[u]
-            local_maps = Vector{SparseMatrixCSC{K,Int}}(undef, length(su))
-            for j in eachindex(su)
-                v = su[j]
-                local_maps[j] = if Edims[u] == 0
-                    zero_from_empty[v]
-                elseif Edims[v] == 0
-                    zero_to_empty[u]
-                elseif use_packed_gid_plan
-                    _projection_identity_sparse(K, active_gid_lists, v, u)
-                else
-                    _projection_identity_sparse(K, active_ids[v], active_ids[u])
-                end
-            end
-            maps_to_succ[u] = local_maps
-            for j in eachindex(su)
-                v = su[j]
-                maps_from_pred[v][pred_slots[j]] = local_maps[j]
-            end
+    zero_from_empty = [spzeros(K, d, 0) for d in Edims]
+    zero_to_empty = [spzeros(K, 0, d) for d in Edims]
+    cover_maps = _outgoing_cover_maps(SparseMatrixCSC{K,Int}, M.edge_maps.succs; threaded) do u, v, _
+        Edims[u] == 0 && return zero_from_empty[v]
+        Edims[v] == 0 && return zero_to_empty[u]
+        if use_packed_gid_plan
+            return _projection_identity_sparse(K, active_gid_lists, v, u)
         end
-    else
-        @inbounds for u in 1:n
-            su = succs[u]
-            pred_slots = graph_lists === nothing ? _pred_slots_of_succ(cc, u) : graph_lists.pred_slot_of_succ[u]
-            for j in eachindex(su)
-                v = su[j]
-                Muv = if Edims[u] == 0
-                    zero_from_empty[v]
-                elseif Edims[v] == 0
-                    zero_to_empty[u]
-                elseif use_packed_gid_plan
-                    _projection_identity_sparse(K, active_gid_lists, v, u)
-                else
-                    _projection_identity_sparse(K, active_ids[v], active_ids[u])
-                end
-                maps_to_succ[u][j] = Muv
-                maps_from_pred[v][pred_slots[j]] = Muv
-            end
-        end
+        return _projection_identity_sparse(K, active_ids[v], active_ids[u])
     end
-    store = CoverEdgeMapStore{K,SparseMatrixCSC{K,Int}}(preds, succs, maps_from_pred, maps_to_succ, cc.nedges)
-    E = PModule(Q, Edims, store)
+    E = _module_from_cover_maps(M, Edims, cover_maps, cc; outgoing=true)
 
     # iota : M -> E
-    Linv = Vector{Matrix{K}}(undef, n)
-    @inbounds for u in 1:n
-        Linv[u] = zeros(K, 0, M.dims[u])
-    end
-    @inbounds for u in active_socle_vertices
-        can_reuse = reuse_cache !== nothing &&
-                    reuse_cache.valid[u] &&
-                    (recompute_mask === nothing || !recompute_mask[u]) &&
-                    size(reuse_cache.linv[u], 1) == mult[u] &&
-                    size(reuse_cache.linv[u], 2) == M.dims[u]
-        if can_reuse
-            Linv[u] = reuse_cache.linv[u]
-        else
-            Lu = FieldLinAlg.left_inverse(Soc[u])
-            Linv[u] = Lu
-            if reuse_cache !== nothing
-                reuse_cache.linv[u] = Lu
-            end
-        end
-    end
-
     active_data = active_sources.data
     active_ptr = active_sources.ptr
     total_pairs = length(active_data)
@@ -4341,7 +3937,7 @@ function downset_copresentation_one_step(H::FiniteFringe.FringeModule{K}) where 
     E0, iota0, gens_at_E0 = _injective_hull(M; cache=cc)
 
     # (2) Degreewise cokernel C and the quotient q : E0 \to C
-    C, q = _cokernel_module(iota0; cache=cc)
+    C, q = cokernel_with_projection(iota0; cache=cc)
 
     # (3) Injective hull of C: E1 with inclusion j : C \into E1
     E1, j, gens_at_E1 = _injective_hull(C; cache=cc)
@@ -5243,14 +4839,9 @@ function downset_resolution(M::PModule{K};
     _workspace_prepare!(ws, n)
     birth_plan = _downset_birth_block_plan(P)
     initial_support_vertices = _nonzero_dim_vertices(M.dims)
-    initial_support_mask = _vertex_mask(n, initial_support_vertices)
     total_dims = sum(M.dims)
-    use_transport_reuse = _indicator_use_downset_transport_reuse(n, total_dims, maxlen)
-    transport_cache = use_transport_reuse ? _new_downset_cokernel_transport_cache(K, n) : nothing
-    # Socle reuse requires the transport cache's changed-map/frontier metadata.
-    # Equal stalk dimensions alone do not mean the outgoing maps are unchanged.
-    injective_cache = use_transport_reuse ? _new_injective_hull_reuse_cache(K, n) : nothing
-    graph_lists = _cover_graph_lists(cc)
+    use_injective_reuse = _indicator_use_downset_injective_reuse(n, total_dims, maxlen)
+    injective_cache = use_injective_reuse ? _InjectiveHullReuseCache{K}(nothing, Matrix{K}[]) : nothing
 
     # First injective hull: iota0 : M -> E0
     E0, iota0, gens_at_E0 = _injective_hull(
@@ -5259,7 +4850,6 @@ function downset_resolution(M::PModule{K};
         map_memo=map_memo_local,
         workspace=ws,
         support_vertices=initial_support_vertices,
-        graph_lists=graph_lists,
         reuse_cache=injective_cache,
         materialize_gens=false,
         threads=threads,
@@ -5271,28 +4861,14 @@ function downset_resolution(M::PModule{K};
     dE = Vector{SparseMatrixCSC{K,Int}}()
 
     # First cokernel
-    C, q = _cokernel_module(
-        iota0;
-        cache=cc,
-        active_vertices=initial_support_vertices,
-        active_mask=initial_support_mask,
-        transport_cache=transport_cache,
-        graph_lists=graph_lists,
-    )
+    C, q = cokernel_with_projection(iota0; cache=cc)
 
     # Iteration state
-    prev_E    = E0
-    prev_gens = gens_at_E0
     prev_q    = q
     prev_counts = gens_at_E0.mult
     prev_gid_starts = gens_at_E0.gid_starts
     prev_total = gens_at_E0.total
     support_vertices = _nonzero_dim_vertices(C.dims)
-    support_mask = _vertex_mask(n, support_vertices)
-    support_slots = _support_slot_vector(n, support_vertices)
-    frontier_mask = transport_cache === nothing ? falses(n) : copy(transport_cache.frontier_mask)
-    frontier_vertices = transport_cache === nothing ? Int[] : copy(transport_cache.frontier_vertices)
-    changed_vertices = transport_cache === nothing ? Int[] : copy(transport_cache.changed_vertices)
     rho_pattern = nothing
     steps = 0
 
@@ -5306,26 +4882,13 @@ function downset_resolution(M::PModule{K};
 
         # Injective hull of the current cokernel: j : C -> E1
         map_memo_next = _indicator_memo_for_module!(memo_pool, C)
-        hull_support_vertices, hull_support_mask = _downset_injective_support_vertices(
-            cc,
-            support_vertices,
-            support_mask,
-            prev_gens.active_socle_vertices,
-            changed_vertices,
-        )
-        recompute_mask = injective_cache === nothing ? nothing :
-            (_INDICATOR_DOWNSET_FRONTIER_VERTICES[] ?
-                _downset_injective_recompute_mask(cc, hull_support_mask, frontier_vertices, changed_vertices) :
-                _downset_injective_recompute_mask(cc, hull_support_mask, frontier_mask, changed_vertices))
         E1, j, gens_at_E1 = _injective_hull(
             C;
             cache=cc,
             map_memo=map_memo_next,
             workspace=ws,
-            support_vertices=hull_support_vertices,
-            graph_lists=graph_lists,
+            support_vertices=support_vertices,
             reuse_cache=injective_cache,
-            recompute_mask=recompute_mask,
             materialize_gens=false,
             threads=threads,
         )
@@ -5359,59 +4922,12 @@ function downset_resolution(M::PModule{K};
         push!(gens_by_b, gens_at_E1)
 
         # Next cokernel and advance
-        C, q_next = _cokernel_module(
-            j;
-            cache=cc,
-            active_vertices=support_vertices,
-            active_mask=support_mask,
-            transport_cache=transport_cache,
-            graph_lists=graph_lists,
-        )
-        prev_E    = E1
-        prev_gens = gens_at_E1
+        C, q_next = cokernel_with_projection(j; cache=cc)
         prev_q    = q_next
         prev_counts = counts_next
         prev_gid_starts = gid_next_starts
         prev_total = total_next
-        if transport_cache !== nothing
-            copyto!(frontier_mask, transport_cache.frontier_mask)
-            empty!(frontier_vertices)
-            append!(frontier_vertices, transport_cache.frontier_vertices)
-            empty!(changed_vertices)
-            append!(changed_vertices, transport_cache.changed_vertices)
-            if _INDICATOR_DOWNSET_FRONTIER_VERTICES[]
-                _update_support_state!(
-                    support_vertices,
-                    support_mask,
-                    support_slots,
-                    C.dims,
-                    changed_vertices,
-                    frontier_vertices,
-                )
-            else
-                _update_support_state!(
-                    support_vertices,
-                    support_mask,
-                    support_slots,
-                    C.dims,
-                    changed_vertices,
-                    frontier_mask,
-                )
-            end
-        else
-            support_vertices = _nonzero_dim_vertices(C.dims)
-            fill!(support_mask, false)
-            @inbounds for u in support_vertices
-                support_mask[u] = true
-            end
-            fill!(support_slots, 0)
-            @inbounds for (idx, u) in enumerate(support_vertices)
-                support_slots[u] = idx
-            end
-            fill!(frontier_mask, false)
-            empty!(frontier_vertices)
-            empty!(changed_vertices)
-        end
+        support_vertices = _nonzero_dim_vertices(C.dims)
         steps += 1
     end
 

@@ -30,12 +30,9 @@ of them.
 
 ## Install TamerOp
 
-Use Julia 1.12 or a later Julia 1.x release. The SCC2020, Fringe and Fenc
-examples on this page use `main` on GitHub. For a release from Julia's
-General registry, replace the last line below with `Pkg.add("TamerOp")`.
-
-At the Julia prompt, create a directory for your analysis and install
-TamerOp in its own environment.
+Use Julia 1.12 or a later Julia 1.x release. At the Julia prompt, create a
+directory for your analysis and install the registered release of TamerOp
+from Julia's General registry.
 
 ```julia
 import Pkg
@@ -44,12 +41,12 @@ workdir = joinpath(homedir(), "tamerop-work")
 mkpath(workdir)
 cd(workdir)
 Pkg.activate(workdir)
-Pkg.add(url="https://github.com/erikmnovak/TamerOp.jl", rev="main")
+Pkg.add("TamerOp")
 ```
 
-Run `Pkg.status("TamerOp")` to check the source. For `main`, the output
-includes the repository URL and `#main`. The package manager also installs
-Z3, which TamerOp uses to check polynomial conditions on real grades.
+Run `Pkg.status("TamerOp")` to see which version you installed. The registered
+release supports the SCC2020, Fringe and Fenc examples below. Julia also
+installs Z3, which TamerOp uses to check polynomial conditions on real grades.
 
 Keep `Project.toml` and `Manifest.toml` with your code. In a new Julia
 session, the following commands reopen the environment and restore the
@@ -62,8 +59,10 @@ Pkg.activate(".")
 Pkg.instantiate()
 ```
 
-The [installation guide](https://tamerop.com/start/install.html) follows
-`main` and covers Julia setup, optional plotting packages and notebooks.
+The [installation guide](https://tamerop.com/start/install.html) covers Julia
+setup, plotting packages and notebooks. If you need an unreleased feature,
+you can [try the development version](#try-the-development-version) in a
+separate environment.
 
 ## Your first computation
 
@@ -235,6 +234,22 @@ the projection matrix show where their classes go. Use `OP.component_module(h)`
 for the full H₀ module or `OP.h0_presentation(h)` for its minimal presentation
 on this grid. For an irregular sample, pass `grades=[...]` in place of both
 axes. Merger grades are minimal among the grades you supply.
+
+## Try the development version
+
+Development takes place on `main`. To try an [unreleased change](CHANGELOG.md)
+without changing the packages in `tamerop-work`, start a fresh Julia session
+and use a separate folder.
+
+```julia
+import Pkg
+Pkg.activate(joinpath(homedir(), "tamerop-dev"))
+Pkg.add(url="https://github.com/erikmnovak/TamerOp.jl", rev="main")
+Pkg.status("TamerOp")
+```
+
+The status now shows the repository URL and `#main`. Updating TamerOp in
+this environment follows the development branch.
 
 ## The three repositories
 

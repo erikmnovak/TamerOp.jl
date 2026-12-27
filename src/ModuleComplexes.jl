@@ -41,7 +41,7 @@ import ..CoreModules: change_field
 using ..Options: ResolutionOptions
 using ..FieldLinAlg
 using ..FiniteFringe
-using ..FiniteFringe: AbstractPoset, FinitePoset, cover_edges, nvertices, upset_indices
+using ..FiniteFringe: AbstractPoset, FinitePoset, cover_edges, nvertices
 using ..Modules: PModule, PMorphism, id_morphism,
                  zero_pmodule, zero_morphism,
                  direct_sum, direct_sum_with_maps,
@@ -2055,45 +2055,6 @@ function _bases_from_injective_gens(gens)::Vector{Int}
     end
     return bases
 end
-
-# Active indices at vertex i for a downset direct sum determined by bases.
-# A generator based at u is active at i iff i <= u in the poset.
-# Returned lists are in increasing global generator index order.
-function _active_indices_from_bases(Q::AbstractPoset, bases::Vector{Int})
-    n = nvertices(Q)
-    by_base = [Int[] for _ in 1:n]
-    for (j, b) in enumerate(bases)
-        push!(by_base[b], j)
-    end
-    active = Vector{Vector{Int}}(undef, n)
-    for i in 1:n
-        idx = Int[]
-        for b in upset_indices(Q, i)
-            isempty(by_base[b]) && continue
-            append!(idx, by_base[b])
-        end
-        active[i] = idx
-    end
-    return active
-end
-
-# Given coefficient matrix C (ncod x ndom) describing a morphism between direct
-# sums of principal downsets, build the corresponding PMorphism.
-function _pmorphism_from_downset_coeff(
-    E::PModule{K},
-    Ep::PModule{K},
-    act_dom::Vector{Vector{Int}},
-    act_cod::Vector{Vector{Int}},
-    C::Matrix{K}
-) where {K}
-    comps = Vector{Matrix{K}}(undef, nvertices(E.Q))
-    for i in 1:nvertices(E.Q)
-        comps[i] = C[act_cod[i], act_dom[i]]
-    end
-    return PMorphism(E, Ep, comps)
-end
-
-# NOTE: The authoritative implementation is DerivedFunctors.lift_injective_chainmap.
 
 """
     rhom_map_second(g, Rsrc, Rtgt; check=true)

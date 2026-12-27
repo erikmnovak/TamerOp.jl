@@ -525,23 +525,6 @@ function v_poset()
     return FF.FinitePoset(leq)
 end
 
-# Poset of nonempty proper faces of a triangle (order complex = S^1):
-# {1},{2},{3},{1,2},{1,3},{2,3} ordered by inclusion.
-function triangle_boundary_poset()
-    n = 6
-    leq = falses(n, n)
-    for i in 1:n
-        leq[i,i] = true
-    end
-    leq[1,4] = true
-    leq[1,5] = true
-    leq[2,4] = true
-    leq[2,6] = true
-    leq[3,5] = true
-    leq[3,6] = true
-    return FF.FinitePoset(n, leq)
-end
-
 @testset "Change-of-posets: pullback / Kan extensions / derived" begin
 
     # -------------------------------------------------------------------------
@@ -738,159 +721,20 @@ end
     @test [R.dims for R in Rs] == [R.dims for R in Rt]
 end
 
-@testset "ChangeOfPosets right-Kan selector fast path parity" begin
-Qtri = triangle_boundary_poset()
-Ppt = chain_poset(1)
-pi = EN.EncodingMap(Qtri, Ppt, fill(1, Qtri.n))
-
-dims = ones(Int, Qtri.n)
-edge_maps = Dict{Tuple{Int,Int}, SparseMatrixCSC{K,Int}}()
-for (a,b) in FF.cover_edges(Qtri)
-    edge_maps[(a,b)] = sparse(fill(c(1), 1, 1))
-end
-M = MD.PModule{K}(Qtri, dims, edge_maps)
-f = MD.PMorphism(M, M, [fill(c(2), 1, 1) for _ in 1:Qtri.n])
-
-function _same_module(A::MD.PModule, B::MD.PModule)
-    @test A.dims == B.dims
-    for (u, v) in FF.cover_edges(A.Q)
-        @test Matrix(A.edge_maps[u, v]) == Matrix(B.edge_maps[u, v])
+@testset "ChangeOfPosets collapse and generalized rank use the same coordinates" begin
+    Q = triangle_boundary_poset()
+    pi = EN.EncodingMap(Q, chain_poset(1), fill(1, Q.n))
+    edges = Dict(e => sparse(ones(K,1,1)) for e in FF.cover_edges(Q))
+    M = MD.PModule{K}(Q, ones(Int,Q.n), edges)
+    f = MD.PMorphism(M, M, [fill(c(2),1,1) for _ in 1:Q.n])
+    witness = TO.generalized_rank(M; vertices=1:Q.n, witnesses=true)
+    projection = hcat(TO.kan_unit(pi, M; side=:left).comps...)
+    inclusion = vcat(TO.kan_counit(pi, M; side=:right).comps...)
+    @test projection == TO.Invariants.colimit_projection(witness) == ones(K,1,Q.n)
+    @test inclusion == TO.Invariants.limit_basis(witness) == ones(K,Q.n,1)
+    for op in (TO.pushforward_left, TO.pushforward_right)
+        @test only(op(pi,f).comps) == fill(c(2),1,1)
     end
-end
-
-function _same_morphism(g::MD.PMorphism, h::MD.PMorphism)
-    @test g.dom.dims == h.dom.dims
-    @test g.cod.dims == h.cod.dims
-    for u in eachindex(g.comps)
-        @test Matrix(g.comps[u]) == Matrix(h.comps[u])
-    end
-end
-
-old_min_vars = TO.ChangeOfPosets._CHANGE_OF_POSETS_RIGHT_KAN_SELECTOR_MIN_VARIABLES[]
-old_right_blocks = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_ACTIVE_BLOCKS[]
-old_selector = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_SELECTOR_FASTPATH[]
-old_summary = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_QQ_SUMMARY_SELECTOR[]
-old_direct_csc = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_DIRECT_CSC[]
-try
-    TO.ChangeOfPosets._CHANGE_OF_POSETS_RIGHT_KAN_SELECTOR_MIN_VARIABLES[] = 0
-    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_ACTIVE_BLOCKS[] = false
-    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_SELECTOR_FASTPATH[] = false
-    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_QQ_SUMMARY_SELECTOR[] = false
-    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_DIRECT_CSC[] = false
-    Rmod_fallback = TO.pushforward_right(pi, M; threads=false)
-    Rmor_fallback = TO.pushforward_right(pi, f; threads=false)
-
-    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_SELECTOR_FASTPATH[] = true
-    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_QQ_SUMMARY_SELECTOR[] = true
-    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_DIRECT_CSC[] = true
-    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_ACTIVE_BLOCKS[] = true
-    Rmod_fast = TO.pushforward_right(pi, M; threads=false)
-    Rmor_fast = TO.pushforward_right(pi, f; threads=false)
-
-    _same_module(Rmod_fallback, Rmod_fast)
-    _same_morphism(Rmor_fallback, Rmor_fast)
-finally
-    TO.ChangeOfPosets._CHANGE_OF_POSETS_RIGHT_KAN_SELECTOR_MIN_VARIABLES[] = old_min_vars
-    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_ACTIVE_BLOCKS[] = old_right_blocks
-    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_SELECTOR_FASTPATH[] = old_selector
-    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_QQ_SUMMARY_SELECTOR[] = old_summary
-    TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_KAN_DIRECT_CSC[] = old_direct_csc
-end
-end
-
-@testset "ChangeOfPosets left-Kan morphism prebuilt-data parity" begin
-    Qtri = triangle_boundary_poset()
-    Ppt = chain_poset(1)
-    pi = EN.EncodingMap(Qtri, Ppt, fill(1, Qtri.n))
-
-    dims = ones(Int, Qtri.n)
-    edge_maps = Dict{Tuple{Int,Int}, SparseMatrixCSC{K,Int}}()
-    for (a,b) in FF.cover_edges(Qtri)
-        edge_maps[(a,b)] = sparse(fill(c(1), 1, 1))
-    end
-    M = MD.PModule{K}(Qtri, dims, edge_maps)
-    f = MD.PMorphism(M, M, [fill(c(2), 1, 1) for _ in 1:Qtri.n])
-
-    plan = TO.ChangeOfPosets._translation_plan(pi; session_cache=nothing)
-    dom_out, data_dom = TO.ChangeOfPosets._left_kan_data(pi, f.dom;
-                                                         check=false,
-                                                         threads=false,
-                                                         session_cache=nothing,
-                                                         plan=plan)
-    cod_out, data_cod = TO.ChangeOfPosets._left_kan_data(pi, f.cod;
-                                                         check=false,
-                                                         threads=false,
-                                                         session_cache=nothing,
-                                                         plan=plan)
-
-    old_active = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_KAN_ACTIVE_BLOCKS[]
-    try
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_KAN_ACTIVE_BLOCKS[] = false
-        public_slow = TO.pushforward_left(pi, f; threads=false)
-        prebuilt_slow = TO.ChangeOfPosets._pushforward_left_morphism_from_data(
-            dom_out, cod_out, f, data_dom, data_cod, plan.left_fibers; threads=false
-        )
-
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_KAN_ACTIVE_BLOCKS[] = true
-        public_fast = TO.pushforward_left(pi, f; threads=false)
-        prebuilt_fast = TO.ChangeOfPosets._pushforward_left_morphism_from_data(
-            dom_out, cod_out, f, data_dom, data_cod, plan.left_fibers; threads=false
-        )
-
-        for pair in ((public_slow, prebuilt_slow), (public_fast, prebuilt_fast), (public_slow, public_fast))
-            g, h = pair
-            @test g.dom.dims == h.dom.dims
-            @test g.cod.dims == h.cod.dims
-            for u in eachindex(g.comps)
-                @test Matrix(g.comps[u]) == Matrix(h.comps[u])
-            end
-        end
-    finally
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_KAN_ACTIVE_BLOCKS[] = old_active
-    end
-end
-
-if field isa CM.QQField
-@testset "ChangeOfPosets left-Kan quotient fast path parity" begin
-    Qtri = triangle_boundary_poset()
-    Ppt = chain_poset(1)
-    pi = EN.EncodingMap(Qtri, Ppt, fill(1, Qtri.n))
-
-    dims = ones(Int, Qtri.n)
-    edge_maps = Dict{Tuple{Int,Int}, SparseMatrixCSC{K,Int}}()
-    for (a,b) in FF.cover_edges(Qtri)
-        edge_maps[(a,b)] = sparse(fill(c(1), 1, 1))
-    end
-    M = MD.PModule{K}(Qtri, dims, edge_maps)
-    f = MD.PMorphism(M, M, [fill(c(2), 1, 1) for _ in 1:Qtri.n])
-
-    old_summary = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_KAN_QQ_SUMMARY_QUOTIENT[]
-    old_active = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_KAN_ACTIVE_BLOCKS[]
-    try
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_KAN_QQ_SUMMARY_QUOTIENT[] = false
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_KAN_ACTIVE_BLOCKS[] = false
-        Lmod_slow = TO.pushforward_left(pi, M; threads=false)
-        Lmor_slow = TO.pushforward_left(pi, f; threads=false)
-
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_KAN_QQ_SUMMARY_QUOTIENT[] = true
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_KAN_ACTIVE_BLOCKS[] = false
-        Lmod_fast = TO.pushforward_left(pi, M; threads=false)
-        Lmor_fast = TO.pushforward_left(pi, f; threads=false)
-
-        @test Lmod_slow.dims == Lmod_fast.dims
-        for (u, v) in FF.cover_edges(Lmod_slow.Q)
-            @test Matrix(Lmod_slow.edge_maps[u, v]) == Matrix(Lmod_fast.edge_maps[u, v])
-        end
-        @test Lmor_slow.dom.dims == Lmor_fast.dom.dims
-        @test Lmor_slow.cod.dims == Lmor_fast.cod.dims
-        for u in eachindex(Lmor_slow.comps)
-            @test Matrix(Lmor_slow.comps[u]) == Matrix(Lmor_fast.comps[u])
-        end
-    finally
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_KAN_QQ_SUMMARY_QUOTIENT[] = old_summary
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_KAN_ACTIVE_BLOCKS[] = old_active
-    end
-end
 end
 
 if field isa CM.QQField
@@ -1147,14 +991,20 @@ end
     pb1 = TO.pullback(pi, MP; session_cache=sc)
     pb2 = TO.pullback(pi, MP; session_cache=sc)
     @test pb1 === pb2
+    cache = TO.ChangeOfPosets._translation_cache(sc, pi)
+    plans(c) = Set(k[2] for k in keys(c.geometry) if first(k) === :kan_plan)
+    @test any(k -> first(k) === :restriction_plan, keys(cache.geometry))
+    @test isempty(plans(cache))
 
     left1 = TO.pushforward_left(pi, MQ; threads=false, session_cache=sc)
     left2 = TO.pushforward_left(pi, MQ; threads=false, session_cache=sc)
     @test left1 === left2
+    @test plans(cache) == Set([:left])
 
     right1 = TO.pushforward_right(pi, MQ; threads=false, session_cache=sc)
     right2 = TO.pushforward_right(pi, MQ; threads=false, session_cache=sc)
     @test right1 === right2
+    @test plans(cache) == Set([:left,:right])
 
     leftf1 = TO.pushforward_left(pi, idQ; threads=false, session_cache=sc)
     leftf2 = TO.pushforward_left(pi, idQ; threads=false, session_cache=sc)
@@ -1163,6 +1013,12 @@ end
     rightf1 = TO.pushforward_right(pi, idQ; threads=false, session_cache=sc)
     rightf2 = TO.pushforward_right(pi, idQ; threads=false, session_cache=sc)
     @test rightf1 === rightf2
+
+    fresh = CM.SessionCache()
+    TO.pushforward_right(pi, MQ; threads=false, session_cache=fresh)
+    only_right = TO.ChangeOfPosets._translation_cache(fresh, pi)
+    @test plans(only_right) == Set([:right])
+    @test !any(k -> first(k) === :restriction_plan, keys(only_right.geometry))
 end
 
 @testset "encode_pmodules_to_common_poset caches translated modules" begin
@@ -1188,9 +1044,7 @@ end
     @test out1.Ms[2] === out2.Ms[2]
 end
 
-@testset "ChangeOfPosets product refinement fast paths match generic translation" begin
-    CO = TamerOp.ChangeOfPosets
-
+@testset "ChangeOfPosets product projections agree with restriction" begin
     function _same_module_on_same_poset(A::MD.PModule, B::MD.PModule)
         @test FF.poset_equal(A.Q, B.Q)
         @test A.dims == B.dims
@@ -1219,89 +1073,40 @@ end
                                                    FF.principal_downset(dense1, 2),
                                                    one(K); field=field))
     Md2 = IR.pmodule_from_fringe(one_by_one_fringe(dense2,
-                                                   FF.principal_upset(dense2, 2),
-                                                   FF.principal_downset(dense2, 3),
+                                                   FF.principal_upset(dense2, 1),
+                                                   FF.principal_downset(dense2, 2),
                                                    one(K); field=field))
     Ms1 = IR.pmodule_from_fringe(one_by_one_fringe(struct1,
                                                    FF.principal_upset(struct1, 1),
                                                    FF.principal_downset(struct1, 2),
                                                    one(K); field=field))
     Ms2 = IR.pmodule_from_fringe(one_by_one_fringe(struct2,
-                                                   FF.principal_upset(struct2, 2),
-                                                   FF.principal_downset(struct2, 3),
+                                                   FF.principal_upset(struct2, 1),
+                                                   FF.principal_downset(struct2, 2),
                                                    one(K); field=field))
 
-    old_fast = CO._CHANGE_OF_POSETS_USE_PRODUCT_PROJECTION_FASTPATH[]
-    old_fused = CO._CHANGE_OF_POSETS_USE_FUSED_PRODUCT_TRANSLATION[]
-    old_direct_hom = CO._CHANGE_OF_POSETS_USE_DIRECT_HOM_COMMON_REFINEMENT[]
-    try
-        CO._CHANGE_OF_POSETS_USE_PRODUCT_PROJECTION_FASTPATH[] = false
-        CO._CHANGE_OF_POSETS_USE_FUSED_PRODUCT_TRANSLATION[] = false
-        dense_generic = TO.encode_pmodules_to_common_poset(Md1, Md2; use_cache=false, session_cache=nothing)
-        struct_generic = TO.encode_pmodules_to_common_poset(Ms1, Ms2; use_cache=false, session_cache=nothing)
+    dense = TO.encode_pmodules_to_common_poset(Md1, Md2; use_cache=false, session_cache=nothing)
+    structured = TO.encode_pmodules_to_common_poset(Ms1, Ms2; use_cache=false, session_cache=nothing)
+    for (pair, A, B) in ((dense, Md1, Md2), (structured, Ms1, Ms2))
+        _same_module_on_same_poset(pair.Ms[1], TO.restriction(pair.pi1, A; session_cache=nothing))
+        _same_module_on_same_poset(pair.Ms[2], TO.restriction(pair.pi2, B; session_cache=nothing))
 
-        CO._CHANGE_OF_POSETS_USE_PRODUCT_PROJECTION_FASTPATH[] = true
-        CO._CHANGE_OF_POSETS_USE_FUSED_PRODUCT_TRANSLATION[] = true
-        dense_fast = TO.encode_pmodules_to_common_poset(Md1, Md2; use_cache=false, session_cache=nothing)
-        struct_fast = TO.encode_pmodules_to_common_poset(Ms1, Ms2; use_cache=false, session_cache=nothing)
-
-        _same_module_on_same_poset(dense_fast.Ms[1], dense_generic.Ms[1])
-        _same_module_on_same_poset(dense_fast.Ms[2], dense_generic.Ms[2])
-        _same_module_on_same_poset(struct_fast.Ms[1], struct_generic.Ms[1])
-        _same_module_on_same_poset(struct_fast.Ms[2], struct_generic.Ms[2])
-
-        Hdense = TO.hom_common_refinement(Md1, Md2; use_cache=false, session_cache=nothing)
-        Hstruct = TO.hom_common_refinement(Ms1, Ms2; use_cache=false, session_cache=nothing)
-        @test TO.dim(Hdense) == _hom_dim_same_q(dense_fast.Ms[1], dense_fast.Ms[2])
-        @test TO.dim(Hstruct) == _hom_dim_same_q(struct_fast.Ms[1], struct_fast.Ms[2])
-        Bdense = DF.basis(Hdense)
-        Bstruct = DF.basis(Hstruct)
-        @test length(Bdense) == DF.dim(Hdense)
-        @test length(Bstruct) == DF.dim(Hstruct)
-        @test getfield(Hdense, :hom) === nothing
-        @test getfield(Hstruct, :hom) === nothing
-        @test TO.hom_dim_common_refinement(Md1, Md2; use_cache=false, session_cache=nothing) == DF.dim(Hdense)
-        @test TO.hom_dim_common_refinement(Ms1, Ms2; use_cache=false, session_cache=nothing) == DF.dim(Hstruct)
-        @test TO.has_nonzero_hom_common_refinement(Md1, Md2; use_cache=false, session_cache=nothing) ==
-              (TO.hom_dim_common_refinement(Md1, Md2; use_cache=false, session_cache=nothing) > 0)
-        @test TO.has_nonzero_hom_common_refinement(Ms1, Ms2; use_cache=false, session_cache=nothing) ==
-              (TO.hom_dim_common_refinement(Ms1, Ms2; use_cache=false, session_cache=nothing) > 0)
-        @test TO.hom_bidim_common_refinement(Md1, Md2; use_cache=false, session_cache=nothing).forward ==
-              TO.hom_dim_common_refinement(Md1, Md2; use_cache=false, session_cache=nothing)
-        if !isempty(Bdense)
-            @test Bdense[1] isa MD.PMorphism{K}
-            @test getfield(Hdense, :hom) === nothing
-            @test getfield(Hdense, :translated) !== nothing
-            @test getfield(Hdense, :basis_matrix) !== nothing
-        end
-        if !isempty(Bstruct)
-            @test Bstruct[1] isa MD.PMorphism{K}
-            @test getfield(Hstruct, :hom) === nothing
-            @test getfield(Hstruct, :translated) !== nothing
-            @test getfield(Hstruct, :basis_matrix) !== nothing
-        end
-
-        CO._CHANGE_OF_POSETS_USE_DIRECT_HOM_COMMON_REFINEMENT[] = false
-        Hdense_fallback = TO.hom_common_refinement(Md1, Md2; use_cache=false, session_cache=nothing)
-        Hstruct_fallback = TO.hom_common_refinement(Ms1, Ms2; use_cache=false, session_cache=nothing)
-        CO._CHANGE_OF_POSETS_USE_DIRECT_HOM_COMMON_REFINEMENT[] = true
-        Hdense_direct = TO.hom_common_refinement(Md1, Md2; use_cache=false, session_cache=nothing)
-        Hstruct_direct = TO.hom_common_refinement(Ms1, Ms2; use_cache=false, session_cache=nothing)
-        @test length(DF.basis(Hdense_direct)) == length(DF.basis(Hdense_fallback))
-        @test length(DF.basis(Hstruct_direct)) == length(DF.basis(Hstruct_fallback))
-
-        @test length(collect(DF.basis(Hdense_direct))) == length(DF.basis(Hdense_direct))
-        @test length(collect(DF.basis(Hstruct_direct))) == length(DF.basis(Hstruct_direct))
-
-        prod_struct = TO.product_poset(struct1, struct2; use_cache=false, session_cache=nothing)
-        pb_fast = TO.pullback(prod_struct.pi1, Ms1; session_cache=nothing)
-        CO._CHANGE_OF_POSETS_USE_PRODUCT_PROJECTION_FASTPATH[] = false
-        pb_generic = TO.pullback(prod_struct.pi1, Ms1; session_cache=nothing)
-        _same_module_on_same_poset(pb_fast, pb_generic)
-    finally
-        CO._CHANGE_OF_POSETS_USE_PRODUCT_PROJECTION_FASTPATH[] = old_fast
-        CO._CHANGE_OF_POSETS_USE_FUSED_PRODUCT_TRANSLATION[] = old_fused
-        CO._CHANGE_OF_POSETS_USE_DIRECT_HOM_COMMON_REFINEMENT[] = old_direct_hom
+        # A constant diagram maps to the interval on the first two vertices
+        # by one scalar. In the reverse direction naturality forces it to vanish.
+        opts = (; use_cache=false, session_cache=nothing)
+        H = TO.hom_common_refinement(A, B; opts...)
+        @test TO.dim(H) == _hom_dim_same_q(pair.Ms...) == 1
+        @test TO.hom_dim_common_refinement(A, B; opts...) == 1
+        @test TO.has_nonzero_hom_common_refinement(A, B; opts...)
+        @test TO.hom_bidim_common_refinement(A, B; opts...) == (forward=1, reverse=0)
+        basis = DF.basis(H)
+        @test length(basis) == 1
+        @test getfield(H, :hom) === nothing
+        @test MD.check_morphism(basis[1]).valid
+        @test getfield(H, :hom) !== nothing
+        @test getfield(H, :translated) !== nothing
+        @test getfield(H, :basis_matrix) !== nothing
+        @test only(collect(basis)).comps == basis[1].comps
     end
 end
 
@@ -2092,7 +1897,9 @@ with_fields(FIELDS_FULL) do field
         # section. The old arbitrary-left-inverse construction missed this.
         for relations in (reshape(K[1, -1], 1, 2),
                           K[1 -1 0; 1 0 -1], zeros(K, 0, 2), Matrix{K}(I, 2, 2))
-            W, L = CO._left_kan_quotient_summary(sparse(relations))
+            coords = MD._diagram_kernel([0,size(relations,2)], sparse(relations))
+            L = transpose(coords.basis)
+            W = Matrix{K}(I,size(L,2),size(L,2))[:,coords.rows]
             @test L * transpose(relations) == zeros(K, size(L, 1), size(relations, 1))
             @test L * W == Matrix{K}(I, size(L, 1), size(L, 1))
         end
@@ -2362,9 +2169,12 @@ end
         @test MD.check_morphism(f).valid
         for threads in (false,true), sc in (nothing,CM.SessionCache())
             for side in (:left,:right)
-                data_op = side == :left ? owner._left_kan_data : owner._right_kan_data
                 op = side == :left ? owner.pushforward_left : owner.pushforward_right
-                out, data = data_op(pi,N;threads,session_cache=sc)
+                cache = owner._translation_cache(sc,pi)
+                plan = owner._kan_plan(pi,side,cache)
+                image = owner._kan_image(plan,N,cache,threads)
+                out, data = image.value, image.coordinates
+                @test op(pi,N;threads,session_cache=sc).dims == out.dims
                 pushed = op(pi,f;threads,session_cache=sc)
                 @test MD.check_module(out).valid
                 @test MD.check_morphism(pushed).valid
@@ -2386,15 +2196,14 @@ end
                     con = isempty(constraints) ? zeros(K,0,total) : vcat(constraints...)
                     ambient = zeros(K,total,total)
                     for q in ids[p]; ambient[blocks[q],blocks[q]] = f.comps[q]; end
-                    L = data.L[p]
+                    S = data[p].basis
+                    @test S[data[p].rows,:] == Matrix{K}(I,out.dims[p],out.dims[p])
                     if side == :left
-                        @test L*data.W[p] == Matrix{K}(I,out.dims[p],out.dims[p])
+                        L = transpose(S)
                         @test L*rel == zeros(K,out.dims[p],size(rel,2))
                         @test out.dims[p] == total-FL.rank(rel)
                         @test pushed.comps[p]*L == L*ambient
                     else
-                        S = data.Ksec[p]
-                        @test L*S == Matrix{K}(I,out.dims[p],out.dims[p])
                         @test con*S == zeros(K,size(con,1),out.dims[p])
                         @test out.dims[p] == total-FL.rank(con)
                         @test S*pushed.comps[p] == ambient*S
@@ -2404,16 +2213,16 @@ end
                     # Explicit ambient inclusion/restriction identifies the
                     # maps, independently of the bases selected by elimination.
                     small,big = side == :left ? (u,v) : (v,u)
-                    a,b = data.offsets[small],data.offsets[big]
+                    a,b = data[small].offsets,data[big].offsets
                     J = zeros(K,b[end],a[end])
                     for (i,q) in enumerate(ids[small])
                         j = findfirst(==(q),ids[big])
                         J[b[j]+1:b[j+1],a[i]+1:a[i+1]] = Matrix{K}(I,dims[q],dims[q])
                     end
                     if side == :left
-                        @test MD.map_leq(out,u,v)*data.L[u] == data.L[v]*J
+                        @test MD.map_leq(out,u,v)*transpose(data[u].basis) == transpose(data[v].basis)*J
                     else
-                        @test data.Ksec[v]*MD.map_leq(out,u,v) == transpose(J)*data.Ksec[u]
+                        @test data[v].basis*MD.map_leq(out,u,v) == transpose(J)*data[u].basis
                     end
                 end
                 identity = op(pi,MD.id_morphism(N);threads,session_cache=sc)
@@ -2431,22 +2240,18 @@ end
         rng = MersenneTwister(32)
         moderate = rand(rng, -2:2, 13, 21)
         moderate[13,:] = moderate[1,:] + moderate[2,:]
-        if field isa CM.QQField
-            accumulated = K[1 2;3 4]
-            @test owner._accumulate_nonzero_product!(accumulated,
-                K[0 -2 1;3 0 1], K[5 0;0 7;2 -3]) === accumulated
-            @test accumulated == K[3 -15;20 1]
-        end
         boundary = [hcat(Matrix{Int}(I,3,3), zeros(Int,3,n-3)) for n in (63,64)]
         for A in boundary; A[1,end]=1; end
         for raw in ([1 1 0;0 1 1;1 2 1], [2 0;0 0], zeros(Int,0,3),
                     zeros(Int,3,0), Matrix{Int}(I,3,3), moderate, boundary...)
             A = sparse(Matrix{K}(CM.coerce.(Ref(field),raw)))
-            S,L = owner._nullspace_selector_summary(A)
+            coords = MD._diagram_kernel([0,size(A,2)], A)
+            S = coords.basis
+            L = Matrix{K}(I,size(A,2),size(A,2))[coords.rows,:]
             @test A*S == zeros(K,size(A,1),size(S,2))
             @test L*S == Matrix{K}(I,size(S,2),size(S,2))
             @test size(S,2)==size(A,2)-FL.rank(A)
-            W,Qmap = owner._left_kan_quotient_summary(A)
+            W,Qmap = transpose(L),transpose(S)
             @test Qmap*transpose(A) == zeros(K,size(Qmap,1),size(A,1))
             @test Qmap*W == Matrix{K}(I,size(Qmap,1),size(Qmap,1))
         end

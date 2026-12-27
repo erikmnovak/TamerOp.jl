@@ -13,7 +13,7 @@ module Resolutions
                           _CoefficientObject,
                           ProjectiveResolutionPayload, InjectiveResolutionPayload
     using ...Options: ResolutionOptions
-    using ...Modules: PModule, PMorphism, zero_pmodule, zero_morphism, _get_cover_cache
+    using ...Modules: PModule, PMorphism, zero_pmodule, zero_morphism, id_morphism, _get_cover_cache
     using ...FiniteFringe: AbstractPoset, FringeModule, Upset, cover_edges, is_subset,
                            leq, nvertices, poset_equal, upset_indices, downset_indices
     using ...AbelianCategories: _zero_composition
@@ -1712,8 +1712,8 @@ module Resolutions
         end
     end
 
-    # Turn a global coefficient matrix into an actual PMorphism by restricting to active
-    # summands at each vertex (in the standard injective-hull basis order).
+    # Restrict coefficients to the summands active at each vertex, in the
+    # order used by both projective covers and injective hulls.
     @inline function _gather_component_matrix(C::AbstractMatrix{K},
                                               rows::Vector{Int},
                                               cols::Vector{Int}) where {K}
@@ -1729,19 +1729,16 @@ module Resolutions
         return M
     end
 
-    function _pmorphism_from_downset_coeff(E::PModule{K}, Ep::PModule{K},
-                                        act_dom::Vector{Vector{Int}},
-                                        act_cod::Vector{Vector{Int}},
-                                        C::Matrix{K}) where {K}
-        Q = E.Q
-        @assert _same_poset(Q, Ep.Q)
-        comps = Vector{Matrix{K}}(undef, nvertices(Q))
-        for u in 1:nvertices(Q)
-            rows = act_cod[u]
-            cols = act_dom[u]
-            comps[u] = _gather_component_matrix(C, rows, cols)
-        end
-        return PMorphism(E, Ep, comps)
+    function _summand_morphism(dom::PModule{K}, cod::PModule{K}, active_dom, active_cod,
+                                C::AbstractMatrix{K}) where {K}
+        comps = [_gather_component_matrix(C, active_cod[u], active_dom[u]) for u in 1:nvertices(dom.Q)]
+        return PMorphism(dom, cod, comps)
+    end
+
+    function _projective_component(dom::ProjectiveResolution, cod::ProjectiveResolution, i, C)
+        active_dom = _active_upset_indices_cached(dom.M.Q, dom.gens[i])
+        active_cod = _active_upset_indices_cached(cod.M.Q, cod.gens[i])
+        return _summand_morphism(dom.Pmods[i], cod.Pmods[i], active_dom, active_cod, C)
     end
 
     # Solve for C (coefficients) such that Phi(C) o f = g, where Phi(C) is a morphism between
@@ -1809,6 +1806,10 @@ module Resolutions
 
 
 
+    # The identity on a chosen resolution lifts the identity on its module.
+    # Distinct resolutions of the same module may use different coordinates.
+    _identity_lift(dom, cod, f) = dom === cod && f.dom === f.cod && all(isone, f.comps)
+
     """
         lift_injective_chainmap(g, res_dom, res_cod; upto=nothing, check=true)
 
@@ -1828,8 +1829,9 @@ module Resolutions
         phis[1] o res_dom.iota0 = res_cod.iota0 o g
         phis[k+1] o res_dom.d_mor[k] = res_cod.d_mor[k] o phis[k]   for k = 1..upto
 
-    The lift exists because the `F_k` are injective. The choice is deterministic: linear
-    systems are solved via `FieldLinAlg.solve_particular` with free variables set to 0.
+    The lift exists because the `F_k` are injective. The identity on a module
+    lifts to the identity when both arguments use the same resolution.
+    Otherwise `FieldLinAlg.solve_particular` sets free variables to zero.
 
     Speed tip: reuse `res_dom` and `res_cod` when lifting many maps between the same modules.
     """
@@ -1854,6 +1856,9 @@ module Resolutions
             @assert L <= Lcod
         end
 
+        if _identity_lift(res_dom, res_cod, g)
+            return PMorphism{K}[id_morphism(res_dom.Emods[i]) for i in 1:L+1]
+        end
         phis = Vector{PMorphism{K}}(undef, L + 1)
 
         # Degree 0: solve phi0 o iota0_dom = iota0_cod o g.
@@ -1868,7 +1873,7 @@ module Resolutions
                                             dom_bases0, cod_bases0,
                                             structure0.act_dom, structure0.act_cod;
                                             check = check)
-        phis[1] = _pmorphism_from_downset_coeff(res_dom.Emods[1], res_cod.Emods[1],
+        phis[1] = _summand_morphism(res_dom.Emods[1], res_cod.Emods[1],
                                             structure0.act_dom, structure0.act_cod, C0)
 
         # Higher degrees: solve phi^k o d_dom^{k-1} = d_cod^{k-1} o phi^{k-1}.
@@ -1884,7 +1889,7 @@ module Resolutions
                                                 dom_bases, cod_bases,
                                                 structure.act_dom, structure.act_cod;
                                                 check = check)
-            phis[k+1] = _pmorphism_from_downset_coeff(res_dom.Emods[k+1], res_cod.Emods[k+1],
+            phis[k+1] = _summand_morphism(res_dom.Emods[k+1], res_cod.Emods[k+1],
                                                     structure.act_dom, structure.act_cod, Ck)
         end
 
@@ -1902,7 +1907,7 @@ module Resolutions
     """
     function lift_injective_chainmap(g::PMorphism{K}; maxlen::Int = 3, check::Bool = true) where {K}
         res_dom = injective_resolution(g.dom, ResolutionOptions(maxlen=maxlen))
-        res_cod = injective_resolution(g.cod, ResolutionOptions(maxlen=maxlen))
+        res_cod = g.dom === g.cod ? res_dom : injective_resolution(g.cod, ResolutionOptions(maxlen=maxlen))
         phis = lift_injective_chainmap(g, res_dom, res_cod; upto=maxlen, check=check)
         return (res_dom=res_dom, res_cod=res_cod, phis=phis)
     end

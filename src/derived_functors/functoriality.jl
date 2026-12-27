@@ -43,7 +43,7 @@ module Functoriality
     import ..Resolutions: ProjectiveResolution, InjectiveResolution,
         projective_resolution, injective_resolution,
         lift_injective_chainmap, _base_vertex_groups, _active_upset_indices_cached,
-        _same_projective_resolution_model
+        _same_projective_resolution_model, _identity_lift
     import ..DerivedFunctors: derived_les_summary
     import ..DerivedFunctors: _IdentityCacheEntry, _identity_cache_entry, _identity_cache_matches
 
@@ -1004,6 +1004,9 @@ module Functoriality
         @assert upto >= 0
         @assert upto <= (length(resM.Pmods) - 1)
         @assert upto <= (length(resMp.Pmods) - 1)
+        if _identity_lift(resM, resMp, f)
+            return _identity_chainmap_coeffs(resM, upto)
+        end
 
         # View f as a degree-0 cocycle in Hom(P_0(M), Mp) by composing with the
         # augmentation P_0(M) -> M. For q = 0 we can read the cochain blocks
@@ -1112,26 +1115,6 @@ module Functoriality
         return F
     end
 
-    @inline function _pmorphism_is_identity(f::PMorphism{K}) where {K}
-        f.dom === f.cod || return false
-        @inbounds for u in eachindex(f.comps)
-            d = f.dom.dims[u]
-            A = f.comps[u]
-            size(A, 1) == d && size(A, 2) == d || return false
-            for j in 1:d
-                for i in 1:d
-                    v = A[i, j]
-                    if i == j
-                        v == one(K) || return false
-                    else
-                        iszero(v) || return false
-                    end
-                end
-            end
-        end
-        return true
-    end
-
     @inline function _identity_chainmap_coeffs(res::ProjectiveResolution{K}, maxlen::Int) where {K}
         H = Vector{SparseMatrixCSC{K, Int}}(undef, maxlen + 1)
         @inbounds for k in 0:maxlen
@@ -1162,9 +1145,8 @@ module Functoriality
 
     Notes
     -----
-    - This is deliberately "low-level": it returns coefficient matrices (sparse).
-    `ChangeOfPosets.pushforward_left_complex` converts these into `PMorphism`s
-    using `_pmorphism_from_upset_coeff`.
+    - Restrict each sparse coefficient matrix to the active summands at a
+      vertex to obtain the component of the morphism at that vertex.
     - If you want the lift only up to the resolution length, you should pass
     `maxlen <= min(length(res_dom.Pmods), length(res_cod.Pmods)) - 1`.
     """
@@ -1177,14 +1159,6 @@ module Functoriality
         if check
             @assert f.dom === res_dom.M "lift_chainmap: f.dom must equal res_dom.M"
             @assert f.cod === res_cod.M "lift_chainmap: f.cod must equal res_cod.M"
-        end
-
-        # Identity-on-self is a special case that must always admit the obvious
-        # identity chain map on the chosen resolution. The generic q=0 lifting
-        # routine can pick a degree-0 particular solution that fails to extend on
-        # some direct-sum fixtures, so short-circuit this canonical case.
-        if res_dom === res_cod && f.dom === f.cod && _pmorphism_is_identity(f)
-            return _identity_chainmap_coeffs(res_dom, maxlen)
         end
 
         # Internal routine expects `upto` = highest homological degree to lift.

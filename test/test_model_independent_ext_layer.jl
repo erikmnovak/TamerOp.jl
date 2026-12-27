@@ -286,6 +286,17 @@ end
     g = MD.PMorphism(N, N, [fill(c(2), 1, 1), fill(c(3), 1, 1)])
 
     res = DF.injective_resolution(N, TO.ResolutionOptions(maxlen=2))
+    identity = MD.id_morphism(N)
+    for upto in 0:2
+        maps = DF.lift_injective_chainmap(identity, res, res; upto)
+        @test length(maps) == upto + 1
+        for (i,h) in enumerate(maps)
+            @test h.dom === h.cod === res.Emods[i]
+            @test h.comps == MD.id_morphism(res.Emods[i]).comps
+        end
+    end
+    @test_throws AssertionError DF.lift_injective_chainmap(identity, res, res; upto=3)
+
     phis = DF.lift_injective_chainmap(g, res, res; upto=2)
 
     @test length(phis) == 3
@@ -311,5 +322,5 @@ end
     lifted = DF.lift_injective_chainmap(g; maxlen=2)
     @test length(lifted.phis) == 3
     @test lifted.res_dom.N === N
-    @test lifted.res_cod.N === N
+    @test lifted.res_cod === lifted.res_dom
 end

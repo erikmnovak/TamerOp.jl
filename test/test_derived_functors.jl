@@ -2760,6 +2760,7 @@ end
     res = DF.projective_resolution(S, OPT.ResolutionOptions(maxlen=2); threads=false)
     res_alt = DF.projective_resolution(S, OPT.ResolutionOptions(maxlen=2); threads=false)
 
+    @test_throws AssertionError DF.Functoriality.lift_chainmap(res, res, idS; maxlen=3)
     lift = DF.Functoriality.lift_chainmap(res, res, idS; maxlen=2)
     @test length(lift) == 3
     @test all(size(lift[k]) == (length(res.gens[k]), length(res.gens[k])) for k in eachindex(lift))
@@ -2776,17 +2777,13 @@ end
 
     lift_alt = DF.Functoriality.lift_chainmap(res, res_alt, idS; maxlen=2)
     @test length(lift_alt) == 3
-    phi0 = TO.ChangeOfPosets._pmorphism_from_upset_coeff(
-        res.Pmods[1], res_alt.Pmods[1], res.gens[1], res_alt.gens[1], lift_alt[1]
-    )
+    phi0 = DF.Resolutions._projective_component(res, res_alt, 1, lift_alt[1])
     lhs0 = DF.compose(res_alt.aug, phi0)
     rhs0 = DF.compose(idS, res.aug)
     @test all(lhs0.comps[u] == rhs0.comps[u] for u in eachindex(lhs0.comps))
     phi_prev = phi0
     for k in 1:2
-        phik = TO.ChangeOfPosets._pmorphism_from_upset_coeff(
-            res.Pmods[k + 1], res_alt.Pmods[k + 1], res.gens[k + 1], res_alt.gens[k + 1], lift_alt[k + 1]
-        )
+        phik = DF.Resolutions._projective_component(res, res_alt, k+1, lift_alt[k+1])
         lhsk = DF.compose(res_alt.d_mor[k], phik)
         rhsk = DF.compose(phi_prev, res.d_mor[k])
         @test all(lhsk.comps[u] == rhsk.comps[u] for u in eachindex(lhsk.comps))
@@ -2970,138 +2967,65 @@ end
     end
 end
 
-@testset "ChangeOfPosets derived map shortcut parity" begin
-    field = CM.QQField()
-    K = CM.coeff_type(field)
-    Q = chain_poset(4)
-    P = chain_poset(2)
-    pi = TO.Encoding.EncodingMap(Q, P, [1, 1, 2, 2])
-    M = IR.pmodule_from_fringe(one_by_one_fringe(Q,
-                                                 FF.principal_upset(Q, 2),
-                                                 FF.principal_downset(Q, 4);
-                                                 scalar=one(K), field=field))
-
-    function _scalar_id_map(M::MD.PModule{K}, a::K) where {K}
-        comps = Matrix{K}[]
-        for d in M.dims
-            A = zeros(K, d, d)
-            for i in 1:d
-                A[i, i] = a
+@testset "ChangeOfPosets uses exactly the requested resolution prefix" begin
+    CO = TO.ChangeOfPosets
+    MC = TO.ModuleComplexes
+    Q = triangle_boundary_poset()
+    pi = EN.EncodingMap(Q, chain_poset(1), ones(Int, 6))
+    # The order complex is a circle. Both derived functors applied to the
+    # constant diagram have one generator in degrees zero and one.
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        M = MD.PModule{K}(Q, ones(Int, 6),
+            Dict(e => ones(K,1,1) for e in FF.cover_edges(Q)))
+        id = MD.id_morphism(M)
+        scale = CM.coerce(field, 2)
+        f = MD.PMorphism(M, M, [fill(scale,1,1) for _ in 1:6])
+        for (resolve, push, derived, sign) in (
+            (DF.projective_resolution, CO.pushforward_left_complex, TO.derived_pushforward_left, -1),
+            (DF.injective_resolution, CO.pushforward_right_complex, TO.derived_pushforward_right, 1))
+            long = resolve(M, OPT.ResolutionOptions(maxlen=3); threads=false)
+            short = resolve(M, OPT.ResolutionOptions(maxlen=1); threads=false)
+            sc = CM.SessionCache()
+            for d in (0, 1, 2)
+                df = OPT.DerivedFunctorOptions(maxdeg=d)
+                @testset "degree $d, direction $sign" begin
+                    C = push(pi, M, df; res=long, threads=false, session_cache=sc)
+                    @test (C.tmin,C.tmax) == minmax(0,sign*(d+1))
+                    @test length(C.terms) == d+2
+                    @test length(C.diffs) == d+1
+                    @test MC.check_module_complex(C).valid
+                    objects = derived(pi, M; opts=df, res=long, session_cache=sc)
+                    @test [only(N.dims) for N in objects] == [Int(i <= 1) for i in 0:d]
+                    F = push(pi, id, df; res_dom=long, res_cod=long, threads=true, session_cache=sc)
+                    @test F.C === F.D === C
+                    @test MC.check_module_complex_map(F).valid
+                    @test length(F.comps) == d+2
+                    @test all(A == Matrix{K}(I,size(A)...) for g in F.comps for A in g.comps)
+                    maps = derived(pi, f, df; res_dom=long, res_cod=long, session_cache=sc)
+                    @test length(maps) == d+1
+                    for i in 0:d
+                        n = Int(i <= 1)
+                        @test MC.cohomology_module(C, sign*i).dims == [n]
+                        @test only(maps[i+1].comps) == fill(scale,n,n)
+                    end
+                end
             end
-            push!(comps, A)
+            df = OPT.DerivedFunctorOptions(maxdeg=0)
+            for (a,b) in ((long,short),(short,long))
+                F = push(pi, f, df; res_dom=a, res_cod=b)
+                @test MC.check_module_complex_map(F).valid
+                @test only(MC.induced_map_on_cohomology_modules(F,0).comps) == fill(scale,1,1)
+            end
+            df = OPT.DerivedFunctorOptions(maxdeg=1)
+            @test_throws ArgumentError push(pi, M, df; res=short)
+            @test_throws ArgumentError push(pi, f, df; res_dom=long, res_cod=short)
+            @test_throws ArgumentError derived(pi, f, df; res_dom=short, res_cod=long)
+            other = resolve(deepcopy(M), OPT.ResolutionOptions(maxlen=2); threads=false)
+            @test_throws ArgumentError push(pi, M, df; res=other)
+            @test_throws ArgumentError push(pi, id, df; res_dom=other, res_cod=long)
+            @test length(long.d_mor) == 3
         end
-        return MD.PMorphism(M, M, comps)
-    end
-
-    function _same_pmodule_morphism(f::MD.PMorphism, g::MD.PMorphism)
-        @test f.dom.dims == g.dom.dims
-        @test f.cod.dims == g.cod.dims
-        @test length(f.comps) == length(g.comps)
-        for u in eachindex(f.comps)
-            @test Matrix(f.comps[u]) == Matrix(g.comps[u])
-        end
-    end
-
-    function _same_cochain_map(F::TamerOp.ModuleComplexes.ModuleCochainMap, G::TamerOp.ModuleComplexes.ModuleCochainMap)
-        @test F.tmin == G.tmin
-        @test F.tmax == G.tmax
-        @test [T.dims for T in F.C.terms] == [T.dims for T in G.C.terms]
-        @test [T.dims for T in F.D.terms] == [T.dims for T in G.D.terms]
-        @test length(F.comps) == length(G.comps)
-        for i in eachindex(F.comps)
-            _same_pmodule_morphism(F.comps[i], G.comps[i])
-        end
-    end
-
-    f = _scalar_id_map(M, K(2))
-    fid = MD.id_morphism(M)
-    df = OPT.DerivedFunctorOptions(maxdeg=1)
-    resP = DF.projective_resolution(M, OPT.ResolutionOptions(maxlen=2))
-    resI = DF.injective_resolution(M, OPT.ResolutionOptions(maxlen=2))
-
-    old_left_fast = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_DERIVED_LEFT_COEFF_FASTPATH[]
-    old_left_plan_cache = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_DERIVED_COEFF_PLAN_CACHE[]
-    old_left_diffs = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_DERIVED_DIFFS_FROM_DATA[]
-    old_left_cohom = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_DERIVED_COHOMOLOGY_SHORTCUT[]
-    old_right_diffs = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_DERIVED_DIFFS_FROM_DATA[]
-    old_right_shared = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_DERIVED_SHARED_RESOLUTION_FASTPATH[]
-    old_right_identity = TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_DERIVED_IDENTITY_MAP_FASTPATH[]
-    try
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_DERIVED_LEFT_COEFF_FASTPATH[] = false
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_DERIVED_COEFF_PLAN_CACHE[] = false
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_DERIVED_DIFFS_FROM_DATA[] = false
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_DERIVED_COHOMOLOGY_SHORTCUT[] = false
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_DERIVED_DIFFS_FROM_DATA[] = false
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_DERIVED_SHARED_RESOLUTION_FASTPATH[] = false
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_DERIVED_IDENTITY_MAP_FASTPATH[] = false
-        Lcold = TO.ChangeOfPosets.pushforward_left_complex(
-            pi, f, df; check=true, res_dom=resP, res_cod=resP, threads=false, session_cache=nothing
-        )
-        Rcold = TO.ChangeOfPosets.pushforward_right_complex(
-            pi, f, df; check=true, res_dom=resI, res_cod=resI, threads=false, session_cache=nothing
-        )
-        Rid_cold = TO.ChangeOfPosets.pushforward_right_complex(
-            pi, MD.id_morphism(M), df; check=true, res_dom=resI, res_cod=resI, threads=false, session_cache=nothing
-        )
-        Lvec_cold = TO.ChangeOfPosets.Lpushforward_left(
-            pi, f, df; check=true, res_dom=resP, res_cod=resP, threads=false, session_cache=nothing
-        )
-        Rvec_cold = TO.ChangeOfPosets.Rpushforward_right(
-            pi, f, df; check=true, res_dom=resI, res_cod=resI, threads=false, session_cache=nothing
-        )
-        Rvec_id_cold = TO.ChangeOfPosets.Rpushforward_right(
-            pi, fid, df; check=true, res_dom=resI, res_cod=resI, threads=false, session_cache=nothing
-        )
-
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_DERIVED_LEFT_COEFF_FASTPATH[] = true
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_DERIVED_COEFF_PLAN_CACHE[] = true
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_DERIVED_DIFFS_FROM_DATA[] = true
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_DERIVED_COHOMOLOGY_SHORTCUT[] = true
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_DERIVED_DIFFS_FROM_DATA[] = true
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_DERIVED_SHARED_RESOLUTION_FASTPATH[] = true
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_DERIVED_IDENTITY_MAP_FASTPATH[] = true
-        Lfast = TO.ChangeOfPosets.pushforward_left_complex(
-            pi, f, df; check=true, res_dom=resP, res_cod=resP, threads=false, session_cache=nothing
-        )
-        Rfast = TO.ChangeOfPosets.pushforward_right_complex(
-            pi, f, df; check=true, res_dom=resI, res_cod=resI, threads=false, session_cache=nothing
-        )
-        Rid_fast = TO.ChangeOfPosets.pushforward_right_complex(
-            pi, MD.id_morphism(M), df; check=true, res_dom=resI, res_cod=resI, threads=false, session_cache=nothing
-        )
-        Lvec_fast = TO.ChangeOfPosets.Lpushforward_left(
-            pi, f, df; check=true, res_dom=resP, res_cod=resP, threads=false, session_cache=nothing
-        )
-        Rvec_fast = TO.ChangeOfPosets.Rpushforward_right(
-            pi, f, df; check=true, res_dom=resI, res_cod=resI, threads=false, session_cache=nothing
-        )
-        Rvec_id_fast = TO.ChangeOfPosets.Rpushforward_right(
-            pi, fid, df; check=true, res_dom=resI, res_cod=resI, threads=false, session_cache=nothing
-        )
-
-        _same_cochain_map(Lcold, Lfast)
-        _same_cochain_map(Rcold, Rfast)
-        _same_cochain_map(Rid_cold, Rid_fast)
-        @test length(Lvec_cold) == length(Lvec_fast)
-        @test length(Rvec_cold) == length(Rvec_fast)
-        @test length(Rvec_id_cold) == length(Rvec_id_fast)
-        for i in eachindex(Lvec_cold)
-            _same_pmodule_morphism(Lvec_cold[i], Lvec_fast[i])
-        end
-        for i in eachindex(Rvec_cold)
-            _same_pmodule_morphism(Rvec_cold[i], Rvec_fast[i])
-        end
-        for i in eachindex(Rvec_id_cold)
-            _same_pmodule_morphism(Rvec_id_cold[i], Rvec_id_fast[i])
-        end
-    finally
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_DERIVED_LEFT_COEFF_FASTPATH[] = old_left_fast
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_DERIVED_COEFF_PLAN_CACHE[] = old_left_plan_cache
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_DERIVED_DIFFS_FROM_DATA[] = old_left_diffs
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_LEFT_DERIVED_COHOMOLOGY_SHORTCUT[] = old_left_cohom
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_DERIVED_DIFFS_FROM_DATA[] = old_right_diffs
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_DERIVED_SHARED_RESOLUTION_FASTPATH[] = old_right_shared
-        TO.ChangeOfPosets._CHANGE_OF_POSETS_USE_RIGHT_DERIVED_IDENTITY_MAP_FASTPATH[] = old_right_identity
     end
 end
 

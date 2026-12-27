@@ -77,6 +77,14 @@ The individual upset presentation and downset copresentation come from
 the first step of the corresponding resolution and retain the original
 fringe presentation.
 
+### Derived pushforwards
+
+`derived_pushforward_left` and `derived_pushforward_right` accept a supplied
+resolution via `res` for a module, or `res_dom` and `res_cod` for a morphism.
+For degrees through `d`, the complex and its maps use terms through
+`d+1`. Longer resolutions now work even for degree zero. A shorter
+resolution raises `ArgumentError`.
+
 ### Spectral sequences and quotient coordinates
 
 Homology, cohomology and spectral sequence terms now use the same

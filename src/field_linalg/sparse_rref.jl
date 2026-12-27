@@ -783,7 +783,11 @@ end
 
 function _nullspace_from_pivots(R::_SparseRREF{K}, nvars::Int) where {K}
     @assert nvars == R.nvars
+    return first(_kernel_with_free_rows(R))
+end
 
+function _kernel_with_free_rows(R::_SparseRREF{K}) where {K}
+    nvars = R.nvars
     free_cols = Int[]
     sizehint!(free_cols, nvars - _rref_rank(R))
     for j in 1:nvars
@@ -795,7 +799,7 @@ function _nullspace_from_pivots(R::_SparseRREF{K}, nvars::Int) where {K}
     nfree = length(free_cols)
     Z = zeros(K, nvars, nfree)
     if nfree == 0
-        return Z
+        return Z, free_cols
     end
 
     free_pos = zeros(Int, nvars)
@@ -815,7 +819,7 @@ function _nullspace_from_pivots(R::_SparseRREF{K}, nvars::Int) where {K}
             end
         end
     end
-    return Z
+    return Z, free_cols
 end
 
 # Sparse row elimination consumes each row. For a transposed matrix each

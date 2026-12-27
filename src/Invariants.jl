@@ -81,6 +81,7 @@ import ..Serialization: save_mpp_decomposition_json, load_mpp_decomposition_json
                         save_mpp_image_json, load_mpp_image_json
 
 # Invariants are field-generic; some workflows are only exact over QQ.
+using ..Modules: _diagram_coordinates, _limit_arrow, _colimit_arrow, _block_range
 import ..Modules: PModule, map_leq, CoverCache, _get_cover_cache, _ImplicitDiagram, _QueryDiagram, _query_diagram,
                  _query_poset, dim_at, structure_map
 using ..Results: EncodingResult, _coefficient_field

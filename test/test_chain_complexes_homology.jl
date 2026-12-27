@@ -5479,17 +5479,15 @@ end
             MD.PMorphism(C.terms[2],D.terms[2],[T[v]*Si[v] for v=1:4]),
             MD.PMorphism(C.terms[3],D.terms[3],[CM.eye(field,1) for _=1:4])]
         F=MCM.ModuleCochainMap(C,D,comps)
-        fast=TO.ChangeOfPosets._induced_maps_on_cohomology_modules_from_data(C,D,comps,1)
+        maps = [MCM.induced_map_on_cohomology_modules(F,-i) for i in 0:1]
         for i=0:1
-            expected=MCM.induced_map_on_cohomology_modules(F,-i)
             HC=MCM.cohomology_module(C,-i);HD=MCM.cohomology_module(D,-i)
-            @test MD.check_morphism(fast[i+1]).valid
-            @test fast[i+1].dom.dims==HC.dims
-            @test fast[i+1].cod.dims==HD.dims
-            @test all(v->fast[i+1].comps[v] == expected.comps[v],1:4)
+            @test MD.check_morphism(maps[i+1]).valid
+            @test maps[i+1].dom.dims==HC.dims
+            @test maps[i+1].cod.dims==HD.dims
             for (u,v) in FF.cover_edges(P)
-                @test fast[i+1].dom.edge_maps[u,v] == HC.edge_maps[u,v]
-                @test fast[i+1].cod.edge_maps[u,v] == HD.edge_maps[u,v]
+                @test maps[i+1].dom.edge_maps[u,v] == HC.edge_maps[u,v]
+                @test maps[i+1].cod.edge_maps[u,v] == HD.edge_maps[u,v]
             end
         end
         # The known interval classes are carried identically through the map.
@@ -5498,7 +5496,7 @@ end
         for v=1:4
             x=fc[v].q*FL.solve_fullcolumn(fc[v].Z,repsC[v])
             y=fd[v].q*FL.solve_fullcolumn(fd[v].Z,repsD[v])
-            @test fast[1].comps[v]*x == y
+            @test maps[1].comps[v]*x == y
         end
     end
 end

@@ -84,6 +84,15 @@ end
         C=MD.PModule{K}(P,[1,1],Dict((1,2)=>ones(K,1,1)))
         tail=AC.generated_submodule(AC.propagate(C;source=2,vectors=[1]))
         @test AC.submodule_object(tail).dims==[0,1]
+        # A zero vector at 2 has a zero image there, but no image at 1.
+        ztail = AC.propagate(C; source=2, vectors=[0])
+        @test AC.check_propagation(ztail).report.valid
+        @test AC.propagation_image(ztail; target=1) === nothing
+        @test AC.propagation_image(ztail; target=2) == zeros(K, 1, 1)
+        spurious = deepcopy(ztail)
+        spurious.images[1] = zeros(K, 1, 1)
+        spurious.image_dimensions[1] = 0
+        @test !AC.check_propagation(spurious).report.valid
         # Any retraction must be identity at 2 and zero at 1; its square fails.
         f=MD.PMorphism(C,AC.submodule_object(tail),[zeros(K,0,1),ones(K,1,1)])
         @test !MD.check_morphism(f).valid

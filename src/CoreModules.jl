@@ -543,10 +543,6 @@ struct ExtDoubleComplexPayload{R} <: AbstractCachePayload
     value::R
 end
 
-struct TorDoubleComplexPlanPayload{R} <: AbstractCachePayload
-    value::R
-end
-
 struct TorDoubleComplexPayload{R} <: AbstractCachePayload
     value::R
 end
@@ -605,7 +601,6 @@ mutable struct ResolutionCache
     tor_second::Dict{ResolutionKey3,TorSecondPayload}
     hom_bicomplex::Dict{ResolutionKey5,HomBicomplexPayload}
     ext_doublecomplex::Dict{ResolutionKey3,ExtDoubleComplexPayload}
-    tor_doublecomplex_plan::Dict{ResolutionKey5,TorDoubleComplexPlanPayload}
     tor_doublecomplex::Dict{ResolutionKey5,TorDoubleComplexPayload}
     projective_promotion_type::Union{Nothing,DataType}
     projective_promotion_hits::Int
@@ -633,7 +628,6 @@ function ResolutionCache()
         Dict{ResolutionKey3,TorSecondPayload}(),
         Dict{ResolutionKey5,HomBicomplexPayload}(),
         Dict{ResolutionKey3,ExtDoubleComplexPayload}(),
-        Dict{ResolutionKey5,TorDoubleComplexPlanPayload}(),
         Dict{ResolutionKey5,TorDoubleComplexPayload}(),
         nothing,
         0,
@@ -662,7 +656,6 @@ function _clear_resolution_cache!(cache::ResolutionCache)
         empty!(cache.tor_second)
         empty!(cache.hom_bicomplex)
         empty!(cache.ext_doublecomplex)
-        empty!(cache.tor_doublecomplex_plan)
         empty!(cache.tor_doublecomplex)
         cache.projective_promotion_type = nothing
         cache.projective_promotion_hits = 0

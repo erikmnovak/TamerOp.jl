@@ -9,7 +9,7 @@ This submodule should define (move here incrementally):
 - graded-space methods that expose dims/bases/representatives
 """
 module ExtTorSpaces
-    import ..DerivedFunctors: provenance, _validate_native_derived_options
+    import ..DerivedFunctors: provenance, _validate_native_derived_options, _cache_lookup, _cache_store_or_get!
     using LinearAlgebra: rank, I, mul!
     using SparseArrays
 
@@ -26,10 +26,10 @@ module ExtTorSpaces
               _nullspace_from_pivots
 
     using ...IndicatorTypes: UpsetPresentation, DownsetCopresentation
-    using ...Modules: PModule, PMorphism, MapLeqQueryBatch, map_leq, map_leq_many, map_leq_many!,
-                       _prepare_map_leq_batch_owned, _append_map_leq_many_scaled_triplets!
-    using ...FiniteFringe: AbstractPoset, FinitePoset, FringeModule, fiber_dimension, Upset, Downset,
-                           leq, leq_matrix, poset_equal, poset_equal_opposite, nvertices
+    using ...Modules: PModule, PMorphism, MapLeqQueryBatch, _prepare_map_leq_batch_owned,
+                       _append_map_leq_many_scaled_triplets!, _accum_map_leq_many_scaled_sourcevec!
+    using ...FiniteFringe: AbstractPoset, FringeModule, fiber_dimension, Upset, Downset,
+                           poset_equal, poset_equal_opposite, nvertices
     using ...AbelianCategories: kernel_with_inclusion
     using ...IndicatorResolutions: pmodule_from_fringe, indicator_resolutions,
         minimal_upset_presentation_one_step, minimal_downset_copresentation_one_step,
@@ -53,10 +53,6 @@ module ExtTorSpaces
     # Importing these names ensures that methods defined here extend the single shared function
     # objects (DerivedFunctors.GradedSpaces.*) rather than creating unrelated functions.
     import ..GradedSpaces: degree_range, dim, basis, representative, coordinates, cycles, boundaries
-
-    @inline function _map_blocks_buffer(M::PModule{K,MatT}, n::Int) where {K,MatT<:AbstractMatrix{K}}
-        return Vector{MatT}(undef, n)
-    end
 
     @inline function _cache_ext_projective_get(cache::ResolutionCache, key::ResolutionKey3, ::Type{R}) where {R}
         if Threads.maxthreadid() == 1
@@ -537,190 +533,14 @@ module ExtTorSpaces
         return ExtSpaceProjective{K,typeof(Q)}(Q, M, res, N, complex, offsets, cohom, tmin, tmax)
     end
 
-    """
-        _block_offsets_for_gens(M, gens) -> Vector{Int}
+    include("projective_maps.jl")
 
-    Internal helper for Ext/Tor constructions.
-
-    In the projective-resolution model of Ext, each term P_a is represented as a
-    direct sum of indecomposable projectives k[Up(v)], recorded by the list
-
-        res.gens[a+1] = [v1, v2, ..., vk].
-
-    For any target module M, there is a canonical identification
-
-        Hom(k[Up(v)], M) ~= M_v
-
-    (a morphism out of a principal upset is determined by its value on the
-    generator at v). Consequently,
-
-        Hom(P_a, M) ~= direct_sum_{i=1..k} M_{v_i}.
-
-    We store cochains in a single coordinate vector by concatenating these fibers.
-    This function returns the cumulative offsets that locate each block M_{v_i}.
-
-    Return value
-    ------------
-    The returned vector offs has length k+1 with offs[1] = 0 and
-
-        offs[i+1] = offs[i] + dim(M_{v_i}).
-
-    So the block corresponding to v_i occupies indices
-
-        (offs[i] + 1):(offs[i+1])
-
-    in a coordinate vector.
-    """
-    function _block_offsets_for_gens(M::PModule{K}, gens::Vector{Int}) where {K}
-        offs = zeros(Int, length(gens) + 1)
-        for i in 1:length(gens)
-            v = gens[i]
-            offs[i+1] = offs[i] + M.dims[v]
-        end
-        return offs
-    end
-
-    mutable struct _HomDiffWorkspace{K,MatT<:AbstractMatrix{K}}
-        pairs::Vector{Tuple{Int,Int}}
-        map_blocks::Vector{MatT}
-        itrip::Vector{Int}
-        jtrip::Vector{Int}
-        vtrip::Vector{K}
-    end
-
-    @inline function _HomDiffWorkspace(::Type{K}, ::Type{MatT}) where {K,MatT<:AbstractMatrix{K}}
-        return _HomDiffWorkspace{K,MatT}(Tuple{Int,Int}[], MatT[], Int[], Int[], K[])
-    end
-
-    function _build_hom_differential(
-        res::ProjectiveResolution{K},
-        N::PModule{K,MatT,QT},
-        a::Int,
-        offs_cod::Vector{Int},
-        offs_dom::Vector{Int};
-        workspace::Union{Nothing,_HomDiffWorkspace{K,MatT}}=nothing,
-    ) where {K,MatT<:AbstractMatrix{K},QT}
-        # a is the chain degree of the projective differential d_a: P_a -> P_{a-1}
-        # On cochains: d^{a-1} : Hom(P_{a-1}, N) -> Hom(P_a, N)
-        dom_gens = res.gens[a+1]      # summands of P_a
-        cod_gens = res.gens[a]        # summands of P_{a-1}
-        delta = res.d_mat[a]          # rows cod, cols dom
-
-        out_dim = offs_dom[end]
-        in_dim = offs_cod[end]
-
-        Ii, Jj, Vv = findnz(delta)
-
-        nnz_delta = length(Vv)
-        if nnz_delta == 0
-            return spzeros(K, out_dim, in_dim)
-        end
-
-        ws = workspace === nothing ? _HomDiffWorkspace(K, MatT) : workspace
-        resize!(ws.pairs, nnz_delta)
-        @inbounds for k in 1:nnz_delta
-            ws.pairs[k] = (cod_gens[Ii[k]], dom_gens[Jj[k]])
-        end
-        pair_batch = _prepare_map_leq_batch_owned(ws.pairs)
-        resize!(ws.map_blocks, nnz_delta)
-        map_leq_many!(ws.map_blocks, N, pair_batch)
-        do_threads = Threads.nthreads() > 1 && nnz_delta >= 64
-
-        Itrip = ws.itrip
-        Jtrip = ws.jtrip
-        Vtrip = ws.vtrip
-        empty!(Itrip)
-        empty!(Jtrip)
-        empty!(Vtrip)
-
-        if do_threads
-            nth = Threads.nthreads()
-            local_I = [Int[] for _ in 1:nth]
-            local_J = [Int[] for _ in 1:nth]
-            local_V = [K[] for _ in 1:nth]
-
-            Threads.@threads for tid in 1:nth
-                local kstart, kend, Ii_loc, Jj_loc, Vv_loc, j, i, c, A
-                kstart = fld((tid - 1) * nnz_delta, nth) + 1
-                kend = fld(tid * nnz_delta, nth)
-                Ii_loc = local_I[tid]
-                Jj_loc = local_J[tid]
-                Vv_loc = local_V[tid]
-
-                for k in kstart:kend
-                    j = Ii[k]   # cod summand index
-                    i = Jj[k]   # dom summand index
-                    c = Vv[k]
-                    iszero(c) && continue
-
-                    A = ws.map_blocks[k]  # N_vj -> N_ui
-
-                    # Insert into block (rows for ui) x (cols for vj)
-                    _append_scaled_triplets!(Ii_loc, Jj_loc, Vv_loc, A,
-                                            offs_dom[i], offs_cod[j]; scale=c)
-                end
-            end
-
-            total_nnz = 0
-            for tid in 1:nth
-                total_nnz += length(local_V[tid])
-            end
-            sizehint!(Itrip, total_nnz)
-            sizehint!(Jtrip, total_nnz)
-            sizehint!(Vtrip, total_nnz)
-            for tid in 1:nth
-                append!(Itrip, local_I[tid])
-                append!(Jtrip, local_J[tid])
-                append!(Vtrip, local_V[tid])
-            end
-        else
-            for k in 1:nnz_delta
-                j = Ii[k]   # cod summand index
-                i = Jj[k]   # dom summand index
-                c = Vv[k]
-                iszero(c) && continue
-
-                A = ws.map_blocks[k]  # N_vj -> N_ui
-
-                # Insert into block (rows for ui) x (cols for vj)
-                _append_scaled_triplets!(Itrip, Jtrip, Vtrip, A,
-                                        offs_dom[i], offs_cod[j]; scale=c)
-            end
-        end
-
-        return sparse(Itrip, Jtrip, Vtrip, out_dim, in_dim)
-    end
-
-    function _projective_ext_cochain_complex(
-        res::ProjectiveResolution{K},
-        N::PModule{K,MatT,QT};
-        maxlen::Int=length(res.Pmods) - 1,
-        threads::Bool=(Threads.nthreads() > 1),
-    ) where {K,MatT<:AbstractMatrix{K},QT}
-        L = maxlen
-        0 <= L < length(res.Pmods) || throw(ArgumentError("maxlen exceeds the supplied projective resolution"))
-        dimsC = Vector{Int}(undef, L + 1)
-        offs = Vector{Vector{Int}}(undef, L + 1)
-        for a in 0:L
-            oa = _block_offsets_for_gens(N, res.gens[a + 1])
-            offs[a + 1] = oa
-            dimsC[a + 1] = oa[end]
-        end
-
-        dC = Vector{SparseMatrixCSC{K, Int}}(undef, L)
-        if threads && Threads.nthreads() > 1 && L >= 2
-            Threads.@threads for a in 1:L
-                dC[a] = _build_hom_differential(res, N, a, offs[a], offs[a + 1])
-            end
-        else
-            ws = _HomDiffWorkspace(K, MatT)
-            for a in 1:L
-                dC[a] = _build_hom_differential(res, N, a, offs[a], offs[a + 1]; workspace=ws)
-            end
-        end
-
-        C = ChainComplexes.CochainComplex(0, L, dimsC, dC)
-        return C, offs
+    function _projective_ext_cochain_complex(res::ProjectiveResolution{K}, N::PModule{K};
+                                             maxlen::Int=length(res.Pmods) - 1,
+                                             threads::Bool=(Threads.nthreads() > 1)) where {K}
+        dims, offsets, maps = _evaluate_resolution(
+            _hom_on_projectives, res, N, maxlen; threads)
+        return ChainComplexes.CochainComplex(0, maxlen, dims, maps), offsets
     end
 
     """
@@ -868,38 +688,6 @@ module ExtTorSpaces
             parts[i] = Vector{K}(v[(offs[i]+1):offs[i+1]])
         end
         return gens, parts
-    end
-
-    function _blockdiag_on_hom_cochains(g::PMorphism{K}, gens::Vector{Int}, offs_src::Vector{Int}, offs_tgt::Vector{Int}) where {K}
-        F = zeros(K, offs_tgt[end], offs_src[end])
-        for i in 1:length(gens)
-            u = gens[i]
-            rows = (offs_tgt[i] + 1):(offs_tgt[i+1])
-            cols = (offs_src[i] + 1):(offs_src[i+1])
-            F[rows, cols] = g.comps[u]
-        end
-        return F
-    end
-
-    function _blockdiag_on_hom_cochains_sparse(
-        g::PMorphism{K},
-        gens::Vector{Int},
-        offs_src::Vector{Int},
-        offs_tgt::Vector{Int}
-    ) where {K}
-        out_dim = offs_tgt[end]
-        in_dim  = offs_src[end]
-
-        I = Int[]
-        J = Int[]
-        V = K[]
-
-        @inbounds for i in 1:length(gens)
-            u = gens[i]
-            _append_scaled_triplets!(I, J, V, g.comps[u], offs_tgt[i], offs_src[i])
-        end
-
-        return sparse(I, J, V, out_dim, in_dim)
     end
 
     # Internal: encode a morphism P_t -> N as a cochain vector in C^t = Hom(P_t, N)
@@ -1276,20 +1064,23 @@ module ExtTorSpaces
 
         for a in 0:amax
             gens_a = resP.gens[a + 1]
+            # Every row of the comparison double complex uses this same
+            # map of projectives, evaluated at the different injective terms.
+            horizontal = a < amax ? _hom_blocks(resP.gens[a+2], gens_a, resP.d_mat[a+1]) : nothing
             for b in 0:bmax
                 dom_dim = dims_blocks[a + 1, b + 1]
                 if b < bmax
                     g = resE.d_mor[b + 1]
                     offs_src = offs_blocks[a + 1, b + 1]
                     offs_tgt = offs_blocks[a + 1, b + 2]
-                    dv[a + 1, b + 1] = _blockdiag_on_hom_cochains_sparse(g, gens_a, offs_src, offs_tgt)
+                    dv[a + 1, b + 1] = _map_on_summands(g, gens_a, offs_src, offs_tgt)
                 else
                     dv[a + 1, b + 1] = _empty_sparse_matrix!(empty_boundary_cache, 0, dom_dim)
                 end
 
                 if a < amax
                     Eb = resE.Emods[b + 1]
-                    H = _build_hom_differential(resP, Eb, a + 1, offs_blocks[a + 1, b + 1], offs_blocks[a + 2, b + 1])
+                    H = _projective_matrix(Eb, horizontal, offs_blocks[a + 1, b + 1], offs_blocks[a + 2, b + 1])
                     if isodd(b)
                         H = -H
                     end
@@ -1335,7 +1126,7 @@ module ExtTorSpaces
         Fproj = zeros(K, tot_dim, dom_dim_proj)
         off_t0 = _total_offset_get(tot_offsets, t, tot_tmin, DC.amin, t)
         block_dim = dims_blocks[t + 1, 1]
-        block_map = _blockdiag_on_hom_cochains(resE.iota0, resP.gens[t + 1], Eproj.offsets[t + 1], offs_blocks[t + 1, 1])
+        block_map = _map_on_summands(resE.iota0, resP.gens[t + 1], Eproj.offsets[t + 1], offs_blocks[t + 1, 1])
         Fproj[(off_t0 + 1):(off_t0 + block_dim), :] = block_map
 
         dom_dim_inj = Einj.complex.dims[t - Einj.complex.tmin + 1]
@@ -1404,7 +1195,7 @@ module ExtTorSpaces
             off_t0 = _total_offset_get(tot_offsets, t, tot_tmin, DC.amin, t)
             block_dim = dims_blocks[t+1, 1]  # (a=t, b=0)
             # Postcompose with iota0: N -> E^0, block-diagonal over generators of P_t.
-            block_map = _blockdiag_on_hom_cochains(resE.iota0, resP.gens[t+1], Eproj.offsets[t+1], offs_blocks[t+1, 1])
+            block_map = _map_on_summands(resE.iota0, resP.gens[t+1], Eproj.offsets[t+1], offs_blocks[t+1, 1])
             Fproj[(off_t0 + 1):(off_t0 + block_dim), :] = block_map
 
             # ---- cochain map: Hom(M, E^t) -> Tot in degree t via precompose with aug: P0 -> M
@@ -1811,11 +1602,6 @@ module ExtTorSpaces
     # Chain data include one extra degree for the last incoming boundary;
     # only homol determines the computed Tor degree range.
 
-    function _op_poset(P::AbstractPoset)
-        leq = transpose(leq_matrix(P))
-        return FinitePoset(leq; check=false)
-    end
-
     # ----------------------------------------------------------------------
     # Alternative Tor model: resolve the second argument.
     # ----------------------------------------------------------------------
@@ -1839,13 +1625,11 @@ module ExtTorSpaces
     struct TorSpaceSecond{K} <: _CoefficientObject{K}
         resL::ProjectiveResolution{K}
         Rop::PModule{K}
-        bd::Vector{SparseMatrixCSC{K, Int64}}
-        dims::Vector{Int64}
-        offsets::Vector{Vector{Int64}}
+        bd::Vector{SparseMatrixCSC{K, Int}}
+        dims::Vector{Int}
+        offsets::Vector{Vector{Int}}
         homol::Vector{ChainComplexes.HomologyData{K}}
     end
-
-    # Chain data include one extra degree for the last incoming boundary.
 
     # Small helper used for defensive checks when the user supplies a precomputed resolution.
     # (We avoid requiring object identity `===` and instead check structural equality.)
@@ -1853,243 +1637,14 @@ module ExtTorSpaces
         return poset_equal(M.Q, N.Q) && (M.dims == N.dims) && (M.edge_maps == N.edge_maps)
     end
 
-    # Internal A/B knob for Tor boundary assembly. The triplet path avoids
-    # sparse slice assignment and reuses per-call buffers across degrees.
-    const _TOR_USE_TRIPLET_BOUNDARY_ASSEMBLY = Ref(true)
-    # Internal A/B knob for direct Tor triplet assembly. When enabled, Tor
-    # appends sparse triplets directly from a cached `map_leq_many` plan
-    # instead of materializing a `map_blocks` vector first.
-    const _TOR_USE_DIRECT_MAP_TRIPLET_ASSEMBLY = Ref(true)
-    # Internal heuristic gates for the direct triplet route. The direct path is
-    # best on small Tor assembly plans, but medium bicomplex blocks regress once
-    # the coefficient plan and block footprint get larger.
-    const _TOR_DIRECT_MAP_TRIPLET_MAX_PLAN_NNZ = Ref(64)
-    const _TOR_DIRECT_MAP_TRIPLET_MAX_BLOCK_WORK = Ref(12_000)
-    const _TOR_DIRECT_MAP_TRIPLET_MAX_BICOMPLEX_PLAN_NNZ = Ref(32)
-    const _TOR_DIRECT_MAP_TRIPLET_MAX_BICOMPLEX_BLOCK_WORK = Ref(4_000)
-
-    mutable struct _TorBoundaryWorkspace{K,MatT<:AbstractMatrix{K}}
-        pairs::Vector{Tuple{Int,Int}}
-        map_blocks::Vector{MatT}
-        I::Vector{Int}
-        J::Vector{Int}
-        V::Vector{K}
-    end
-
-    struct _TorCoeffPlan{K}
-        rows::Vector{Int}
-        cols::Vector{Int}
-        vals::Vector{K}
-        batch::MapLeqQueryBatch
-    end
-
-    @inline function _tor_boundary_workspace(M::PModule{K,MatT}) where {K,MatT<:AbstractMatrix{K}}
-        return _TorBoundaryWorkspace{K,MatT}(Tuple{Int,Int}[], Vector{MatT}(), Int[], Int[], K[])
-    end
-
-    @inline function _tor_direct_triplet_work(plan::_TorCoeffPlan,
-                                              cod_offs::AbstractVector{<:Integer},
-                                              dom_offs::AbstractVector{<:Integer})
-        work = 0
-        @inbounds for k in eachindex(plan.rows)
-            row = plan.rows[k]
-            col = plan.cols[k]
-            work += (Int(cod_offs[row + 1]) - Int(cod_offs[row])) *
-                    (Int(dom_offs[col + 1]) - Int(dom_offs[col]))
-        end
-        return work
-    end
-
-    @inline function _tor_use_direct_triplets(plan::_TorCoeffPlan,
-                                              cod_offs::AbstractVector{<:Integer},
-                                              dom_offs::AbstractVector{<:Integer};
-                                              bicomplex::Bool=false)
-        _TOR_USE_DIRECT_MAP_TRIPLET_ASSEMBLY[] || return false
-        nnz_plan = length(plan.rows)
-        max_nnz = bicomplex ? _TOR_DIRECT_MAP_TRIPLET_MAX_BICOMPLEX_PLAN_NNZ[] :
-                              _TOR_DIRECT_MAP_TRIPLET_MAX_PLAN_NNZ[]
-        nnz_plan <= max_nnz || return false
-        max_work = bicomplex ? _TOR_DIRECT_MAP_TRIPLET_MAX_BICOMPLEX_BLOCK_WORK[] :
-                               _TOR_DIRECT_MAP_TRIPLET_MAX_BLOCK_WORK[]
-        return _tor_direct_triplet_work(plan, cod_offs, dom_offs) <= max_work
-    end
-
-    function _tor_coeff_plan(delta::SparseMatrixCSC{K,Int},
-                             dom_bases::AbstractVector{<:Integer},
-                             cod_bases::AbstractVector{<:Integer}) where {K}
-        nnz_delta = nnz(delta)
-        rows = Vector{Int}(undef, nnz_delta)
-        cols = Vector{Int}(undef, nnz_delta)
-        vals = Vector{K}(undef, nnz_delta)
-        pairs = Vector{Tuple{Int,Int}}(undef, nnz_delta)
-        rows_delta = SparseArrays.rowvals(delta)
-        vals_delta = nonzeros(delta)
-
-        idx = 1
-        @inbounds for col in 1:size(delta, 2)
-            u = Int(dom_bases[col])
-            for ptr in nzrange(delta, col)
-                row = rows_delta[ptr]
-                rows[idx] = row
-                cols[idx] = col
-                vals[idx] = vals_delta[ptr]
-                pairs[idx] = (u, Int(cod_bases[row]))
-                idx += 1
-            end
-        end
-        return _TorCoeffPlan{K}(rows, cols, vals, _prepare_map_leq_batch_owned(pairs))
-    end
-
-    function _tor_boundary_denseassign(Mmod::PModule{K}, plan::_TorCoeffPlan{K},
-                                       cod_offs::AbstractVector{<:Integer},
-                                       dom_offs::AbstractVector{<:Integer},
-                                       out_dim::Int, in_dim::Int) where {K}
-        B = spzeros(K, out_dim, in_dim)
-        map_blocks = _map_blocks_buffer(Mmod, length(plan.rows))
-        map_leq_many!(map_blocks, Mmod, plan.batch)
-        @inbounds for k in eachindex(plan.rows)
-            j = plan.rows[k]
-            i = plan.cols[k]
-            c = plan.vals[k]
-            iszero(c) && continue
-            rows = (Int(cod_offs[j]) + 1):Int(cod_offs[j + 1])
-            cols = (Int(dom_offs[i]) + 1):Int(dom_offs[i + 1])
-            B[rows, cols] = c * map_blocks[k]
-        end
-        return B
-    end
-
-    function _tor_boundary_triplets!(ws::_TorBoundaryWorkspace{K,MatT},
-                                     Mmod::PModule{K,MatT},
-                                     plan::_TorCoeffPlan{K},
-                                     cod_offs::AbstractVector{<:Integer},
-                                     dom_offs::AbstractVector{<:Integer},
-                                     out_dim::Int, in_dim::Int) where {K,MatT<:AbstractMatrix{K}}
-        nnz_delta = length(plan.rows)
-        nnz_delta == 0 && return spzeros(K, out_dim, in_dim)
-
-        empty!(ws.I)
-        empty!(ws.J)
-        empty!(ws.V)
-
-        if _tor_use_direct_triplets(plan, cod_offs, dom_offs)
-            _append_map_leq_many_scaled_triplets!(ws.I, ws.J, ws.V, Mmod, plan.batch,
-                                                  plan.rows, plan.cols, cod_offs, dom_offs, plan.vals)
-            return sparse(ws.I, ws.J, ws.V, out_dim, in_dim)
-        end
-
-        resize!(ws.map_blocks, nnz_delta)
-        map_leq_many!(ws.map_blocks, Mmod, plan.batch)
-
-        @inbounds for k in eachindex(plan.rows)
-            row = plan.rows[k]
-            col = plan.cols[k]
-            c = plan.vals[k]
-            iszero(c) && continue
-            _append_scaled_triplets!(ws.I, ws.J, ws.V, ws.map_blocks[k],
-                                     Int(cod_offs[row]), Int(dom_offs[col]); scale=c)
-        end
-        return sparse(ws.I, ws.J, ws.V, out_dim, in_dim)
-    end
-
-    function _tor_boundary_matrix(Mmod::PModule{K,MatT},
-                                  plan::_TorCoeffPlan{K},
-                                  cod_offs::AbstractVector{<:Integer},
-                                  dom_offs::AbstractVector{<:Integer},
-                                  out_dim::Int, in_dim::Int,
-                                  ws::_TorBoundaryWorkspace{K,MatT}) where {K,MatT<:AbstractMatrix{K}}
-        if _TOR_USE_TRIPLET_BOUNDARY_ASSEMBLY[]
-            return _tor_boundary_triplets!(ws, Mmod, plan, cod_offs, dom_offs, out_dim, in_dim)
-        end
-        return _tor_boundary_denseassign(Mmod, plan, cod_offs, dom_offs, out_dim, in_dim)
-    end
-
-    function _tor_boundary_chunk!(boundaries, M, resolution, offsets, dims, indices)
-        workspace = _tor_boundary_workspace(M)
-        for s in indices
-            plan = _tor_coeff_plan(resolution.d_mat[s], resolution.gens[s + 1], resolution.gens[s])
-            boundaries[s] = _tor_boundary_matrix(M, plan, offsets[s], offsets[s + 1], dims[s], dims[s + 1], workspace)
-        end
-        return nothing
-    end
-
-    # Internal implementation: resolve the first argument.
-    function _Tor_resolve_first(Rop::PModule{K}, L::PModule{K};
-                                maxdeg::Int=3,
-                                threads::Bool=(Threads.nthreads() > 1),
-                                res::Union{Nothing, ProjectiveResolution{K}}=nothing) where {K}
-        Pop = Rop.Q
-        P = _op_poset(Pop)
-        @assert poset_equal(L.Q, P)
-
-        # Projective resolution of Rop as a Pop module.
-        if res === nothing
-            res = projective_resolution(Rop, ResolutionOptions(maxlen=_required_resolution_length(maxdeg)); threads=threads)
-        end
-        S = _check_resolution_length(maxdeg, length(res.Pmods) - 1)
-
-        # Chain group dims and block offsets.
-        dims = Int64[]
-        offs = Vector{Vector{Int64}}()
-        for s in 0:S
-            gens_s = res.gens[s + 1]
-            os = zeros(Int64, length(gens_s) + 1)
-            for i in 1:length(gens_s)
-                u = gens_s[i]
-                os[i + 1] = os[i] + L.dims[u]
-            end
-            push!(offs, os)
-            push!(dims, os[end])
-        end
-
-        # Boundary matrices C_s -> C_{s-1}.
-        bd = Vector{SparseMatrixCSC{K, Int64}}(undef, S)
-        _foreach_workchunk(S; threads=threads) do indices, _slot
-            _tor_boundary_chunk!(bd, L, res, offs, dims, indices)
-        end
-
-        # The extra chain group supplies boundaries in the final requested degree.
-        homol = ChainComplexes.homology_data(view(bd, 1:maxdeg+1); threads)
-
-        return TorSpace{K}(res, L, bd, dims, offs, homol)
-    end
-
-    # Internal implementation: resolve the second argument.
-    function _Tor_resolve_second(Rop::PModule{K}, L::PModule{K};
-                                maxdeg::Int=3,
-                                threads::Bool=(Threads.nthreads() > 1),
-                                res::Union{Nothing, ProjectiveResolution{K}}=nothing) where {K}
-        Pop = Rop.Q
-        P = _op_poset(Pop)
-        @assert poset_equal(L.Q, P)
-
-        # Projective resolution of L as a P module.
-        resL = (res === nothing) ? projective_resolution(L, ResolutionOptions(maxlen=_required_resolution_length(maxdeg)); threads=threads) : res
-        S = _check_resolution_length(maxdeg, length(resL.Pmods) - 1)
-
-        # Chain group dims and block offsets: C_s = oplus Rop_u.
-        dims = Int64[]
-        offs = Vector{Vector{Int64}}()
-        for s in 0:S
-            gens_s = resL.gens[s + 1]
-            os = zeros(Int64, length(gens_s) + 1)
-            for i in 1:length(gens_s)
-                u = gens_s[i]
-                os[i + 1] = os[i] + Rop.dims[u]
-            end
-            push!(offs, os)
-            push!(dims, os[end])
-        end
-
-        # Boundary matrices C_s -> C_{s-1}.
-        bd = Vector{SparseMatrixCSC{K, Int64}}(undef, S)
-        _foreach_workchunk(S; threads=threads) do indices, _slot
-            _tor_boundary_chunk!(bd, Rop, resL, offs, dims, indices)
-        end
-
-        homol = ChainComplexes.homology_data(view(bd, 1:maxdeg+1); threads)
-
-        return TorSpaceSecond{K}(resL, Rop, bd, dims, offs, homol)
+    # In either variable, tensor the chosen resolution with the other
+    # module. The incoming boundary in the last degree needs one extra term.
+    function _tor_from_resolution(model, res::ProjectiveResolution{K}, M::PModule{K},
+                                  maxdeg::Int; threads::Bool=true) where {K}
+        len = _check_resolution_length(maxdeg, length(res.Pmods) - 1)
+        dims, offsets, bd = _evaluate_resolution(_tensor_on_projectives, res, M, len; threads)
+        homol = ChainComplexes.homology_data(bd; threads)
+        return model(res, M, bd, dims, offsets, homol)
     end
 
     """
@@ -2130,35 +1685,25 @@ module ExtTorSpaces
             error("Tor: res must be ProjectiveResolution{K} or nothing, got $(typeof(res))")
         end
 
-        if model === :first
-            if cache_key !== nothing
-                cached = _cache_tor_first_get(cache, cache_key, TorSpace{K})
-                cached === nothing || return cached
-            end
-            if res !== nothing
-                @assert _same_pmodule(res.M, Rop)
-            end
-            if res === nothing && cache !== nothing
-                res = projective_resolution(Rop, ResolutionOptions(maxlen=maxlen); cache=cache)
-            end
-            T = _Tor_resolve_first(Rop, L; maxdeg=df.maxdeg, threads=(Threads.nthreads() > 1), res=res)
-            return cache_key === nothing ? T : _cache_tor_first_store!(cache, cache_key, T)
-        elseif model === :second
-            if cache_key !== nothing
-                cached = _cache_tor_second_get(cache, cache_key, TorSpaceSecond{K})
-                cached === nothing || return cached
-            end
-            if res !== nothing
-                @assert _same_pmodule(res.M, L)
-            end
-            if res === nothing && cache !== nothing
-                res = projective_resolution(L, ResolutionOptions(maxlen=maxlen); cache=cache)
-            end
-            T = _Tor_resolve_second(Rop, L; maxdeg=df.maxdeg, threads=(Threads.nthreads() > 1), res=res)
-            return cache_key === nothing ? T : _cache_tor_second_store!(cache, cache_key, T)
-        else
-            error("Tor: unknown df.model=$(df.model). Supported for Tor: :first, :second, :auto.")
+        @assert poset_equal_opposite(Rop.Q, L.Q)
+        first = model === :first
+        resolved, fixed = first ? (Rop, L) : (L, Rop)
+        result_type = first ? TorSpace{K} : TorSpaceSecond{K}
+        if cache_key !== nothing
+            lookup = first ? _cache_tor_first_get : _cache_tor_second_get
+            cached = lookup(cache, cache_key, result_type)
+            cached === nothing || return cached
         end
+        threads = Threads.nthreads() > 1
+        if res === nothing
+            res = projective_resolution(resolved, ResolutionOptions(maxlen=maxlen); threads, cache)
+        else
+            @assert _same_pmodule(res.M, resolved)
+        end
+        T = _tor_from_resolution(result_type, res, fixed, df.maxdeg; threads)
+        cache_key === nothing && return T
+        store! = first ? _cache_tor_first_store! : _cache_tor_second_store!
+        return store!(cache, cache_key, T)
     end
 
     # -------------------------------------------------------------------------

@@ -3632,51 +3632,6 @@ end
     return _accum_scaled_vec!(dst, out, scale)
 end
 
-function _accum_map_leq_many_scaled_matvecs!(out::AbstractVector{K},
-                                             M::PModule{K,MatT},
-                                             batch::MapLeqQueryBatch,
-                                             dest_ids::AbstractVector{<:Integer},
-                                             src_ids::AbstractVector{<:Integer},
-                                             dest_offsets::AbstractVector{<:Integer},
-                                             src_parts::AbstractVector,
-                                             scales::AbstractVector{K};
-                                             cache::Union{Nothing,CoverCache}=nothing) where {K,MatT}
-    pairs = batch.pairs
-    npairs = length(pairs)
-    length(dest_ids) == npairs || error("_accum_map_leq_many_scaled_matvecs!: dest_ids length mismatch")
-    length(src_ids) == npairs || error("_accum_map_leq_many_scaled_matvecs!: src_ids length mismatch")
-    length(scales) == npairs || error("_accum_map_leq_many_scaled_matvecs!: scales length mismatch")
-
-    Q = M.Q
-    cc = cache === nothing ? _get_cover_cache(Q) : cache
-    return _with_map_leq_batch(M, cc) do values
-        plan = _get_or_build_map_leq_many_plan!(M, batch, Q, cc, values)
-        if plan === nothing && npairs >= MAP_LEQ_MANY_TRIPLET_PLAN_MIN_LEN[]
-            plan = _with_map_leq_plan_arena(M) do arena
-                _build_map_leq_many_plan(M, pairs, Q, cc, arena, values)
-            end
-        end
-
-        tmp1 = Vector{K}()
-        tmp2 = Vector{K}()
-        @inbounds for idx in 1:npairs
-            scale = scales[idx]
-            iszero(scale) && continue
-            did = Int(dest_ids[idx])
-            sid = Int(src_ids[idx])
-            dst = view(out, Int(dest_offsets[did]) + 1:Int(dest_offsets[did + 1]))
-            x = src_parts[sid]
-            if plan === nothing
-                A = _map_leq_batch_at(M, pairs[idx][1], pairs[idx][2], cc, values)
-                _accum_scaled_matvec!(dst, A, x, scale, tmp1)
-            else
-                _accum_map_leq_matvec_from_plan_at!(dst, M, plan, idx, x, scale, tmp1, tmp2, values)
-            end
-        end
-        return out
-    end
-end
-
 function _accum_map_leq_many_scaled_sourcevec!(out::AbstractVector{K},
                                                M::PModule{K,MatT},
                                                batch::MapLeqQueryBatch,

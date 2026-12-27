@@ -24,22 +24,6 @@ function _validate_native_derived_options(df::DerivedFunctorOptions, operation::
     return nothing
 end
 
-"""
-    HomSystemCache{K}()
-    HomSystemCache(K::Type)
-
-Shared cache for expensive Hom-system setup reused across derived pipelines.
-Lookup and publication are synchronized; Hom construction and coordinate solves
-run outside the lock with independently leased scratch.
-
-Stored entries:
-- `hom`: `HomSpace` objects keyed by `(objectid(dom), objectid(cod))`
-- `precompose`: typed coordinate matrices with weak input/basis identity witnesses
-- `postcompose`: typed coordinate matrices with weak input/basis identity witnesses
-
-Integer identity keys select candidate entries; every coordinate-result hit
-also verifies its live owners. Keep source matrices read-only while cached.
-"""
 struct _HomKey2
     a::UInt
     b::UInt
@@ -105,13 +89,31 @@ end
 @inline _hom_map_owners(Hdom, Hcod, f) =
     (Hdom, Hcod, Hdom.basis_matrix, Hcod.basis_matrix, f.dom, f.cod, f.comps)
 
-# Derived-complex and tensor caches use this owner as a weak key. Its identity
+# Derived-complex caches use this owner as a weak key. Its identity
 # must therefore be mutable/finalizable, even though its fields are not replaced.
+"""
+    HomSystemCache{K}()
+    HomSystemCache(K::Type)
+
+Shared cache for expensive Hom-system setup reused across derived pipelines.
+Lookup and publication are synchronized; Hom construction and coordinate solves
+run outside the lock with independently leased scratch.
+
+Stored entries:
+- `hom`: `HomSpace` objects keyed by `(objectid(dom), objectid(cod))`
+- `precompose`: typed coordinate matrices with weak input/basis identity witnesses
+- `postcompose`: typed coordinate matrices with weak input/basis identity witnesses
+- `tensor`: evaluated maps of projectives for the chosen module and coordinates
+
+Integer identity keys select candidate entries; every coordinate-result hit
+also verifies its live owners. Keep source matrices read-only while cached.
+"""
 mutable struct HomSystemCache{HV,PV,QV} <: AbstractHomSystemCache
     lock::ReentrantLock
     hom::Dict{_HomKey2,HV}
     precompose::Dict{_HomKey3,_IdentityCacheEntry{7,Nothing,PV}}
     postcompose::Dict{_HomKey3,_IdentityCacheEntry{7,Nothing,QV}}
+    tensor::Dict{NTuple{6,UInt},_IdentityCacheEntry{6,Nothing,PV}}
 end
 
 function HomSystemCache(::Type{HV}, ::Type{PV}, ::Type{QV}; shard_capacity::Int=256) where {HV,PV,QV}
@@ -123,12 +125,13 @@ function HomSystemCache(::Type{HV}, ::Type{PV}, ::Type{QV}; shard_capacity::Int=
         sizehint!(pre, shard_capacity)
         sizehint!(post, shard_capacity)
     end
-    return HomSystemCache(ReentrantLock(), hom, pre, post)
+    tensor = Dict{NTuple{6,UInt},_IdentityCacheEntry{6,Nothing,PV}}()
+    return HomSystemCache(ReentrantLock(), hom, pre, post, tensor)
 end
 
 @inline function _cache_lookup(cache::HomSystemCache,
-                              store::Dict{_HomKey3,_IdentityCacheEntry{7,Nothing,V}},
-                              key::_HomKey3, owners::Tuple) where {V}
+                              store::Dict{Key,_IdentityCacheEntry{N,Nothing,V}},
+                              key::Key, owners::NTuple{N,Any}) where {Key,N,V}
     return lock(cache.lock) do
         entry = get(store, key, nothing)
         entry !== nothing && _identity_cache_matches(entry, owners) ? entry.value : nothing
@@ -136,8 +139,8 @@ end
 end
 
 @inline function _cache_store_or_get!(cache::HomSystemCache,
-                                     store::Dict{_HomKey3,_IdentityCacheEntry{7,Nothing,V}},
-                                     key::_HomKey3, value::V, owners::Tuple) where {V}
+                                     store::Dict{Key,_IdentityCacheEntry{N,Nothing,V}},
+                                     key::Key, value::V, owners::NTuple{N,Any}) where {Key,N,V}
     return lock(cache.lock) do
         entry = get(store, key, nothing)
         entry !== nothing && _identity_cache_matches(entry, owners) && return entry.value
@@ -151,13 +154,15 @@ function clear_hom_system_cache!(cache::HomSystemCache)
         empty!(cache.hom)
         empty!(cache.precompose)
         empty!(cache.postcompose)
+        empty!(cache.tensor)
     end
     return nothing
 end
 
 import ..CoreModules: _session_helper_counts
 _session_helper_counts(cache::HomSystemCache) = lock(cache.lock) do
-    (hom=length(cache.hom), precompose=length(cache.precompose), postcompose=length(cache.postcompose))
+    (hom=length(cache.hom), precompose=length(cache.precompose), postcompose=length(cache.postcompose),
+     tensor=length(cache.tensor))
 end
 
 @inline _cache_key2(a, b) = _HomKey2(UInt(objectid(a)), UInt(objectid(b)))

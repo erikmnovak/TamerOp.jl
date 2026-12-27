@@ -17,7 +17,6 @@ function _resolution_cache_counts(cache::ResolutionCache)
          ext_unified=length(cache.ext_unified), tor_first=length(cache.tor_first),
          tor_second=length(cache.tor_second), hom_bicomplex=length(cache.hom_bicomplex),
          ext_doublecomplex=length(cache.ext_doublecomplex),
-         tor_doublecomplex_plan=length(cache.tor_doublecomplex_plan),
          tor_doublecomplex=length(cache.tor_doublecomplex))
     end
 end

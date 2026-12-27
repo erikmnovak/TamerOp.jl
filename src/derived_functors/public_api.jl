@@ -40,10 +40,7 @@ import .Functoriality:
     _PrecomposeWorkspace,
     _PostcomposeWorkspace,
     _precompose_matrix,
-    _postcompose_matrix,
-    _precompose_on_hom_cochains_from_projective_coeff,
-    _tensor_map_on_tor_chains_from_projective_coeff,
-    _tor_blockdiag_map_on_chains
+    _postcompose_matrix
 
 import .Algebras:
     yoneda_product,

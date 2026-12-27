@@ -242,15 +242,7 @@ end
 
 @testset "A10 derived caches reject recycled identity and pattern keys" begin
     F = DF.Functoriality
-    old_coeff = F._FUNCTORIALITY_USE_COEFF_PLAN_CACHE[]
-    old_result = F._FUNCTORIALITY_USE_TENSOR_COEFF_RESULT_CACHE[]
-    old_direct = F._FUNCTORIALITY_USE_DIRECT_COEFF_TRIPLETS[]
-    old_min = F._FUNCTORIALITY_DIRECT_COEFF_MIN_NNZ[]
     try
-        F._FUNCTORIALITY_USE_COEFF_PLAN_CACHE[] = true
-        F._FUNCTORIALITY_USE_TENSOR_COEFF_RESULT_CACHE[] = true
-        F._FUNCTORIALITY_USE_DIRECT_COEFF_TRIPLETS[] = true
-        F._FUNCTORIALITY_DIRECT_COEFF_MIN_NNZ[] = 0
         with_fields(FIELDS_FULL) do field
             F._clear_functoriality_caches!()
             K = CM.coeff_type(field)
@@ -302,34 +294,26 @@ end
 
             bases, offsets = [1,1], [0,2,4]
             ca, cb = sparse(identity), sparse(swap)
-            tensor(coeff; gens=bases) = F._tensor_map_on_tor_chains_from_projective_coeff(
+            tensor(coeff; gens=bases) = DF.ExtTorSpaces._tensor_on_projectives(
                 M, gens, gens, offsets, offsets, coeff; cache=cache)
             @test tensor(ca) == kron(identity, identity)
-            coeff_key_a = F._coeff_plan_key(M, bases, bases, ca, 0x02)
-            tensor_key_a = F._tensor_coeff_cache_key(M, bases, bases, offsets, offsets, ca)
-            # Force collisions through all three levels: result, owner-specific
-            # tensor plan, and shared sparse-pattern plan.
+            tensor_key_a = map(objectid, (M, bases, bases, offsets, offsets, ca))
+            # A collision must not return a map from another owner.
             for gens in (bases, copy(bases))
-                coeff_key_b = F._coeff_plan_key(M, gens, gens, cb, 0x02)
-                tensor_key_b = F._tensor_coeff_cache_key(M, gens, gens, offsets, offsets, cb)
-                F._COEFF_MAP_PLAN_CACHE[coeff_key_b] = F._COEFF_MAP_PLAN_CACHE[coeff_key_a]
-                for store in (F._TENSOR_COEFF_PLAN_CACHES, F._TENSOR_COEFF_RESULT_CACHES)
-                    store[cache][tensor_key_b] = store[cache][tensor_key_a]
-                end
+                tensor_key_b = map(objectid, (M, gens, gens, offsets, offsets, cb))
+                store = cache.tensor
+                store[tensor_key_b] = store[tensor_key_a]
                 result = tensor(cb; gens=gens)
                 @test result == kron(swap, identity)
                 @test tensor(cb; gens=gens) === result
             end
-            # Equal sparsity hashes do not imply equal active coefficient
-            # patterns when sparse storage contains explicit zeros.
+            # A stored zero must never request a structure map.
             explicit_zero = copy(ca)
             explicit_zero.nzval[1] = zero(K)
             @test tensor(explicit_zero) == kron(Matrix(explicit_zero), identity)
-            # Distinct matrices with the same active pattern still share the
-            # read-only pattern plan, preserving structural reuse.
-            p1 = F._tensor_coeff_plan(M, bases, bases, cb)
-            p2 = F._tensor_coeff_plan(M, bases, bases, copy(cb))
-            @test p1 === p2
+            # Distinct coefficient matrices can have the same sparsity
+            # pattern but different scales.
+            @test tensor(-cb) == kron(-swap, identity)
             # Immutable module wrappers may be reboxed at every function call.
             # Force collection while their mutable storage remains live: a hit
             # must keep returning the already-published matrix, not rebuild it.
@@ -342,7 +326,6 @@ end
                 @test DF.precompose_matrix_cached(H, H, g; cache=cache) === pre_gc
                 @test DF.postcompose_matrix_cached(H, H, g; cache=cache) === post_gc
                 @test tensor(cb) === tensor_gc
-                @test F._tensor_coeff_plan(M, bases, bases, cb) === p1
                 @test F._cached_particular_solve_plan(B, B, nothing) === support_gc
             end
             module_entry = DF._identity_cache_entry((M,), nothing, nothing)
@@ -368,12 +351,9 @@ end
             end
             DF.clear_hom_system_cache!(cache)
             @test isempty(cache.precompose) && isempty(cache.postcompose)
+            @test isempty(cache.tensor)
         end
     finally
-        F._FUNCTORIALITY_USE_COEFF_PLAN_CACHE[] = old_coeff
-        F._FUNCTORIALITY_USE_TENSOR_COEFF_RESULT_CACHE[] = old_result
-        F._FUNCTORIALITY_USE_DIRECT_COEFF_TRIPLETS[] = old_direct
-        F._FUNCTORIALITY_DIRECT_COEFF_MIN_NNZ[] = old_min
         F._clear_functoriality_caches!()
     end
 end
@@ -1163,7 +1143,7 @@ end
     coeffs_cached = TO.ModuleComplexes._lift_projective_chainmap_coeff_cached(
         f2, HT.T.resR, HT.T.resR; upto=upto_cached, cache=hcache
     )
-    block1 = TO._tensor_map_on_tor_chains_from_projective_coeff(
+    block1 = DF.ExtTorSpaces._tensor_on_projectives(
         dplan.terms[1],
         dplan.dom_gens[1],
         dplan.cod_gens[1],
@@ -1172,7 +1152,7 @@ end
         coeffs_cached[dplan.adeg[1] + 1];
         cache=hcache,
     )
-    block2 = TO._tensor_map_on_tor_chains_from_projective_coeff(
+    block2 = DF.ExtTorSpaces._tensor_on_projectives(
         dplan.terms[1],
         dplan.dom_gens[1],
         dplan.cod_gens[1],
@@ -1279,36 +1259,9 @@ end
     EA = TO.ExtAlgebra(S1, TO.DerivedFunctorOptions(maxdeg=2))
     Tsec = DF.Tor(S2op, S1, TO.DerivedFunctorOptions(maxdeg=2, model=:second); res=EA.E.res)
     u = DF.unit(EA)
-    direct_old = DF.Algebras._EXT_ACTION_USE_DIRECT_STREAM[]
-    coeff_old = DF.Functoriality._FUNCTORIALITY_DIRECT_COEFF_MIN_NNZ[]
-    action_old = DF.Algebras._EXT_ACTION_DIRECT_STREAM_MIN_NNZ[]
-    work_old = DF.Algebras._EXT_ACTION_DIRECT_STREAM_MIN_EST_WORK[]
-    product_old = DF.Algebras._EXT_ACTION_DIRECT_STREAM_USE_PRODUCT_WORK[]
-    try
-        DF.Algebras._EXT_ACTION_USE_DIRECT_STREAM[] = false
-        DF.Functoriality._FUNCTORIALITY_DIRECT_COEFF_MIN_NNZ[] = typemax(Int)
-        DF.Algebras._EXT_ACTION_DIRECT_STREAM_MIN_NNZ[] = typemax(Int)
-        DF.Algebras._EXT_ACTION_DIRECT_STREAM_MIN_EST_WORK[] = typemax(Int)
-        DF.Algebras._EXT_ACTION_DIRECT_STREAM_USE_PRODUCT_WORK[] = false
-        act_off = DF.ext_action_on_tor(EA, Tsec, u; s=1)
-
-        DF.Algebras._EXT_ACTION_USE_DIRECT_STREAM[] = true
-        DF.Functoriality._FUNCTORIALITY_DIRECT_COEFF_MIN_NNZ[] = 0
-        DF.Algebras._EXT_ACTION_DIRECT_STREAM_MIN_NNZ[] = 0
-        DF.Algebras._EXT_ACTION_DIRECT_STREAM_MIN_EST_WORK[] = 0
-        DF.Algebras._EXT_ACTION_DIRECT_STREAM_USE_PRODUCT_WORK[] = true
-        act_on = DF.ext_action_on_tor(EA, Tsec, u; s=1)
-
-        @test act_on == act_off
-        @test size(act_on) == (TO.dim(Tsec, 1), TO.dim(Tsec, 1))
-        @test act_on[1, 1] == c(1)
-    finally
-        DF.Algebras._EXT_ACTION_USE_DIRECT_STREAM[] = direct_old
-        DF.Functoriality._FUNCTORIALITY_DIRECT_COEFF_MIN_NNZ[] = coeff_old
-        DF.Algebras._EXT_ACTION_DIRECT_STREAM_MIN_NNZ[] = action_old
-        DF.Algebras._EXT_ACTION_DIRECT_STREAM_MIN_EST_WORK[] = work_old
-        DF.Algebras._EXT_ACTION_DIRECT_STREAM_USE_PRODUCT_WORK[] = product_old
-    end
+    act = DF.ext_action_on_tor(EA, Tsec, u; s=1)
+    @test size(act) == (TO.dim(Tsec, 1), TO.dim(Tsec, 1))
+    @test act[1, 1] == c(1)
 
     # Tor double complex total cohomology agrees with Tor groups (degree reindexing).
     # Using small lengths is enough for this example.
@@ -1585,7 +1538,6 @@ end
 end
 
 @testset "A62 long-chain Hom and tensor coefficient maps preserve composition" begin
-    F = DF.Functoriality
     for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(5))
         K = CM.coeff_type(field)
         for dimension in (2,6)
@@ -1594,8 +1546,8 @@ end
             edge[1,dimension] = one(K)
             M = MD.PModule{K}(P,fill(dimension,5),
                 Dict((i,i+1)=>copy(edge) for i in 1:4))
-            # 32 independent projective summands activate the actual direct
-            # coefficient assembly. N^2=0 gives (I+N)^r=I+rN by hand.
+            # Repeated projectives give 32 independent blocks.
+            # N^2=0 gives (I+N)^r=I+rN by hand.
             generators(v) = fill(v,32)
             offsets = collect(0:dimension:32dimension)
             coefficients = sparse(CM.eye(field,32))
@@ -1606,26 +1558,78 @@ end
             end
             expected = kron(coefficients,sparse(power(4)))
             # Hom(P_1^32,M) -> Hom(P_5^32,M), induced by P_5^32 -> P_1^32.
-            direct_hom = F._precompose_on_hom_cochains_from_projective_coeff(
+            direct_hom = DF.ExtTorSpaces._hom_on_projectives(
                 M,generators(5),generators(1),offsets,offsets,coefficients)
             @test direct_hom == expected
             @test MD.map_leq(M,1,5) == power(4) # assembly must not pollute this memo
-            first_hom = F._precompose_on_hom_cochains_from_projective_coeff(
+            first_hom = DF.ExtTorSpaces._hom_on_projectives(
                 M,generators(3),generators(1),offsets,offsets,coefficients)
-            second_hom = F._precompose_on_hom_cochains_from_projective_coeff(
+            second_hom = DF.ExtTorSpaces._hom_on_projectives(
                 M,generators(5),generators(3),offsets,offsets,coefficients)
             @test second_hom*first_hom == direct_hom
             MD._clear_map_leq_memo!(M)
             MD._clear_map_leq_many_plan_cache!(M)
             # The covariant tensor map has the same independently known blocks.
-            direct_tensor = F._tensor_map_on_tor_chains_from_projective_coeff(
+            direct_tensor = DF.ExtTorSpaces._tensor_on_projectives(
                 M,generators(1),generators(5),offsets,offsets,coefficients)
             @test direct_tensor == expected
-            first_tensor = F._tensor_map_on_tor_chains_from_projective_coeff(
+            first_tensor = DF.ExtTorSpaces._tensor_on_projectives(
                 M,generators(1),generators(3),offsets,offsets,coefficients)
-            second_tensor = F._tensor_map_on_tor_chains_from_projective_coeff(
+            second_tensor = DF.ExtTorSpaces._tensor_on_projectives(
                 M,generators(3),generators(5),offsets,offsets,coefficients)
             @test second_tensor*first_tensor == direct_tensor
         end
+    end
+end
+
+@testset "Projective maps on rectangular blocks and their duals" begin
+    ET = DF.ExtTorSpaces
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        P = chain_poset(3)
+        M = MD.PModule{K}(P, [2, 2, 3],
+            Dict((1, 2) => K[1 1; 0 1], (2, 3) => K[1 0; 0 1; -1 1]))
+        R = MD.pointwise_dual(M)
+        # The composite 1 -> 3 is A. For P_3^n -> P_1^m with matrix C,
+        # Hom gives transpose(C) kron A, and tensor with R gives its dual.
+        A = K[1 1; 0 1; -1 0]
+        for C in (K[1 -1 0; 0 1 1], K[1 1 -1 0; 1 1 0 1; -1 1 1 1],
+                  zeros(K, 0, 3), zeros(K, 2, 0), zeros(K, 2, 3))
+            m, n = size(C)
+            dom, cod = fill(3, n), fill(1, m)
+            u, v = collect(0:3:3n), collect(0:2:2m)
+            for coeff in (C, sparse(C), SparseMatrixCSC{K,Int32}(sparse(C)))
+                H = ET._hom_on_projectives(M, dom, cod, u, v, coeff)
+                B = ET._tensor_on_projectives(R, dom, cod, u, v, coeff)
+                @test H isa SparseMatrixCSC{K,Int}
+                @test B isa SparseMatrixCSC{K,Int}
+                @test H == kron(Matrix(transpose(C)), A)
+                @test B == kron(C, Matrix(transpose(A)))
+                @test H == transpose(B)
+
+                # A cocycle and a Tor representative use the same blocks
+                # without forming their sparse matrix.
+                x = K[isodd(i) ? 1 : 0 for i in 1:v[end]]
+                y = K[isodd(i) ? 0 : 1 for i in 1:u[end]]
+                @test ET._apply_blocks(M, ET._hom_blocks(dom, cod, coeff), v, u, x) == H * x
+                @test ET._apply_blocks(R, ET._tensor_blocks(dom, cod, coeff), u, v, y) == B * y
+            end
+        end
+
+        # The zero coefficients correspond to invalid pairs on the chain.
+        # One is explicitly stored. It cannot contribute a query or a block.
+        C = sparse([1, 2], [1, 2], K[1, 0], 2, 2)
+        dom, cod = [3, 1], [1, 3]
+        u, v = [0, 3, 5], [0, 2, 5]
+        expected = zeros(K, 5, 5)
+        expected[1:3, 1:2] = A
+        @test ET._hom_on_projectives(M, dom, cod, u, v, C) == expected
+        @test ET._tensor_on_projectives(R, dom, cod, u, v, C) == transpose(expected)
+        @test nnz(C) == 2
+        @test_throws DimensionMismatch ET._apply_blocks(M, ET._hom_blocks(dom, cod, C), v, u, K[])
+        @test_throws DimensionMismatch ET._hom_on_projectives(
+            M, dom, cod, u, v, zeros(K, 2, 1))
+        @test_throws DimensionMismatch ET._tensor_on_projectives(
+            R, dom, cod, u, v, spzeros(K, 1, 2))
     end
 end

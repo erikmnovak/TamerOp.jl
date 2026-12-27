@@ -14,22 +14,14 @@ module Functoriality
 
     using LinearAlgebra
     using SparseArrays
-    using Base.Threads
 
-    using ...CoreModules: ResolutionCache,
-                          ResolutionKey3, ResolutionKey5,
-                          ExtDoubleComplexPayload, TorDoubleComplexPlanPayload, TorDoubleComplexPayload,
-                          AbstractHomSystemCache,
-                          _resolution_key3, _resolution_key5
+    using ...CoreModules: AbstractHomSystemCache
     using ...Options: ResolutionOptions, DerivedFunctorOptions
-    import ...CoreModules: _append_scaled_triplets!
     using ...FieldLinAlg
     import ...FieldLinAlg: SparseRow
 
-    using ...Modules: PModule, PMorphism, id_morphism, MapLeqQueryBatch, map_leq, map_leq_many, map_leq_many!,
-                       _prepare_map_leq_batch_owned, _append_map_leq_many_scaled_triplets!,
-                       _accum_map_leq_many_scaled_matvecs!
-    import ...FiniteFringe: AbstractPoset, nvertices, leq, poset_equal
+    using ...Modules: PModule, PMorphism, id_morphism
+    import ...FiniteFringe: nvertices, poset_equal
     using ...ChainComplexes
     import ...ChainComplexes: sequence_dimensions, sequence_maps, sequence_entry
     using ...AbelianCategories: ShortExactSequence
@@ -45,41 +37,24 @@ module Functoriality
         lift_injective_chainmap, _base_vertex_groups, _active_upset_indices_cached,
         _same_projective_resolution_model, _identity_lift
     import ..DerivedFunctors: derived_les_summary
-    import ..DerivedFunctors: _IdentityCacheEntry, _identity_cache_entry, _identity_cache_matches
+    import ..DerivedFunctors: _identity_cache_entry, _identity_cache_matches
 
     import ..GradedSpaces: degree_range, dim
 
-    import ..ExtTorSpaces: _cochain_vector_from_morphism, split_cochain, _blockdiag_on_hom_cochains, _morphism_to_vector
+    import ..ExtTorSpaces: _cochain_vector_from_morphism, split_cochain, _morphism_to_vector,
+        _hom_on_projectives, _tensor_on_projectives, _map_on_summands
 
-    @inline function _map_blocks_buffer(M::PModule{K,MatT}, n::Int) where {K,MatT<:AbstractMatrix{K}}
-        return Vector{MatT}(undef, n)
-    end
-
-    const _FUNCTORIALITY_USE_DIRECT_COEFF_TRIPLETS = Ref(true)
-    const _FUNCTORIALITY_USE_DIRECT_COEFF_MATVECS = Ref(true)
-    const _FUNCTORIALITY_USE_COEFF_PLAN_CACHE = Ref(true)
     # Support-pattern batched solves and Hom workspaces are kept behind explicit
     # internal gates. They are enabled by default only for problem sizes large
     # enough to amortize plan construction / scratch setup.
     const _FUNCTORIALITY_USE_SUPPORT_SOLVE_PLANS = Ref(true)
     const _FUNCTORIALITY_USE_HOM_WORKSPACES = Ref(true)
-    const _FUNCTORIALITY_DIRECT_COEFF_MIN_NNZ = Ref(8)
-    const _FUNCTORIALITY_DIRECT_COCYCLE_MIN_NNZ = Ref(8)
     const _FUNCTORIALITY_SUPPORT_PLAN_MIN_EST_WORK = Ref(256)
     const _FUNCTORIALITY_HOM_WORKSPACE_MIN_SIZE = Ref(512)
     const _FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE = Ref(true)
     const _FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE = Ref(true)
     const _FUNCTORIALITY_USE_PROJECTIVE_Q0_JOINT_FALLBACK = Ref(true)
-    const _FUNCTORIALITY_USE_TENSOR_COEFF_RESULT_CACHE = Ref(true)
 
-    @inline _coeff_nnz(coeff::SparseMatrixCSC) = nnz(coeff)
-    @inline function _coeff_nnz(coeff::AbstractMatrix)
-        n = 0
-        @inbounds for x in coeff
-            iszero(x) || (n += 1)
-        end
-        return n
-    end
 
     mutable struct _PrecomposeWorkspace{K}
         rhs::Matrix{K}
@@ -467,58 +442,6 @@ module Functoriality
         return sparse(Ik, Jk, Vk, mk, nk)
     end
 
-    struct _CoeffMapPlanKey
-        module_id::UInt
-        dom_id::UInt
-        cod_id::UInt
-        pattern_hash::UInt
-        mode::UInt8
-        nrows::Int
-        ncols::Int
-    end
-
-    struct _CoeffMapPlan
-        coeff_rows::Vector{Int}
-        coeff_cols::Vector{Int}
-        row_block_ids::Vector{Int}
-        col_block_ids::Vector{Int}
-        coeff_slots::Vector{Int}
-        batch::MapLeqQueryBatch
-    end
-
-    struct _TensorCoeffCacheKey
-        module_id::UInt
-        dom_id::UInt
-        cod_id::UInt
-        dom_off_id::UInt
-        cod_off_id::UInt
-        coeff_id::UInt
-    end
-
-    struct _CoeffPatternContract
-        colptr::Vector{Int}
-        rowval::Vector{Int}
-        stored_zeros::BitVector
-    end
-
-    function _coeff_pattern_contract(coeff::SparseMatrixCSC)
-        return _CoeffPatternContract(copy(coeff.colptr), copy(coeff.rowval), BitVector(iszero.(coeff.nzval)))
-    end
-
-    @inline function _coeff_pattern_matches(contract::_CoeffPatternContract, coeff::SparseMatrixCSC)
-        return contract.colptr == coeff.colptr && contract.rowval == coeff.rowval &&
-            length(contract.stored_zeros) == length(coeff.nzval) &&
-            all(i -> contract.stored_zeros[i] == iszero(coeff.nzval[i]), eachindex(coeff.nzval))
-    end
-
-    const _COEFF_MAP_PLAN_CACHE = Dict{_CoeffMapPlanKey,_IdentityCacheEntry{3,_CoeffPatternContract,_CoeffMapPlan}}()
-    const _COEFF_MAP_PLAN_LOCK = ReentrantLock()
-    const _TENSOR_COEFF_PLAN_CACHE_LOCK = ReentrantLock()
-    const _TENSOR_COEFF_PLAN_CACHES = WeakKeyDict{Any, Dict{_TensorCoeffCacheKey, Any}}()
-    const _TENSOR_COEFF_RESULT_CACHE_LOCK = ReentrantLock()
-    const _TENSOR_COEFF_RESULT_CACHES = WeakKeyDict{Any, Dict{_TensorCoeffCacheKey, Any}}()
-
-
     function _cached_functor_entry(build, valid, store, cache_lock, key)
         cached = lock(() -> get(store, key, nothing), cache_lock)
         cached !== nothing && valid(cached) && return cached
@@ -536,343 +459,11 @@ module Functoriality
     function _clear_functoriality_caches!()
         for (store, cache_lock) in ((_HOM_SOLVE_WORKSPACE_CACHE, _HOM_SOLVE_WORKSPACE_LOCK),
                                     (_HOM_BASIS_SOLVE_PLAN_CACHE, _HOM_BASIS_SOLVE_PLAN_LOCK),
-                                    (_SUPPORT_SOLVE_PLAN_CACHE, _SUPPORT_SOLVE_PLAN_LOCK),
-                                    (_COEFF_MAP_PLAN_CACHE, _COEFF_MAP_PLAN_LOCK),
-                                    (_TENSOR_COEFF_PLAN_CACHES, _TENSOR_COEFF_PLAN_CACHE_LOCK),
-                                    (_TENSOR_COEFF_RESULT_CACHES, _TENSOR_COEFF_RESULT_CACHE_LOCK))
+                                    (_SUPPORT_SOLVE_PLAN_CACHE, _SUPPORT_SOLVE_PLAN_LOCK))
             lock(() -> empty!(store), cache_lock)
         end
         return nothing
     end
-
-    @inline function _coeff_sparse_pattern_hash(coeff::SparseMatrixCSC)
-        h = hash(size(coeff, 1), UInt(0x6f7b9a1d))
-        h = hash(size(coeff, 2), h)
-        h = hash(coeff.colptr, h)
-        return hash(coeff.rowval, h)
-    end
-
-    @inline function _coeff_plan_key(M::PModule,
-                                     dom_gens::Vector{Int},
-                                     cod_gens::Vector{Int},
-                                     coeff::SparseMatrixCSC,
-                                     mode::UInt8)
-        return _CoeffMapPlanKey(UInt(objectid(M)),
-                                UInt(objectid(dom_gens)),
-                                UInt(objectid(cod_gens)),
-                                _coeff_sparse_pattern_hash(coeff),
-                                mode,
-                                size(coeff, 1),
-                                size(coeff, 2))
-    end
-
-    @inline function _tensor_coeff_cache_key(M::PModule,
-                                             dom_bases::Vector{Int},
-                                             cod_bases::Vector{Int},
-                                             dom_offsets::Vector{Int},
-                                             cod_offsets::Vector{Int},
-                                             coeff::AbstractMatrix)
-        return _TensorCoeffCacheKey(UInt(objectid(M)),
-                                    UInt(objectid(dom_bases)),
-                                    UInt(objectid(cod_bases)),
-                                    UInt(objectid(dom_offsets)),
-                                    UInt(objectid(cod_offsets)),
-                                    UInt(objectid(coeff)))
-    end
-
-    @inline function _coeff_plan_scales(coeff::SparseMatrixCSC{K,Int},
-                                        plan::_CoeffMapPlan) where {K}
-        nzv = nonzeros(coeff)
-        scales = Vector{K}(undef, length(plan.coeff_slots))
-        @inbounds for k in eachindex(scales)
-            scales[k] = nzv[plan.coeff_slots[k]]
-        end
-        return scales
-    end
-
-    @inline function _coeff_plan_scales(coeff::AbstractMatrix{K},
-                                        plan::_CoeffMapPlan) where {K}
-        scales = Vector{K}(undef, length(plan.coeff_rows))
-        @inbounds for k in eachindex(scales)
-            scales[k] = coeff[plan.coeff_rows[k], plan.coeff_cols[k]]
-        end
-        return scales
-    end
-
-    function _build_precompose_coeff_plan(coeff::SparseMatrixCSC{K,Int},
-                                          dom_gens::Vector{Int},
-                                          cod_gens::Vector{Int}) where {K}
-        coeff_rows = Int[]
-        coeff_cols = Int[]
-        row_blocks = Int[]
-        col_blocks = Int[]
-        coeff_slots = Int[]
-        pairs = Tuple{Int,Int}[]
-        @inbounds for col in 1:min(length(dom_gens), size(coeff, 2))
-            for ptr in coeff.colptr[col]:(coeff.colptr[col + 1] - 1)
-                row = coeff.rowval[ptr]
-                iszero(coeff.nzval[ptr]) && continue
-                push!(coeff_rows, row)
-                push!(coeff_cols, col)
-                push!(row_blocks, col)
-                push!(col_blocks, row)
-                push!(coeff_slots, ptr)
-                push!(pairs, (cod_gens[row], dom_gens[col]))
-            end
-        end
-        return _CoeffMapPlan(coeff_rows, coeff_cols, row_blocks, col_blocks, coeff_slots,
-                             _prepare_map_leq_batch_owned(pairs))
-    end
-
-    function _build_precompose_coeff_plan(coeff::AbstractMatrix{K},
-                                          dom_gens::Vector{Int},
-                                          cod_gens::Vector{Int}) where {K}
-        coeff_rows = Int[]
-        coeff_cols = Int[]
-        row_blocks = Int[]
-        col_blocks = Int[]
-        pairs = Tuple{Int,Int}[]
-        @inbounds for col in 1:length(dom_gens), row in 1:length(cod_gens)
-            c = coeff[row, col]
-            iszero(c) && continue
-            push!(coeff_rows, row)
-            push!(coeff_cols, col)
-            push!(row_blocks, col)
-            push!(col_blocks, row)
-            push!(pairs, (cod_gens[row], dom_gens[col]))
-        end
-        return _CoeffMapPlan(coeff_rows, coeff_cols, row_blocks, col_blocks, Int[],
-                             _prepare_map_leq_batch_owned(pairs))
-    end
-
-    function _build_tensor_coeff_plan(coeff::SparseMatrixCSC{K,Int},
-                                      dom_bases::Vector{Int},
-                                      cod_bases::Vector{Int}) where {K}
-        coeff_rows = Int[]
-        coeff_cols = Int[]
-        row_blocks = Int[]
-        col_blocks = Int[]
-        coeff_slots = Int[]
-        pairs = Tuple{Int,Int}[]
-        @inbounds for col in 1:min(length(dom_bases), size(coeff, 2))
-            for ptr in coeff.colptr[col]:(coeff.colptr[col + 1] - 1)
-                row = coeff.rowval[ptr]
-                iszero(coeff.nzval[ptr]) && continue
-                push!(coeff_rows, row)
-                push!(coeff_cols, col)
-                push!(row_blocks, row)
-                push!(col_blocks, col)
-                push!(coeff_slots, ptr)
-                push!(pairs, (dom_bases[col], cod_bases[row]))
-            end
-        end
-        return _CoeffMapPlan(coeff_rows, coeff_cols, row_blocks, col_blocks, coeff_slots,
-                             _prepare_map_leq_batch_owned(pairs))
-    end
-
-    function _build_tensor_coeff_plan(coeff::AbstractMatrix{K},
-                                      dom_bases::Vector{Int},
-                                      cod_bases::Vector{Int}) where {K}
-        coeff_rows = Int[]
-        coeff_cols = Int[]
-        row_blocks = Int[]
-        col_blocks = Int[]
-        pairs = Tuple{Int,Int}[]
-        @inbounds for col in 1:length(dom_bases), row in 1:length(cod_bases)
-            c = coeff[row, col]
-            iszero(c) && continue
-            push!(coeff_rows, row)
-            push!(coeff_cols, col)
-            push!(row_blocks, row)
-            push!(col_blocks, col)
-            push!(pairs, (dom_bases[col], cod_bases[row]))
-        end
-        return _CoeffMapPlan(coeff_rows, coeff_cols, row_blocks, col_blocks, Int[],
-                             _prepare_map_leq_batch_owned(pairs))
-    end
-
-    function _build_cocycle_coeff_plan(coeff::SparseMatrixCSC{K,Int},
-                                       dom_bases::Vector{Int},
-                                       mid_bases::Vector{Int},
-                                       Q::AbstractPoset) where {K}
-        coeff_rows = Int[]
-        coeff_cols = Int[]
-        row_blocks = Int[]
-        col_blocks = Int[]
-        coeff_slots = Int[]
-        pairs = Tuple{Int,Int}[]
-        @inbounds for col in 1:min(length(dom_bases), size(coeff, 2))
-            u = dom_bases[col]
-            for ptr in coeff.colptr[col]:(coeff.colptr[col + 1] - 1)
-                row = coeff.rowval[ptr]
-                c = coeff.nzval[ptr]
-                iszero(c) && continue
-                v = mid_bases[row]
-                leq(Q, v, u) || continue
-                push!(coeff_rows, row)
-                push!(coeff_cols, col)
-                push!(row_blocks, col)
-                push!(col_blocks, row)
-                push!(coeff_slots, ptr)
-                push!(pairs, (v, u))
-            end
-        end
-        return _CoeffMapPlan(coeff_rows, coeff_cols, row_blocks, col_blocks, coeff_slots,
-                             _prepare_map_leq_batch_owned(pairs))
-    end
-
-    function _build_cocycle_coeff_plan(coeff::AbstractMatrix{K},
-                                       dom_bases::Vector{Int},
-                                       mid_bases::Vector{Int},
-                                       Q::AbstractPoset) where {K}
-        coeff_rows = Int[]
-        coeff_cols = Int[]
-        row_blocks = Int[]
-        col_blocks = Int[]
-        pairs = Tuple{Int,Int}[]
-        @inbounds for col in 1:length(dom_bases)
-            u = dom_bases[col]
-            for row in 1:length(mid_bases)
-                c = coeff[row, col]
-                iszero(c) && continue
-                v = mid_bases[row]
-                leq(Q, v, u) || continue
-                push!(coeff_rows, row)
-                push!(coeff_cols, col)
-                push!(row_blocks, col)
-                push!(col_blocks, row)
-                push!(pairs, (v, u))
-            end
-        end
-        return _CoeffMapPlan(coeff_rows, coeff_cols, row_blocks, col_blocks, Int[],
-                             _prepare_map_leq_batch_owned(pairs))
-    end
-
-    function _cached_sparse_coeff_plan(M::PModule,
-                                       dom_gens::Vector{Int},
-                                       cod_gens::Vector{Int},
-                                       coeff::SparseMatrixCSC,
-                                       mode::UInt8,
-                                       builder::Function)
-        if !_FUNCTORIALITY_USE_COEFF_PLAN_CACHE[]
-            return builder(coeff, dom_gens, cod_gens)
-        end
-        key = _coeff_plan_key(M, dom_gens, cod_gens, coeff, mode)
-        owners = (M, dom_gens, cod_gens)
-        valid = entry -> _identity_cache_matches(entry, owners) && _coeff_pattern_matches(entry.contract, coeff)
-        entry = _cached_functor_entry(valid, _COEFF_MAP_PLAN_CACHE, _COEFF_MAP_PLAN_LOCK, key) do
-            _identity_cache_entry(owners, _coeff_pattern_contract(coeff), builder(coeff, dom_gens, cod_gens))
-        end
-        return entry.value
-    end
-
-    @inline function _precompose_coeff_plan(N::PModule,
-                                            dom_gens::Vector{Int},
-                                            cod_gens::Vector{Int},
-                                            coeff::SparseMatrixCSC)
-        return _cached_sparse_coeff_plan(N, dom_gens, cod_gens, coeff, 0x01, _build_precompose_coeff_plan)
-    end
-
-    @inline _precompose_coeff_plan(N::PModule,
-                                   dom_gens::Vector{Int},
-                                   cod_gens::Vector{Int},
-                                   coeff::AbstractMatrix) =
-        _build_precompose_coeff_plan(coeff, dom_gens, cod_gens)
-
-    @inline function _tensor_coeff_plan(M::PModule,
-                                        dom_bases::Vector{Int},
-                                        cod_bases::Vector{Int},
-                                        coeff::SparseMatrixCSC)
-        return _cached_sparse_coeff_plan(M, dom_bases, cod_bases, coeff, 0x02, _build_tensor_coeff_plan)
-    end
-
-    @inline _tensor_coeff_plan(M::PModule,
-                               dom_bases::Vector{Int},
-                               cod_bases::Vector{Int},
-                               coeff::AbstractMatrix) =
-        _build_tensor_coeff_plan(coeff, dom_bases, cod_bases)
-
-    @inline function _tensor_coeff_plan_cached(M::PModule,
-                                               dom_bases::Vector{Int},
-                                               cod_bases::Vector{Int},
-                                               dom_offsets::Vector{Int},
-                                               cod_offsets::Vector{Int},
-                                               coeff::AbstractMatrix,
-                                               ::Nothing)
-        return _tensor_coeff_plan(M, dom_bases, cod_bases, coeff)
-    end
-
-    function _tensor_coeff_plan_cached(M::PModule,
-                                       dom_bases::Vector{Int},
-                                       cod_bases::Vector{Int},
-                                       dom_offsets::Vector{Int},
-                                       cod_offsets::Vector{Int},
-                                       coeff::AbstractMatrix,
-                                       cache::AbstractHomSystemCache)
-        shard = lock(_TENSOR_COEFF_PLAN_CACHE_LOCK) do
-            get!(_TENSOR_COEFF_PLAN_CACHES, cache) do
-                Dict{_TensorCoeffCacheKey, Any}()
-            end
-        end
-        key = _tensor_coeff_cache_key(M, dom_bases, cod_bases, dom_offsets, cod_offsets, coeff)
-        owners = (M, dom_bases, cod_bases, dom_offsets, cod_offsets, coeff)
-        entry = _cached_functor_entry(e -> _identity_cache_matches(e, owners),
-                                      shard, _TENSOR_COEFF_PLAN_CACHE_LOCK, key) do
-            _identity_cache_entry(owners, nothing, _tensor_coeff_plan(M, dom_bases, cod_bases, coeff))
-        end
-        return entry.value::_CoeffMapPlan
-    end
-
-    @inline function _tensor_coeff_result_cached(builder::Function,
-                                                 M::PModule,
-                                                 dom_bases::Vector{Int},
-                                                 cod_bases::Vector{Int},
-                                                 dom_offsets::Vector{Int},
-                                                 cod_offsets::Vector{Int},
-                                                 coeff::AbstractMatrix,
-                                                 ::Nothing)
-        return builder()
-    end
-
-    function _tensor_coeff_result_cached(builder::Function,
-                                         M::PModule{K},
-                                         dom_bases::Vector{Int},
-                                         cod_bases::Vector{Int},
-                                         dom_offsets::Vector{Int},
-                                         cod_offsets::Vector{Int},
-                                         coeff::AbstractMatrix{K},
-                                         cache::AbstractHomSystemCache) where {K}
-        _FUNCTORIALITY_USE_TENSOR_COEFF_RESULT_CACHE[] || return builder()
-        shard = lock(_TENSOR_COEFF_RESULT_CACHE_LOCK) do
-            get!(_TENSOR_COEFF_RESULT_CACHES, cache) do
-                Dict{_TensorCoeffCacheKey, Any}()
-            end
-        end
-        key = _tensor_coeff_cache_key(M, dom_bases, cod_bases, dom_offsets, cod_offsets, coeff)
-        owners = (M, dom_bases, cod_bases, dom_offsets, cod_offsets, coeff)
-        entry = _cached_functor_entry(e -> _identity_cache_matches(e, owners),
-                                      shard, _TENSOR_COEFF_RESULT_CACHE_LOCK, key) do
-            _identity_cache_entry(owners, nothing, builder())
-        end
-        return entry.value::SparseMatrixCSC{K,Int}
-    end
-
-    @inline function _cocycle_coeff_plan(M::PModule,
-                                         dom_bases::Vector{Int},
-                                         mid_bases::Vector{Int},
-                                         coeff::SparseMatrixCSC)
-        return _cached_sparse_coeff_plan(M, dom_bases, mid_bases, coeff, 0x03,
-                                         (A, d, c) -> _build_cocycle_coeff_plan(A, d, c, M.Q))
-    end
-
-    @inline _cocycle_coeff_plan(M::PModule,
-                                dom_bases::Vector{Int},
-                                mid_bases::Vector{Int},
-                                coeff::AbstractMatrix) =
-        _build_cocycle_coeff_plan(coeff, dom_bases, mid_bases, M.Q)
-
-
-
 
     # ----------------------------
     # Functoriality in second argument: g : N -> N2 induces Ext(M,N) -> Ext(M,N2)
@@ -883,7 +474,7 @@ module Functoriality
         @assert g.dom === E1.N && g.cod === E2.N
         @assert 0 <= t <= min(E1.tmax, E2.tmax)
         F = if _same_projective_resolution_model(E1.res, E2.res)
-            _blockdiag_on_hom_cochains(g, E1.res.gens[t+1], E1.offsets[t+1], E2.offsets[t+1])
+            _map_on_summands(g, E1.res.gens[t+1], E1.offsets[t+1], E2.offsets[t+1])
         else
             # Hom is contravariant in the resolution: compare target to
             # source projectives, then apply the covariant module map.
@@ -891,9 +482,9 @@ module Functoriality
                 E2.res, E1.res, id_morphism(E1.M); upto=t)
             target_gens, source_gens = E2.res.gens[t+1], E1.res.gens[t+1]
             middle_offsets = _block_offsets_for_gens(E1.N, target_gens)
-            comparison = _precompose_on_hom_cochains_from_projective_coeff(
+            comparison = _hom_on_projectives(
                 E1.N, target_gens, source_gens, middle_offsets, E1.offsets[t+1], coefficients[t+1])
-            _blockdiag_on_hom_cochains(g, target_gens, middle_offsets, E2.offsets[t+1]) * comparison
+            _map_on_summands(g, target_gens, middle_offsets, E2.offsets[t+1]) * comparison
         end
         return ChainComplexes.induced_map_on_cohomology(E1.cohom[t+1], E2.cohom[t+1], F)
     end
@@ -901,89 +492,6 @@ module Functoriality
     # -------------------------------------------------------------------------------------
     # Functoriality: Ext via projective resolutions
     # -------------------------------------------------------------------------------------
-
-    # Internal: given a map of projectives P_dom -> P_cod expressed in the indicator-summand
-    # bases by the coefficient matrix `coeff`, build the induced map on Hom cochains
-    #
-    #   Hom(P_cod, N) -> Hom(P_dom, N)
-    #
-    # by precomposition. This is the same pattern as _build_hom_differential, but with an
-    # arbitrary coefficient matrix instead of a differential from a resolution.
-    function _precompose_on_hom_cochains_from_projective_coeff(
-        N::PModule{K},
-        dom_gens::Vector{Int},
-        cod_gens::Vector{Int},
-        dom_offsets::Vector{Int},
-        cod_offsets::Vector{Int},
-        coeff::AbstractMatrix{K}
-    ) where {K}
-        out_dim = dom_offsets[end]
-        in_dim  = cod_offsets[end]
-
-        I = Int[]
-        J = Int[]
-        V = K[]
-
-        if _FUNCTORIALITY_USE_DIRECT_COEFF_TRIPLETS[] && _coeff_nnz(coeff) >= _FUNCTORIALITY_DIRECT_COEFF_MIN_NNZ[]
-            plan = _precompose_coeff_plan(N, dom_gens, cod_gens, coeff)
-            scales = _coeff_plan_scales(coeff, plan)
-            _append_map_leq_many_scaled_triplets!(I, J, V, N, plan.batch,
-                                                  plan.row_block_ids, plan.col_block_ids,
-                                                  dom_offsets, cod_offsets, scales)
-            return sparse(I, J, V, out_dim, in_dim)
-        end
-
-        # Fallback path for A/B parity: same mathematics, but it still materializes
-        # the map blocks eagerly.
-        if issparse(coeff)
-            Icoeff, Jcoeff, Vcoeff = findnz(coeff)  # rows, cols, vals
-            pairs = Vector{Tuple{Int,Int}}(undef, length(Vcoeff))
-            @inbounds for k in eachindex(Vcoeff)
-                pairs[k] = (cod_gens[Icoeff[k]], dom_gens[Jcoeff[k]])
-            end
-            pair_batch = _prepare_map_leq_batch_owned(pairs)
-            map_blocks = _map_blocks_buffer(N, length(pairs))
-            map_leq_many!(map_blocks, N, pair_batch)
-            @inbounds for k in eachindex(Vcoeff)
-                j = Icoeff[k]   # cod index
-                i = Jcoeff[k]   # dom index
-                c = Vcoeff[k]
-                iszero(c) && continue
-
-                A = map_blocks[k]
-                _append_scaled_triplets!(I, J, V, A, dom_offsets[i], cod_offsets[j]; scale=c)
-            end
-        else
-            # Dense coeff -> scan directly (avoid sparse(coeff) + findnz intermediates).
-            dom_idx = Int[]
-            cod_idx = Int[]
-            vals = K[]
-            pairs = Tuple{Int,Int}[]
-            @inbounds for i in 1:length(dom_gens)
-                for j in 1:length(cod_gens)
-                    c = coeff[j, i]
-                    iszero(c) && continue
-
-                    push!(dom_idx, i)
-                    push!(cod_idx, j)
-                    push!(vals, c)
-                    push!(pairs, (cod_gens[j], dom_gens[i]))
-                end
-            end
-            pair_batch = _prepare_map_leq_batch_owned(pairs)
-            map_blocks = _map_blocks_buffer(N, length(pairs))
-            map_leq_many!(map_blocks, N, pair_batch)
-            @inbounds for k in eachindex(vals)
-                i = dom_idx[k]
-                j = cod_idx[k]
-                _append_scaled_triplets!(I, J, V, map_blocks[k], dom_offsets[i], cod_offsets[j]; scale=vals[k])
-            end
-        end
-
-        return sparse(I, J, V, out_dim, in_dim)
-    end
-
-
 
     # Internal: lift a module morphism f : M -> Mp to a chain map between the chosen
     # projective resolutions resM -> resMp. The output is a vector F where
@@ -1212,7 +720,7 @@ module Functoriality
         dom_gens = EMN.res.gens[t+1]    # generators of P_t(M)
         cod_gens = EMPN.res.gens[t+1]   # generators of P_t(Mp)
 
-        F = _precompose_on_hom_cochains_from_projective_coeff(
+        F = _hom_on_projectives(
             EMN.N,
             dom_gens,
             cod_gens,
@@ -1289,12 +797,12 @@ module Functoriality
 
         # cochain degree t maps:
         gens_t = EA.res.gens[t+1]
-        It = _blockdiag_on_hom_cochains(i, gens_t, EA.offsets[t+1], EB.offsets[t+1])   # CA^t -> CB^t
-        Pt = _blockdiag_on_hom_cochains(p, gens_t, EB.offsets[t+1], EC.offsets[t+1])   # CB^t -> CC^t
+        It = _map_on_summands(i, gens_t, EA.offsets[t+1], EB.offsets[t+1])   # CA^t -> CB^t
+        Pt = _map_on_summands(p, gens_t, EB.offsets[t+1], EC.offsets[t+1])   # CB^t -> CC^t
 
         gens_tp1 = EA.res.gens[t+2]
-        Itp1 = _blockdiag_on_hom_cochains(i, gens_tp1, EA.offsets[t+2], EB.offsets[t+2])
-        Ptp1 = _blockdiag_on_hom_cochains(p, gens_tp1, EB.offsets[t+2], EC.offsets[t+2])
+        Itp1 = _map_on_summands(i, gens_tp1, EA.offsets[t+2], EB.offsets[t+2])
+        Ptp1 = _map_on_summands(p, gens_tp1, EB.offsets[t+2], EC.offsets[t+2])
 
         dBt = EB.complex.d[t+1]      # CB^t -> CB^{t+1}
         # Basis of Ext^t(M,C) as cocycles (columns)
@@ -2021,125 +1529,6 @@ module Functoriality
     # Functoriality helpers (shared by TorSpace and TorSpaceSecond)
     # ----------------------------------------------------------------------
 
-    # This helper takes a coefficient matrix describing a map between direct sums of upsets
-    # (principal projectives) and tensors it with an arbitrary PModule `M` via structure maps.
-    #
-    # The coefficient matrix `coeff` has:
-    #   - columns indexed by dom_bases
-    #   - rows indexed by cod_bases
-    #
-    # For each nonzero entry (row j, col i) with coefficient c, we place the block:
-    #   c * map_leq(M, dom_bases[i], cod_bases[j])
-    #
-    # This works for:
-    # - TorSpace (coeff lives in P^op, M is a P-module),
-    # - TorSpaceSecond (coeff lives in P,   M is a P^op-module),
-    # because in both cases the nonzero entries correspond to comparable pairs in the relevant poset.
-    function _tensor_map_on_tor_chains_from_projective_coeff(
-        M::PModule{K},
-        dom_bases::Vector{Int},
-        cod_bases::Vector{Int},
-        dom_offsets::Vector{Int},
-        cod_offsets::Vector{Int},
-        coeff::AbstractMatrix{K};
-        cache::Union{Nothing,AbstractHomSystemCache}=nothing,
-    ) where {K}
-        return _tensor_coeff_result_cached(M, dom_bases, cod_bases, dom_offsets, cod_offsets, coeff, cache) do
-            out_dim = cod_offsets[end]
-            in_dim  = dom_offsets[end]
-
-            I = Int[]
-            J = Int[]
-            V = K[]
-
-            if _FUNCTORIALITY_USE_DIRECT_COEFF_TRIPLETS[] && _coeff_nnz(coeff) >= _FUNCTORIALITY_DIRECT_COEFF_MIN_NNZ[]
-                plan = _tensor_coeff_plan_cached(M, dom_bases, cod_bases, dom_offsets, cod_offsets, coeff, cache)
-                scales = _coeff_plan_scales(coeff, plan)
-                _append_map_leq_many_scaled_triplets!(I, J, V, M, plan.batch,
-                                                      plan.row_block_ids, plan.col_block_ids,
-                                                      cod_offsets, dom_offsets, scales)
-                return sparse(I, J, V, out_dim, in_dim)
-            end
-
-            # Fallback path for A/B parity: same mathematics, but it still materializes
-            # the map blocks eagerly.
-            if issparse(coeff)
-                Icoeff, Jcoeff, Vcoeff = findnz(coeff)  # rows, cols, vals
-                pairs = Vector{Tuple{Int,Int}}(undef, length(Vcoeff))
-                @inbounds for k in eachindex(Vcoeff)
-                    pairs[k] = (dom_bases[Jcoeff[k]], cod_bases[Icoeff[k]])
-                end
-                pair_batch = _prepare_map_leq_batch_owned(pairs)
-                map_blocks = _map_blocks_buffer(M, length(pairs))
-                map_leq_many!(map_blocks, M, pair_batch)
-                @inbounds for k in eachindex(Vcoeff)
-                    j = Icoeff[k]   # cod index
-                    i = Jcoeff[k]   # dom index
-                    c = Vcoeff[k]
-                    iszero(c) && continue
-
-                    Muv = map_blocks[k]
-                    _append_scaled_triplets!(I, J, V, Muv, cod_offsets[j], dom_offsets[i]; scale=c)
-                end
-            else
-                # Dense coeff: scan directly (no sparse(coeff) + findnz).
-                dom_idx = Int[]
-                cod_idx = Int[]
-                vals = K[]
-                pairs = Tuple{Int,Int}[]
-                @inbounds for i in 1:length(dom_bases)
-                    for j in 1:length(cod_bases)
-                        c = coeff[j, i]
-                        iszero(c) && continue
-
-                        push!(dom_idx, i)
-                        push!(cod_idx, j)
-                        push!(vals, c)
-                        push!(pairs, (dom_bases[i], cod_bases[j]))
-                    end
-                end
-                pair_batch = _prepare_map_leq_batch_owned(pairs)
-                map_blocks = _map_blocks_buffer(M, length(pairs))
-                map_leq_many!(map_blocks, M, pair_batch)
-                @inbounds for k in eachindex(vals)
-                    i = dom_idx[k]
-                    j = cod_idx[k]
-                    _append_scaled_triplets!(I, J, V, map_blocks[k], cod_offsets[j], dom_offsets[i]; scale=vals[k])
-                end
-            end
-
-            return sparse(I, J, V, out_dim, in_dim)
-        end
-    end
-
-    # Block-diagonal chain map induced by a module morphism on each summand of a direct sum.
-    # Used in tor_map_first for TorSpaceSecond and in connecting morphisms for Tor LES.
-    function _tor_blockdiag_map_on_chains(
-        f::PMorphism{K},
-        gens::Vector{Int},
-        dom_offsets::Vector{Int},
-        cod_offsets::Vector{Int}
-    ) where {K}
-        out_dim = cod_offsets[end]
-        in_dim  = dom_offsets[end]
-
-        I = Int[]
-        J = Int[]
-        V = K[]
-
-        @inbounds for i in 1:length(gens)
-            u = gens[i]
-            _append_scaled_triplets!(I, J, V, f.comps[u], cod_offsets[i], dom_offsets[i])
-        end
-
-        return sparse(I, J, V, out_dim, in_dim)
-    end
-
-
-    # ----------------------------------------------------------------------
-    # Functoriality: resolve-second model
-    # ----------------------------------------------------------------------
-
     # A map in the unresolved tensor variable still needs a comparison when
     # the two objects use different coordinates in the fixed resolution.
     function _tensor_map_with_resolution_comparison(f::PMorphism{K},
@@ -2149,13 +1538,13 @@ module Functoriality
         @assert source.M === target.M
         source_gens, target_gens = source.gens[s+1], target.gens[s+1]
         if _same_projective_resolution_model(source, target)
-            return _tor_blockdiag_map_on_chains(f, source_gens, source_offsets, target_offsets)
+            return _map_on_summands(f, source_gens, source_offsets, target_offsets)
         end
         coefficients = _lift_pmodule_map_to_projective_resolution_chainmap_coeff(
             source, target, id_morphism(source.M); upto=s)
         middle_offsets = _block_offsets_for_gens(f.cod, source_gens)
-        variable_map = _tor_blockdiag_map_on_chains(f, source_gens, source_offsets, middle_offsets)
-        comparison = _tensor_map_on_tor_chains_from_projective_coeff(
+        variable_map = _map_on_summands(f, source_gens, source_offsets, middle_offsets)
+        comparison = _tensor_on_projectives(
             f.cod, source_gens, target_gens, middle_offsets, target_offsets, coefficients[s+1]; cache=cache)
         return comparison * variable_map
     end
@@ -2217,7 +1606,7 @@ module Functoriality
 
         dom_bases = T1.resL.gens[s + 1]
         cod_bases = T2.resL.gens[s + 1]
-        F = _tensor_map_on_tor_chains_from_projective_coeff(
+        F = _tensor_on_projectives(
             T1.Rop, dom_bases, cod_bases, T1.offsets[s + 1], T2.offsets[s + 1], coeff; cache=cache
         )
         return ChainComplexes.induced_map_on_homology(T1.homol[s + 1], T2.homol[s + 1], F)
@@ -2295,7 +1684,7 @@ module Functoriality
         dom_bases = T1.resRop.gens[s + 1]
         cod_bases = T2.resRop.gens[s + 1]
 
-        F = _tensor_map_on_tor_chains_from_projective_coeff(
+        F = _tensor_on_projectives(
             T1.L, dom_bases, cod_bases, T1.offsets[s + 1], T2.offsets[s + 1], coeff; cache=cache
         )
 
@@ -2357,8 +1746,8 @@ module Functoriality
         # Chain-level maps induced by i and p.
         # p_s   : B_s     -> C_s
         # i_{s-1}: A_{s-1} -> B_{s-1}
-        p_s   = _tor_blockdiag_map_on_chains(p, gens_s,   TB.offsets[s+1], TC.offsets[s+1])
-        i_sm1 = _tor_blockdiag_map_on_chains(i, gens_sm1, TA.offsets[s],   TB.offsets[s])
+        p_s   = _map_on_summands(p, gens_s,   TB.offsets[s+1], TC.offsets[s+1])
+        i_sm1 = _map_on_summands(i, gens_sm1, TA.offsets[s],   TB.offsets[s])
 
         # Boundary in B: d_s : B_s -> B_{s-1}
         dB = TB.bd[s]
@@ -2394,8 +1783,8 @@ module Functoriality
         gens_sm1 = TA.resL.gens[s]    # chains in degree s-1
 
         # Chain-level maps induced by i and p.
-        p_s   = _tor_blockdiag_map_on_chains(p, gens_s,   TB.offsets[s+1], TC.offsets[s+1])
-        i_sm1 = _tor_blockdiag_map_on_chains(i, gens_sm1, TA.offsets[s],   TB.offsets[s])
+        p_s   = _map_on_summands(p, gens_s,   TB.offsets[s+1], TC.offsets[s+1])
+        i_sm1 = _map_on_summands(i, gens_sm1, TA.offsets[s],   TB.offsets[s])
 
         dB = TB.bd[s]
 
@@ -2816,8 +2205,5 @@ import ...CoreModules: _register_runtime_cache!
 _register_runtime_cache!(:hom_solve_workspaces, _HOM_SOLVE_WORKSPACE_CACHE; retention=:until_reset, cache_lock=_HOM_SOLVE_WORKSPACE_LOCK)
 _register_runtime_cache!(:hom_basis_solve_plans, _HOM_BASIS_SOLVE_PLAN_CACHE; retention=:until_reset, cache_lock=_HOM_BASIS_SOLVE_PLAN_LOCK)
 _register_runtime_cache!(:support_solve_plans, _SUPPORT_SOLVE_PLAN_CACHE; retention=:until_reset, cache_lock=_SUPPORT_SOLVE_PLAN_LOCK)
-_register_runtime_cache!(:coefficient_map_plans, _COEFF_MAP_PLAN_CACHE; retention=:until_reset, cache_lock=_COEFF_MAP_PLAN_LOCK)
-_register_runtime_cache!(:tensor_coefficient_plans, _TENSOR_COEFF_PLAN_CACHES; retention=:weak_owner, cache_lock=_TENSOR_COEFF_PLAN_CACHE_LOCK)
-_register_runtime_cache!(:tensor_coefficient_results, _TENSOR_COEFF_RESULT_CACHES; retention=:weak_owner, cache_lock=_TENSOR_COEFF_RESULT_CACHE_LOCK)
 
 end

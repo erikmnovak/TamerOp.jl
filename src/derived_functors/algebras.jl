@@ -16,92 +16,30 @@ module Algebras
 
     using ...CoreModules: _CoefficientObject, coerce
     using ...Options: DerivedFunctorOptions
-    using ...Modules: PModule, PMorphism, map_leq, map_leq_many, map_leq_many!, _prepare_map_leq_batch_owned,
-                        _accum_map_leq_many_scaled_matvecs!, _accum_map_leq_many_scaled_sourcevec!
+    using ...Modules: PModule, PMorphism
     using ...ChainComplexes
-    using ...FiniteFringe: FinitePoset, FringeModule, cover_edges, nvertices, leq, poset_equal
+    using ...FiniteFringe: FringeModule, cover_edges, nvertices, poset_equal
     using ...IndicatorResolutions: pmodule_from_fringe
 
     import ..Utils: compose
-    import ..Resolutions: ProjectiveResolution, _same_projective_resolution_model
+    import ..Resolutions: _same_projective_resolution_model, _same_poset
     import ..ExtTorSpaces:
         Ext, Tor,
         ExtSpaceProjective, ExtSpaceInjective,
         TorSpace, TorSpaceSecond,
-        representative, coordinates, cycles, boundaries
-    import ..Functoriality: _lift_cocycle_to_chainmap_coeff,
-                             _precompose_on_hom_cochains_from_projective_coeff
-    import ..Functoriality: _tensor_map_on_tor_chains_from_projective_coeff,
-                             _FUNCTORIALITY_USE_DIRECT_COEFF_MATVECS,
-                             _FUNCTORIALITY_USE_COEFF_PLAN_CACHE,
-                             _FUNCTORIALITY_DIRECT_COEFF_MIN_NNZ,
-                             _FUNCTORIALITY_DIRECT_COCYCLE_MIN_NNZ,
-                             _coeff_nnz, _coeff_plan_scales, _tensor_coeff_plan,
-                             _cocycle_coeff_plan
+        _cochain_vector_from_morphism, _Ext_projective,
+        _hom_blocks, _tensor_blocks, _hom_on_projectives, _projective_matrix, _apply_blocks
+    import ..Functoriality: _lift_cocycle_to_chainmap_coeff
 
     # Graded-space interface (shared function objects).
     import ..GradedSpaces: degree_range, dim, basis, representative, coordinates, cycles, boundaries
 
-    import ..ExtTorSpaces: _cochain_vector_from_morphism, split_cochain, _Ext_projective
-    import ..Resolutions: _same_poset
     import ..DerivedFunctors: nonzero_degrees, generator_degrees, algebra_field,
                               total_dimension, algebra_summary, parent_algebra,
                               element_degree, element_coordinates, check_ext_algebra,
                               check_tor_algebra, underlying_ext_space, underlying_tor_space,
                               cached_product_degrees, _derived_validation_report,
                               _throw_invalid_derived_functor
-
-    @inline function _map_blocks_buffer(M::PModule{K,MatT}, n::Int) where {K,MatT<:AbstractMatrix{K}}
-        return Vector{MatT}(undef, n)
-    end
-
-    const _EXT_ACTION_USE_DIRECT_STREAM = Ref(true)
-    # Direct streamed Tor action only pays off once the lifted coefficient map has
-    # enough nonzeros to amortize plan construction and repeated map application.
-    const _EXT_ACTION_DIRECT_STREAM_MIN_NNZ = Ref(24)
-    const _EXT_ACTION_DIRECT_STREAM_MIN_EST_WORK = Ref(96)
-    const _EXT_ACTION_DIRECT_STREAM_USE_PRODUCT_WORK = Ref(true)
-
-    @inline function _block_span(offsets::AbstractVector{<:Integer}, block_id::Integer)
-        i = Int(block_id)
-        return Int(offsets[i + 1] - offsets[i])
-    end
-
-    @inline function _ext_action_direct_stream_work(plan,
-                                                    target_offsets::AbstractVector{<:Integer},
-                                                    source_offsets::AbstractVector{<:Integer},
-                                                    nrep_cols::Int)
-        npairs = length(plan.row_block_ids)
-        npairs == 0 && return 0
-        if !_EXT_ACTION_DIRECT_STREAM_USE_PRODUCT_WORK[]
-            total = 0
-            @inbounds for k in 1:npairs
-                total += max(_block_span(target_offsets, plan.row_block_ids[k]),
-                             _block_span(source_offsets, plan.col_block_ids[k]))
-            end
-            avgdim = cld(total, npairs)
-            return npairs * max(1, nrep_cols) * max(1, avgdim)
-        end
-        total = 0
-        @inbounds for k in 1:npairs
-            total += max(1,
-                         _block_span(target_offsets, plan.row_block_ids[k]) *
-                         _block_span(source_offsets, plan.col_block_ids[k]))
-        end
-        return max(1, nrep_cols) * total
-    end
-
-    @inline function _ext_action_use_direct_stream(plan,
-                                                   coeff_nnz::Int,
-                                                   target_offsets::AbstractVector{<:Integer},
-                                                   source_offsets::AbstractVector{<:Integer},
-                                                   nrep_cols::Int)
-        _EXT_ACTION_USE_DIRECT_STREAM[] || return false
-        coeff_nnz >= max(_EXT_ACTION_DIRECT_STREAM_MIN_NNZ[],
-                         _FUNCTORIALITY_DIRECT_COEFF_MIN_NNZ[]) || return false
-        return _ext_action_direct_stream_work(plan, target_offsets, source_offsets, nrep_cols) >=
-               _EXT_ACTION_DIRECT_STREAM_MIN_EST_WORK[]
-    end
 
     # =============================================================================
     # Yoneda product on Ext (projective-resolution model)
@@ -152,152 +90,13 @@ module Algebras
         return nothing
     end
 
-
-
-
-
     # -----------------------------------------------------------------------------
     # Internal: compose a chain-map component into a cocycle for Hom(P_{p+q}(L), N).
     # -----------------------------------------------------------------------------
 
-    function _compose_into_module_cocycle(resL::ProjectiveResolution{K},
-                                        resM::ProjectiveResolution{K},
-                                        N::PModule{K},
-                                        p::Int,
-                                        q::Int,
-                                        Fp::AbstractMatrix{K},
-                                        beta_cocycle::AbstractVector{K},
-                                        E_MN::ExtSpaceProjective{K},
-                                        E_LN::ExtSpaceProjective{K}) where {K}
-
-        deg = p + q
-        dom_bases = resL.gens[deg+1]   # summands in P_{p+q}(L)
-        mid_bases = resM.gens[p+1]     # summands in P_p(M)
-
-        # Split beta into its pieces on the summands of P_p(M).
-        _, beta_parts = split_cochain(E_MN, p, beta_cocycle)
-
-        offs = E_LN.offsets[deg+1]
-        out = zeros(K, offs[end])
-
-        @inline function _accum_scaled_matvec!(block::AbstractVector{K}, A::AbstractMatrix{K},
-                                               x::AbstractVector{K}, c::K, tmp::AbstractVector{K}) where {K}
-            FieldLinAlg._matmul!(tmp, A, x)
-            @inbounds for t in eachindex(block)
-                block[t] += c * tmp[t]
-            end
-            return block
-        end
-
-        if _FUNCTORIALITY_USE_DIRECT_COEFF_MATVECS[] && _coeff_nnz(Fp) >= _FUNCTORIALITY_DIRECT_COCYCLE_MIN_NNZ[]
-            plan = _cocycle_coeff_plan(N, dom_bases, mid_bases, Fp)
-            scales = _coeff_plan_scales(Fp, plan)
-            _accum_map_leq_many_scaled_matvecs!(out, N, plan.batch,
-                                                plan.row_block_ids, plan.col_block_ids,
-                                                offs, beta_parts, scales)
-            return out
-        end
-
-        # Fallback path for A/B parity: same mathematics, but it still materializes
-        # the map blocks eagerly.
-        # If Fp is sparse, iterate only over nonzeros in each column.
-        if issparse(Fp)
-            Fps = sparse(Fp)  # ensure SparseMatrixCSC so colptr/rowval/nzval exist
-            pairs = Tuple{Int,Int}[]
-            ptr_slots = Int[]
-            sizehint!(pairs, length(Fps.nzval))
-            sizehint!(ptr_slots, length(Fps.nzval))
-            for i in 1:length(dom_bases)
-                u = dom_bases[i]
-                for ptr in Fps.colptr[i]:(Fps.colptr[i + 1] - 1)
-                    c = Fps.nzval[ptr]
-                    iszero(c) && continue
-                    j = Fps.rowval[ptr]
-                    v = mid_bases[j]
-                    leq(resL.M.Q, v, u) || continue
-                    push!(pairs, (v, u))
-                    push!(ptr_slots, ptr)
-                end
-            end
-            pair_batch = _prepare_map_leq_batch_owned(pairs)
-            map_blocks = _map_blocks_buffer(N, length(pairs))
-            map_leq_many!(map_blocks, N, pair_batch)
-            map_idx_by_ptr = zeros(Int, length(Fps.nzval))
-            @inbounds for idx in eachindex(ptr_slots)
-                map_idx_by_ptr[ptr_slots[idx]] = idx
-            end
-
-            for i in 1:length(dom_bases)
-                u = dom_bases[i]
-                block = zeros(K, N.dims[u])
-                tmp = similar(block)
-
-                # Nonzeros in column i live in ptr range [colptr[i], colptr[i+1)-1].
-                ptr_lo = Fps.colptr[i]
-                ptr_hi = Fps.colptr[i+1] - 1
-
-                for ptr in ptr_lo:ptr_hi
-                    j = Fps.rowval[ptr]
-                    c = Fps.nzval[ptr]
-                    # c is guaranteed nonzero in SparseMatrixCSC, but keep it defensive.
-                    if iszero(c)
-                        continue
-                    end
-
-                    map_idx = map_idx_by_ptr[ptr]
-                    if map_idx == 0
-                        continue
-                    end
-
-                    A = map_blocks[map_idx]        # N_v -> N_u
-                    _accum_scaled_matvec!(block, A, beta_parts[j], c, tmp)
-                end
-
-                out[(offs[i]+1):offs[i+1]] = block
-            end
-
-            return out
-        end
-
-        # Dense fallback: original behavior.
-        pairs = Tuple{Int,Int}[]
-        sizehint!(pairs, length(dom_bases) * length(mid_bases))
-        map_idx = zeros(Int, length(mid_bases), length(dom_bases))
-        for i in 1:length(dom_bases)
-            u = dom_bases[i]
-            for j in 1:length(mid_bases)
-                c = Fp[j, i]
-                iszero(c) && continue
-                v = mid_bases[j]
-                leq(resL.M.Q, v, u) || continue
-                push!(pairs, (v, u))
-                map_idx[j, i] = length(pairs)
-            end
-        end
-        pair_batch = _prepare_map_leq_batch_owned(pairs)
-        map_blocks = _map_blocks_buffer(N, length(pairs))
-        map_leq_many!(map_blocks, N, pair_batch)
-
-        for i in 1:length(dom_bases)
-            u = dom_bases[i]
-            block = zeros(K, N.dims[u])
-            tmp = similar(block)
-
-            for j in 1:length(mid_bases)
-                idx = map_idx[j, i]
-                if idx == 0
-                    continue
-                end
-
-                c = Fp[j, i]
-                A = map_blocks[idx]
-                _accum_scaled_matvec!(block, A, beta_parts[j], c, tmp)
-            end
-
-            out[(offs[i]+1):offs[i+1]] = block
-        end
-
-        return out
+    function _compose_into_module_cocycle(E_MN, p, E_LM, q, Fp, beta, E_LN)
+        blocks = _hom_blocks(E_LM.res.gens[p+q+1], E_MN.res.gens[p+1], Fp)
+        return _apply_blocks(E_MN.N, blocks, E_MN.offsets[p+1], E_LN.offsets[p+q+1], beta)
     end
 
 
@@ -407,7 +206,7 @@ module Algebras
                 identity_model, 0, ELN_use.res.aug)
             comparison = _lift_cocycle_to_chainmap_coeff(
                 ELN_use.res, resL, identity_model, 0, identity_cocycle; upto=p+q)
-            transfer = _precompose_on_hom_cochains_from_projective_coeff(
+            transfer = _hom_on_projectives(
                 N, ELN_use.res.gens[p+q+1], resL.gens[p+q+1],
                 ELN_use.offsets[p+q+1], source_model.offsets[p+q+1],
                 comparison[p+q+1])
@@ -417,8 +216,7 @@ module Algebras
     end
 
     function _yoneda_compose(E_MN, p, beta, E_LM, q, Fp, target, source, transfer)
-        cocycle = _compose_into_module_cocycle(E_LM.res, E_MN.res, E_MN.N,
-                                               p, q, Fp, beta, E_MN, source)
+        cocycle = _compose_into_module_cocycle(E_MN, p, E_LM, q, Fp, beta, source)
         transfer === nothing || (cocycle = FieldLinAlg._matmul(transfer, cocycle))
         return coordinates(target, p+q, cocycle), cocycle
     end
@@ -1067,33 +865,14 @@ module Algebras
         reps = ChainComplexes.basis(T.homol[s + 1])
         target_offsets = T.offsets[(s - m) + 1]
         source_offsets = T.offsets[s + 1]
-        coeff_nnz = _coeff_nnz(coeff)
-        direct_plan = if _EXT_ACTION_USE_DIRECT_STREAM[] &&
-                         coeff_nnz >= max(_EXT_ACTION_DIRECT_STREAM_MIN_NNZ[],
-                                          _FUNCTORIALITY_DIRECT_COEFF_MIN_NNZ[])
-            _tensor_coeff_plan(T.Rop, dom_bases, cod_bases, coeff)
+        blocks = _tensor_blocks(dom_bases, cod_bases, coeff)
+        images = if size(reps, 2) == 0
+            zeros(K, target_offsets[end], 0)
+        elseif size(reps, 2) == 1
+            reshape(_apply_blocks(T.Rop, blocks, source_offsets, target_offsets, view(reps, :, 1)), :, 1)
         else
-            nothing
-        end
-
-        images = if direct_plan !== nothing &&
-                    _ext_action_use_direct_stream(direct_plan, coeff_nnz,
-                                                  target_offsets, source_offsets,
-                                                  size(reps, 2))
-            scales = _coeff_plan_scales(coeff, direct_plan)
-            out = zeros(K, target_offsets[end], size(reps, 2))
-            @inbounds for j in 1:size(reps, 2)
-                _accum_map_leq_many_scaled_sourcevec!(view(out, :, j), T.Rop, direct_plan.batch,
-                                                      direct_plan.row_block_ids, direct_plan.col_block_ids,
-                                                      target_offsets, source_offsets,
-                                                      view(reps, :, j), scales)
-            end
-            out
-        else
-            F = _tensor_map_on_tor_chains_from_projective_coeff(
-                T.Rop, dom_bases, cod_bases, source_offsets, target_offsets, coeff
-            )
-            F * reps
+            # The same map serves every representative.
+            _projective_matrix(T.Rop, blocks, source_offsets, target_offsets) * reps
         end
         return ChainComplexes.homology_coordinates(T.homol[(s - m) + 1], images)
     end

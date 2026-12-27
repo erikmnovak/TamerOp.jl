@@ -3691,9 +3691,6 @@ end
                     @test Matrix(assembled[2i-1:2i,2i-1:2i]) == scales[i]*expected[i]
                 end
                 out = zeros(K,2m)
-                MD._accum_map_leq_many_scaled_matvecs!(out,M,batch,ids,ids,offsets,vectors,scales;cache=cc)
-                @test out == expected_action
-                fill!(out,zero(K))
                 MD._accum_map_leq_many_scaled_sourcevec!(out,M,batch,ids,ids,offsets,offsets,reduce(vcat,vectors),scales;cache=cc)
                 @test out == expected_action
             end

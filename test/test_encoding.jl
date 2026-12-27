@@ -1264,30 +1264,11 @@ end
     edge_maps = Dict((1,2) => K[1;;])  # 1x1 matrix
     N = MD.PModule(P, dims, edge_maps)
 
-    # dummy resolution data for _build_hom_differential
-    gens = Vector{Vector{Int}}(undef, 2)
-    gens[1] = [1]      # degree 0 gens
-    gens[2] = [1, 2]   # degree 1 gens
-
-    # Coefficient matrix of d_1 : P_1 -> P_0 (rows = cod summands, cols = dom summands)
-    # delta is stored with rows = codomain summands (P_0) and cols = domain summands (P_1).
-    # Here P_0 has 1 summand (base vertex 1) and P_1 has 2 summands (base vertices 1,2).
-    delta = sparse([1,1], [1,2], [c(1), c(1)], 1, 2)
-
-    # Minimal resolution object: only `gens` and `d_mat` are used by _build_hom_differential,
-    # but the struct requires the full field list.
-    Pmods = [N, N]  # placeholders (not used in this test)
-
-    # dummy morphisms (not used by _build_hom_differential; only needed to build the struct)
-    dummy_pm = MD.id_morphism(N)
-
-    # Canonical ProjectiveResolution API: (M, Pmods, gens, d_mor, d_mat, aug)
-    res = DF.ProjectiveResolution(N, Pmods, gens, [dummy_pm], [delta], dummy_pm)
-
-    offs_cod = [0, N.dims[1]]                       # [0,1]
-    offs_dom = [0, N.dims[1], N.dims[1]+N.dims[2]]  # [0,1,2]
-
-    Dnew = DF.ExtTorSpaces._build_hom_differential(res, N, 1, offs_cod, offs_dom)
+    # The projective map has two source summands and one target summand.
+    # The two blocks are the identity at 1 and the map from 1 to 2.
+    delta = sparse([1, 1], [1, 2], [c(1), c(1)], 1, 2)
+    Dnew = DF.ExtTorSpaces._hom_on_projectives(
+        N, [1, 2], [1], [0, 1, 2], [0, 1], delta)
     @test issparse(Dnew)
 
     # dense reference:

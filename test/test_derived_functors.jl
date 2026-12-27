@@ -1012,14 +1012,12 @@ end
 
     hom_trip_old = DF.HomExtEngine._HOM_ASSEMBLY_USE_TRIPLETS[]
     hom_off_old = DF.HomExtEngine._HOM_ASSEMBLY_CACHE_OFFSETS[]
-    tor_off_old = DF.SpectralSequences._TOR_DOUBLE_COMPLEX_CACHE_TENSOR_OFFSETS[]
     try
         F, dF = IR.upset_resolution(M; maxlen=2)
         E, dE = IR.downset_resolution(N; maxlen=2)
 
         DF.HomExtEngine._HOM_ASSEMBLY_USE_TRIPLETS[] = false
         DF.HomExtEngine._HOM_ASSEMBLY_CACHE_OFFSETS[] = false
-        DF.SpectralSequences._TOR_DOUBLE_COMPLEX_CACHE_TENSOR_OFFSETS[] = false
         dimsCt_off, dts_off = DF.HomExtEngine.build_hom_tot_complex(F, dF, E, dE; threads=false)
         dims_off, dv_off, dh_off = DF.HomExtEngine.build_hom_bicomplex_data(F, dF, E, dE; threads=false)
         DC_ext_off = DF.ExtDoubleComplex(M, N; maxlen=2, threads=false)
@@ -1027,11 +1025,10 @@ end
 
         DF.HomExtEngine._HOM_ASSEMBLY_USE_TRIPLETS[] = true
         DF.HomExtEngine._HOM_ASSEMBLY_CACHE_OFFSETS[] = true
-        DF.SpectralSequences._TOR_DOUBLE_COMPLEX_CACHE_TENSOR_OFFSETS[] = true
         dimsCt_on, dts_on = DF.HomExtEngine.build_hom_tot_complex(F, dF, E, dE; threads=false)
         dims_on, dv_on, dh_on = DF.HomExtEngine.build_hom_bicomplex_data(F, dF, E, dE; threads=false)
         DC_ext_on = DF.ExtDoubleComplex(M, N; maxlen=2, threads=false)
-        DC_tor_on = DF.TorDoubleComplex(M, N; maxlen=2, threads=false)
+        DC_tor_on = DF.TorDoubleComplex(M, N; maxlen=2, threads=true)
 
         @test dimsCt_on == dimsCt_off
         @test dts_on == dts_off
@@ -1047,7 +1044,6 @@ end
     finally
         DF.HomExtEngine._HOM_ASSEMBLY_USE_TRIPLETS[] = hom_trip_old
         DF.HomExtEngine._HOM_ASSEMBLY_CACHE_OFFSETS[] = hom_off_old
-        DF.SpectralSequences._TOR_DOUBLE_COMPLEX_CACHE_TENSOR_OFFSETS[] = tor_off_old
     end
 
     # Warm + allocation budgets on fixed tiny fixtures.
@@ -1105,8 +1101,8 @@ end
         L = IR.pmodule_from_fringe(LH)
 
         resR = DF.projective_resolution(Rop, TO.ResolutionOptions(maxlen=3); threads=false)
-        T_serial = DF.ExtTorSpaces._Tor_resolve_first(Rop, L; maxdeg=2, threads=false, res=resR)
-        T_thread = DF.ExtTorSpaces._Tor_resolve_first(Rop, L; maxdeg=2, threads=true, res=resR)
+        T_serial = DF.ExtTorSpaces._tor_from_resolution(DF.TorSpace{K}, resR, L, 2; threads=false)
+        T_thread = DF.ExtTorSpaces._tor_from_resolution(DF.TorSpace{K}, resR, L, 2; threads=true)
         @test T_thread.bd == T_serial.bd
         @test [DF.dim(T_thread, s) for s in 0:2] == [DF.dim(T_serial, s) for s in 0:2]
     end
@@ -1225,7 +1221,6 @@ end
     @test isempty(cache.tor_second)
     @test isempty(cache.hom_bicomplex)
     @test isempty(cache.ext_doublecomplex)
-    @test isempty(cache.tor_doublecomplex_plan)
     @test isempty(cache.tor_doublecomplex)
 
     sc = CM.SessionCache()
@@ -1484,82 +1479,80 @@ end
     df_first = TO.DerivedFunctorOptions(maxdeg=2, model=:first)
     df_second = TO.DerivedFunctorOptions(maxdeg=2, model=:second)
 
-    gate = DF.ExtTorSpaces._TOR_USE_TRIPLET_BOUNDARY_ASSEMBLY[]
-    direct_gate = DF.ExtTorSpaces._TOR_USE_DIRECT_MAP_TRIPLET_ASSEMBLY[]
-    max_nnz = DF.ExtTorSpaces._TOR_DIRECT_MAP_TRIPLET_MAX_PLAN_NNZ[]
-    max_work = DF.ExtTorSpaces._TOR_DIRECT_MAP_TRIPLET_MAX_BLOCK_WORK[]
-    max_bic_nnz = DF.ExtTorSpaces._TOR_DIRECT_MAP_TRIPLET_MAX_BICOMPLEX_PLAN_NNZ[]
-    max_bic_work = DF.ExtTorSpaces._TOR_DIRECT_MAP_TRIPLET_MAX_BICOMPLEX_BLOCK_WORK[]
-    cache_fast = DF.SpectralSequences._TOR_DOUBLE_COMPLEX_CACHE_FASTPATH[]
-    try
-        DF.ExtTorSpaces._TOR_USE_TRIPLET_BOUNDARY_ASSEMBLY[] = false
-        DF.ExtTorSpaces._TOR_USE_DIRECT_MAP_TRIPLET_ASSEMBLY[] = false
-        Tfirst_off = DF.Tor(Rop, L, df_first; res=resRop)
-        Tsecond_off = DF.Tor(Rop, L, df_second; res=resL)
-        DC_off = DF.TorDoubleComplex(Rop, L; maxlen=2, threads=false)
+    # Assemble each nonzero coefficient separately in the prescribed summand
+    # order. This reference does not use any batched map or block helpers.
+    function boundary(M, res, s)
+        sources, targets = res.gens[s+1], res.gens[s]
+        B = zeros(K, sum(M.dims[targets]), sum(M.dims[sources]))
+        col = 0
+        for (i, u) in enumerate(sources)
+            row = 0
+            for (j, v) in enumerate(targets)
+                c = res.d_mat[s][j, i]
+                if !iszero(c)
+                    B[row+1:row+M.dims[v], col+1:col+M.dims[u]] = c .* MD.map_leq(M, u, v)
+                end
+                row += M.dims[v]
+            end
+            col += M.dims[u]
+        end
+        return B
+    end
 
-        DF.ExtTorSpaces._TOR_USE_TRIPLET_BOUNDARY_ASSEMBLY[] = true
-        DF.ExtTorSpaces._TOR_USE_DIRECT_MAP_TRIPLET_ASSEMBLY[] = true
-        Tfirst_on = DF.Tor(Rop, L, df_first; res=resRop)
-        Tsecond_on = DF.Tor(Rop, L, df_second; res=resL)
-        DC_on = DF.TorDoubleComplex(Rop, L; maxlen=2, threads=false)
+    function check_tensor(R, M, right, left, lenR, lenL)
+        DC = DF.TorDoubleComplex(R, M; maxlenR=lenR, maxlenL=lenL, threads=false)
+        cache = CM.ResolutionCache()
+        DC2 = DF.TorDoubleComplex(R, M; maxlenR=lenR, maxlenL=lenL, threads=true, cache)
+        @test DC2 === DF.TorDoubleComplex(R, M; maxlenR=lenR, maxlenL=lenL, cache)
+        @test DC2.dims == DC.dims
+        @test DC2.dh == DC.dh
+        @test DC2.dv == DC.dv
+        # A resolution in cochain degrees -lenL:0 is also a hyper-Tor
+        # input. It stores zero maps at the edges, including at length zero.
+        MC = TO.ModuleComplexes
+        C = MC.ModuleCochainComplex(-lenL, 0, left.Pmods[lenL+1:-1:1], left.d_mor[lenL:-1:1])
+        hyper = MC.DerivedTensorComplex(R, C; maxlen=lenR, threads=true, check=true)
+        @test hyper.DC.dims == DC.dims
+        @test hyper.DC.dh[1:lenR, :] == DC.dh
+        @test hyper.DC.dv[:, 1:lenL] == DC.dv
+        for i in 1:lenR+1
+            @test size(hyper.DC.dv[i, end]) == (0, DC.dims[i, end])
+        end
+        for j in 1:lenL+1
+            @test size(hyper.DC.dh[end, j]) == (0, DC.dims[end, j])
+        end
+        for a in 0:lenR, b in 0:lenL
+            i, j = lenR + 1 - a, lenL + 1 - b
+            gens = right.gens[a+1]
+            @test DC.dims[i,j] == sum(left.Pmods[b+1].dims[gens])
+            if a > 0
+                @test DC.dh[i,j] == boundary(left.Pmods[b+1], right, a)
+            end
+            if b > 0
+                # Vertical differential is (-1)^a times the direct sum.
+                V = zeros(K, DC.dims[i,j+1], DC.dims[i,j])
+                r = c = 0
+                for u in gens
+                    A = left.d_mor[b].comps[u]
+                    nr, nc = size(A)
+                    V[r+1:r+nr,c+1:c+nc] = isodd(a) ? -A : A
+                    r += nr
+                    c += nc
+                end
+                @test DC.dv[i,j] == V
+            end
+            if a > 0 && b > 0
+                @test iszero(DC.dv[i+1,j] * DC.dh[i,j] + DC.dh[i,j+1] * DC.dv[i,j])
+            end
+        end
+    end
 
-        @test Tfirst_on.dims == Tfirst_off.dims
-        @test length(Tfirst_on.bd) == length(Tfirst_off.bd)
-        @test all(Tfirst_on.bd[i] == Tfirst_off.bd[i] for i in eachindex(Tfirst_on.bd))
-        @test all(DF.dim(Tfirst_on, s) == DF.dim(Tfirst_off, s) for s in DF.degree_range(Tfirst_on))
-
-        @test Tsecond_on.dims == Tsecond_off.dims
-        @test length(Tsecond_on.bd) == length(Tsecond_off.bd)
-        @test all(Tsecond_on.bd[i] == Tsecond_off.bd[i] for i in eachindex(Tsecond_on.bd))
-        @test all(DF.dim(Tsecond_on, s) == DF.dim(Tsecond_off, s) for s in DF.degree_range(Tsecond_on))
-
-        @test DC_on.dims == DC_off.dims
-        @test all(DC_on.dv[i] == DC_off.dv[i] for i in eachindex(DC_on.dv))
-        @test all(DC_on.dh[i] == DC_off.dh[i] for i in eachindex(DC_on.dh))
-
-        DF.ExtTorSpaces._TOR_USE_TRIPLET_BOUNDARY_ASSEMBLY[] = true
-        DF.ExtTorSpaces._TOR_USE_DIRECT_MAP_TRIPLET_ASSEMBLY[] = false
-        Tfirst_triplet = DF.Tor(Rop, L, df_first; res=resRop)
-        Tsecond_triplet = DF.Tor(Rop, L, df_second; res=resL)
-        DC_triplet = DF.TorDoubleComplex(Rop, L; maxlen=2, threads=false)
-
-        @test Tfirst_on.dims == Tfirst_triplet.dims
-        @test all(Tfirst_on.bd[i] == Tfirst_triplet.bd[i] for i in eachindex(Tfirst_on.bd))
-        @test Tsecond_on.dims == Tsecond_triplet.dims
-        @test all(Tsecond_on.bd[i] == Tsecond_triplet.bd[i] for i in eachindex(Tsecond_on.bd))
-        @test DC_on.dims == DC_triplet.dims
-        @test all(DC_on.dv[i] == DC_triplet.dv[i] for i in eachindex(DC_on.dv))
-        @test all(DC_on.dh[i] == DC_triplet.dh[i] for i in eachindex(DC_on.dh))
-
-        DF.ExtTorSpaces._TOR_USE_DIRECT_MAP_TRIPLET_ASSEMBLY[] = true
-        DF.ExtTorSpaces._TOR_DIRECT_MAP_TRIPLET_MAX_PLAN_NNZ[] = 0
-        DF.ExtTorSpaces._TOR_DIRECT_MAP_TRIPLET_MAX_BLOCK_WORK[] = 0
-        DF.ExtTorSpaces._TOR_DIRECT_MAP_TRIPLET_MAX_BICOMPLEX_PLAN_NNZ[] = 0
-        DF.ExtTorSpaces._TOR_DIRECT_MAP_TRIPLET_MAX_BICOMPLEX_BLOCK_WORK[] = 0
-        Tfirst_gated = DF.Tor(Rop, L, df_first; res=resRop)
-        DC_gated = DF.TorDoubleComplex(Rop, L; maxlen=2, threads=false)
-        @test Tfirst_gated.dims == Tfirst_triplet.dims
-        @test all(Tfirst_gated.bd[i] == Tfirst_triplet.bd[i] for i in eachindex(Tfirst_gated.bd))
-        @test DC_gated.dims == DC_triplet.dims
-        @test all(DC_gated.dh[i] == DC_triplet.dh[i] for i in eachindex(DC_gated.dh))
-
-        rc = CM.ResolutionCache()
-        DF.SpectralSequences._TOR_DOUBLE_COMPLEX_CACHE_FASTPATH[] = false
-        DC_cache_off_1 = DF.TorDoubleComplex(Rop, L; maxlen=2, threads=false, cache=rc)
-        DC_cache_off_2 = DF.TorDoubleComplex(Rop, L; maxlen=2, threads=false, cache=rc)
-        DF.SpectralSequences._TOR_DOUBLE_COMPLEX_CACHE_FASTPATH[] = true
-        DC_cache_on = DF.TorDoubleComplex(Rop, L; maxlen=2, threads=false, cache=rc)
-        @test DC_cache_off_2 === DC_cache_off_1
-        @test DC_cache_on === DC_cache_off_1
-    finally
-        DF.ExtTorSpaces._TOR_USE_TRIPLET_BOUNDARY_ASSEMBLY[] = gate
-        DF.ExtTorSpaces._TOR_USE_DIRECT_MAP_TRIPLET_ASSEMBLY[] = direct_gate
-        DF.ExtTorSpaces._TOR_DIRECT_MAP_TRIPLET_MAX_PLAN_NNZ[] = max_nnz
-        DF.ExtTorSpaces._TOR_DIRECT_MAP_TRIPLET_MAX_BLOCK_WORK[] = max_work
-        DF.ExtTorSpaces._TOR_DIRECT_MAP_TRIPLET_MAX_BICOMPLEX_PLAN_NNZ[] = max_bic_nnz
-        DF.ExtTorSpaces._TOR_DIRECT_MAP_TRIPLET_MAX_BICOMPLEX_BLOCK_WORK[] = max_bic_work
-        DF.SpectralSequences._TOR_DOUBLE_COMPLEX_CACHE_FASTPATH[] = cache_fast
+    for (options, res, fixed) in ((df_first, resRop, L), (df_second, resL, Rop))
+        T = DF.Tor(Rop, L, options; res)
+        @test T.bd == [boundary(fixed, res, s) for s in 1:3]
+    end
+    for (lenR, lenL) in ((2, 2), (0, 2), (2, 0), (0, 0))
+        check_tensor(Rop, L, resRop, resL, lenR, lenL)
     end
 
     function _grid_poset(nx::Int, ny::Int)
@@ -1611,26 +1604,11 @@ end
     resRopm = DF.projective_resolution(Ropm, opts_m; threads=false)
     resLm = DF.projective_resolution(Lm, opts_m; threads=false)
 
-    gate = DF.ExtTorSpaces._TOR_USE_TRIPLET_BOUNDARY_ASSEMBLY[]
-    direct_gate = DF.ExtTorSpaces._TOR_USE_DIRECT_MAP_TRIPLET_ASSEMBLY[]
-    try
-        DF.ExtTorSpaces._TOR_USE_TRIPLET_BOUNDARY_ASSEMBLY[] = true
-        DF.ExtTorSpaces._TOR_USE_DIRECT_MAP_TRIPLET_ASSEMBLY[] = false
-        Tm_off = DF.Tor(Ropm, Lm, TO.DerivedFunctorOptions(maxdeg=3, model=:first); res=resRopm)
-        DCm_off = DF.TorDoubleComplex(Ropm, Lm; maxlen=3, threads=false)
-
-        DF.ExtTorSpaces._TOR_USE_DIRECT_MAP_TRIPLET_ASSEMBLY[] = true
-        Tm_on = DF.Tor(Ropm, Lm, TO.DerivedFunctorOptions(maxdeg=3, model=:first); res=resRopm)
-        DCm_on = DF.TorDoubleComplex(Ropm, Lm; maxlen=3, threads=false)
-
-        @test Tm_on.dims == Tm_off.dims
-        @test all(Tm_on.bd[i] == Tm_off.bd[i] for i in eachindex(Tm_on.bd))
-        @test DCm_on.dims == DCm_off.dims
-        @test all(DCm_on.dh[i] == DCm_off.dh[i] for i in eachindex(DCm_on.dh))
-    finally
-        DF.ExtTorSpaces._TOR_USE_TRIPLET_BOUNDARY_ASSEMBLY[] = gate
-        DF.ExtTorSpaces._TOR_USE_DIRECT_MAP_TRIPLET_ASSEMBLY[] = direct_gate
+    for (model, res, fixed) in ((:first, resRopm, Lm), (:second, resLm, Ropm))
+        T = DF.Tor(Ropm, Lm, TO.DerivedFunctorOptions(maxdeg=3, model=model); res)
+        @test T.bd == [boundary(fixed, res, s) for s in 1:4]
     end
+    check_tensor(Ropm, Lm, resRopm, resLm, 3, 2)
 end
 
 @testset "HomSystemCache type stability" begin
@@ -1642,6 +1620,7 @@ end
     @test keytype(cache.hom) == DF._HomKey2
     @test keytype(cache.precompose) == DF._HomKey3
     @test keytype(cache.postcompose) == DF._HomKey3
+    @test keytype(cache.tensor) == NTuple{6,UInt}
 
     _hom_cached(M1, N1, c) = DF.hom_with_cache(M1, N1; cache=c)
     report_hom = sprint(io -> InteractiveUtils.code_warntype(io, _hom_cached,
@@ -2288,7 +2267,7 @@ end
     end
 end
 
-@testset "Functoriality direct-map kernels parity" begin
+@testset "Functoriality on the diamond relation" begin
     field = CM.QQField()
     K = CM.coeff_type(field)
     c(x) = CM.coerce(field, x)
@@ -2302,11 +2281,6 @@ end
     S1, S2, _, S4 = Sm
 
     E14 = DF.Ext(S1, S4, TO.DerivedFunctorOptions(maxdeg=2, model=:projective))
-    A_off = DF.Functoriality._FUNCTORIALITY_USE_DIRECT_COEFF_TRIPLETS[]
-    M_off = DF.Functoriality._FUNCTORIALITY_USE_DIRECT_COEFF_MATVECS[]
-    C_off = DF.Functoriality._FUNCTORIALITY_USE_COEFF_PLAN_CACHE[]
-    T_off = DF.Functoriality._FUNCTORIALITY_DIRECT_COEFF_MIN_NNZ[]
-    Cc_off = DF.Functoriality._FUNCTORIALITY_DIRECT_COCYCLE_MIN_NNZ[]
 
     Pop = FF.FinitePoset(transpose(FF.leq_matrix(P)); check=false)
     RopH = one_by_one_fringe(Pop, FF.principal_upset(Pop, 2), FF.principal_downset(Pop, 2), one(K); field=field)
@@ -2315,43 +2289,13 @@ end
     L = IR.pmodule_from_fringe(LH)
     T = DF.Tor(Rop, L, TO.DerivedFunctorOptions(maxdeg=1, model=:first))
 
-    try
-        DF.Functoriality._FUNCTORIALITY_USE_DIRECT_COEFF_TRIPLETS[] = false
-        DF.Functoriality._FUNCTORIALITY_USE_DIRECT_COEFF_MATVECS[] = false
-        DF.Functoriality._FUNCTORIALITY_USE_COEFF_PLAN_CACHE[] = false
-        DF.Functoriality._FUNCTORIALITY_DIRECT_COEFF_MIN_NNZ[] = typemax(Int)
-        DF.Functoriality._FUNCTORIALITY_DIRECT_COCYCLE_MIN_NNZ[] = typemax(Int)
-        ext_off = DF.ext_map_first(E14, E14, IR.id_morphism(S1); t=1)
-        tor_off = DF.tor_map_first(T, T, IR.id_morphism(Rop); s=1)
-        _, yoneda_off = DF.yoneda_product(
-            DF.Ext(S2, S4, TO.DerivedFunctorOptions(maxdeg=1, model=:projective)), 1, [c(1)],
-            DF.Ext(S1, S2, TO.DerivedFunctorOptions(maxdeg=2, model=:projective)), 1, [c(1)];
-            ELN=E14,
-        )
-
-        DF.Functoriality._FUNCTORIALITY_USE_DIRECT_COEFF_TRIPLETS[] = true
-        DF.Functoriality._FUNCTORIALITY_USE_DIRECT_COEFF_MATVECS[] = true
-        DF.Functoriality._FUNCTORIALITY_USE_COEFF_PLAN_CACHE[] = true
-        DF.Functoriality._FUNCTORIALITY_DIRECT_COEFF_MIN_NNZ[] = 0
-        DF.Functoriality._FUNCTORIALITY_DIRECT_COCYCLE_MIN_NNZ[] = 0
-        ext_on = DF.ext_map_first(E14, E14, IR.id_morphism(S1); t=1)
-        tor_on = DF.tor_map_first(T, T, IR.id_morphism(Rop); s=1)
-        _, yoneda_on = DF.yoneda_product(
-            DF.Ext(S2, S4, TO.DerivedFunctorOptions(maxdeg=1, model=:projective)), 1, [c(1)],
-            DF.Ext(S1, S2, TO.DerivedFunctorOptions(maxdeg=2, model=:projective)), 1, [c(1)];
-            ELN=E14,
-        )
-
-        @test ext_on == ext_off
-        @test tor_on == tor_off
-        @test yoneda_on == yoneda_off
-    finally
-        DF.Functoriality._FUNCTORIALITY_USE_DIRECT_COEFF_TRIPLETS[] = A_off
-        DF.Functoriality._FUNCTORIALITY_USE_DIRECT_COEFF_MATVECS[] = M_off
-        DF.Functoriality._FUNCTORIALITY_USE_COEFF_PLAN_CACHE[] = C_off
-        DF.Functoriality._FUNCTORIALITY_DIRECT_COEFF_MIN_NNZ[] = T_off
-        DF.Functoriality._FUNCTORIALITY_DIRECT_COCYCLE_MIN_NNZ[] = Cc_off
-    end
+    @test DF.ext_map_first(E14, E14, IR.id_morphism(S1); t=2) == K[1;;]
+    @test DF.tor_map_first(T, T, IR.id_morphism(Rop); s=1) == K[1;;]
+    _, product = DF.yoneda_product(
+        DF.Ext(S2, S4, TO.DerivedFunctorOptions(maxdeg=1, model=:projective)), 1, [c(1)],
+        DF.Ext(S1, S2, TO.DerivedFunctorOptions(maxdeg=2, model=:projective)), 1, [c(1)];
+        ELN=E14)
+    @test length(product) == 1 && !iszero(only(product))
 end
 
 
@@ -2479,17 +2423,17 @@ end
             # No Koszul sign is inserted in this Yoneda composition model.
             @test EMN.res.d_mat[1] * lift[2] == lift[1] * ELM.res.d_mat[2]
             product = DF.Algebras._compose_into_module_cocycle(
-                ELM.res, EMN.res, N, 1, 1, lift[2], b, EMN, ELN)
+                EMN, 1, ELM, 1, lift[2], b, ELN)
             @test DF.coordinates(ELN, 2, product) == expected
             # A pure boundary in either factor must induce the zero class.
             boundary_product = DF.Algebras._compose_into_module_cocycle(
-                ELM.res, EMN.res, N, 1, 1, lift[2], bb[:, 1], EMN, ELN)
+                EMN, 1, ELM, 1, lift[2], bb[:, 1], ELN)
             @test DF.coordinates(ELN, 2, boundary_product) == zeros(K, 1)
         end
         boundary_lift = DF.Functoriality._lift_cocycle_to_chainmap_coeff(
             ELM.res, EMN.res, ELM, 1, ba[:, 1]; upto=1)
         boundary_product = DF.Algebras._compose_into_module_cocycle(
-            ELM.res, EMN.res, N, 1, 1, boundary_lift[2], beta, EMN, ELN)
+            EMN, 1, ELM, 1, boundary_lift[2], beta, ELN)
         @test DF.coordinates(ELN, 2, boundary_product) == zeros(K, 1)
 
         # Naturality under actual inclusions/projections, not just identity or
@@ -3250,7 +3194,7 @@ end
         end
 
 
-        # 2) _precompose_on_hom_cochains_from_projective_coeff: dense & sparse coeff match dense reference
+        # 2) _hom_on_projectives: dense & sparse coeff match dense reference
         let
             dom_gens = [3,2,1]
             cod_gens = [3,2,1]
@@ -3283,8 +3227,8 @@ end
             end
             Fref = sparse(Fref_dense)
 
-            F1 = DF._precompose_on_hom_cochains_from_projective_coeff(M, dom_gens, cod_gens, dom_offsets, cod_offsets, coeff_dense)
-            F2 = DF._precompose_on_hom_cochains_from_projective_coeff(M, dom_gens, cod_gens, dom_offsets, cod_offsets, coeff_sparse)
+            F1 = DF.ExtTorSpaces._hom_on_projectives(M, dom_gens, cod_gens, dom_offsets, cod_offsets, coeff_dense)
+            F2 = DF.ExtTorSpaces._hom_on_projectives(M, dom_gens, cod_gens, dom_offsets, cod_offsets, coeff_sparse)
 
             @test F1 == sparse(Fref_dense)
             @test F2 == sparse(Fref_dense)
@@ -3292,7 +3236,7 @@ end
             @test F2 isa SparseMatrixCSC{K,Int}
         end
 
-        # 3) _tensor_map_on_tor_chains_from_projective_coeff: dense & sparse coeff match dense reference
+        # 3) _tensor_on_projectives: dense & sparse coeff match dense reference
         let
             dom_bases = [1,2]
             cod_bases = [2,3]
@@ -3325,14 +3269,14 @@ end
             end
             Bref = sparse(Bref_dense)
 
-            B1 = DF._tensor_map_on_tor_chains_from_projective_coeff(M, dom_bases, cod_bases, dom_offsets, cod_offsets, coeff_dense)
-            B2 = DF._tensor_map_on_tor_chains_from_projective_coeff(M, dom_bases, cod_bases, dom_offsets, cod_offsets, coeff_sparse)
+            B1 = DF.ExtTorSpaces._tensor_on_projectives(M, dom_bases, cod_bases, dom_offsets, cod_offsets, coeff_dense)
+            B2 = DF.ExtTorSpaces._tensor_on_projectives(M, dom_bases, cod_bases, dom_offsets, cod_offsets, coeff_sparse)
 
             @test B1 == Bref
             @test B2 == Bref
         end
 
-        # 4) _tor_blockdiag_map_on_chains matches dense reference
+        # 4) the map on summands matches the dense reference
         let
             f = IR.id_morphism(M)
             gens = [1,2,3]
@@ -3344,7 +3288,7 @@ end
                 cod_offsets[i+1] = cod_offsets[i] + f.cod.dims[gens[i]]
             end
 
-            T = DF._tor_blockdiag_map_on_chains(f, gens, dom_offsets, cod_offsets)
+            T = DF.ExtTorSpaces._map_on_summands(f, gens, dom_offsets, cod_offsets)
 
             Tref_dense = CM.zeros(field, cod_offsets[end], dom_offsets[end])
             for i in 1:length(gens)

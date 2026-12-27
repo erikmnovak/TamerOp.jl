@@ -36,7 +36,7 @@ using LinearAlgebra
 using SparseArrays
 import Base.Threads
 
-using ..CoreModules: _CoefficientObject, _append_scaled_triplets!, AbstractCoeffField, coeff_type
+using ..CoreModules: _foreach_workchunk, _CoefficientObject, _append_scaled_triplets!, AbstractCoeffField, coeff_type
 import ..CoreModules: change_field
 using ..Options: ResolutionOptions
 using ..FieldLinAlg
@@ -45,7 +45,7 @@ using ..FiniteFringe: AbstractPoset, FinitePoset, cover_edges, nvertices
 using ..Modules: PModule, PMorphism, id_morphism,
                  zero_pmodule, zero_morphism,
                  direct_sum, direct_sum_with_maps,
-                 map_leq, map_leq_many, check_morphism,
+                 check_morphism,
                  _coerce_morphism_on_modules,
                  _coefficient_products_equal, _coefficient_product_zero
 
@@ -76,12 +76,10 @@ using ..DerivedFunctors:
 import ..DerivedFunctors:
     source_module, target_module, nonzero_degrees, degree_dimensions, total_dimension
 
-# Internal Functoriality helpers live in DerivedFunctors.Functoriality.
 using ..DerivedFunctors.Resolutions: _resolution_is_complete
-
-using ..DerivedFunctors.Functoriality:
-    _tensor_map_on_tor_chains_from_projective_coeff,
-    _lift_pmodule_map_to_projective_resolution_chainmap_coeff
+using ..DerivedFunctors.ExtTorSpaces:
+    _tensor_on_projectives, _tensor_differentials!, _block_offsets_for_gens
+using ..DerivedFunctors.Functoriality: _lift_pmodule_map_to_projective_resolution_chainmap_coeff
 
 import ..AbelianCategories: connecting_map
 
@@ -2469,128 +2467,21 @@ function DerivedTensorComplex(
     C.tmin <= maxdeg <= C.tmax || throw(ArgumentError("maxdeg must lie in the source complex degree range."))
     resR = projective_resolution(Rop, ResolutionOptions(maxlen=maxlen, minimal=true, check=check); threads=threads)
 
-    # Double-complex bidegrees:
-    #   A = -a  where a = 0..maxlen is the projective-resolution (homological) degree
-    #   B = p   where p runs over cochain degrees of C
-    # Total degree is t = A + B = p - a, so hyperTor_n corresponds to H^{-n}.
-    amin, amax = -maxlen, 0
-    bmin, bmax = C.tmin, maxdeg
-
-    na = amax - amin + 1
-    nb = bmax - bmin + 1
-
-    dims = zeros(Int, na, nb)
-    dv = Array{SparseMatrixCSC{K, Int}}(undef, na, nb)
-    dh = Array{SparseMatrixCSC{K, Int}}(undef, na, nb)
-
-    total_jobs = na * nb
-
-    build_cell = function (ai::Int, bi::Int)
-        local A, B, a, p, Mp, gens_a, offs_dom, Mp1, dC, offs_cod, sgn, Itrip, Jtrip, Vtrip, gens_am1, dP, cacheMp, pairs, pair_i, pair_j, pair_c, c, maps, Muv
-        A = amin + (ai - 1)
-        B = bmin + (bi - 1)
-
-        a = -A  # projective-resolution degree (>= 0)
-        p = B   # cochain degree in C
-
-        Mp = _term(C, p)
-        gens_a = resR.gens[a + 1]
-
-        offs_dom = _offs_for_gens(Mp, gens_a)
-        dims[ai, bi] = offs_dom[end]
-
-        # Vertical differential: dv(A,B): (A,B) -> (A,B+1)
-        # Use sign (-1)^a so that total differential is dv + dh.
-        if B < bmax
-            Mp1 = _term(C, p + 1)
-            dC = _diff(C, p)  # PMorphism Mp -> Mp1
-            offs_cod = _offs_for_gens(Mp1, gens_a)
-
-            sgn = isodd(a) ? -one(K) : one(K)
-
-            Itrip = Int[]
-            Jtrip = Int[]
-            Vtrip = K[]
-            for (i, u) in enumerate(gens_a)
-                # Block: dC.comps[u] : Mp[u] -> Mp1[u]
-                _append_scaled_triplets!(
-                    Itrip, Jtrip, Vtrip,
-                    dC.comps[u],
-                    offs_cod[i],
-                    offs_dom[i];
-                    scale = sgn,
-                )
-            end
-            dv[ai, bi] = sparse(Itrip, Jtrip, Vtrip, offs_cod[end], offs_dom[end])
-        else
-            # Unused by total_complex at the top boundary (B == bmax), but keep typed.
-            dv[ai, bi] = spzeros(K, 0, offs_dom[end])
-        end
-
-        # Horizontal differential: dh(A,B): (A,B) -> (A+1,B)
-        # This corresponds to a -> a-1 in the projective resolution.
-        if A < amax
-            gens_am1 = resR.gens[a]        # degree (a-1) generators
-            dP = resR.d_mat[a]             # matrix from gens_a -> gens_am1 (rows = gens_am1, cols = gens_a)
-            offs_cod = _offs_for_gens(Mp, gens_am1)
-            cacheMp = FiniteFringe._get_cover_cache(Mp.Q)
-
-            Itrip = Int[]
-            Jtrip = Int[]
-            Vtrip = K[]
-            pairs = Tuple{Int,Int}[]
-            pair_i = Int[]
-            pair_j = Int[]
-            pair_c = K[]
-            for (i, u) in enumerate(gens_a)
-                for (j, v) in enumerate(gens_am1)
-                    c = dP[j, i]
-                    c == 0 && continue
-                    push!(pairs, (u, v))
-                    push!(pair_i, i)
-                    push!(pair_j, j)
-                    push!(pair_c, c)
-                end
-            end
-
-            if !isempty(pairs)
-                maps = map_leq_many(Mp, pairs; cache=cacheMp)
-                @inbounds for idx in eachindex(pairs)
-                    Muv = maps[idx]
-                    _append_scaled_triplets!(
-                        Itrip, Jtrip, Vtrip,
-                        Muv,
-                        offs_cod[pair_j[idx]],
-                        offs_dom[pair_i[idx]];
-                        scale = pair_c[idx],
-                    )
-                end
-            end
-            dh[ai, bi] = sparse(Itrip, Jtrip, Vtrip, offs_cod[end], offs_dom[end])
-        else
-            # Unused by total_complex at the right boundary (A == amax), but keep typed.
-            dh[ai, bi] = spzeros(K, 0, offs_dom[end])
-        end
-
-        return nothing
+    # Bidegrees (-a,p) give total degree p-a. This layout includes the
+    # zero maps at the top and right edges of the double complex.
+    na, nb = length(resR.gens), maxdeg - C.tmin + 1
+    dv = Matrix{SparseMatrixCSC{K,Int}}(undef, na, nb)
+    dh = similar(dv)
+    terms = @view C.terms[1:nb]
+    diffs = @view C.diffs[1:nb-1]
+    dims = _tensor_differentials!(dv, dh, resR, terms, diffs; threads)
+    for i in 1:na
+        dv[i, nb] = spzeros(K, 0, dims[i, nb])
     end
-
-    if threads && total_jobs > 1
-        Threads.@threads for idx in 1:total_jobs
-            local bi, ai
-            bi = Int(div(idx - 1, na)) + 1
-            ai = (idx - 1) % na + 1
-            build_cell(ai, bi)
-        end
-    else
-        for bi in 1:nb
-            for ai in 1:na
-                build_cell(ai, bi)
-            end
-        end
+    for j in 1:nb
+        dh[na, j] = spzeros(K, 0, dims[na, j])
     end
-
-    DC = DoubleComplex{K}(amin, amax, bmin, bmax, dims, dv, dh)
+    DC = DoubleComplex{K}(1-na, 0, C.tmin, maxdeg, dims, dv, dh)
     tot = total_complex(DC)
 
     return DerivedTensorComplex{K}(Rop, C, resR, DC, tot)
@@ -2630,8 +2521,8 @@ function _build_tensor_map_first_plan(Tdom::DerivedTensorComplex{K},
             push!(terms, Mp)
             push!(dom_gens, gens_dom)
             push!(cod_gens, gens_cod)
-            push!(dom_offsets, _offs_for_gens(Mp, gens_dom))
-            push!(cod_offsets, _offs_for_gens(Mp, gens_cod))
+            push!(dom_offsets, _block_offsets_for_gens(Mp, gens_dom))
+            push!(cod_offsets, _block_offsets_for_gens(Mp, gens_cod))
         end
         degrees[idx] = _TensorMapFirstDegreePlan{K}(row_off, col_off, adeg, terms, dom_gens, cod_gens, dom_offsets, cod_offsets)
     end
@@ -2714,8 +2605,8 @@ function _build_tensor_map_second_plan(Tsrc::DerivedTensorComplex{K},
             Mp = _term(Tsrc.C, p)
             Mp1 = _term(Ttgt.C, p)
             gs = Tsrc.resR.gens[a + 1]
-            offs_src = _offs_for_gens(Mp, gs)
-            offs_tgt = _offs_for_gens(Mp1, gs)
+            offs_src = _block_offsets_for_gens(Mp, gs)
+            offs_tgt = _block_offsets_for_gens(Mp1, gs)
             @inbounds for (i, u) in enumerate(gs)
                 block_id += 1
                 src_dim = Mp.dims[u]
@@ -3544,15 +3435,6 @@ ChainComplexes.coordinates(H::HyperTorSpace{K}, n::Int, cycle::AbstractVector{K}
 # Chain-level maps for derived tensor (covariant in both vars)
 # ============================================================
 
-@inline function _offs_for_gens(M::PModule{K}, gens::Vector{Int}) where {K}
-    o = zeros(Int, length(gens) + 1)
-    for i in 1:length(gens)
-        u = gens[i]
-        o[i+1] = o[i] + M.dims[u]
-    end
-    return o
-end
-
 """
     derived_tensor_map_first(f, Tdom, Tcod; check=true)
 
@@ -3632,6 +3514,20 @@ end
     return upto
 end
 
+function _assemble_tensor_map_first_degree(coeffs, plan::_TensorMapPlan{_TensorMapFirstDegreePlan{K}},
+                                           idx, upto, cache) where {K}
+    dplan = plan.degrees[idx]
+    I, J, V = Int[], Int[], K[]
+    for k in eachindex(dplan.adeg)
+        a = dplan.adeg[k]
+        a > upto && continue
+        block = _tensor_on_projectives(dplan.terms[k], dplan.dom_gens[k], dplan.cod_gens[k],
+            dplan.dom_offsets[k], dplan.cod_offsets[k], coeffs[a+1]; cache)
+        _append_scaled_triplets!(I, J, V, block, dplan.row_off[k], dplan.col_off[k])
+    end
+    return sparse(I, J, V, plan.dims_tgt[idx], plan.dims_src[idx])
+end
+
 function _assemble_derived_tensor_map_first_maps(
     coeffs::Vector{<:AbstractMatrix{K}},
     plan::_TensorMapPlan{_TensorMapFirstDegreePlan{K}};
@@ -3639,46 +3535,9 @@ function _assemble_derived_tensor_map_first_maps(
     threads::Bool=(Threads.nthreads() > 1),
 ) where {K}
     maps = Vector{SparseMatrixCSC{K,Int}}(undef, length(plan.degrees))
-    if threads && Threads.nthreads() > 1 && !isempty(plan.degrees)
-        Threads.@threads for idx in eachindex(plan.degrees)
-            local dim_dom, dim_cod, dplan, I, block
-            dim_dom = plan.dims_src[idx]
-            dim_cod = plan.dims_tgt[idx]
-            dplan = plan.degrees[idx]
-            I = Int[]; J = Int[]; V = K[]
-            for k in eachindex(dplan.adeg)
-                block = _tensor_map_on_tor_chains_from_projective_coeff(
-                    dplan.terms[k],
-                    dplan.dom_gens[k],
-                    dplan.cod_gens[k],
-                    dplan.dom_offsets[k],
-                    dplan.cod_offsets[k],
-                    coeffs[dplan.adeg[k] + 1];
-                    cache=cache,
-                )
-                _append_scaled_triplets!(I, J, V, block, dplan.row_off[k], dplan.col_off[k])
-            end
-            maps[idx] = sparse(I, J, V, dim_cod, dim_dom)
-        end
-    else
-        for idx in eachindex(plan.degrees)
-            dim_dom = plan.dims_src[idx]
-            dim_cod = plan.dims_tgt[idx]
-            dplan = plan.degrees[idx]
-            I = Int[]; J = Int[]; V = K[]
-            for k in eachindex(dplan.adeg)
-                block = _tensor_map_on_tor_chains_from_projective_coeff(
-                    dplan.terms[k],
-                    dplan.dom_gens[k],
-                    dplan.cod_gens[k],
-                    dplan.dom_offsets[k],
-                    dplan.cod_offsets[k],
-                    coeffs[dplan.adeg[k] + 1];
-                    cache=cache,
-                )
-                _append_scaled_triplets!(I, J, V, block, dplan.row_off[k], dplan.col_off[k])
-            end
-            maps[idx] = sparse(I, J, V, dim_cod, dim_dom)
+    _foreach_workchunk(length(maps); threads) do indices, _
+        for idx in indices
+            maps[idx] = _assemble_tensor_map_first_degree(coeffs, plan, idx, length(coeffs)-1, cache)
         end
     end
     return maps
@@ -3741,23 +3600,7 @@ function _derived_tensor_map_first_degree(
         end
     end
 
-    I = Int[]
-    J = Int[]
-    V = K[]
-    for k in eachindex(dplan.adeg)
-        dplan.adeg[k] > upto && continue
-        block = _tensor_map_on_tor_chains_from_projective_coeff(
-            dplan.terms[k],
-            dplan.dom_gens[k],
-            dplan.cod_gens[k],
-            dplan.dom_offsets[k],
-            dplan.cod_offsets[k],
-            coeffs_use[dplan.adeg[k] + 1];
-            cache=cache,
-        )
-        _append_scaled_triplets!(I, J, V, block, dplan.row_off[k], dplan.col_off[k])
-    end
-    return sparse(I, J, V, dim_cod, dim_dom)
+    return _assemble_tensor_map_first_degree(coeffs_use, plan, idx, upto, cache)
 end
 
 

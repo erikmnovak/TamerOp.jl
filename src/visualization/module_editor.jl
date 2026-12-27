@@ -41,8 +41,8 @@ function _editor_matrix(A,limits)
 end
 function _editor_normalize(d,limits)
     d.kind in (:module,:presentation) || throw(ArgumentError("Editor kind must be :module or :presentation."))
-    d.field isa Union{CoreModules.QQField,CoreModules.PrimeField,CoreModules.RealField} ||
-        throw(ArgumentError("The editor supports rational, prime and real coefficient fields."))
+    d.field isa Union{CoreModules.QQField,CoreModules.PrimeField} ||
+        throw(ArgumentError("The editor supports rational and prime coefficient fields."))
     d.order isa AbstractMatrix && all(x->x in (0,1),d.order) ||
         throw(ArgumentError("order must be a zero/one relation matrix, including its diagonal."))
     maximum(size(d.order);init=0)<=limits.max_vertices || throw(ArgumentError("Order exceeds max_vertices."))
@@ -105,7 +105,7 @@ function _editor_evaluate(d)
                         "Map $u -> $v has size $(size(A)); expected $((d.dimensions[v],d.dimensions[u])).")
                 end
                 if isempty(issues)
-                    candidate=Modules.PModule{CoreModules.coeff_type(d.field)}(P,copy(d.dimensions),maps;field=d.field)
+                    candidate=Modules.PModule{CoreModules.coeff_type(d.field)}(P,copy(d.dimensions),maps)
                     witness=Modules.module_path_witness(candidate)
                     if witness===nothing
                         object=candidate
@@ -124,9 +124,9 @@ function _editor_evaluate(d)
                 U=[FiniteFringe.Upset(P,BitVector([v in ids for v in 1:n])) for ids in d.upsets]
                 D=[FiniteFringe.Downset(P,BitVector([v in ids for v in 1:n])) for ids in d.downsets]
                 A=_editor_coefficients(d.field,d.matrix)
-                report=FiniteFringe.check_fringe_data(P,U,D,A;field=d.field)
+                report=FiniteFringe.check_fringe_data(P,U,D,A)
                 append!(issues,report.issues)
-                isempty(issues) && (object=FiniteFringe.FringeModule{CoreModules.coeff_type(d.field)}(P,U,D,A;field=d.field))
+                isempty(issues) && (object=FiniteFringe.FringeModule(P,U,D,A))
             end
         end
     catch err

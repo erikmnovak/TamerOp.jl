@@ -179,6 +179,23 @@ end
 disjoint_two_chains_poset() = disjoint_two_chains_poset(2, 2)
 
 
+# Poset of nonempty proper faces of a triangle (order complex = S^1):
+# {1},{2},{3},{1,2},{1,3},{2,3} ordered by inclusion.
+function triangle_boundary_poset()
+    n = 6
+    leq = falses(n, n)
+    for i in 1:n
+        leq[i,i] = true
+    end
+    leq[1,4] = true
+    leq[1,5] = true
+    leq[2,4] = true
+    leq[2,6] = true
+    leq[3,5] = true
+    leq[3,6] = true
+    return FF.FinitePoset(n, leq)
+end
+
 """
 Diamond poset on {1,2,3,4} with relations
 
@@ -255,12 +272,11 @@ const FIELD_QQ = CM.QQField()
 const FIELD_F2 = CM.F2()
 const FIELD_F3 = CM.F3()
 const FIELD_F5 = CM.Fp(5)
-const FIELD_R64 = CM.RealField(Float64; rtol=1e-10, atol=1e-12)
 
 # The runner selects the shared parameterized field loops. Dedicated tests of
 # characteristic changes and fixed-field algorithms retain their own fields.
 const FIELDS_FULL = Tuple(getproperty((QQ=FIELD_QQ, F2=FIELD_F2, F3=FIELD_F3,
-                                     F5=FIELD_F5, Real64=FIELD_R64), Symbol(name))
+                                     F5=FIELD_F5), Symbol(name))
                           for name in _TEST_CONFIG.fields)
 
 with_fields(fields, f::Function) = foreach(f, fields)

@@ -122,7 +122,7 @@ end
         # Two basis vectors become equal at the upper corner.
         ds=[2,2,2,1]
         maps=Dict((a,b)=>(b==4 ? K[1 1] : CM.eye(field,2)) for (a,b) in FF.cover_edges(P))
-        M=MD.PModule{K}(P,ds,maps;field)
+        M=MD.PModule{K}(P,ds,maps)
         enc=RES.EncodingResult(P,M,EC.GridEncodingMap(P,([0,1],[0,1])))
         s=V.inspection_session(enc;box=((0,0),(2,2)),slice=(basepoint=(0,0),direction=(1,0)),slice_classes=true)
         try
@@ -178,7 +178,7 @@ end
     V=TamerOp.Visualization;F=CM.F2();K=CM.coeff_type(F)
     P=FF.ProductOfChainsPoset((2,2));dims=[0,1,0,1]
     maps=Dict((a,b)=>ones(K,dims[b],dims[a]) for (a,b) in FF.cover_edges(P))
-    M=MD.PModule{K}(P,dims,maps;field=F)
+    M=MD.PModule{K}(P,dims,maps)
     enc=RES.EncodingResult(P,M,EC.GridEncodingMap(P,([0,1],[0,1])))
     s=V.inspection_session(enc;box=((0,0),(2,2)),slice=(basepoint=(0,0),direction=(1,0)),slice_classes=true)
     try

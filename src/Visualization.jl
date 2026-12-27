@@ -38,6 +38,7 @@ module Visualization
 using Statistics
 using Base64, SHA, JSON3
 import ..Serialization
+import ..FiniteEncodings
 import ..Featurizers
 using SparseArrays
 

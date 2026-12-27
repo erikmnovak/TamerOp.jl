@@ -10,7 +10,7 @@ function _comparison_browser_session(;ordinary=false)
     P=TamerOp.FiniteFringe.FinitePoset(BitMatrix([true true;false true]))
     function module_over(field)
         K=TamerOp.CoreModules.coeff_type(field)
-        TamerOp.Modules.PModule{K}(P,[2,2],Dict((1,2)=>K[1 1;1 -1]);field)
+        TamerOp.Modules.PModule{K}(P,[2,2],Dict((1,2)=>K[1 1;1 -1]))
     end
     c=V.compare_visuals((f2=module_over(TamerOp.CoreModules.F2()),f3=module_over(TamerOp.CoreModules.F3()));
         vertices=(f2=[1,2],f3=[1,2]),correspondence="Same integer matrix modulo each prime")

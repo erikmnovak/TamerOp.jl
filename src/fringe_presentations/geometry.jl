@@ -1,0 +1,59 @@
+# PolynomialQQ conditions are quantifier-free formulas over the reals. An
+# intersection or a violation of monotonicity is an existential query. Give
+# each operation its own Z3 context, including on concurrent reads.
+function _fringe_geometry(d, spec; max_regions=nothing)
+    isempty(spec.names) && return [falses(0)]
+    _fringe_solver() do ctx
+        n = length(d.parameters)
+        _fringe_assert(ctx, _fringe_declarations(n, spec.exprs))
+        # x <= y. An upset cannot lose membership and a downset cannot
+        # gain membership. Check each role even if they share a name.
+        _fringe_assert(ctx, "(push)" * join("(assert (<= x$j y$j))" for j in 1:n))
+        for i in unique(spec.cols)
+            _fringe_sat(ctx, "(and xr$i (not yr$i))") &&
+                _fringe_error("column region '$(spec.names[i])' is not an upset")
+        end
+        for i in unique(spec.rows)
+            _fringe_sat(ctx, "(and yr$i (not xr$i))") &&
+                _fringe_error("row region '$(spec.names[i])' is not a downset")
+        end
+        _fringe_assert(ctx, "(pop)")
+        _fringe_overlaps(d.matrix, spec) do i, j, a, b
+            _fringe_sat(ctx, "(and xr$a xr$b)") ||
+                _fringe_error("entry ($i, $j) is nonzero but '$(d.rows[i])' and '$(d.columns[j])' are disjoint")
+        end
+        max_regions === nothing && return nothing
+        return _fringe_patterns(ctx, length(spec.exprs), max_regions)
+    end
+end
+
+# Extend a feasible prefix by one membership decision. Keep the prefix in
+# the solver, prune infeasible branches and visit false before true. An
+# explicit stack accommodates long lists without enumerating a Boolean cube.
+function _fringe_patterns(ctx, n, limit)
+    found = BitVector[]
+    bits = falses(n)
+    next = zeros(Int, n)
+    i = 1
+    while i > 0
+        if i > n || next[i] == 2
+            if i > n
+                length(found) < limit || _fringe_unsupported("encoding exceeds max_regions=$limit")
+                push!(found, copy(bits))
+            else
+                next[i] = 0
+            end
+            i -= 1
+            i > 0 && _fringe_assert(ctx, "(pop)")
+            continue
+        end
+        bits[i] = next[i] == 1
+        next[i] += 1
+        term = bits[i] ? "xr$i" : "(not xr$i)"
+        if _fringe_sat(ctx, term)
+            _fringe_assert(ctx, "(push)(assert $term)")
+            i += 1
+        end
+    end
+    return found
+end

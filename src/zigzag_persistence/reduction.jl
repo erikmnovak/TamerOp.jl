@@ -51,12 +51,12 @@ function zigzag_persistence(input::ZigzagModule; representatives::Bool=false,
                             budget::ZigzagBudget=ZigzagBudget())
     # Copy and validate before computation so subsequent caller mutation cannot
     # change either the input contract or the retained witness.
-    z=ZigzagModule(input.dims,input.maps;directions=input.directions,field=input.field,times=input.times,budget)
+    z=ZigzagModule(input.dims,input.maps;directions=input.directions,times=input.times,budget)
     _decompose(z,representatives,budget,nothing)
 end
 
 function _decompose(z::ZigzagModule{K},reps,budget,source) where {K}
-    n=length(z.dims); F=z.field
+    n=length(z.dims)
     # At each vertex exactly dim(V) vectors of length dim(V) are retained.
     reps && _bound(sum(big(d)^2 for d in z.dims),budget.max_representative_entries,"representative entries")
     B=Matrix{K}(I,z.dims[1],z.dims[1]); births=fill(1,z.dims[1])
@@ -72,18 +72,16 @@ function _decompose(z::ZigzagModule{K},reps,budget,source) where {K}
             _finish!(supports,retained,births,histories,dead,e)
             C=R[:,keep]
             # Complete without altering the surviving interval columns.
-            augmented=hcat(C,Matrix{K}(I,z.dims[e+1],z.dims[e+1]))
-            _,cols=FieldLinAlg.rref(F,augmented)
-            extra=Int[j for j in cols if j>length(keep)]
-            B=hcat(C,augmented[:,extra])
+            extra=FieldLinAlg.complement_indices(C)
+            B=FieldLinAlg.extend_by_coordinates(C,extra)
             births=[births[keep];fill(e+1,length(extra))]
             if reps
                 histories=histories[keep]
                 for j in eachindex(keep); push!(histories[j],copy(C[:,j])); end
-                append!(histories,[[copy(augmented[:,j])] for j in extra])
+                append!(histories,[[B[:,length(keep)+j]] for j in eachindex(extra)])
             end
         else
-            D=Matrix{K}(FieldLinAlg.solve_fullcolumn(F,B,A))
+            D=Matrix{K}(FieldLinAlg.solve_fullcolumn(B,A))
             R,T,pivots=_reduce_columns(D)
             cols=sort(findall(!iszero,pivots);by=j->pivots[j])
             keep=pivots[cols]; dead=setdiff(collect(eachindex(births)),keep)
@@ -112,7 +110,7 @@ function _decompose(z::ZigzagModule{K},reps,budget,source) where {K}
 end
 
 function _check_representatives(r::ZigzagResult{K},budget) where {K}
-    z=r.diagram; F=z.field; n=length(z.dims)
+    z=r.diagram; n=length(z.dims)
     _bound(sum(big(d)^2 for d in z.dims),budget.max_representative_entries,"representative entries")
     length(r.representatives)==length(r.supports) || throw(ArgumentError("representative count disagrees"))
     for (j,(a,b)) in enumerate(r.supports)
@@ -132,7 +130,7 @@ function _check_representatives(r::ZigzagResult{K},budget) where {K}
         ids=findall(ab->ab[1]<=t<=ab[2],r.supports)
         B=zeros(K,z.dims[t],length(ids))
         for (c,j) in enumerate(ids); B[:,c]=r.representatives[j][t-r.supports[j][1]+1]; end
-        FieldLinAlg.rank(F,B)==z.dims[t] || throw(ArgumentError("representatives are not a basis at vertex $t"))
+        FieldLinAlg.rank(B)==z.dims[t] || throw(ArgumentError("representatives are not a basis at vertex $t"))
     end
     nothing
 end

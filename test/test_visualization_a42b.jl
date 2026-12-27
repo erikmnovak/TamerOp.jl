@@ -3,11 +3,11 @@
 function _a42b_constant_module(P, d, field)
     K = CM.coeff_type(field)
     return MD.PModule{K}(P, fill(d, FF.nvertices(P)),
-        Dict(edge => Matrix{K}(I, d, d) for edge in FF.cover_edges(P)); field)
+        Dict(edge => Matrix{K}(I, d, d) for edge in FF.cover_edges(P)))
 end
 
 function _a42b_matrix_equal(field, A, B)
-    return field isa CM.RealField ? isapprox(A, B; atol=1e-9, rtol=1e-9) : A == B
+    return A == B
 end
 
 @testset "A42b morphism selection and request contracts" begin
@@ -46,7 +46,7 @@ end
         @test_throws ArgumentError V.visual_spec(f; options...)
     end
     for components in ([zeros(QQ, 1, 1) for _ in 1:3], [copy(A) for _ in 1:2])
-        malformed = MD.PMorphism{QQ,typeof(FIELD_QQ),Matrix{QQ}}(M, N, components)
+        malformed = MD.PMorphism{QQ,Matrix{QQ}}(M, N, components)
         @test !V.check_visual_request(malformed; vertex=1).valid
         @test_throws ArgumentError V.visual_spec(malformed; vertex=1)
     end
@@ -78,10 +78,10 @@ end
             @test _a42b_matrix_equal(field, A * ki, zeros(K, 2, 2))
             @test _a42b_matrix_equal(field, cp * A, zeros(K, 1, 3))
             @test _a42b_matrix_equal(field, cp * ii, zeros(K, 1, 1))
-            @test FL.rank(field, ki) == 2
-            @test FL.rank(field, ii) == 1
-            @test FL.rank(field, cp) == 1
-            @test FL.rank(field, hcat(ii, A)) == 1
+            @test FL.rank(ki) == 2
+            @test FL.rank(ii) == 1
+            @test FL.rank(cp) == 1
+            @test FL.rank(hcat(ii, A)) == 1
         end
         @test MD.check_morphism(data.inclusion_kernel).valid
         @test MD.check_morphism(data.inclusion_image).valid
@@ -155,7 +155,7 @@ end
     otherP = FF.FinitePoset([FF.leq(P, a, b) for a in 1:n, b in 1:n])
     otherM = MD.PModule{QQ}(otherP, copy(M.dims),
         Dict(edge => copy(MD.structure_map(M; source=edge[1], target=edge[2]))
-            for edge in FF.cover_edges(otherP)); field=FIELD_QQ)
+            for edge in FF.cover_edges(otherP)))
     other = MD.PMorphism(otherM, otherM, [Matrix{QQ}(I, d, d) for d in otherM.dims])
     absent = RES.EncodingResult(P, M, nothing)
     for (morphism, opts) in ((z, (;)), (z, (; encoding=absent)),
@@ -272,8 +272,8 @@ end
     for field in FIELDS_FULL
         K = CM.coeff_type(field)
         J, R = reshape(K[1, 0], 2, 1), K[0 1]
-        M = MD.PModule{K}(P, [1, 2], Dict((1, 2) => J); field)
-        N = MD.PModule{K}(P, [2, 1], Dict((1, 2) => R); field)
+        M = MD.PModule{K}(P, [1, 2], Dict((1, 2) => J))
+        N = MD.PModule{K}(P, [2, 1], Dict((1, 2) => R))
         f = MD.PMorphism(M, N, [copy(J), copy(R)])
         spec = V.visual_spec(f; kind=:naturality, pair=(1, 2))
         n = spec.metadata.naturality
@@ -287,7 +287,7 @@ end
         @test n.right == zeros(K, 1, 1)
         @test n.left == n.target_map * n.source_component
         @test n.right == n.target_component * n.source_map
-        @test n.exact == !(field isa CM.RealField)
+        @test n.exact
         @test V.check_visual_spec(spec).valid
         bad = MD.PMorphism(M, N, [copy(J), K[1 0]])
         failure = V.visual_spec(bad; kind=:naturality, pair=(1, 2))
@@ -315,19 +315,6 @@ end
     h = MD.PMorphism(D, D, [ones(QQ, 1, 1) for _ in 1:4])
     incomparable = V.visual_spec(h; kind=:naturality, pair=(1, 3)).metadata.naturality
     @test !incomparable.defined
-
-    for (atol, accepted) in ((1e-6, true), (1e-10, false))
-        field = CM.RealField(Float64; atol, rtol=0.0)
-        C = _a42b_constant_module(P, 1, field)
-        numerical = MD.PMorphism(C, C, [ones(1, 1), fill(1.0 + 1e-8, 1, 1)])
-        spec = V.visual_spec(numerical; kind=:naturality, pair=(1, 2))
-        data = spec.metadata.naturality
-        @test !data.exact
-        @test data.valid == accepted
-        @test isapprox(data.residual, 1e-8; atol=1e-15, rtol=0.0)
-        @test data.tolerance == atol
-        @test V.check_visual_spec(spec).valid
-    end
 end
 
 @testset "A42b exactness requires maps and fresh evidence" begin
@@ -360,10 +347,10 @@ end
         @test !failure.metadata.exact
         @test !failure.metadata.validation.valid
         @test failure.metadata.component.composite == ones(K, 1, 1)
-        @test FL.rank(field, spec.metadata.component.inclusion) ==
-            FL.rank(field, failure.metadata.component.inclusion) == 1
-        @test FL.rank(field, spec.metadata.component.projection) ==
-            FL.rank(field, failure.metadata.component.projection) == 1
+        @test FL.rank(spec.metadata.component.inclusion) ==
+            FL.rank(failure.metadata.component.inclusion) == 1
+        @test FL.rank(spec.metadata.component.projection) ==
+            FL.rank(failure.metadata.component.projection) == 1
         @test V.check_visual_spec(failure).valid
 
         # The container's memoized flags cannot certify mutated coefficients.
@@ -379,20 +366,6 @@ end
             @test !V.check_visual_request(ses; options...).valid
             @test_throws ArgumentError V.visual_spec(ses; options...)
         end
-    end
-    for (atol, accepted) in ((1e-6, true), (1e-10, false))
-        field = CM.RealField(Float64; atol, rtol=0.0)
-        A = _a42b_constant_module(P, 1, field)
-        B = _a42b_constant_module(P, 2, field)
-        C = _a42b_constant_module(P, 1, field)
-        i = MD.PMorphism(A, B, [reshape([1.0, 0.0], 2, 1) for _ in 1:2])
-        p = MD.PMorphism(B, C, [[1e-8 1.0] for _ in 1:2])
-        numerical = V.visual_spec(AC.short_exact_sequence(i, p; check=false); vertex=1)
-        @test numerical.metadata.exact == accepted
-        @test !numerical.metadata.exact_arithmetic
-        @test numerical.metadata.component.equation.valid == accepted
-        @test numerical.metadata.component.equation.residual == 1e-8
-        @test numerical.metadata.component.equation.tolerance == atol
     end
 end
 

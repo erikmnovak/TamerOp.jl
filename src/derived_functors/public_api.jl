@@ -17,7 +17,6 @@ import .Resolutions:
     is_minimal, assert_minimal,
     lift_injective_chainmap,
     _coeff_matrix_upsets,
-    _flatten_gens_at,
     _solve_downset_postcompose_coeff
 
 import .ExtTorSpaces:
@@ -41,10 +40,7 @@ import .Functoriality:
     _PrecomposeWorkspace,
     _PostcomposeWorkspace,
     _precompose_matrix,
-    _postcompose_matrix,
-    _precompose_on_hom_cochains_from_projective_coeff,
-    _tensor_map_on_tor_chains_from_projective_coeff,
-    _tor_blockdiag_map_on_chains
+    _postcompose_matrix
 
 import .Algebras:
     yoneda_product,
@@ -276,7 +272,6 @@ provenance(les::Union{TorLongExactSequenceFirst,TorLongExactSequenceSecond}) =
     merge(provenance(les.TorA), (degree=degree_range(les), construction=:long_exact_sequence))
 
 # Raw vector-space complexes erase the module/encoding from which they arose.
-# They retain the coefficient field, including numerical tolerance policy.
 function provenance(C::ChainComplexes.CochainComplex{K}) where {K}
     return (category=:vector_space_complexes, base_poset=nothing,
             field=C.field, field_source=:stored_field,

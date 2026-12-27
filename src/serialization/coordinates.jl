@@ -17,21 +17,6 @@ end
 JSON3.StructTypes.StructType(::Type{_AlgebraicCoordinateJSON}) = JSON3.StructTypes.Mutable()
 JSON3.StructTypes.StructType(::Type{_ExactCoordinateRowsJSON}) = JSON3.StructTypes.Mutable()
 
-const _COORDINATE_POLYNOMIAL_RING = first(Nemo.polynomial_ring(Nemo.ZZ, :x; cached=false))
-
-function _coordinate_roots(p)
-    roots = sort!(filter(isreal, Nemo.roots(Nemo.QQBar, p)))
-    return unique!(roots)
-end
-
-function _coordinate_root_data(x::AlgebraicReal)
-    p = Nemo.minpoly(_COORDINATE_POLYNOMIAL_RING, x.value)
-    roots = _coordinate_roots(p)
-    index = findfirst(==(x.value), roots)
-    index === nothing && error("exact coordinate has no real root in its minimal polynomial")
-    return p, roots, index
-end
-
 function _algebraic_coordinate_obj(x::AlgebraicReal)
     p, _, index = _coordinate_root_data(x)
     return _AlgebraicCoordinateJSON(

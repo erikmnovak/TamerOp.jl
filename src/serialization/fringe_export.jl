@@ -93,60 +93,17 @@ function _fringe_lattice_list!(defs, summands, n, prefix, op)
 end
 
 function write_fringe(dest::Union{IO,AbstractString}, f::Flange; storage::Symbol=:auto)
-    F = _fringe_export_field(f.field)
     f.n > 0 || _fringe_unsupported("lattice grades require at least one coordinate")
     params = String["x$i" for i in 1:f.n]
     defs = Pair{String,String}[]
     cols = _fringe_lattice_list!(defs, f.flats, f.n, "F", "flat")
     rows = _fringe_lattice_list!(defs, f.injectives, f.n, "E", "injective")
     A, form = _fringe_export_matrix(f.phi, storage)
-    doc = FringeDocument(F, :lattice, params, nothing, :Flange, defs, _FringeFamily[], cols, rows, A)
+    doc = FringeDocument(:lattice, params, nothing, :Flange, defs, _FringeFamily[], cols, rows, A)
     return write_fringe(dest, doc; storage=form)
 end
 
 # Signed axis sizes in native order (the first axis varies fastest).
-_fringe_axes(::AbstractPoset) = nothing
-_fringe_axes(P::GridPoset) = collect(P.sizes)
-_fringe_axes(P::ProductOfChainsPoset) = collect(P.sizes .* P.orientation)
-function _fringe_axes(P::ProductPoset)
-    a, b = _fringe_axes(P.P1), _fringe_axes(P.P2)
-    return isnothing(a) || isnothing(b) ? nothing : vcat(a, b)
-end
-
-# Iterate grid covers directly. The general cover cache includes an n by n
-# adjacency matrix, even for a product with only one axis.
-function _fringe_grid_edges(widths, n)
-    strides = [1; cumprod(abs.(widths[1:end-1]))]
-    return ((w > 0 ? (a, a+s) : (a+s, a))
-            for (w,s) in zip(widths, strides) for a in 1:n
-            if div(a-1,s) % abs(w) < abs(w)-1)
-end
-
-# An explicitly stored order can also be a grid. The covers of vertex 1
-# determine the strides. Verify the entire cover set before using that form.
-function _fringe_grid_widths(edges, n)
-    n <= 1 && return [n]
-    steps = sort!([b-1 for (a,b) in edges if a == 1])
-    isempty(steps) && return nothing
-    first(steps) == 1 || return nothing
-    push!(steps, n)
-    widths = Int[]
-    bystep = Dict{Int,Int}()
-    for i in 1:length(steps)-1
-        w, r = divrem(steps[i+1], steps[i])
-        r == 0 && w > 1 || return nothing
-        push!(widths, w)
-        bystep[steps[i]] = w
-    end
-    length(edges) == sum(n - div(n,w) for w in widths) || return nothing
-    for (a,b) in edges
-        s = b-a
-        w = get(bystep, s, 0)
-        w > 0 && div(a-1,s) % w < w-1 || return nothing
-    end
-    return widths
-end
-
 function _fringe_relation_records(edges)
     sorted = sort!(collect(edges); by=e -> (e[2]-e[1], e[1]))
     records = String[]
@@ -171,23 +128,7 @@ function _fringe_relation_records(edges)
 end
 
 function _fringe_export_order(P)
-    n = nvertices(P)
-    if P isa SignaturePoset
-        ZnEncoding.check_signature_poset(P; throw=true)
-        allunique(i -> (P.sig_y[i], P.sig_z[i]), 1:n) ||
-            _fringe_error("repeated signatures do not define a partial order")
-    else
-        FiniteFringe.check_poset(P; throw=true)
-    end
-    widths = _fringe_axes(P)
-    if isnothing(widths)
-        edges = FiniteFringe.cover_edges(P; cached=false)
-        widths = _fringe_grid_widths(edges, n)
-    else
-        filter!(w -> abs(w) != 1, widths)
-        isempty(widths) && push!(widths, 1)
-        edges = _fringe_grid_edges(widths, n)
-    end
+    n, widths, edges = _order_structure(P)
     if !isnothing(widths) && all(>(0), widths)
         records = length(widths) == 1 ? ["relations chain"] :
                   ["relations grid " * join(reverse(widths), ' ')]
@@ -256,13 +197,17 @@ function _fringe_finite_list!(defs, families, regions, P, edges, chain, up)
 end
 
 function write_fringe(dest::Union{IO,AbstractString}, H::FringeModule; storage::Symbol=:auto)
-    F = _fringe_export_field(H.field)
+    doc, form = _finite_fringe_document(H, storage)
+    return write_fringe(dest, doc; storage=form)
+end
+
+function _finite_fringe_document(H, storage)
     order, edges, chain = _fringe_export_order(H.P)
     defs = Pair{String,String}[]
     families = _FringeFamily[]
     cols = _fringe_finite_list!(defs, families, H.U, H.P, edges, chain, true)
     rows = _fringe_finite_list!(defs, families, H.D, H.P, edges, chain, false)
     A, form = _fringe_export_matrix(H.phi, storage)
-    doc = FringeDocument(F, :finite, String[], order, :Finite, defs, families, cols, rows, A)
-    return write_fringe(dest, doc; storage=form)
+    doc = FringeDocument(:finite, String[], order, :Finite, defs, families, cols, rows, A)
+    return doc, form
 end

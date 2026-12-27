@@ -3,7 +3,7 @@ function _summand_browser_fixture()
     P=FF.ProductOfChainsPoset((2,2));supports=[[1,2,3,4],[2,4],[4],[4]]
     active=[findall(I->q in I,supports) for q in 1:4]
     maps=Dict(e=>QQ[i==j for i in active[e[2]],j in active[e[1]]] for e in FF.cover_edges(P))
-    module_=MD.PModule{QQ}(P,length.(active),maps;field=TamerOp.CoreModules.QQField())
+    module_=MD.PModule{QQ}(P,length.(active),maps)
     enc=TamerOp.EncodingResult(P,module_,EC.GridEncodingMap(P,([-3,2],[1,5])))
     result=TamerOp.interval_decomposition(module_;witnesses=true)
     V.summand_session(result;encoding=enc,box=([-4,0],[4,8]),vertex=4)

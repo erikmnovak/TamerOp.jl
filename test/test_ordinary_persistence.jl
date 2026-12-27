@@ -270,7 +270,7 @@ end
     rp2_diagram = OP.persistence_diagram(rp2)
     @test [OP.essential_births(rp2_diagram; dim=d) for d in 0:2] == [[0], [1], [2]]
     @test all(isempty(OP.finite_intervals(rp2_diagram; dim=d)) for d in 0:2)
-    for field in (:f2, :F2, CM.QQField(), CM.RealField(Float64))
+    for field in (:f2, :F2, CM.QQField())
         @test_throws ArgumentError OP.persistence_diagram(G; field=field)
         @test_throws ArgumentError OP.cubical_persistence(zeros(2, 2); field=field)
     end

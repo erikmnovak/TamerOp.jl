@@ -76,7 +76,7 @@ function _visual_module_source_from_obj(obj;max_vertices)
         all(A->typeof(A)===T,values(edges)) || throw(ArgumentError("module source matrices must use one declared storage representation"))
         Dict{Tuple{Int,Int},T}(edges)
     end
-    M=MD.PModule{K}(P,Int.(dims),typed_edges;field)
+    M=MD.PModule{K}(P,Int.(dims),typed_edges)
     MD.check_module_functoriality(M;throw=true)
     return M
 end
@@ -95,49 +95,14 @@ function _visual_owned_source_restore(loadfn,payload)
     end
 end
 
-# The numerical view owns its matrices and field. Reuse the classifier
-# grammar alone, without inventing a field or diagram for those records.
-function _visual_classifier_text(enc)
-    pi = enc.pi
-    grid = EncodingCore._grid_classifier(pi)
-    buf = IOBuffer()
-    if grid !== nothing && _fenc_cell_target(grid)
-        _fenc_check_grid(grid,enc.P)
-        _fenc_write_window(buf,nothing,grid,() -> println(buf,"\ntarget cells"))
-    elseif pi isa CompiledEncoding && pi.pi isa _FencMap
-        source = pi.pi.doc
-        source isa FencDocument || return source.text
-        source.target === :image && _fenc_limit("a classifier on the image requires its quotient diagram")
-        # A change of field may have retained a classifier from an exact file.
-        input = IOBuffer()
-        write_fenc(input,source)
-        seekstart(input)
-        println(buf,_fenc_record(input))
-        _fenc_record(input) # coefficient field
-        while true
-            record = _fenc_record(input)
-            first(split(record)) == "diagram" && break
-            println(buf,record)
-        end
-    else
-        order,_,_ = _fringe_export_order(enc.P)
-        _fenc_write_classifier(buf,nothing,pi,enc.presentation,order)
-    end
-    return String(take!(buf))
-end
-
 function _visual_encoding_source(enc,max_vertices)
     _visual_source_vertex_budget(nvertices(enc.P),max_vertices)
-    if enc.M isa _FencModule
+    if _original_model(enc) !== nothing
         buf = IOBuffer()
         write_fenc(buf,enc)
     else
         M = materialize_module(enc.M)
         M.Q === enc.P || throw(ArgumentError("encoding and module have different targets"))
-        if M.field isa RealField
-            return Dict("source_kind"=>"numerical_encoding","classifier"=>_visual_classifier_text(enc),
-                        "module"=>_visual_module_source_obj(M;max_vertices))
-        end
         # Store the actual coordinates of every map, even when the original
         # lazy construction could also be written as a quotient presentation.
         buf = IOBuffer()
@@ -155,54 +120,22 @@ function _visual_encoding_source(enc,max_vertices)
     return payload
 end
 
-function _visual_exact_encoding(p,max_vertices)
+function _visual_encoding_from_obj(p,max_vertices)
     has_fringe = haskey(p,"fringe")
     keys = has_fringe ? ("source_kind","fenc","fringe") : ("source_kind","fenc")
     _visual_data_keys(p,keys,"encoding source payload")
     d = read_fenc(IOBuffer(p["fenc"]))
-    _visual_source_vertex_budget(_fenc_size(d),max_vertices)
-    enc = _fenc_result(d;max_regions=max_vertices)
+    _visual_source_vertex_budget(fenc_summary(d).vertices, max_vertices)
+    enc = _encoding_result(d;max_regions=max_vertices)
     has_fringe || return enc
     f = read_fringe(IOBuffer(p["fringe"]);validation=:syntax)
     f.domain === :finite && f.field == d.field ||
         throw(ArgumentError("a retained presentation requires the diagram's field and finite order"))
     _visual_source_vertex_budget(_fringe_nvertices(f.order),max_vertices)
     spec = _fringe_checked(f)
-    FiniteFringe._result_posets_equal(enc.P,_fringe_poset(spec.order)) ||
-        throw(ArgumentError("the retained presentation and diagram have different labelled orders"))
-    # Different bases can describe the same spaces. Check necessary
-    # invariants without populating the diagram's module cache.
-    data = (; doc=f, spec)
-    for v in 1:nvertices(enc.P)
-        _fenc_fringe_rank(data,v,v) == Modules.dim_at(enc.M,v) ||
-            throw(ArgumentError("retained presentation disagrees with the dimension at vertex $v"))
-    end
-    for (u,v) in FiniteFringe.cover_edges(enc.P)
-        a,b = _fenc_endpoints(enc.M,u,v)
-        _fenc_fringe_rank(data,u,v) == _fenc_target_rank(d,a,b) ||
-            throw(ArgumentError("retained presentation disagrees with the rank on cover $u to $v"))
-    end
+    _check_retained_fringe(enc, _fringe_diagram(f, spec))
     H = _fringe_native(f,spec,enc.P)
     return EncodingResult(enc.P,enc.M,enc.pi;H,presentation=d,opts=enc.opts)
-end
-
-function _visual_numeric_encoding(p,max_vertices)
-    _visual_data_keys(p,("source_kind","classifier","module"),"numerical source")
-    M = _visual_module_source_from_obj(p["module"];max_vertices)
-    M.field isa RealField || throw(ArgumentError("expected numerical coefficient field"))
-    text = p["classifier"]
-    io = IOBuffer(text)
-    source = _fenc_read_classifier(io,_fenc_domain(io),true)
-    source.target === :image && _fenc_error("a numerical view requires an independent classifier")
-    _fringe_record(io) === nothing || _fenc_error("unexpected record after classifier")
-    _visual_source_vertex_budget(_fenc_size(source),max_vertices)
-    P,pi = _fenc_target_and_map(merge(source,(;text)),max_vertices)
-    FiniteFringe.poset_equal(P,M.Q) || throw(ArgumentError("classifier and module have different targets"))
-    if pi isa GridEncodingMap
-        pi = GridEncodingMap(M.Q,pi.coords;orientation=pi.orientation,integer_axes=pi.integer_axes)
-    end
-    return EncodingResult(M.Q,M,EncodingCore.compile_encoding(M.Q,pi);
-                          opts=EncodingOptions(;field=M.field))
 end
 
 """
@@ -210,9 +143,8 @@ end
 
 Save a supported source as canonical owned JSON text, independently of a view.
 Finite modules retain their labelled poset, coefficient field and every cover
-matrix in the original stalk bases. Exact encodings store a Fenc document
+matrix in the original stalk bases. Encodings store a Fenc document
 and, when present, a separate finite Fringe presentation for support selection.
-Numerical encodings store the classifier and the coordinate module.
 Ordinary diagrams reuse their full owned result format. Runtime
 caches, callbacks and construction workspaces are excluded.
 """
@@ -254,9 +186,7 @@ function visual_source_from_json(text::AbstractString;max_vertices=10_000)
             _visual_data_keys(p,("source_kind","module"),"module source payload")
             return _visual_module_source_from_obj(p["module"];max_vertices)
         elseif p["source_kind"]=="encoding"
-            return _visual_exact_encoding(p,max_vertices)
-        elseif p["source_kind"]=="numerical_encoding"
-            return _visual_numeric_encoding(p,max_vertices)
+            return _visual_encoding_from_obj(p,max_vertices)
         elseif p["source_kind"]=="persistence_diagram"
             _visual_data_keys(p,("source_kind","diagram"),"persistence source payload")
             return _visual_owned_source_restore(load_persistence_diagram_json,p["diagram"])

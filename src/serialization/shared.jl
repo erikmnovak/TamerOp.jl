@@ -182,12 +182,6 @@ end
 function _field_to_obj(field::AbstractCoeffField)
     if field isa QQField
         return Dict("kind" => "qq")
-    elseif field isa RealField
-        T = coeff_type(field)
-        return Dict("kind" => "real",
-                    "T" => string(T),
-                    "rtol" => field.rtol,
-                    "atol" => field.atol)
     elseif field isa PrimeField
         return Dict("kind" => "fp", "p" => field.p)
     end
@@ -198,26 +192,16 @@ function _field_from_obj(obj)
     kind = lowercase(String(obj["kind"]))
     if kind == "qq"
         return QQField()
-    elseif kind == "real"
-        Tname = String(obj["T"])
-        T = Tname == "Float64" ? Float64 :
-            Tname == "Float32" ? Float32 :
-            error("Unsupported real field type in JSON: $(Tname)")
-        rtol = haskey(obj, "rtol") ? T(obj["rtol"]) : sqrt(eps(T))
-        atol = haskey(obj, "atol") ? T(obj["atol"]) : zero(T)
-        return RealField(T; rtol=rtol, atol=atol)
     elseif kind == "fp"
         p = Int(obj["p"])
         return PrimeField(p)
     end
-    error("Unsupported coeff_field kind: $(kind)")
+    throw(ArgumentError("Unsupported coefficient field $(kind). Use qq or fp."))
 end
 
 function _scalar_to_json(field::AbstractCoeffField, x)
     if field isa QQField
         return rational_to_string(QQ(x))
-    elseif field isa RealField
-        return Float64(x)
     elseif field isa PrimeField
         return Int(coerce(field, x).val)
     end
@@ -234,9 +218,6 @@ function _scalar_from_json(field::AbstractCoeffField, val)
             return string_to_rational(s)
         end
         return QQ(parse(BigInt, strip(s)))
-    elseif field isa RealField
-        T = coeff_type(field)
-        return val isa AbstractString ? T(parse(Float64, val)) : T(val)
     elseif field isa PrimeField
         return coerce(field, val isa AbstractString ? parse(Int, val) : Int(val))
     end
@@ -891,13 +872,6 @@ Base.@kwdef mutable struct _QQFieldJSON <: _CoeffFieldJSON
     kind::String = "qq"
 end
 
-Base.@kwdef mutable struct _RealFieldJSON <: _CoeffFieldJSON
-    kind::String = "real"
-    T::String = "Float64"
-    rtol::Union{Nothing,Float64} = nothing
-    atol::Union{Nothing,Float64} = nothing
-end
-
 Base.@kwdef mutable struct _FpFieldJSON <: _CoeffFieldJSON
     kind::String = "fp"
     p::Int = 2
@@ -930,22 +904,13 @@ Base.@kwdef mutable struct _PhiFpFlatJSON <: _PhiJSON
     data::Vector{Int} = Int[]
 end
 
-Base.@kwdef mutable struct _PhiRealFlatJSON <: _PhiJSON
-    kind::String = "real_flat_v1"
-    m::Int = 0
-    k::Int = 0
-    data::Vector{Float64} = Float64[]
-end
-
 JSON3.StructTypes.StructType(::Type{_CoeffFieldJSON}) = JSON3.StructTypes.AbstractType()
 JSON3.StructTypes.subtypekey(::Type{_CoeffFieldJSON}) = :kind
 JSON3.StructTypes.subtypes(::Type{_CoeffFieldJSON}) = (
     qq = _QQFieldJSON,
-    real = _RealFieldJSON,
     fp = _FpFieldJSON,
 )
 JSON3.StructTypes.StructType(::Type{_QQFieldJSON}) = JSON3.StructTypes.Mutable()
-JSON3.StructTypes.StructType(::Type{_RealFieldJSON}) = JSON3.StructTypes.Mutable()
 JSON3.StructTypes.StructType(::Type{_FpFieldJSON}) = JSON3.StructTypes.Mutable()
 
 JSON3.StructTypes.StructType(::Type{_MaskJSON}) = JSON3.StructTypes.AbstractType()
@@ -960,22 +925,11 @@ JSON3.StructTypes.subtypekey(::Type{_PhiJSON}) = :kind
 JSON3.StructTypes.subtypes(::Type{_PhiJSON}) = (
     qq_chunks_v1 = _PhiQQChunksJSON,
     fp_flat_v1 = _PhiFpFlatJSON,
-    real_flat_v1 = _PhiRealFlatJSON,
 )
 JSON3.StructTypes.StructType(::Type{_PhiQQChunksJSON}) = JSON3.StructTypes.Mutable()
 JSON3.StructTypes.StructType(::Type{_PhiFpFlatJSON}) = JSON3.StructTypes.Mutable()
-JSON3.StructTypes.StructType(::Type{_PhiRealFlatJSON}) = JSON3.StructTypes.Mutable()
 
 @inline _field_from_typed(obj::_QQFieldJSON) = QQField()
-@inline function _field_from_typed(obj::_RealFieldJSON)
-    Tname = obj.T
-    T = Tname == "Float64" ? Float64 :
-        Tname == "Float32" ? Float32 :
-        error("Unsupported real field type in JSON: $(Tname)")
-    rtol = obj.rtol === nothing ? sqrt(eps(T)) : T(obj.rtol)
-    atol = obj.atol === nothing ? zero(T) : T(obj.atol)
-    return RealField(T; rtol=rtol, atol=atol)
-end
 @inline _field_from_typed(obj::_FpFieldJSON) = PrimeField(obj.p)
 
 @inline function _mask_lastword(ncols::Int)::UInt64

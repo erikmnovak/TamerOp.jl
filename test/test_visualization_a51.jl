@@ -40,7 +40,7 @@ include("fixtures/stability.jl")
     @test s.object===nothing && isempty(s.listeners)
     @test_throws ArgumentError V.select_inspection!(s;threshold=0)
     Q=TamerOp.FiniteFringe.ProductOfChainsPoset((1,));K=TamerOp.CoreModules.QQ
-    Z=TamerOp.Modules.PModule{K}(Q,[0],Dict{Tuple{Int,Int},Matrix{K}}();field=TamerOp.CoreModules.QQField())
+    Z=TamerOp.Modules.PModule{K}(Q,[0],Dict{Tuple{Int,Int},Matrix{K}}())
     empty_hn=H.hn_filtration(Z,H.StabilityWeights([1],[0]);witnesses=true)
     empty_view=V.stability_explorer(empty_hn)
     @test V.check_inspection_session(empty_view;throw=true).valid

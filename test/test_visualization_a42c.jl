@@ -3,7 +3,7 @@
 function _a42c_simple(P,v,field)
     K=CM.coeff_type(field)
     dims=[Int(q==v) for q in 1:FF.nvertices(P)]
-    MD.PModule{K}(P,dims,Dict((a,b)=>zeros(K,dims[b],dims[a]) for (a,b) in FF.cover_edges(P));field)
+    MD.PModule{K}(P,dims,Dict((a,b)=>zeros(K,dims[b],dims[a]) for (a,b) in FF.cover_edges(P)))
 end
 
 @testset "A42c diamond Betti Bass and indicator parity" begin
@@ -97,8 +97,8 @@ end
     V=TamerOp.Visualization
     for field in FIELDS_FULL
         K=CM.coeff_type(field);P=chain_poset(1)
-        M=MD.PModule{K}(P,[1],Dict{Tuple{Int,Int},Matrix{K}}();field)
-        P0=MD.PModule{K}(P,[2],Dict{Tuple{Int,Int},Matrix{K}}();field)
+        M=MD.PModule{K}(P,[1],Dict{Tuple{Int,Int},Matrix{K}}())
+        P0=MD.PModule{K}(P,[2],Dict{Tuple{Int,Int},Matrix{K}}())
         A=reshape(K[0,1],2,1)
         d=MD.PMorphism(M,P0,[A]);aug=MD.PMorphism(P0,M,[reshape(K[1,0],1,2)])
         r=DF.ProjectiveResolution(M,[P0,M],[[1,1],[1]],[d],[sparse(A)],aug)
@@ -122,24 +122,6 @@ end
         broken=DF.ProjectiveResolution(M,[P0,M],[[1,1],[1]],
             [MD.zero_morphism(M,P0)],[spzeros(K,2,1)],aug)
         @test_throws ArgumentError V.visual_spec(broken;verify=true)
-        if field isa CM.RealField
-            tolerant=CM.RealField(Float64;atol=1e-8,rtol=1e-8)
-            m=MD.PModule{Float64}(P,[1],Dict{Tuple{Int,Int},Matrix{Float64}}();field=tolerant)
-            p0=MD.PModule{Float64}(P,[2],Dict{Tuple{Int,Int},Matrix{Float64}}();field=tolerant)
-            a=MD.PMorphism(p0,m,[reshape([1.0,0.0],1,2)])
-            for (delta,valid) in ((1e-10,true),(1e-2,false))
-                D=reshape([delta,1.0],2,1)
-                near=DF.ProjectiveResolution(m,[p0,m],[[1,1],[1]],
-                    [MD.PMorphism(m,p0,[D])],[sparse(D)],a)
-                if valid
-                    evidence=only(V.visual_spec(near;verify=true).metadata.verification.checks).equation
-                    @test evidence.valid && !evidence.exact
-                    @test 0<evidence.residual<evidence.tolerance
-                else
-                    @test_throws ArgumentError V.visual_spec(near;verify=true)
-                end
-            end
-        end
     end
 end
 
@@ -164,7 +146,7 @@ end
         panel=only(filter(p->p.title=="Differential coefficients",s.panels))
         @test panel.metadata.structural_zero_mask==Bool[0 0;1 0]
         @test endswith(only(panel.layers).entries[2,1],"\u2020")
-        @test only(panel.layers).entries[2,2] == (field isa CM.RealField ? "0.0" : "0")
+        @test only(panel.layers).entries[2,2] == ("0")
         @test occursin("(1, 1)",only(panel.layers).column_labels[2])
         @test V.check_visual_spec(s).valid
         @test only(filter(p->p.kind==:resolution_grades,s.panels)).metadata.selected_vertex==2

@@ -1943,7 +1943,7 @@ function encode_fringe_boxes(Ups::Vector{BoxUpset},
     end
     Uhat, Dhat = _images_on_P(P, sig_y, sig_z)
     Phi = _monomialize_phi(Phi_in, Uhat, Dhat, opts.field)
-    H = FiniteFringe.FringeModule{coeff_type(opts.field)}(P, Uhat, Dhat, Phi; field=opts.field)
+    H = FiniteFringe.FringeModule{coeff_type(opts.field)}(P, Uhat, Dhat, Phi)
 
     pi = PLEncodingMapBoxes{n,MY,MZ}(n,
                                   coords,

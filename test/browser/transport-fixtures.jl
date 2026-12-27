@@ -1,11 +1,11 @@
 function _transport_browser_session()
-    A=TamerOp.Advanced;field=TamerOp.CoreModules.QQField()
+    A=TamerOp.Advanced
     P=A.ProductOfChainsPoset((2,2))
-    M=A.PModule{QQ}(P,ones(Int,4),Dict(e=>ones(QQ,1,1) for e in A.cover_edges(P));field)
+    M=A.PModule{QQ}(P,ones(Int,4),Dict(e=>ones(QQ,1,1) for e in A.cover_edges(P)))
     fine=A.EncodingMap(P,P,[1,2,3,4])
     # The right classifier is still genuinely planar (one x bin, two y bins).
     rightP=A.ProductOfChainsPoset((1,2))
-    N=A.PModule{QQ}(rightP,ones(Int,2),Dict((1,2)=>ones(QQ,1,1));field)
+    N=A.PModule{QQ}(rightP,ones(Int,2),Dict((1,2)=>ones(QQ,1,1)))
     coarse=A.EncodingMap(P,rightP,[1,1,2,2]);joint=A.joint_encoding(fine,coarse)
     left=TamerOp.EncodingResult(P,M,A.GridEncodingMap(P,([0,1],[0,1])))
     right=TamerOp.EncodingResult(rightP,N,A.GridEncodingMap(rightP,([0],[0,1])))

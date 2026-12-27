@@ -6,7 +6,7 @@ function _signed_browser_app(sessions,tick;style=TamerOp.VisualStyle())
             F,E,D=TamerOp.FiniteFringe,TamerOp.EncodingCore,TamerOp.Modules
             xs=[0,2,5];P=F.ProductOfChainsPoset((3,3));pi=E.GridEncodingMap(P,(xs,xs))
             dims=Int[x<=2 || y<=2 for y in xs for x in xs]
-            module_=D.PModule{QQ}(P,dims,Dict((a,b)=>ones(QQ,dims[b],dims[a]) for (a,b) in F.cover_edges(P));field=TamerOp.CoreModules.QQField())
+            module_=D.PModule{QQ}(P,dims,Dict((a,b)=>ones(QQ,dims[b],dims[a]) for (a,b) in F.cover_edges(P)))
             enc=TamerOp.Results.EncodingResult(P,module_,pi)
             measure=TamerOp.rank_signed_measure(enc;threads=false)
             direct=(p,q)->TamerOp.InvariantCore.rank_map(module_,E.locate(pi,collect(p)),E.locate(pi,collect(q)))

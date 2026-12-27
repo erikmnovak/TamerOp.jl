@@ -1,0 +1,127 @@
+# A quotient basis uses the nonpivot rows of the denominator coordinates
+# in ascending order. Both explicit lifts and direct projections use this
+# choice. Each lazy result is published as a whole under the same lock.
+@inline function _basis_entry!(compute, choice::_QuotientBasis, name::Symbol)
+    cached = lock(() -> getfield(choice, name), choice.lock)
+    cached === nothing || return cached
+    # Solves can in turn request other entries. Keep them outside the lock.
+    value = compute()
+    return lock(choice.lock) do
+        cached = getfield(choice, name)
+        cached === nothing ? setfield!(choice, name, value) : cached
+    end
+end
+
+function _boundary_coordinates(S::SubquotientData{K}) where {K}
+    return _basis_entry!(S.choice, :boundary) do
+        _subspace_coordinates(S.numerator, S.Bbasis)
+    end::Matrix{K}
+end
+
+function _selection(S::SubquotientData{K}) where {K}
+    return _basis_entry!(S.choice, :selection) do
+        FieldLinAlg.basis_selection(S.Bcoords; relations=true)
+    end::FieldLinAlg.BasisSelection{K}
+end
+
+function _completion(S::SubquotientData{K}) where {K}
+    return _basis_entry!(S.choice, :completion) do
+        FieldLinAlg.basis_completion(S.Bcoords, _selection(S).columns)
+    end::FieldLinAlg.BasisCompletion{K}
+end
+
+# Lifting does not need the square completion, even when the denominator
+# is nonempty. Each selected ambient column is already a representative.
+function _representatives(S::SubquotientData{K}) where {K}
+    return _basis_entry!(S.choice, :representatives) do
+        S.dimB == 0 && return S.Zbasis
+        S.dimH == 0 && return zeros(K, S.ambient_dim, 0)
+        S.Zbasis[:, _selection(S).columns]
+    end::Matrix{K}
+end
+
+# If R is the row reduction of the transposed denominator coordinates,
+# write I for its pivots and J for their ordered complement. Since R[:,I]
+# is the identity, the class of alpha has coordinates
+# alpha[J] - transpose(R[:,J]) * alpha[I]. Over QQ we apply the same
+# operation once to the inverse minor and reuse it for later queries.
+function _project_coordinates(S::SubquotientData{K}, alpha::Matrix{K}) where {K}
+    S.dimH == 0 && return zeros(K, 0, size(alpha, 2))
+    S.dimB == 0 && return alpha
+    selection = _selection(S)
+    projection = alpha[selection.columns, :]
+    relations = selection.relations::Matrix{K}
+    correction = FieldLinAlg._matmul(transpose(relations), view(alpha, selection.pivots, :))
+    @inbounds for i in eachindex(projection, correction)
+        c = correction[i]
+        iszero(c) || (projection[i] -= c)
+    end
+    return projection
+end
+
+# Projection on a known numerator element needs no membership equations.
+# A checked query reuses this same projection after checking the other rows.
+function _quotient_projection(S::SubquotientData{QQ})
+    return _basis_entry!(S.choice, :projection) do
+        if S.dimH == 0
+            return _QuotientProjection(Int[], zeros(QQ, 0, 0))
+        end
+        Z = S.numerator
+        factor = FieldLinAlg.fullcolumn_factor!(Z.block, Z.factor)
+        proj = _project_coordinates(S, factor.invB)
+        _QuotientProjection(factor.rows, proj)
+    end::_QuotientProjection{QQ}
+end
+
+function _quotient_coordinates(S::SubquotientData{QQ}, z::AbstractMatrix{QQ})
+    # Do not construct boundary coordinates or publish a plan for invalid input.
+    plan = lock(() -> S.choice.checked, S.choice.lock)
+    equations = plan === nothing ? _membership_equations(S.numerator) : plan
+    selected = _checked_rows(S.numerator, equations, z)
+    if plan === nothing
+        plan = _basis_entry!(S.choice, :checked) do
+            proj = S.dimH == 0 ? zeros(QQ, 0, S.dimZ) : _quotient_projection(S).proj
+            _CheckedQuotientCoordPlan(equations.rows, equations.check_rows, equations.check, proj)
+        end
+    end
+    return FieldLinAlg._mulQQ(plan.proj, selected)
+end
+
+function _quotient_coordinates(S::SubquotientData{K}, z::AbstractMatrix{K}) where {K}
+    return _project_coordinates(S, _subspace_coordinates(S.numerator, z))
+end
+
+# Used only when a chain map or the filtration already certifies membership.
+function _project_known(S::SubquotientData{QQ}, z::AbstractVecOrMat{QQ})
+    size(z, 1) == S.ambient_dim || throw(DimensionMismatch("wrong ambient dimension"))
+    plan = _quotient_projection(S)
+    rows = S.numerator.block === S.Zbasis ? plan.rows : S.numerator.rows[plan.rows]
+    rhs = z isa AbstractVector ? view(z, rows) : view(z, rows, :)
+    return FieldLinAlg._mulQQ(plan.proj, rhs)
+end
+function _project_known(S::SubquotientData{K}, z::AbstractVecOrMat{K}) where {K}
+    return z isa AbstractVector ? vec(_quotient_coordinates(S, reshape(z, :, 1))) :
+                                  _quotient_coordinates(S, z)
+end
+
+function _lift(S::SubquotientData{K}, coords::AbstractVecOrMat{K}) where {K}
+    size(coords, 1) == S.dimH || throw(DimensionMismatch("expected $(S.dimH) quotient coordinates"))
+    if S.dimH == 0
+        return coords isa AbstractVector ? zeros(K, S.ambient_dim) :
+                                           zeros(K, S.ambient_dim, size(coords, 2))
+    end
+    return FieldLinAlg._matmul(_representatives(S), coords)
+end
+
+"""
+    subquotient_coordinates(S, z)
+
+Check that each column belongs to the numerator and return its coordinates
+modulo the denominator. A vector is interpreted as a single column.
+"""
+function subquotient_coordinates(S::SubquotientData{K}, z::AbstractVecOrMat{K}) where {K}
+    size(z, 1) == S.ambient_dim || error("subquotient_coordinates: ambient dimension mismatch")
+    return _quotient_coordinates(S, z isa AbstractVector ? reshape(z, :, 1) : z)
+end
+
+subquotient_representative(S::SubquotientData{K}, c::AbstractVecOrMat{K}) where {K} = _lift(S, c)

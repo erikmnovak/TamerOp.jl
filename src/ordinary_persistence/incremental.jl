@@ -27,7 +27,7 @@ requires `update_persistence!(s; grades, continuation=true)` explicitly.
 query with `persistence_diagram`, `persistence_cells`, `persistence_pairing`,
 and `persistence_column`. Mutate only through `update_persistence!` or
 `transpose_persistence!`. No edit history is retained by the state."""
-mutable struct PersistenceState{T<:Real,K}
+mutable struct PersistenceState{T<:Real,K} <: _CoefficientObject{K}
     ids::Vector{Int}
     labels::Vector{Int}
     dims::Vector{Int}
@@ -45,7 +45,6 @@ mutable struct PersistenceState{T<:Real,K}
     entries::Int
     next_id::Int
     revision::Int
-    field::PrimeField
     order::Symbol
     budget::PersistenceUpdateBudget
     retained::Bool
@@ -94,7 +93,7 @@ Optional `witnesses=true` stores independent before/after chain snapshots for
 straight-line homotopy and its exact crossings. An endpoint-only update has no
 vineyard correspondence, even if its event list and a constant path are both empty.
 Use `persistence_update_summary` to distinguish these contracts."""
-struct PersistenceUpdate{T,K}
+struct PersistenceUpdate{T,K} <: _CoefficientObject{K}
     kind::Symbol
     before_revision::Int
     after_revision::Int
@@ -105,7 +104,6 @@ struct PersistenceUpdate{T,K}
     end_grades::Vector{Pair{Int,T}}
     before::Union{Nothing,_PersistenceSnapshot{T,K}}
     after::Union{Nothing,_PersistenceSnapshot{T,K}}
-    field::PrimeField
     order::Symbol
     budget::PersistenceUpdateBudget
     column_additions::Int
@@ -229,7 +227,7 @@ function persistence_state(G::GradedComplex{N,T};field=F2(),order::Symbol=:suble
     s=PersistenceState(collect(1:n),copy(getfield(G,:cell_ids)),dims,grades,Dict{Int,Int}(),
         collect(1:n),zeros(Int,n),cols,Vector{Pair{Int,K}}[],
         Vector{Pair{Int,K}}[],Set{Int}[],Set{Int}[],
-        Set{Int}[],Int[],0,n+1,0,field,order,budget,false,false,ReentrantLock())
+        Set{Int}[],Int[],0,n+1,0,order,budget,false,false,ReentrantLock())
     sort!(s.permutation;lt=(a,b)->_incremental_less(s,a,b));s.rank=invperm(s.permutation)
     for c in s.boundary;sort!(c;by=e->s.rank[first(e)]);end
     _incremental_reindex!(s)
@@ -284,7 +282,6 @@ function persistence_state_summary(s::PersistenceState)
 end
 describe(s::PersistenceState)=persistence_state_summary(s)
 Base.show(io::IO,s::PersistenceState)=print(io,"PersistenceState(cells=",length(s.ids),", revision=",s.revision,", retained=",s.retained,", field=",s.field,", closed=",s.closed,")")
-field(s::PersistenceState)=s.field
 filtration_order(s::PersistenceState)=s.order
 provenance(s::PersistenceState)=persistence_state_summary(s)
 

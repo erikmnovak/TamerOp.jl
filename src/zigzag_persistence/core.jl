@@ -31,6 +31,19 @@ function _dimension(x)
     Int(x)
 end
 
+# Integer matrices describe incidences, so the caller chooses a field
+# (F2 by default). Typed matrices determine it even for a single vertex.
+function _matrix_field(maps)
+    M = eltype(maps)
+    if !(M <: AbstractMatrix && isconcretetype(eltype(M)))
+        isempty(maps) && return F2()
+        M = typeof(first(maps))
+    end
+    M <: AbstractMatrix || return F2()
+    K = eltype(M)
+    return K <: Union{Rational,FpElem} ? field_from_eltype(K) : F2()
+end
+
 function _matrix(F, A)
     A isa AbstractMatrix || throw(ArgumentError("zigzag maps must be matrices"))
     K = coeff_type(F)
@@ -70,15 +83,14 @@ function _times(times, n)
     ts
 end
 
-struct ZigzagModule{K,F,T}
+struct ZigzagModule{K,T} <: _CoefficientObject{K}
     dims::Vector{Int}
     maps::Vector{Matrix{K}}
     directions::Vector{Symbol}
     times::Vector{T}
-    field::F
 end
 
-function ZigzagModule(dims, maps; directions, field=F2(), times=nothing,
+function ZigzagModule(dims, maps; directions, field=_matrix_field(maps), times=nothing,
                       budget::ZigzagBudget=ZigzagBudget())
     _exact_field(field)
     n=length(dims)
@@ -96,11 +108,10 @@ function ZigzagModule(dims, maps; directions, field=F2(), times=nothing,
     end
     _bound(entries+6big(maximum(dd))^2,budget.max_matrix_entries,"dense algebra entries")
     K=coeff_type(field)
-    ZigzagModule{K,typeof(field),eltype(ts)}(dd,Matrix{K}[_matrix(field,A) for A in maps],ds,ts,field)
+    ZigzagModule{K,eltype(ts)}(dd,Matrix{K}[_matrix(field,A) for A in maps],ds,ts)
 end
 
 dimensions(z::ZigzagModule)=copy(z.dims)
-field(z::ZigzagModule)=z.field
 zigzag_times(z::ZigzagModule)=copy(z.times)
 zigzag_directions(z::ZigzagModule)=copy(z.directions)
 function zigzag_map(z::ZigzagModule; edge::Integer)
@@ -200,7 +211,7 @@ end
 
 function check_zigzag(z::ZigzagModule; throw::Bool=false,budget::ZigzagBudget=ZigzagBudget())
     _validation(throw) do
-        ZigzagModule(z.dims,z.maps;directions=z.directions,field=z.field,times=z.times,budget)
+        ZigzagModule(z.dims,z.maps;directions=z.directions,times=z.times,budget)
     end
 end
 

@@ -5,14 +5,14 @@ function _a104_squares(field)
     active=[Int[i for (i,b) in enumerate((0<=x<2 && 1<=y<3,1<=x<3 && 0<=y<2)) if b] for (x,y) in points]
     dims=length.(active)
     maps=Dict{Tuple{Int,Int},Matrix{K}}((u,v)=>K[a==b for a in active[v],b in active[u]] for (u,v) in FF.cover_edges(P))
-    M=MD.PModule{K}(P,dims,maps;field)
+    M=MD.PModule{K}(P,dims,maps)
     enc=RES.EncodingResult(P,M,EC.GridEncodingMap(P,(collect(0:3),collect(0:3))))
     return (;P,M,enc,active)
 end
 
 @testset "A104 selected vectors, subspaces and independent interval oracles" begin
     AC=TamerOp.AbelianCategories;V=TamerOp.Visualization
-    for field in (FIELD_QQ,CM.F2(),CM.F3(),CM.Fp(101),CM.RealField(Float64))
+    for field in (FIELD_QQ,CM.F2(),CM.F3(),CM.Fp(101))
         K=CM.coeff_type(field);a=_a104_squares(field)
         for X in (reshape(K[1,0],2,1),reshape(K[0,1],2,1),reshape(K[1,1],2,1),
                   K[1 0;0 1],K[1 2 0;1 2 0],zeros(K,2,0),zeros(K,2,1))
@@ -33,9 +33,9 @@ end
                     @test r.image_dimensions[t]===nothing
                     @test N.dims[t]==0
                 else
-                    rank=FL.rank(field,expected)
+                    rank=FL.rank(expected)
                     @test r.image_dimensions[t]==rank==N.dims[t]
-                    @test FL.rank(field,hcat(i.comps[t],expected))==rank
+                    @test FL.rank(hcat(i.comps[t],expected))==rank
                 end
                 @test Q.dims[t]+N.dims[t]==a.M.dims[t]
                 @test iszero(q.comps[t]*i.comps[t])
@@ -51,7 +51,7 @@ end
         # Explicit independent change of coordinates at every stalk.
         C=[d==2 ? K[1 1;0 1] : CM.eye(field,d) for d in a.M.dims]
         invC=[d==2 ? K[1 -1;0 1] : CM.eye(field,d) for d in a.M.dims]
-        N=MD.PModule{K}(a.P,copy(a.M.dims),Dict(e=>C[e[2]]*a.M.edge_maps[e[1],e[2]]*invC[e[1]] for e in FF.cover_edges(a.P));field)
+        N=MD.PModule{K}(a.P,copy(a.M.dims),Dict(e=>C[e[2]]*a.M.edge_maps[e[1],e[2]]*invC[e[1]] for e in FF.cover_edges(a.P)))
         changed=AC.propagate(N;source=6,vectors=C[6]*K[1,1])
         @test changed.image_dimensions==r.image_dimensions
         for t in 1:16
@@ -75,25 +75,25 @@ end
 
 @testset "A104 fields, nonsplitting, arbitrary labels and invalid contracts" begin
     AC=TamerOp.AbelianCategories;V=TamerOp.Visualization
-    for field in (FIELD_QQ,CM.F2(),CM.F3(),CM.Fp(101),CM.RealField(Float64))
+    for field in (FIELD_QQ,CM.F2(),CM.F3(),CM.Fp(101))
         K=CM.coeff_type(field);P=chain_poset(2)
-        M=MD.PModule{K}(P,[2,1],Dict((1,2)=>reshape(K[1,1],1,2));field)
+        M=MD.PModule{K}(P,[2,1],Dict((1,2)=>reshape(K[1,1],1,2)))
         r=AC.propagate(M;source=1,vectors=[1,1])
         @test r.images[2]==reshape(K[2],1,1)
         @test r.image_dimensions==[1,field isa CM.PrimeField && field.p==2 ? 0 : 1]
-        C=MD.PModule{K}(P,[1,1],Dict((1,2)=>ones(K,1,1));field)
+        C=MD.PModule{K}(P,[1,1],Dict((1,2)=>ones(K,1,1)))
         tail=AC.generated_submodule(AC.propagate(C;source=2,vectors=[1]))
         @test AC.submodule_object(tail).dims==[0,1]
         # Any retraction must be identity at 2 and zero at 1; its square fails.
         f=MD.PMorphism(C,AC.submodule_object(tail),[zeros(K,0,1),ones(K,1,1)])
         @test !MD.check_morphism(f).valid
-        zero=MD.PModule{K}(P,[0,0],Dict((1,2)=>zeros(K,0,0));field)
+        zero=MD.PModule{K}(P,[0,0],Dict((1,2)=>zeros(K,0,0)))
         z=AC.propagate(zero;source=1,vectors=K[])
         @test size(z.images[2])==(0,1)
         @test AC.check_submodule(AC.generated_submodule(z)).valid
         # Vertex identifiers need not be a topological ordering.
         R=FF.FinitePoset(Bool[1 0 0;1 1 1;1 0 1])
-        N=MD.PModule{K}(R,ones(Int,3),Dict((2,3)=>fill(K(2),1,1),(3,1)=>fill(K(3),1,1));field)
+        N=MD.PModule{K}(R,ones(Int,3),Dict((2,3)=>fill(K(2),1,1),(3,1)=>fill(K(3),1,1)))
         s=AC.propagate(N;source=2,vectors=[1])
         @test s.images[1]==fill(K(6),1,1)
     end
@@ -114,8 +114,6 @@ end
     @test !AC.check_propagation(bad).report.valid
     @test_throws ErrorException AC.check_propagation(bad;throw=true)
     @test_throws ErrorException AC.generated_submodule(bad)
-    real=_a104_squares(CM.RealField(Float64))
-    @test_throws ArgumentError AC.propagate(real.M;source=6,vectors=[Inf,1])
     @test TOA.VectorPropagation===AC.VectorPropagation
     @test TOA.propagation_image===AC.propagation_image
 end
@@ -138,15 +136,13 @@ end
 
 @testset "A104 explicit retained source homology basis" begin
     I=TamerOp.DataIngestion;AC=TamerOp.AbelianCategories
-    numerical=AC.propagate(_a104_squares(CM.RealField(Float64)).M;source=6,vectors=[1,1])
-    @test_throws r"require exact" I.propagation_source_chain(numerical;target=6,basis=I.SourceChain[])
     for field in (FIELD_QQ,CM.F2(),CM.F3())
         K=CM.coeff_type(field)
         G=TamerOp.DataTypes.GradedComplex([[1,2],[1]],[sparse(reshape([-1,1],2,1))],[(0,),(0,),(1,)])
         x=I.filtered_complex(G;geometry=[[(0,0)],[(1,0)],[(0,0),(1,0)]])
         c=I.source_correspondence(x;field)
         b=[I.lift_source_chain(c;dim=0,coefficients=v,parameter=(0,)) for v in ([1,0],[0,1])]
-        P=chain_poset(2);M=MD.PModule{K}(P,[2,1],Dict((1,2)=>reshape(K[1,1],1,2));field)
+        P=chain_poset(2);M=MD.PModule{K}(P,[2,1],Dict((1,2)=>reshape(K[1,1],1,2)))
         r=AC.propagate(M;source=1,vectors=[1,-1])
         source=I.propagation_source_chain(r;target=1,basis=b)
         @test source.coefficients==K[1,-1]
@@ -163,14 +159,14 @@ end
 
 @testset "A104 path certificates, one square and subspace basis changes" begin
     AC=TamerOp.AbelianCategories
-    for field in (FIELD_QQ,CM.F2(),CM.F3(),CM.RealField(Float64))
+    for field in (FIELD_QQ,CM.F2(),CM.F3())
         K=CM.coeff_type(field);P=FF.ProductOfChainsPoset((2,2))
         maps=Dict((u,v)=>ones(K,1,1) for (u,v) in FF.cover_edges(P))
         maps[(3,4)]=zeros(K,1,1)
-        invalid=MD.PModule{K}(P,ones(Int,4),maps;field)
+        invalid=MD.PModule{K}(P,ones(Int,4),maps)
         @test_throws ArgumentError AC.propagate(invalid;source=1,vectors=[1])
         Q=FF.ProductOfChainsPoset((3,3));dims=[1,1,0,1,1,0,0,0,0]
-        square=MD.PModule{K}(Q,dims,Dict((u,v)=>ones(K,dims[v],dims[u]) for (u,v) in FF.cover_edges(Q));field)
+        square=MD.PModule{K}(Q,dims,Dict((u,v)=>ones(K,dims[v],dims[u]) for (u,v) in FF.cover_edges(Q)))
         one=AC.propagate(square;source=1,vectors=[1])
         @test AC.propagation_summary(one).nonzero_support==[1,2,4,5]
         @test AC.submodule_object(AC.generated_submodule(one)).dims==dims
@@ -180,26 +176,23 @@ end
             @test r.image_dimensions==s.image_dimensions
             I=AC.inclusion_map(AC.generated_submodule(r));J=AC.inclusion_map(AC.generated_submodule(s))
             for q in 1:16
-                @test FL.rank(field,hcat(I.comps[q],J.comps[q]))==I.dom.dims[q]==J.dom.dims[q]
+                @test FL.rank(hcat(I.comps[q],J.comps[q]))==I.dom.dims[q]==J.dom.dims[q]
             end
         end
     end
-    F=CM.RealField(Float64;atol=1e-8,rtol=1e-8)
-    P=FF.ProductOfChainsPoset((2,2));maps=Dict((u,v)=>ones(1,1) for (u,v) in FF.cover_edges(P))
-    maps[(3,4)]=fill(1+1e-10,1,1)
-    M=MD.PModule{Float64}(P,ones(Int,4),maps;field=F)
-    @test AC.check_propagation(AC.propagate(M;source=1,vectors=[1])).report.valid
-    maps[(3,4)]=fill(1.1,1,1)
-    N=MD.PModule{Float64}(P,ones(Int,4),maps;field=F)
+    P=FF.ProductOfChainsPoset((2,2))
+    maps=Dict((u,v)=>ones(QQ,1,1) for (u,v) in FF.cover_edges(P))
+    maps[(3,4)] = fill(1 + QQ(1, 10^12), 1, 1)
+    N=MD.PModule{QQ}(P,ones(Int,4),maps)
     @test_throws ArgumentError AC.propagate(N;source=1,vectors=[1])
 end
 
 @testset "A104 moderate chains and provenance" begin
     AC=TamerOp.AbelianCategories;rng=MersenneTwister(104)
-    for field in (FIELD_QQ,CM.F2(),CM.F3(),CM.Fp(101),CM.RealField(Float64))
+    for field in (FIELD_QQ,CM.F2(),CM.F3(),CM.Fp(101))
         K=CM.coeff_type(field);P=chain_poset(12);dims=rand(rng,0:4,12)
         maps=Dict((u,u+1)=>K.(rand(rng,-2:2,dims[u+1],dims[u])) for u in 1:11)
-        M=MD.PModule{K}(P,dims,maps;field)
+        M=MD.PModule{K}(P,dims,maps)
         for p in (1,5,12)
             B=K.(rand(rng,-2:2,dims[p],3));r=AC.propagate(M;source=p,vectors=B)
             Y=copy(B)

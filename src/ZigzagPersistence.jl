@@ -3,7 +3,7 @@ module ZigzagPersistence
 
 using LinearAlgebra: I
 using SparseArrays
-using ..CoreModules: QQField, PrimeField, F2, FpElem, coeff_type, coerce, eye
+using ..CoreModules: _CoefficientObject, field_from_eltype, QQField, PrimeField, F2, FpElem, coeff_type, coerce, eye
 import ..FieldLinAlg
 import ..ChainComplexes
 import ..ChainComplexes: describe, dimensions

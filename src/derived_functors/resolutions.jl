@@ -1,14 +1,6 @@
-# resolutions.jl -- projective/injective resolution builders
-
 """
-Resolutions: projective/injective resolution builders and diagnostics.
-
-This submodule should own:
-- resolution constructors (projective, injective, minimal variants)
-- minimality diagnostics and reports
-- any caching structures tied to resolution construction
-
-It is expected to be the main consumer of IndicatorResolutions machinery.
+Explicit resolutions, minimality checks and lifts of morphisms. IndicatorResolutions
+constructs the successive covers and hulls and supplies their generator coordinates.
 """
 module Resolutions
     import ..DerivedFunctors: provenance
@@ -17,31 +9,25 @@ module Resolutions
     using SparseArrays
     import Base.Threads
 
-    using ...CoreModules: AbstractCoeffField, RealField, ResolutionCache, ResolutionKey2, _resolution_key2,
-                          field_from_eltype, coeff_type,
+    using ...CoreModules: ResolutionCache, ResolutionKey2, _resolution_key2,
+                          _CoefficientObject,
                           ProjectiveResolutionPayload, InjectiveResolutionPayload
     using ...Options: ResolutionOptions
-    using ...Modules: PModule, PMorphism, _get_cover_cache
-    using ...FiniteFringe: AbstractPoset, FinitePoset, FringeModule, Upset, cover_edges, is_subset,
+    using ...Modules: PModule, PMorphism, zero_pmodule, zero_morphism, id_morphism, _get_cover_cache
+    using ...FiniteFringe: AbstractPoset, FringeModule, Upset, cover_edges, is_subset,
                            leq, nvertices, poset_equal, upset_indices, downset_indices
-    using ...AbelianCategories: kernel_with_inclusion, _KernelIncrementalEntry, _CokernelIncrementalEntry,
-                                 _zero_composition
-    using ...IndicatorResolutions: projective_cover, pmodule_from_fringe,
-                                  _incoming_image_basis, _choose_projective_generators, _socle_basis
-    using  ...IndicatorResolutions: _injective_hull, _cokernel_module, _nonzero_dim_vertices,
-                                    _indicator_new_array_memo, _new_resolution_workspace
+    using ...AbelianCategories: _zero_composition
+    using ...IndicatorResolutions: pmodule_from_fringe, _incoming_image_basis, _socle_basis,
+                                  _resolution_work, _start_resolution, _extend_resolution!,
+                                  _generator_bases, _generator_matrix
     import ...IndicatorResolutions: resolution_length
-    using ...FiniteFringe: AbstractPoset
     import ...FieldLinAlg
-    using ...FieldLinAlg: _SparseRREFAugmented, SparseRow, _sparse_rref_push_augmented!, rref
+    using ...FieldLinAlg: particular_solve_plan, solve_particular
 
 
     import ...Modules: pointwise_dual, _pointwise_dual, _dual_morphism
     import ...FiniteFringe: opposite_poset, _check_opposite_poset
 
-    import ..Utils
-    import ..Utils
-    import ..Utils
     import ..Utils: compose
     import ..DerivedFunctors: resolution_terms, resolution_differentials, augmentation_map,
                               coaugmentation_map, source_module, resolution_summary,
@@ -54,11 +40,6 @@ module Resolutions
 
     function _same_poset(Q1::AbstractPoset, Q2::AbstractPoset)::Bool
         return poset_equal(Q1, Q2)
-    end
-
-    @inline function _reset_indicator_memo!(memo::AbstractVector)
-        fill!(memo, nothing)
-        return memo
     end
 
     # Internal A/B knobs for cache-only microbenchmarks. Keep enabled in normal runs.
@@ -242,12 +223,9 @@ module Resolutions
     # Projective resolution (explicit summands + coefficient matrices)
     # ----------------------------
 
-    struct ProjectiveResolution{K}
+    struct ProjectiveResolution{K} <: _CoefficientObject{K}
         M::PModule{K}
-        # NOTE: PModule{K} is a UnionAll type (PModule{K,F,MatT} where
-        # F<:AbstractCoeffField and MatT<:AbstractMatrix{K}).
-        # Vector{PModule{K}} would reject natural vectors like Vector{PModule{K,field,Matrix{K}}}.
-        # Using Vector{<:PModule{K}} makes those natural vectors the canonical API.
+        # Accept vectors with concrete matrix storage and poset types.
         Pmods::Vector{<:PModule{K}}                  # P_0 .. P_L
         gens::Vector{Vector{Int}}                    # base vertex per summand (same order as summands)
         d_mor::Vector{<:PMorphism{K}}                # d_a : P_a -> P_{a-1}, a=1..L
@@ -298,7 +276,7 @@ module Resolutions
             kind=:projective_resolution,
             provenance=provenance(res),
             side=:projective,
-            field=res.M.field,
+            field=res.field,
             nvertices=nvertices(res.M.Q),
             degree_range=0:resolution_length(res),
             resolution_length=resolution_length(res),
@@ -307,16 +285,6 @@ module Resolutions
         )
     end
 
-
-    function _flatten_gens_at(gens_at)
-        out = Int[]
-        for u in 1:length(gens_at)
-            for tup in gens_at[u]
-                push!(out, tup[1])
-            end
-        end
-        return out
-    end
 
     struct _PackedActiveIndexPlan
         data::Vector{Int}
@@ -331,81 +299,6 @@ module Resolutions
     const _RESOLUTIONS_USE_INJECTIVE_DOWNSET_SYSTEM_CACHE = Ref(true)
     const _RESOLUTIONS_USE_INJECTIVE_DOWNSET_SOLVE_PLAN_CACHE = Ref(true)
     const _RESOLUTIONS_USE_PROJECTIVE_LIFT_STRUCTURE_CACHE = Ref(true)
-
-    @inline function _downset_dense_identity(::Type{K}, n::Int) where {K}
-        I = zeros(K, n, n)
-        @inbounds for i in 1:n
-            I[i, i] = one(K)
-        end
-        return I
-    end
-
-    abstract type _AbstractDownsetSolvePlan{K} end
-
-    struct _ExactDownsetSolvePlan{K,F<:AbstractCoeffField} <: _AbstractDownsetSolvePlan{K}
-        field::F
-        transform::Matrix{K}
-        pivcols::Vector{Int}
-        rank::Int
-        nvars::Int
-    end
-
-    struct _RealDownsetSolvePlan{K,F<:AbstractCoeffField} <: _AbstractDownsetSolvePlan{K}
-        field::F
-        A::Matrix{K}
-    end
-
-    function _downset_particular_solve_plan(field::RealField, A::AbstractMatrix{K}) where {K}
-        return _RealDownsetSolvePlan{K,typeof(field)}(field, Matrix(A))
-    end
-
-    function _downset_particular_solve_plan(field::AbstractCoeffField, A::AbstractMatrix{K}) where {K}
-        m, n = size(A)
-        Aug = hcat(Matrix(A), _downset_dense_identity(K, m))
-        R, pivs_all = rref(field, Aug)
-        pivs = Int[]
-        for p in pivs_all
-            p <= n && push!(pivs, p)
-        end
-        return _ExactDownsetSolvePlan{K,typeof(field)}(
-            field,
-            Matrix(@view R[:, n+1:n+m]),
-            pivs,
-            length(pivs),
-            n,
-        )
-    end
-
-    function _downset_solve_particular(plan::_RealDownsetSolvePlan{K}, B::AbstractMatrix{K}) where {K}
-        X = try
-            plan.A \ Matrix(B)
-        catch err
-            if err isa LinearAlgebra.SingularException
-                error("_downset_solve_particular: inconsistent system")
-            end
-            rethrow()
-        end
-        R = plan.A * X - B
-        maxabs = isempty(R) ? zero(K) : maximum(abs, R)
-        tol = plan.field.atol + plan.field.rtol * (isempty(plan.A) ? zero(K) : opnorm(plan.A, 1))
-        maxabs <= tol || error("_downset_solve_particular: inconsistent system (residual=$maxabs, tol=$tol)")
-        return X
-    end
-
-    function _downset_solve_particular(plan::_ExactDownsetSolvePlan{K}, B::AbstractMatrix{K}) where {K}
-        size(B, 1) == size(plan.transform, 2) || error("_downset_solve_particular: row mismatch")
-        Y = plan.transform * Matrix(B)
-        if plan.rank < size(Y, 1)
-            @inbounds for j in 1:size(Y, 2), i in (plan.rank + 1):size(Y, 1)
-                iszero(Y[i, j]) || error("_downset_solve_particular: inconsistent system")
-            end
-        end
-        X = zeros(K, plan.nvars, size(Y, 2))
-        @inbounds for (row, pcol) in enumerate(plan.pivcols)
-            X[pcol, :] = Y[row, :]
-        end
-        return X
-    end
 
     @inline function _active_index_plan_key(P::AbstractPoset, base_vertices::Vector{Int}, upset_side::Bool)
         return (hash(P, zero(UInt64)), hash(base_vertices, zero(UInt64)), upset_side)
@@ -733,82 +626,31 @@ module Resolutions
     end
 
 
-    # Build through `maxlen`; complete-resolution callers avoid allocating
-    # padded zero modules after the first vanishing kernel.
+    # The explicit representation keeps every morphism. The maps already
+    # contain the terms, with their exact objects and their original bases.
+    function _explicit_resolution(side, M::PModule{K}, maxlen, threads) where {K}
+        work = _resolution_work(M, side, maxlen, threads)
+        state = _start_resolution(side, M, work, PMorphism{K})
+        _extend_resolution!(state, work, maxlen) do _, step, _
+            compose(step.left, step.right)
+        end
+        return state, work.ws
+    end
+
     function _projective_resolution_impl(M::PModule{K}, maxlen::Int;
                                          threads::Bool = (Threads.nthreads() > 1),
                                          pad::Bool = true) where {K}
-        maxlen >= 0 || error("_projective_resolution_impl: maxlen must be >= 0")
-        n = nvertices(M.Q)
-        cc = _get_cover_cache(M.Q)
-        map_memo = _indicator_new_array_memo(K, n)
-        ws = _new_resolution_workspace(K, n)
-        kernel_cache = Vector{Union{Nothing,_KernelIncrementalEntry{K}}}(undef, n)
-        fill!(kernel_cache, nothing)
-        # Step 0
-        P0, pi0, gens0 = projective_cover(
-            M;
-            cache=cc,
-            map_memo=map_memo,
-            workspace=ws,
-            threads=threads,
-        )
-        bases0 = _flatten_gens_at(gens0)
-
-        Pmods = PModule{K}[]
-        push!(Pmods, P0)
-        gens = Vector{Int}[bases0]
-        d_mor = PMorphism{K}[]
-        d_mat = SparseMatrixCSC{K, Int}[]
-
-        # kernel K1 -> P0
-        Kmod, iota = kernel_with_inclusion(
-            pi0;
-            cache=cc,
-            incremental_cache=kernel_cache,
-        )
-
-        prevBases = bases0
-        prevK = Kmod
-        prevIota = iota
-
-        for step in 1:maxlen
-            # stop if kernel is zero
-            if sum(prevK.dims) == 0
-                break
-            end
-
-            _reset_indicator_memo!(map_memo)
-            Pn, pin, gensn = projective_cover(
-                prevK;
-                cache=cc,
-                map_memo=map_memo,
-                workspace=ws,
-                threads=threads,
-            )
-            basesn = _flatten_gens_at(gensn)
-
-            # differential d_step = prevIota circ pin : Pn -> previous P
-            d = compose(prevIota, pin)
-            push!(Pmods, Pn)
-            push!(gens, basesn)
-            push!(d_mor, d)
-            push!(d_mat, _coeff_matrix_upsets(M.Q, basesn, prevBases, d))
-
-            # next kernel
-            Kn, iotan = kernel_with_inclusion(
-                pin;
-                cache=cc,
-                incremental_cache=kernel_cache,
-            )
-
-            prevBases = basesn
-            prevK = Kn
-            prevIota = iotan
-        end
-
-        res = ProjectiveResolution{K}(M, Pmods, gens, d_mor, d_mat, pi0)
-        pad && _pad_projective_resolution!(res, maxlen)
+        state, ws = _explicit_resolution(Val(:upset), M, maxlen, threads)
+        ds = state.differentials
+        terms = PModule{K}[state.initial.dom]
+        append!(terms, (d.dom for d in ds))
+        gens = _generator_bases.(state.plans)
+        # A projective matrix has rows in the previous term, unlike delta.
+        matrices = SparseMatrixCSC{K,Int}[
+            _generator_matrix(state.plans[i+1], state.plans[i], ds[i], ws; transpose_result=true)
+            for i in eachindex(ds)]
+        res = ProjectiveResolution{K}(M, terms, gens, ds, matrices, state.initial)
+        pad && _pad_resolution!(res, maxlen)
         return res
     end
 
@@ -1107,10 +949,8 @@ module Resolutions
 
         if check_cover
             # The checker needs top multiplicities, not a newly assembled cover.
-            # Reuse the cover's local choice, including its RealField convention.
             cc = _get_cover_cache(Q)
-            cover_expected = [length(_choose_projective_generators(res.M.field,
-                _incoming_image_basis(res.M,v;cache=cc),res.M.dims[v])) for v in 1:n]
+            cover_expected = [res.M.dims[v] - size(_incoming_image_basis(res.M, v; cache=cc), 2) for v in 1:n]
             cover_ok = (cover_expected == cover_actual)
         end
 
@@ -1192,7 +1032,7 @@ module Resolutions
     This makes it possible to extract Bass-type multiplicity data (injective summands
     by vertex and cohomological degree) in a canonical, user-facing way.
     """
-    struct InjectiveResolution{K}
+    struct InjectiveResolution{K} <: _CoefficientObject{K}
         N::PModule{K}
         # Same UnionAll issue as ProjectiveResolution.Pmods.
         Emods::Vector{<:PModule{K}}       # E^0, E^1, ...
@@ -1241,14 +1081,14 @@ module Resolutions
     function _resolution_is_complete(res::ProjectiveResolution)
         all(iszero, last(res.Pmods).dims) && return true
         d = isempty(res.d_mor) ? res.aug : last(res.d_mor)
-        return all(v -> FieldLinAlg.rank(res.M.field, d.comps[v]) == d.dom.dims[v],
+        return all(v -> FieldLinAlg.rank(d.comps[v]) == d.dom.dims[v],
                    eachindex(d.dom.dims))
     end
 
     function _resolution_is_complete(res::InjectiveResolution)
         all(iszero, last(res.Emods).dims) && return true
         d = isempty(res.d_mor) ? res.iota0 : last(res.d_mor)
-        return all(v -> FieldLinAlg.rank(res.N.field, d.comps[v]) == d.cod.dims[v],
+        return all(v -> FieldLinAlg.rank(d.comps[v]) == d.cod.dims[v],
                    eachindex(d.cod.dims))
     end
 
@@ -1270,7 +1110,7 @@ module Resolutions
             kind=:injective_resolution,
             provenance=provenance(res),
             side=:injective,
-            field=res.N.field,
+            field=res.field,
             nvertices=nvertices(res.N.Q),
             degree_range=0:resolution_length(res),
             resolution_length=resolution_length(res),
@@ -1316,81 +1156,14 @@ module Resolutions
     end
 
 
-    """
-        injective_resolution(N::PModule{K}, res::ResolutionOptions) -> InjectiveResolution{K}
-
-    Build an injective resolution
-        0 -> N -> E^0 -> E^1 -> ... -> E^maxlen
-
-    Implementation notes:
-    - `injective_hull` is computed degreewise via `_injective_hull`.
-    - The differentials are obtained by extending the map N^b -> E^b to E^b -> E^{b+1}.
-
-    The resulting resolution is intended to be suitable for Ext computations and
-    Bass-number extraction (multiplicity of injective indecomposables).
-    """
     function _injective_resolution_impl(N::PModule{K}, maxlen::Int;
                                         threads::Bool = (Threads.nthreads() > 1)) where {K}
-        maxlen >= 0 || error("_injective_resolution_impl: maxlen must be >= 0")
-        n = nvertices(N.Q)
-        cc = _get_cover_cache(N.Q)
-        map_memo = _indicator_new_array_memo(K, n)
-        ws = _new_resolution_workspace(K, n)
-        cokernel_cache = Vector{Union{Nothing,_CokernelIncrementalEntry{K}}}(undef, n)
-        fill!(cokernel_cache, nothing)
-        support_vertices = _nonzero_dim_vertices(N.dims)
-
-        E0, iota0, gens0 = _injective_hull(
-            N;
-            cache=cc,
-            map_memo=map_memo,
-            workspace=ws,
-            support_vertices=support_vertices,
-            threads=threads,
-        )
-        Emods = PModule{K}[]
-        push!(Emods, E0)
-        gens  = [_flatten_gens_at(gens0)]
-        d_mor = PMorphism{K}[]
-
-        C0, pi0 = _cokernel_module(
-            iota0;
-            cache=cc,
-            incremental_cache=cokernel_cache,
-            active_vertices=support_vertices,
-        )
-        prevC  = C0
-        prevPi = pi0
-        support_vertices = _nonzero_dim_vertices(C0.dims)
-
-        for step in 1:maxlen
-            _reset_indicator_memo!(map_memo)
-            En, iotan, gensn = _injective_hull(
-                prevC;
-                cache=cc,
-                map_memo=map_memo,
-                workspace=ws,
-                support_vertices=support_vertices,
-                threads=threads,
-            )
-            push!(Emods, En)
-            push!(gens, _flatten_gens_at(gensn))
-
-            dn = compose(iotan, prevPi)   # E^{step-1} -> E^{step}
-            push!(d_mor, dn)
-
-            Cn, pin = _cokernel_module(
-                iotan;
-                cache=cc,
-                incremental_cache=cokernel_cache,
-                active_vertices=support_vertices,
-            )
-            prevC  = Cn
-            prevPi = pin
-            support_vertices = _nonzero_dim_vertices(Cn.dims)
-        end
-
-        return InjectiveResolution{K}(N, Emods, gens, d_mor, iota0)
+        state, _ = _explicit_resolution(Val(:downset), N, maxlen, threads)
+        terms = PModule{K}[state.initial.cod]
+        append!(terms, (d.cod for d in state.differentials))
+        gens = _generator_bases.(state.plans)
+        res = InjectiveResolution{K}(N, terms, gens, state.differentials, state.initial)
+        return _pad_resolution!(res, maxlen)
     end
 
     # Convenience overload for fringe modules.
@@ -1435,7 +1208,6 @@ module Resolutions
     - Use `check_injective_resolution(resolution)` when validating a hand-built
       or externally cross-checked resolution.
     """
-    #Pubic entrypoint API:
     function injective_resolution(N::PModule{K}, res::ResolutionOptions;
                                   threads::Bool = (Threads.nthreads() > 1),
                                   cache::Union{Nothing,ResolutionCache}=nothing) where {K}
@@ -1648,8 +1420,6 @@ module Resolutions
     shapes, and the chain relation `d_a * d_(a+1) = 0`. When `check_cover=true`,
     the report also records whether the built-in minimality diagnostics certify
     the cover stage, but a nonminimal resolution is not treated as invalid.
-    For `RealField`, chain relations use the field tolerances scaled by the
-    operands of each composition; exact fields require exact vanishing.
     """
     function check_projective_resolution(
         res::ProjectiveResolution{K};
@@ -1686,11 +1456,11 @@ module Resolutions
         if isempty(issues)
             try
                 for a in 1:max(0, length(res.d_mor) - 1)
-                    _zero_composition(res.M.field, res.d_mor[a], res.d_mor[a + 1]) ||
+                    _zero_composition(res.d_mor[a], res.d_mor[a + 1]) ||
                         push!(issues, "d_$a * d_$(a + 1) must vanish.")
                 end
 
-                isempty(res.d_mor) || _zero_composition(res.M.field, res.aug, res.d_mor[1]) ||
+                isempty(res.d_mor) || _zero_composition(res.aug, res.d_mor[1]) ||
                     push!(issues, "augmentation must kill the first differential.")
             catch error
                 push!(issues, "differential composition is malformed: " * sprint(showerror, error))
@@ -1704,7 +1474,7 @@ module Resolutions
             :projective_resolution,
             isempty(issues);
             side=:projective,
-            field=res.M.field,
+            field=res.field,
             nvertices=nverts,
             resolution_length=resolution_length(res),
             generator_counts=Tuple(length(g) for g in res.gens),
@@ -1727,8 +1497,6 @@ module Resolutions
     shapes, and the chain relation `d^(b+1) * d^b = 0`. When `check_hull=true`,
     the report also records whether the built-in minimality diagnostics certify
     the hull stage, but a nonminimal resolution is not treated as invalid.
-    For `RealField`, chain relations use the field tolerances scaled by the
-    operands of each composition; exact fields require exact vanishing.
     """
     function check_injective_resolution(
         res::InjectiveResolution{K};
@@ -1761,11 +1529,11 @@ module Resolutions
         if isempty(issues)
             try
                 for b in 1:max(0, length(res.d_mor) - 1)
-                    _zero_composition(res.N.field, res.d_mor[b + 1], res.d_mor[b]) ||
+                    _zero_composition(res.d_mor[b + 1], res.d_mor[b]) ||
                         push!(issues, "d^$b * d^$((b - 1)) must vanish.")
                 end
 
-                isempty(res.d_mor) || _zero_composition(res.N.field, res.d_mor[1], res.iota0) ||
+                isempty(res.d_mor) || _zero_composition(res.d_mor[1], res.iota0) ||
                     push!(issues, "first differential must kill the coaugmentation.")
             catch error
                 push!(issues, "differential composition is malformed: " * sprint(showerror, error))
@@ -1779,7 +1547,7 @@ module Resolutions
             :injective_resolution,
             isempty(issues);
             side=:injective,
-            field=res.N.field,
+            field=res.field,
             nvertices=nverts,
             resolution_length=resolution_length(res),
             generator_counts=Tuple(length(g) for g in res.gens),
@@ -1846,6 +1614,7 @@ module Resolutions
         fmap_id::UInt
         dom_id::UInt
         cod_id::UInt
+        planned::Bool
     end
 
     struct _DownsetSystemRowRef
@@ -1854,22 +1623,10 @@ module Resolutions
         j::Int
     end
 
-    @inline function _dense_from_sparse_rows(::Type{K}, rows::Vector{SparseRow{K}}, ncols::Int) where {K}
-        A = zeros(K, length(rows), ncols)
-        @inbounds for i in eachindex(rows)
-            row = rows[i]
-            for t in eachindex(row.idx)
-                A[i, row.idx[t]] = row.val[t]
-            end
-        end
-        return A
-    end
-
-    struct _DownsetPostcomposeSystem{K,PlanT<:_AbstractDownsetSolvePlan{K}}
+    struct _DownsetPostcomposeSystem{S}
         structure::_DownsetHomStructure
-        rows::Vector{SparseRow{K}}
         rhs_refs::Vector{_DownsetSystemRowRef}
-        solve_plan::PlanT
+        solver::S
     end
 
     const _DOWNSET_HOM_STRUCTURE_CACHE = Dict{_DownsetStructureKey,Any}()
@@ -1914,61 +1671,49 @@ module Resolutions
     end
 
     function _build_downset_postcompose_system(f::PMorphism{K},
-                                               structure::_DownsetHomStructure) where {K}
-        Q = f.dom.Q
-        rows = Vector{SparseRow{K}}()
-        rhs_refs = Vector{_DownsetSystemRowRef}()
-        sizehint!(rows, sum(length(structure.act_cod[u]) * size(f.comps[u], 2) for u in 1:nvertices(Q)))
-        sizehint!(rhs_refs, length(rows))
-        @inbounds for u in 1:nvertices(Q)
-            rows_u = structure.act_cod[u]
-            cols_u = structure.act_dom[u]
+                                               structure::_DownsetHomStructure, planned::Bool) where {K}
+        rows, cols, values = Int[], Int[], K[]
+        rhs_refs = _DownsetSystemRowRef[]
+        for u in 1:nvertices(f.dom.Q)
             Fu = f.comps[u]
-            dX = size(Fu, 2)
-            for rpos in 1:length(rows_u)
-                r = rows_u[rpos]
-                for j in 1:dX
-                    idx = Int[]
-                    vals = K[]
-                    sizehint!(idx, length(cols_u))
-                    sizehint!(vals, length(cols_u))
-                    for cpos in 1:length(cols_u)
-                        c = cols_u[cpos]
-                        vidx = structure.var_idx[r, c]
-                        vidx == 0 && continue
-                        a = Fu[cpos, j]
-                        iszero(a) && continue
-                        push!(idx, vidx)
-                        push!(vals, a)
-                    end
-                    push!(rows, SparseRow{K}(idx, vals))
-                    push!(rhs_refs, _DownsetSystemRowRef(u, rpos, j))
+            for (rpos, r) in enumerate(structure.act_cod[u]), j in axes(Fu, 2)
+                push!(rhs_refs, _DownsetSystemRowRef(u, rpos, j))
+                for (cpos, c) in enumerate(structure.act_dom[u])
+                    vidx = structure.var_idx[r, c]
+                    vidx == 0 && continue
+                    value = Fu[cpos, j]
+                    iszero(value) && continue
+                    push!(rows, length(rhs_refs))
+                    push!(cols, vidx)
+                    push!(values, value)
                 end
             end
         end
-        plan = _downset_particular_solve_plan(f.dom.field, _dense_from_sparse_rows(K, rows, structure.nunk))
-        return _DownsetPostcomposeSystem{K,typeof(plan)}(structure, rows, rhs_refs, plan)
+        A = sparse(rows, cols, values, length(rhs_refs), structure.nunk)
+        solver = planned ? particular_solve_plan(A) : A
+        return _DownsetPostcomposeSystem(structure, rhs_refs, solver)
     end
 
     @inline function _cached_downset_postcompose_system(f::PMorphism{K},
                                                         dom_bases::Vector{Int},
                                                         cod_bases::Vector{Int}) where {K}
+        planned = _RESOLUTIONS_USE_INJECTIVE_DOWNSET_SOLVE_PLAN_CACHE[]
         if !_RESOLUTIONS_USE_INJECTIVE_DOWNSET_SYSTEM_CACHE[]
-            return _build_downset_postcompose_system(f, _cached_downset_hom_structure(f.dom.Q, dom_bases, cod_bases))
+            return _build_downset_postcompose_system(f, _cached_downset_hom_structure(f.dom.Q, dom_bases, cod_bases), planned)
         end
-        key = _DownsetSystemKey(UInt(objectid(f)), UInt(objectid(dom_bases)), UInt(objectid(cod_bases)))
+        key = _DownsetSystemKey(UInt(objectid(f)), UInt(objectid(dom_bases)), UInt(objectid(cod_bases)), planned)
         lock(_DOWNSET_POSTCOMPOSE_SYSTEM_LOCK)
         try
             return get!(_DOWNSET_POSTCOMPOSE_SYSTEM_CACHE, key) do
-                _build_downset_postcompose_system(f, _cached_downset_hom_structure(f.dom.Q, dom_bases, cod_bases))
+                _build_downset_postcompose_system(f, _cached_downset_hom_structure(f.dom.Q, dom_bases, cod_bases), planned)
             end
         finally
             unlock(_DOWNSET_POSTCOMPOSE_SYSTEM_LOCK)
         end
     end
 
-    # Turn a global coefficient matrix into an actual PMorphism by restricting to active
-    # summands at each vertex (in the standard injective-hull basis order).
+    # Restrict coefficients to the summands active at each vertex, in the
+    # order used by both projective covers and injective hulls.
     @inline function _gather_component_matrix(C::AbstractMatrix{K},
                                               rows::Vector{Int},
                                               cols::Vector{Int}) where {K}
@@ -1984,19 +1729,16 @@ module Resolutions
         return M
     end
 
-    function _pmorphism_from_downset_coeff(E::PModule{K}, Ep::PModule{K},
-                                        act_dom::Vector{Vector{Int}},
-                                        act_cod::Vector{Vector{Int}},
-                                        C::Matrix{K}) where {K}
-        Q = E.Q
-        @assert _same_poset(Q, Ep.Q)
-        comps = Vector{Matrix{K}}(undef, nvertices(Q))
-        for u in 1:nvertices(Q)
-            rows = act_cod[u]
-            cols = act_dom[u]
-            comps[u] = _gather_component_matrix(C, rows, cols)
-        end
-        return PMorphism{K}(E, Ep, comps)
+    function _summand_morphism(dom::PModule{K}, cod::PModule{K}, active_dom, active_cod,
+                                C::AbstractMatrix{K}) where {K}
+        comps = [_gather_component_matrix(C, active_cod[u], active_dom[u]) for u in 1:nvertices(dom.Q)]
+        return PMorphism(dom, cod, comps)
+    end
+
+    function _projective_component(dom::ProjectiveResolution, cod::ProjectiveResolution, i, C)
+        active_dom = _active_upset_indices_cached(dom.M.Q, dom.gens[i])
+        active_cod = _active_upset_indices_cached(cod.M.Q, cod.gens[i])
+        return _summand_morphism(dom.Pmods[i], cod.Pmods[i], active_dom, active_cod, C)
     end
 
     # Solve for C (coefficients) such that Phi(C) o f = g, where Phi(C) is a morphism between
@@ -2011,9 +1753,8 @@ module Resolutions
     Solve for a coefficient matrix `C` such that, fiberwise for every vertex `u`,
     `C[act_cod[u], act_dom[u]] * f(u) = g(u)`.
 
-    This is implemented as a streaming sparse augmented elimination:
-    each scalar equation is assembled as a sparse row in the unknown coefficients and pushed into
-    `FieldLinAlg._SparseRREFAugmented`. A deterministic particular solution is returned (free variables set to 0).
+    Each scalar equation contributes a row of the sparse system. Both
+    streaming elimination and a reusable plan set free variables to zero.
 
     If the system is inconsistent, this throws an error (as that indicates a bug or incompatible truncation).
     """
@@ -2048,36 +1789,8 @@ module Resolutions
         system = _cached_downset_postcompose_system(f, dom_bases, cod_bases)
         structure = system.structure
         var_idx = structure.var_idx
-        nunk = structure.nunk
-
-        x = if _RESOLUTIONS_USE_INJECTIVE_DOWNSET_SOLVE_PLAN_CACHE[]
-            rhs_mat = zeros(K, length(system.rhs_refs), 1)
-            @inbounds for eq in eachindex(system.rhs_refs)
-                ref = system.rhs_refs[eq]
-                rhs_mat[eq, 1] = g.comps[ref.u][ref.rpos, ref.j]
-            end
-            _downset_solve_particular(system.solve_plan, rhs_mat)[:, 1]
-        else
-            R = _SparseRREFAugmented{K}(nunk, 1)
-            rhs = Vector{K}(undef, 1)
-
-            @inbounds for eq in eachindex(system.rows)
-                ref = system.rhs_refs[eq]
-                rhs[1] = g.comps[ref.u][ref.rpos, ref.j]
-                row = SparseRow{K}(copy(system.rows[eq].idx), copy(system.rows[eq].val))
-                status = _sparse_rref_push_augmented!(R, row, rhs)
-                if status === :inconsistent
-                    error("Inconsistent system in injective lift. This indicates a bug or incompatible resolution truncation.")
-                end
-            end
-
-            out = zeros(K, nunk)
-            @inbounds for pos in 1:length(R.rref.pivot_cols)
-                pcol = R.rref.pivot_cols[pos]
-                out[pcol] = R.pivot_rhs[pos][1]
-            end
-            out
-        end
+        rhs = K[g.comps[ref.u][ref.rpos, ref.j] for ref in system.rhs_refs]
+        x = solve_particular(system.solver, rhs)
 
         # Assemble the full coefficient matrix C (zeros where no downset-hom variable exists).
         n_dom = length(dom_bases)
@@ -2092,6 +1805,10 @@ module Resolutions
     end
 
 
+
+    # The identity on a chosen resolution lifts the identity on its module.
+    # Distinct resolutions of the same module may use different coordinates.
+    _identity_lift(dom, cod, f) = dom === cod && f.dom === f.cod && all(isone, f.comps)
 
     """
         lift_injective_chainmap(g, res_dom, res_cod; upto=nothing, check=true)
@@ -2112,8 +1829,9 @@ module Resolutions
         phis[1] o res_dom.iota0 = res_cod.iota0 o g
         phis[k+1] o res_dom.d_mor[k] = res_cod.d_mor[k] o phis[k]   for k = 1..upto
 
-    The lift exists because the `F_k` are injective. The choice is deterministic: linear
-    systems are solved via `Utils.solve_particular` with free variables set to 0.
+    The lift exists because the `F_k` are injective. The identity on a module
+    lifts to the identity when both arguments use the same resolution.
+    Otherwise `FieldLinAlg.solve_particular` sets free variables to zero.
 
     Speed tip: reuse `res_dom` and `res_cod` when lifting many maps between the same modules.
     """
@@ -2138,6 +1856,9 @@ module Resolutions
             @assert L <= Lcod
         end
 
+        if _identity_lift(res_dom, res_cod, g)
+            return PMorphism{K}[id_morphism(res_dom.Emods[i]) for i in 1:L+1]
+        end
         phis = Vector{PMorphism{K}}(undef, L + 1)
 
         # Degree 0: solve phi0 o iota0_dom = iota0_cod o g.
@@ -2146,13 +1867,13 @@ module Resolutions
         structure0 = _cached_downset_hom_structure(Q, dom_bases0, cod_bases0)
 
         rhs0_comps = [res_cod.iota0.comps[u] * g.comps[u] for u in 1:nvertices(Q)]
-        rhs0 = PMorphism{K}(g.dom, res_cod.Emods[1], rhs0_comps)
+        rhs0 = PMorphism(g.dom, res_cod.Emods[1], rhs0_comps)
 
         C0 = _solve_downset_postcompose_coeff(res_dom.iota0, rhs0,
                                             dom_bases0, cod_bases0,
                                             structure0.act_dom, structure0.act_cod;
                                             check = check)
-        phis[1] = _pmorphism_from_downset_coeff(res_dom.Emods[1], res_cod.Emods[1],
+        phis[1] = _summand_morphism(res_dom.Emods[1], res_cod.Emods[1],
                                             structure0.act_dom, structure0.act_cod, C0)
 
         # Higher degrees: solve phi^k o d_dom^{k-1} = d_cod^{k-1} o phi^{k-1}.
@@ -2162,13 +1883,13 @@ module Resolutions
             structure = _cached_downset_hom_structure(Q, dom_bases, cod_bases)
 
             rhs_comps = [res_cod.d_mor[k].comps[u] * phis[k].comps[u] for u in 1:nvertices(Q)]
-            rhs = PMorphism{K}(res_dom.Emods[k], res_cod.Emods[k+1], rhs_comps)
+            rhs = PMorphism(res_dom.Emods[k], res_cod.Emods[k+1], rhs_comps)
 
             Ck = _solve_downset_postcompose_coeff(res_dom.d_mor[k], rhs,
                                                 dom_bases, cod_bases,
                                                 structure.act_dom, structure.act_cod;
                                                 check = check)
-            phis[k+1] = _pmorphism_from_downset_coeff(res_dom.Emods[k+1], res_cod.Emods[k+1],
+            phis[k+1] = _summand_morphism(res_dom.Emods[k+1], res_cod.Emods[k+1],
                                                     structure.act_dom, structure.act_cod, Ck)
         end
 
@@ -2186,49 +1907,28 @@ module Resolutions
     """
     function lift_injective_chainmap(g::PMorphism{K}; maxlen::Int = 3, check::Bool = true) where {K}
         res_dom = injective_resolution(g.dom, ResolutionOptions(maxlen=maxlen))
-        res_cod = injective_resolution(g.cod, ResolutionOptions(maxlen=maxlen))
+        res_cod = g.dom === g.cod ? res_dom : injective_resolution(g.cod, ResolutionOptions(maxlen=maxlen))
         phis = lift_injective_chainmap(g, res_dom, res_cod; upto=maxlen, check=check)
         return (res_dom=res_dom, res_cod=res_cod, phis=phis)
     end
 
-    # Pad a projective resolution with zeros so Ext(M,N; maxdeg=d) always has tmax=d.
-    function _zero_pmodule(Q::AbstractPoset, field::AbstractCoeffField)
-        K = coeff_type(field)
-        edge = Dict{Tuple{Int,Int},Matrix{K}}()
-        for (u,v) in cover_edges(Q)
-            edge[(u,v)] = zeros(K, 0, 0)
-        end
-        return PModule{K}(Q, zeros(Int, nvertices(Q)), edge; field=field)
-    end
-
-    function _pad_projective_resolution!(res::ProjectiveResolution{K}, maxdeg::Int) where {K}
-        L = length(res.Pmods) - 1
-        if L >= maxdeg
-            return
-        end
-
-        Q = res.M.Q
-
-        for a in (L+1):maxdeg
-            # Add P_a = 0 and an empty generator list.
-            push!(res.Pmods, _zero_pmodule(Q, res.M.field))
+    # Only bounded explicit resolutions have a prescribed zero tail. No
+    # further covers or hulls are needed once the remainder vanishes.
+    function _pad_resolution!(res::Union{ProjectiveResolution{K},InjectiveResolution{K}}, maxdeg::Int) where {K}
+        terms = res isa ProjectiveResolution ? res.Pmods : res.Emods
+        while length(res.d_mor) < maxdeg
+            previous = last(terms)
+            term = zero_pmodule(previous.Q; field=res.field)
+            if res isa ProjectiveResolution
+                push!(res.d_mor, zero_morphism(term, previous))
+                push!(res.d_mat, spzeros(K, length(last(res.gens)), 0))
+            else
+                push!(res.d_mor, zero_morphism(previous, term))
+            end
+            push!(terms, term)
             push!(res.gens, Int[])
-
-            # Add the zero differential d_a : P_a -> P_{a-1} as a PMorphism.
-            dom = res.Pmods[a+1]   # P_a
-            cod = res.Pmods[a]     # P_{a-1}
-            comps = [zeros(K, cod.dims[v], dom.dims[v]) for v in 1:nvertices(Q)]
-            push!(res.d_mor, PMorphism{K}(dom, cod, comps))
-
-            # Also pad the matrix-on-generators representation.
-            cod_summands = length(res.gens[a])     # summands of P_{a-1}
-            dom_summands = length(res.gens[a+1])   # summands of P_a (0)
-            push!(res.d_mat, spzeros(K, cod_summands, dom_summands))
         end
-
-        @assert length(res.d_mor) == length(res.Pmods) - 1
-        @assert length(res.d_mat) == length(res.Pmods) - 1
-        return
+        return res
     end
 
 import ...CoreModules: _register_runtime_cache!

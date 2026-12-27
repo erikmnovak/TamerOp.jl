@@ -1,10 +1,15 @@
+"""
+Chain complexes, cochain complexes and their maps over a coefficient field.
+Homology, cohomology and spectral sequence terms use the same subquotient
+operations for coordinates, representatives and induced maps.
+"""
 module ChainComplexes
 
 using LinearAlgebra
 using SparseArrays
 import Base.Threads
 
-using ..CoreModules: AbstractCoeffField, RealField, QQField, PrimeField, FpElem, QQ, coeff_type, field_from_eltype
+using ..CoreModules: _CoefficientObject, _coefficient_property, _check_field, QQ
 using ..Options: FiltrationSpec, ConstructionBudget, ConstructionOptions, DataFileOptions,
                  PipelineOptions, EncodingOptions, ResolutionOptions, InvariantOptions,
                  DerivedFunctorOptions, ModuleOptions, _option_describe
@@ -29,7 +34,6 @@ using ..IndicatorResolutions: ProjectiveCoverResult, InjectiveHullResult,
                               InjectiveGenerators, _indicator_resolution_describe,
                               _indicator_generator_describe
 import ..Modules: component
-using ..FieldLinAlg: SparseRow, _SparseRREFAugmented, _sparse_rref_push_augmented!
 using ..FieldLinAlg
 import ..IndicatorResolutions
 using ..IndicatorResolutions: PresentationStalk, PresentationMap
@@ -324,259 +328,21 @@ dimensions(M::FringeModule, q::Int) = _fringe_dimensions(M, q)
 cohomology_dims(res::CohomologyDimsResult) = _cohomology_dims_payload(res)
 
 # ----------------------------
-# Small, reliable linear solvers
-# ----------------------------
-
-# Solve A * X = B over a field, returning one particular solution with all free vars set to 0.
-# For exact fields: uses RREF and throws if inconsistent.
-# For RealField: uses least-squares and checks residual.
-@inline _field_of(A::AbstractMatrix) = field_from_eltype(eltype(A))
-
-function solve_particular(field::AbstractCoeffField, A::AbstractMatrix, B::AbstractMatrix)
-    A0 = Matrix(A)
-    B0 = Matrix(B)
-    m, n = size(A0)
-    @assert size(B0, 1) == m
-
-    if field isa RealField
-        X = A0 \ B0
-        R = A0 * X - B0
-        maxabs = isempty(R) ? 0.0 : maximum(abs, R)
-        tol = field.atol + field.rtol * (isempty(A0) ? 0.0 : opnorm(A0, 1))
-        maxabs <= tol || error("solve_particular: inconsistent system (residual=$maxabs, tol=$tol)")
-        return X
-    end
-
-    Aug = hcat(A0, B0)
-    R, pivs_all = FieldLinAlg.rref(field, Aug)
-    rhs = size(B0, 2)
-
-    for i in 1:m
-        if all(R[i, 1:n] .== 0)
-            if any(R[i, n+1:n+rhs] .!= 0)
-                error("solve_particular: inconsistent system")
-            end
-        end
-    end
-
-    pivs = Int[]
-    for p in pivs_all
-        p <= n && push!(pivs, p)
-    end
-
-    X = zeros(eltype(A0), n, rhs)
-    for (row, pcol) in enumerate(pivs)
-        X[pcol, :] = R[row, n+1:n+rhs]
-    end
-    return X
-end
-
-# Internal: build transpose(A) as a materialized CSC matrix in O(nnz(A)).
-# We do this explicitly because on newer Julia versions, transpose(::SparseMatrixCSC)
-# may return a lazy Transpose wrapper that does not expose CSC internals (colptr/rowval/nzval).
-function _transpose_csc(A::SparseMatrixCSC{T,Int}) where {T}
-    m, n = size(A)
-
-    colptrA = A.colptr
-    rowvalA = A.rowval
-    nzvalA = A.nzval
-
-    # Count nnz in each row of A (these become column nnz counts in A').
-    rowcounts = zeros(Int, m)
-    @inbounds for j in 1:n
-        for ptr in colptrA[j]:(colptrA[j + 1] - 1)
-            rowcounts[rowvalA[ptr]] += 1
-        end
-    end
-
-    # Build colptr for A' (which has m columns).
-    colptrT = Vector{Int}(undef, m + 1)
-    colptrT[1] = 1
-    @inbounds for i in 1:m
-        colptrT[i + 1] = colptrT[i] + rowcounts[i]
-    end
-
-    nnzT = colptrT[end] - 1
-    rowvalT = Vector{Int}(undef, nnzT)
-    nzvalT = Vector{T}(undef, nnzT)
-
-    # Fill columns of A' by scanning columns of A in increasing order.
-    # This guarantees row indices inside each column of A' are sorted.
-    next = copy(colptrT)
-    @inbounds for j in 1:n
-        for ptr in colptrA[j]:(colptrA[j + 1] - 1)
-            i = rowvalA[ptr]         # row in A = column in A'
-            pos = next[i]
-            rowvalT[pos] = j         # row in A' = column in A
-            nzvalT[pos] = nzvalA[ptr]
-            next[i] = pos + 1
-        end
-    end
-
-    return SparseMatrixCSC{T,Int}(n, m, colptrT, rowvalT, nzvalT)
-end
-
-
-"""
-    solve_particular(A::SparseMatrixCSC{K,Int}, B::AbstractMatrix{K}) -> Union{Matrix{K},Nothing}
-
-Solve `A * X = B` over a field and return a particular solution `X` (free variables set to zero).
-Return `nothing` if the system is inconsistent.
-
-Performance notes:
-- Does not materialize `A` as dense.
-- Iterates rows of `A` via `transpose(A)` (so rows become CSC columns) and streams the resulting
-  sparse equations into a sparse RREF builder (`FieldLinAlg._SparseRREFAugmented`).
-"""
-function solve_particular(A::SparseMatrixCSC{K,Int}, B::AbstractMatrix{K}) where {K}
-    field = _field_of(B)
-    if field isa RealField
-        return solve_particular(field, Matrix(A), B)
-    end
-    m, n = size(A)
-    mB, nrhs = size(B)
-    @assert mB == m
-
-    # Iterate rows of A efficiently: row i of A is column i of A' in CSC format.
-    # Materialize A' explicitly (see _transpose_csc) to avoid Transpose wrappers.
-    At = _transpose_csc(A)
-    colptr = At.colptr
-    rowval = At.rowval
-    nzval = At.nzval
-
-    R = _SparseRREFAugmented{K}(n, nrhs)
-    row = SparseRow{K}()
-    rhs = Vector{K}(undef, nrhs)
-
-    for i in 1:m
-        # Build the i-th equation row in sparse form (sorted indices, no duplicates).
-        lo = colptr[i]
-        hi = colptr[i + 1] - 1
-        nnz_i = hi - lo + 1
-
-        resize!(row.idx, nnz_i)
-        resize!(row.val, nnz_i)
-
-        k = 0
-        @inbounds for ptr in lo:hi
-            a = nzval[ptr]
-            iszero(a) && continue
-            k += 1
-            row.idx[k] = rowval[ptr]   # column index in A
-            row.val[k] = a
-        end
-        resize!(row.idx, k)
-        resize!(row.val, k)
-
-        # Copy RHS row (the elimination routine mutates rhs in-place).
-        @inbounds for j in 1:nrhs
-            rhs[j] = B[i, j]
-        end
-
-        status = _sparse_rref_push_augmented!(R, row, rhs)
-        status === :inconsistent && return nothing
-    end
-
-    # Particular solution: free variables = 0, pivot variables = pivot RHS.
-    X = zeros(K, n, nrhs)
-    @inbounds for pos in 1:length(R.rref.pivot_cols)
-        pcol = R.rref.pivot_cols[pos]
-        rhsrow = R.pivot_rhs[pos]
-        for j in 1:nrhs
-            X[pcol, j] = rhsrow[j]
-        end
-    end
-    return X
-end
-# Extend columns of C (k x r) to an invertible (k x k) matrix by adding standard basis vectors.
-# This uses one elimination pass on transpose(Cbasis) to identify row pivots and then
-# selects complement standard basis vectors from nonpivot rows.
-function extend_to_basis(C::Matrix{K}; field::AbstractCoeffField=field_from_eltype(K)) where {K}
-    _validate_complex_field(K, field)
-    size(C, 1) == 0 && return zeros(K, 0, 0)
-    Cbasis = size(C, 2) == 0 ? C : FieldLinAlg.colspace(field, C)
-    return extend_to_basis_from_basis(Cbasis; field=field)
-end
-
-function extend_to_basis_from_basis(Cbasis::Matrix{K}; field::AbstractCoeffField=field_from_eltype(K)) where {K}
-    return first(_basis_completion_from_basis(Cbasis; field=field))
-end
-
-# Retain the indices of the added unit vectors, in the same ascending order as
-# the completed basis. Multiplying a cycle basis by this complement is exactly
-# column selection; no field arithmetic or new choice of quotient basis is needed.
-function _basis_completion_from_basis(Cbasis::Matrix{K}; field::AbstractCoeffField=field_from_eltype(K)) where {K}
-    _validate_complex_field(K, field)
-    k = size(Cbasis, 1)
-    if k == 0
-        return zeros(K, 0, 0), Int[]
-    end
-    r = size(Cbasis, 2)
-    if r == k
-        return Cbasis, Int[]
-    end
-    if r == 0
-        I = zeros(K, k, k)
-        @inbounds for i in 1:k
-            I[i, i] = one(K)
-        end
-        return I, collect(1:k)
-    end
-
-    # Pivot columns of the transpose identify an invertible row minor.
-    # Retain the numerical field's pivot selection and tolerance policy.
-    rows = Matrix(transpose(Cbasis))
-    _, pivs = field isa RealField ? FieldLinAlg._colspace_with_pivots(field, rows) :
-                                  FieldLinAlg.rref(field, rows; pivots=true)
-    pivot_mask = falses(k)
-    @inbounds for p in pivs
-        1 <= p <= k && (pivot_mask[p] = true)
-    end
-
-    comp_rows = Int[]
-    sizehint!(comp_rows, k - r)
-    @inbounds for i in 1:k
-        !pivot_mask[i] && push!(comp_rows, i)
-    end
-
-    Q = zeros(K, k, length(comp_rows))
-    @inbounds for (j, irow) in enumerate(comp_rows)
-        Q[irow, j] = one(K)
-    end
-    B = hcat(Cbasis, Q)
-    size(B, 2) == k || error("extend_to_basis_from_basis: could not extend to a full basis")
-    return B, comp_rows
-end
-
-@inline function _cohomology_completion_from_basis(Cbasis::Matrix{K}; field::AbstractCoeffField=field_from_eltype(K)) where {K}
-    Bfull, comp_rows = _basis_completion_from_basis(Cbasis; field=field)
-    r = size(Cbasis, 2)
-    Q = @view Bfull[:, (r + 1):end]
-    return Bfull, Matrix{K}(Q), comp_rows
-end
-
-# ----------------------------
 # Cochain complexes
 # ----------------------------
 
-struct CochainComplex{K,A}
+struct CochainComplex{K,A} <: _CoefficientObject{K}
     tmin::Int
     tmax::Int
     dims::Vector{Int}                         # dims[t - tmin + 1] = dim C^t
     d::Vector{SparseMatrixCSC{K, Int}}        # d[idx] : C^t -> C^{t+1}
     labels::Vector{Vector{Int}}               # typed compute labels, per degree
     annotations::Union{Nothing,Vector{Vector{A}}}  # optional heterogeneous boundary metadata
-    field::AbstractCoeffField
-end
 
-function _validate_complex_field(::Type{K}, field::AbstractCoeffField) where {K}
-    coeff_type(field) === K || throw(ArgumentError(
-        "coefficient field has scalar type $(coeff_type(field)); expected $K"))
-    if field isa RealField
-        isfinite(field.atol) && isfinite(field.rtol) && field.atol >= 0 && field.rtol >= 0 ||
-            throw(ArgumentError("real-field tolerances must be finite and nonnegative"))
+    function CochainComplex{K,A}(tmin, tmax, dims, d, labels, annotations) where {K,A}
+        _check_field(K)
+        return new{K,A}(tmin, tmax, dims, d, labels, annotations)
     end
-    return field
 end
 
 # Max cohomological degree stored in a cochain complex.
@@ -590,7 +356,8 @@ function degree_index(C::CochainComplex, t::Int)
 end
 
 """
-    CochainComplex{K}(tmin, tmax, dims, d; labels=nothing, field=field_from_eltype(K))
+    CochainComplex(tmin, tmax, dims, d; labels=nothing)
+    CochainComplex{K}(tmin, tmax, dims, d; labels=nothing)
 
 Construct a bounded cochain complex C with degrees tmin..tmax.
 
@@ -603,16 +370,19 @@ paths keep typed integer labels; heterogeneous user metadata is preserved in
 `annotations` and stays out of hot loops.
 
 If labels is omitted, each degree stores an empty label list.
-The coefficient field, including numerical tolerances, is retained by all
-cohomology and change-of-complex constructions. Its scalar type must be `K`.
+The element type of the differentials determines the coefficient field,
+even when the vector of differentials is empty.
 """
+function CochainComplex(tmin::Int, tmax::Int, dims::Vector{Int},
+                        d::Vector{SparseMatrixCSC{K,Int}}; kwargs...) where {K}
+    return CochainComplex{K}(tmin, tmax, dims, d; kwargs...)
+end
+
 function CochainComplex{K}(tmin::Int,
                            tmax::Int,
                            dims::Vector{Int},
                            d::Vector{SparseMatrixCSC{K,Int}};
-                           labels=nothing,
-                           field::AbstractCoeffField=field_from_eltype(K)) where {K}
-    _validate_complex_field(K, field)
+                           labels=nothing) where {K}
     if tmax < tmin
         error("CochainComplex: require tmax >= tmin.")
     end
@@ -675,16 +445,10 @@ function CochainComplex{K}(tmin::Int,
         end
     end
 
-    return CochainComplex{K,annT}(tmin, tmax, dims, d, labs, anns, field)
+    return CochainComplex{K,annT}(tmin, tmax, dims, d, labs, anns)
 end
 
-@inline function _check_zero_matrix(M::SparseMatrixCSC{K,Int};
-                                    field::AbstractCoeffField=field_from_eltype(K),
-                                    scale::Real=1) where {K}
-    if field isa RealField
-        residual = norm(M)
-        return isfinite(residual) && residual <= field.atol + field.rtol * scale
-    end
+@inline function _check_zero_matrix(M::SparseMatrixCSC)
     # Sparse multiplication can retain explicit zeros after cancellation.
     return all(iszero, nonzeros(M))
 end
@@ -709,11 +473,6 @@ Set `throw=true` to raise an error when validation fails.
 """
 function check_complex(C::CochainComplex{K}; throw::Bool=false) where {K}
     issues = String[]
-    try
-        _validate_complex_field(K, C.field)
-    catch error
-        push!(issues, sprint(showerror, error))
-    end
     expected_len = C.tmax - C.tmin + 1
     length(C.dims) == expected_len || push!(issues,
         "expected dims to have length $(expected_len) for degrees $(C.tmin):$(C.tmax); got $(length(C.dims))")
@@ -746,8 +505,7 @@ function check_complex(C::CochainComplex{K}; throw::Bool=false) where {K}
 
     for i in 1:max(ndiff - 1, 0)
         try
-            _check_zero_matrix(C.d[i + 1] * C.d[i]; field=C.field,
-                               scale=C.field isa RealField ? norm(C.d[i + 1]) * norm(C.d[i]) : 1) || push!(issues,
+            _check_zero_matrix(C.d[i + 1] * C.d[i]) || push!(issues,
                  "expected d^$(C.tmin + i) circ d^$(C.tmin + i - 1) = 0")
         catch
             push!(issues,
@@ -834,65 +592,6 @@ particular components, differentials, or derived constructions.
 """
 @inline complex_summary(C::CochainComplex) = describe(C)
 
-# Exact cycle membership and quotient coordinates use the same selected
-# ambient rows. The remaining rows certify membership independently of the
-# quotient projection, including when the quotient is zero.
-struct _CheckedQuotientCoordPlan{K}
-    rows::Vector{Int}
-    check_rows::Vector{Int}
-    check::Matrix{K}
-    proj::Matrix{K}
-end
-
-"""
-    CohomologyData{K}
-
-Explicit model of a cohomology group `H^t(C)` in cohomological degree `t`.
-
-This object stores:
-- a basis of cocycles `Z^t`,
-- a basis of coboundaries `B^t`,
-- a chosen basis of the quotient `H^t(C) = Z^t / B^t`,
-- explicit ambient representatives of that quotient basis.
-
-For ordinary use, start with `dimensions`, `basis`, `representatives`, and
-`coordinates` rather than inspecting the internal matrices directly.
-Exact complexes defer boundary coordinates and quotient representatives until
-they are requested; dimension queries do not construct them. Numerical fields
-retain the checked boundary solve at construction to preserve their tolerance
-contract. Lazy data support concurrent queries. Returned basis matrices are
-shared cached data and must be treated as read-only.
-"""
-mutable struct CohomologyData{K}
-    _cache_lock::ReentrantLock
-    t::Int
-    dimC::Int
-    dimZ::Int
-    dimB::Int
-    dimH::Int
-    K::Matrix{K}          # cycle basis in C^t
-    B::Matrix{K}          # boundary basis in C^t
-    _Cx::Union{Nothing,Matrix{K}}    # boundary subspace basis in K-coordinates
-    _Q::Union{Nothing,Matrix{K}}      # complement basis in K-coordinates
-    _Bfull::Union{Nothing,Matrix{K}}  # [Cx Q], square dimZ x dimZ, invertible
-    _Hrep::Union{Nothing,Matrix{K}}   # cocycle representatives: K * Q
-    _coord_rows::Union{Nothing,Vector{Int}}
-    _coord_proj::Union{Nothing,Matrix{K}}
-    Kfactor::Base.RefValue{Union{Nothing,FieldLinAlg.FullColumnFactor{K}}}
-    Bfull_factor::Base.RefValue{Union{Nothing,FieldLinAlg.FullColumnFactor{K}}}
-    _checked_coord_plan::Union{Nothing,_CheckedQuotientCoordPlan{K}}
-    field::AbstractCoeffField
-end
-
-struct _CohomologyCoordPlan{K}
-    rows::Vector{Int}
-    proj::Matrix{K}
-end
-
-# Factor slots are also shared by shifted homology/cohomology views. Only their
-# lookup and publication use this lock; factorization and solves run outside it.
-const _FULLCOLUMN_FACTOR_LOCK = ReentrantLock()
-
 struct _DiffSummary{K}
     rank::Int
     ker::Matrix{K}
@@ -906,349 +605,56 @@ const CHAIN_DIFF_SUMMARIES_THREADS_MIN_WORK = Ref(0)
 @inline _eye_mat(::Type{K}, n::Int) where {K} = Matrix{K}(I, n, n)
 @inline _concrete_mat(A::Matrix{K}) where {K} = A
 @inline _concrete_mat(A::AbstractMatrix{K}) where {K} = Matrix{K}(A)
-@inline _use_batched_coordinate_solves(::Type{K}, nsrc::Int, ntgt::Int) where {K} =
-    nsrc > 1 && ntgt > 0 && !(field_from_eltype(K) isa QQField)
-@inline _use_exact_batched_coordinate_solves(::Type{K}, nsrc::Int, ntgt::Int) where {K} =
-    nsrc > 1 && ntgt > 0 && (field_from_eltype(K) isa QQField)
 @inline _use_long_exact_precompute(::Type{K}, X::CochainComplex{K}) where {K} =
-    !(field_from_eltype(K) isa QQField)
-@inline _use_page_workspace(::Type{K}) where {K} = !(field_from_eltype(K) isa QQField)
-@inline _use_precolspace_den(::Type{K}) where {K} = !(field_from_eltype(K) isa QQField)
+    K !== QQ
 
-function _zero_cohomology_data(::Type{K}, t::Int;
-                               field::AbstractCoeffField=field_from_eltype(K)) where {K}
-    _validate_complex_field(K, field)
-    Z0 = _empty_mat(K, 0, 0)
-    return CohomologyData{K}(ReentrantLock(), t, 0, 0, 0, 0, Z0, Z0, Z0, Z0, Z0, Z0, nothing, nothing,
-                             Ref{Union{Nothing,FieldLinAlg.FullColumnFactor{K}}}(nothing),
-                             Ref{Union{Nothing,FieldLinAlg.FullColumnFactor{K}}}(nothing), nothing, field)
-end
-
-@inline _fullcolumn_factor_ref(::Type{K}) where {K} = Ref{Union{Nothing,FieldLinAlg.FullColumnFactor{K}}}(nothing)
-
-@inline function _fullcolumn_factor!(field::AbstractCoeffField, B, ref::Base.RefValue{Union{Nothing,FieldLinAlg.FullColumnFactor{K}}}) where {K}
-    native_prime = field isa PrimeField && field.p > 3 &&
-                   FieldLinAlg._choose_linalg_backend(field, B; op=:solve) != :nemo
-    (field isa QQField || native_prime) || return nothing
-    factor = lock(() -> ref[], _FULLCOLUMN_FACTOR_LOCK)
-    if factor === nothing && size(B, 2) > 0
-        computed = field isa QQField ? FieldLinAlg._factor_fullcolumnQQ(B; backend=:auto) :
-                                      FieldLinAlg._factor_fullcolumn_fp(B)
-        factor = lock(_FULLCOLUMN_FACTOR_LOCK) do
-            ref[] === nothing && (ref[] = computed)
-            ref[]
-        end
-    end
-    return factor
-end
-
-# Quotient coordinates for the same standard-vector complement used by
-# _basis_completion_from_basis, without building or inverting [Cx Q].
-# If I are the pivot columns of R = rref(transpose(Cx)) and J their ordered
-# complement, R[:,I] = I and Cx[J,:] = transpose(R[:,J]) * Cx[I,:].
-# Thus alpha = Cx*beta + E_J*h gives h = alpha[J] - R[:,J]'*alpha[I].
-# Compose this with alpha = inverse_cycle * z[selected ambient rows].
-function _quotient_projection_from_boundary_coordinates(Cx::Matrix{QQ},
-                                                         inverse_cycle::Matrix{QQ})
-    dimZ, dimB = size(Cx)
-    dimB == 0 && return inverse_cycle # Cached factors/projections are read-only.
-    dimB == dimZ && return zeros(QQ, 0, size(inverse_cycle, 2))
-    R, pivot_indices = FieldLinAlg.rref(QQField(), Matrix(transpose(Cx)); pivots=true)
-    pivs = collect(pivot_indices)
-    length(pivs) == dimB || error("quotient coordinates: boundary coordinates must have full column rank")
-    pivot_mask = falses(dimZ)
-    pivot_mask[pivs] .= true
-    complement = findall(!, pivot_mask)
-    projection = inverse_cycle[complement, :]
-    correction = FieldLinAlg._mulQQ(transpose(view(R, :, complement)),
-                                    view(inverse_cycle, pivs, :))
-    @inbounds for i in eachindex(projection, correction)
-        c = correction[i]
-        iszero(c) || (projection[i] -= c)
-    end
-    return projection
-end
-
-function _cohomology_coord_plan(H::CohomologyData{QQ})
-    rows, proj = lock(getfield(H, :_cache_lock)) do
-        (getfield(H, :_coord_rows), getfield(H, :_coord_proj))
-    end
-    if rows !== nothing && proj !== nothing
-        return _CohomologyCoordPlan{QQ}(rows::Vector{Int}, proj::Matrix{QQ})
-    end
-
-    kfac = _fullcolumn_factor!(QQField(), H.K, H.Kfactor)
-    rows_new = copy(kfac.rows)
-    proj_new = _quotient_projection_from_boundary_coordinates(H.Cx, kfac.invB)
-    return lock(getfield(H, :_cache_lock)) do
-        rows = getfield(H, :_coord_rows)
-        proj = getfield(H, :_coord_proj)
-        if rows !== nothing && proj !== nothing
-            return _CohomologyCoordPlan{QQ}(rows::Vector{Int}, proj::Matrix{QQ})
-        end
-        setfield!(H, :_coord_rows, rows_new)
-        setfield!(H, :_coord_proj, proj_new)
-        return _CohomologyCoordPlan{QQ}(rows_new, proj_new)
-    end
-end
-
-@inline function _cohomology_coordinates_from_cocycles(H::CohomologyData{K},
-                                                       z::AbstractMatrix{K}) where {K}
-    return cohomology_coordinates(H, z)
-end
-
-function _cohomology_coordinates_from_cocycles(H::CohomologyData{QQ},
-                                               z::AbstractMatrix{QQ})
-    size(z, 1) == H.dimC || throw(DimensionMismatch(
-        "_cohomology_coordinates_from_cocycles: expected $(H.dimC) rows, got $(size(z, 1))"))
-    H.dimH == 0 && return zeros(QQ, 0, size(z, 2))
-    plan = _cohomology_coord_plan(H)
-    return FieldLinAlg._mulQQ(plan.proj, view(z, plan.rows, :))
-end
-
-@inline function _cohomology_coordinates_vector(H::CohomologyData{K},
-                                                z::AbstractVector{K}) where {K}
-    return vec(cohomology_coordinates(H, reshape(z, :, 1)))
-end
-
-function _cohomology_coordinates_vector(H::CohomologyData{QQ},
-                                        z::AbstractVector{QQ})
-    length(z) == H.dimC || throw(DimensionMismatch(
-        "_cohomology_coordinates_vector: expected length $(H.dimC), got $(length(z))"))
-    H.dimH == 0 && return zeros(QQ, 0)
-    plan = _cohomology_coord_plan(H)
-    return FieldLinAlg._mulQQ(plan.proj, view(z, plan.rows))
-end
-
-function _cohomology_boundary_coordinates(H::CohomologyData{K}) where {K}
-    Cx = lock(() -> getfield(H, :_Cx), getfield(H, :_cache_lock))
-    Cx !== nothing && return Cx::Matrix{K}
-
-    # A differential-derived exact complex already checked B lies in ker(d).
-    # Keep the solve's independent membership check when coordinates are requested.
-    computed = _solve_fullcolumn_cached(H.field, H.K, H.B, H.Kfactor)
-    return lock(getfield(H, :_cache_lock)) do
-        Cx = getfield(H, :_Cx)
-        Cx !== nothing && return Cx::Matrix{K}
-        setfield!(H, :_Cx, computed)
-        return computed::Matrix{K}
-    end
-end
-
-function _ensure_cohomology_reps!(H::CohomologyData{K}) where {K}
-    Bfull, Q, Hrep = lock(getfield(H, :_cache_lock)) do
-        (getfield(H, :_Bfull), getfield(H, :_Q), getfield(H, :_Hrep))
-    end
-    if Bfull !== nothing && Q !== nothing && Hrep !== nothing
-        return Bfull::Matrix{K}, Q::Matrix{K}, Hrep::Matrix{K}
-    end
-
-    dimZ = getfield(H, :dimZ)
-    dimB = getfield(H, :dimB)
-    dimC = getfield(H, :dimC)
-    Kbasis = getfield(H, :K)
-
-    if dimZ == 0
-        Bfull_new = _empty_mat(K, 0, 0)
-        Q_new = _empty_mat(K, 0, 0)
-        Hrep_new = _empty_mat(K, dimC, 0)
-    elseif dimB == 0
-        Bfull_new = _eye_mat(K, dimZ)
-        Q_new = Bfull_new
-        Hrep_new = Kbasis
-    else
-        Bfull_new, Q_new, comp_rows = _cohomology_completion_from_basis(H.Cx; field=H.field)
-        Hrep_new = Kbasis[:, comp_rows]
-    end
-
-    return lock(getfield(H, :_cache_lock)) do
-        Bfull = getfield(H, :_Bfull)
-        Q = getfield(H, :_Q)
-        Hrep = getfield(H, :_Hrep)
-        if Bfull !== nothing && Q !== nothing && Hrep !== nothing
-            return Bfull::Matrix{K}, Q::Matrix{K}, Hrep::Matrix{K}
-        end
-        setfield!(H, :_Bfull, Bfull_new)
-        setfield!(H, :_Q, Q_new)
-        setfield!(H, :_Hrep, Hrep_new)
-        return Bfull_new, Q_new, Hrep_new
-    end
-end
-
-@inline _cohomology_Bfull(H::CohomologyData{K}) where {K} = (_ensure_cohomology_reps!(H)[1]::Matrix{K})
-@inline _cohomology_Q(H::CohomologyData{K}) where {K} = (_ensure_cohomology_reps!(H)[2]::Matrix{K})
-@inline _cohomology_Hrep(H::CohomologyData{K}) where {K} = (_ensure_cohomology_reps!(H)[3]::Matrix{K})
-
-function Base.getproperty(H::CohomologyData{K}, s::Symbol) where {K}
-    if s === :Cx
-        return _cohomology_boundary_coordinates(H)
-    elseif s === :Bfull
-        return _cohomology_Bfull(H)
-    elseif s === :Q
-        return _cohomology_Q(H)
-    elseif s === :Hrep
-        return _cohomology_Hrep(H)
-    end
-    return getfield(H, s)
-end
-
-Base.propertynames(::CohomologyData, private::Bool=false) =
-    private ? (:_cache_lock, :t, :dimC, :dimZ, :dimB, :dimH, :K, :B, :_Cx, :_Q, :_Bfull, :_Hrep, :_coord_rows, :_coord_proj, :Kfactor, :Bfull_factor, :_checked_coord_plan, :field) :
-              (:t, :dimC, :dimZ, :dimB, :dimH, :K, :B, :Cx, :Q, :Bfull, :Hrep, :Kfactor, :Bfull_factor, :field)
-
-function _diff_summary(field::AbstractCoeffField, d::AbstractMatrix{K}) where {K}
-    summary = FieldLinAlg._kernel_image_summary(field, d)
-    return _DiffSummary{K}(summary.rank, _concrete_mat(summary.ker), _concrete_mat(summary.img))
-end
-
-function _diff_summary(field::AbstractCoeffField, d::SparseMatrixCSC{K,Int}) where {K}
+function _diff_summary(d::AbstractMatrix{K}) where {K}
     m, n = size(d)
-    if m == 0
-        return _DiffSummary{K}(0, _eye_mat(K, n), _empty_mat(K, 0, 0))
-    end
-    if n == 0
-        return _DiffSummary{K}(0, _empty_mat(K, 0, 0), _empty_mat(K, m, 0))
-    end
-    if nnz(d) == 0
+    if isempty(d) || (d isa SparseMatrixCSC && nnz(d) == 0)
         return _DiffSummary{K}(0, _eye_mat(K, n), _empty_mat(K, m, 0))
     end
-    summary = FieldLinAlg._kernel_image_summary(field, d)
-    return _DiffSummary{K}(summary.rank, _concrete_mat(summary.ker), _concrete_mat(summary.img))
+    summary = FieldLinAlg._kernel_image_summary(d)
+    return _DiffSummary{K}(summary.rank, summary.ker, summary.img)
 end
 
-@inline function _diff_summaries_threaded(C::CochainComplex,
-                                         indices::UnitRange{Int}=1:length(C.d))
+@inline function _diff_summaries_threaded(maps, indices::UnitRange{Int})
     nd = length(indices)
     nd >= CHAIN_DIFF_SUMMARIES_THREADS_MIN_DIFFS[] || return false
     work = 0
     @inbounds for i in indices
-        d = C.d[i]
+        d = maps[i]
         work += size(d, 1) * size(d, 2)
     end
     return work >= CHAIN_DIFF_SUMMARIES_THREADS_MIN_WORK[]
 end
 
-function _diff_summaries(C::CochainComplex{K},
-                        indices::UnitRange{Int}=1:length(C.d)) where {K}
-    field = C.field
+function _diff_summaries(maps::AbstractVector{<:AbstractMatrix{K}},
+                         indices::UnitRange{Int}; threads::Bool) where {K}
     out = Vector{_DiffSummary{K}}(undef, length(indices))
     first_idx = first(indices)
-    if Threads.nthreads() > 1 && _diff_summaries_threaded(C, indices)
+    if threads && _diff_summaries_threaded(maps, indices)
         Threads.@threads for i in eachindex(out)
-            out[i] = _diff_summary(field, C.d[first_idx + i - 1])
+            out[i] = _diff_summary(maps[first_idx + i - 1])
         end
     else
         for i in eachindex(out)
-            out[i] = _diff_summary(field, C.d[first_idx + i - 1])
+            out[i] = _diff_summary(maps[first_idx + i - 1])
         end
     end
     return out
 end
 
-function _cohomology_data_from_bases(::Type{K},
-                                     t::Int,
-                                     dimCt::Int,
-                                     Zin::AbstractMatrix{K},
-                                     Bin::AbstractMatrix{K};
-                                     lazy_reps::Bool=true,
-                                     cycle_differential::Union{Nothing,AbstractMatrix{K}}=nothing,
-                                     field::AbstractCoeffField=field_from_eltype(K)) where {K}
-    _validate_complex_field(K, field)
-    Z = _concrete_mat(Zin)
-    B = _concrete_mat(Bin)
-    dimZ = size(Z, 2)
-    dimB = size(B, 2)
-    if dimCt == 0
-        return _zero_cohomology_data(K, t; field=field)
-    end
-
-    if dimB == 0
-        Bcoords = _empty_mat(K, dimZ, 0)
-        if lazy_reps
-            return CohomologyData{K}(ReentrantLock(), t, dimCt, dimZ, 0, dimZ, Z, B, Bcoords, nothing, nothing, nothing, nothing, nothing,
-                                     _fullcolumn_factor_ref(K),
-                                     _fullcolumn_factor_ref(K), nothing, field)
-        end
-        Bfull = _eye_mat(K, dimZ)
-        return CohomologyData{K}(ReentrantLock(), t, dimCt, dimZ, 0, dimZ, Z, B, Bcoords, Bfull, Bfull, Z, nothing, nothing,
-                                 _fullcolumn_factor_ref(K),
-                                 _fullcolumn_factor_ref(K), nothing, field)
-    end
-
-    # Differential-derived exact bases satisfy Z = ker(d). Checking d*B = 0
-    # certifies B lies in Z without constructing its coordinates. The bases-only
-    # caller has no such certificate. RealField keeps the original checked
-    # solve, whose residual tolerance need not agree with a check on d*B.
-    cycle_factor = _fullcolumn_factor_ref(K)
-    Cx = if lazy_reps && cycle_differential !== nothing && !(field isa RealField)
-        all(iszero, cycle_differential * B) || error(
-            "cohomology_data: incoming boundaries are not cycles in degree $t")
-        nothing
-    else
-        field isa QQField && (cycle_factor[] = FieldLinAlg._cached_fullcolumn_factorQQ(Z; backend=:auto))
-        _solve_fullcolumn_cached(field, Z, B, cycle_factor)
-    end
-    dimB <= dimZ || error("cohomology_data: boundary dimension exceeds cycle dimension")
-    H = CohomologyData{K}(ReentrantLock(), t, dimCt, dimZ, dimB, dimZ - dimB,
-                          Z, B, Cx, nothing, nothing, nothing, nothing, nothing,
-                          cycle_factor, _fullcolumn_factor_ref(K), nothing, field)
-    lazy_reps || _ensure_cohomology_reps!(H)
-    return H
-end
-
-function _cohomology_data_from_diffs(::Type{K},
-                                     t::Int,
-                                     dimCt::Int,
-                                     d_prev::AbstractMatrix{K},
-                                     d_curr::AbstractMatrix{K};
-                                     lazy_reps::Bool=true,
-                                     field::AbstractCoeffField=field_from_eltype(K)) where {K}
-    _validate_complex_field(K, field)
-    dimCt == 0 && return _zero_cohomology_data(K, t; field=field)
-
-    Z = if size(d_curr, 1) == 0
-        _eye_mat(K, dimCt)
-    else
-        _diff_summary(field, d_curr).ker
-    end
-
-    B = if size(d_prev, 2) == 0
-        _empty_mat(K, dimCt, 0)
-    else
-        _diff_summary(field, d_prev).img
-    end
-
-    return _cohomology_data_from_bases(K, t, dimCt, Z, B; lazy_reps=lazy_reps,
-                                       cycle_differential=d_curr, field=field)
-end
-
-# Compute cohomology data at degree t:
-# Z^t = ker(d^t), B^t = im(d^{t-1}), H^t = Z^t / B^t
-function _cohomology_data(C::CochainComplex{K},
-                          idx::Int,
-                          summaries::Union{Nothing,AbstractVector{_DiffSummary{K}}}=nothing,
-                          summary_first_idx::Int=1) where {K}
-    t = C.tmin + idx - 1
-    dimCt = C.dims[idx]
-
-    if summaries === nothing
-        d_prev = (idx == 1) ? _empty_mat(K, dimCt, 0) : C.d[idx-1]
-        d_curr = (idx > length(C.d)) ? _empty_mat(K, 0, dimCt) : C.d[idx]
-        return _cohomology_data_from_diffs(K, t, dimCt, d_prev, d_curr; lazy_reps=true, field=C.field)
-    end
-
-    Z = idx > length(C.d) ? _eye_mat(K, dimCt) : summaries[idx - summary_first_idx + 1].ker
-    B = idx == 1 ? _empty_mat(K, dimCt, 0) : summaries[idx - summary_first_idx].img
-    d_curr = idx > length(C.d) ? _empty_mat(K, 0, dimCt) : C.d[idx]
-    return _cohomology_data_from_bases(K, t, dimCt, Z, B; lazy_reps=true,
-                                       cycle_differential=d_curr, field=C.field)
-end
+include("chain_complexes/subspaces.jl")
+include("chain_complexes/subquotients.jl")
+include("chain_complexes/quotient_bases.jl")
+include("chain_complexes/graded_quotients.jl")
+include("chain_complexes/induced_maps.jl")
 
 function cohomology_data(C::CochainComplex{K}, t::Int) where {K}
     if t < C.tmin || t > C.tmax
         error("cohomology_data: requested degree $(t) lies outside the cochain-complex range [$(C.tmin), $(C.tmax)]")
     end
-    return _cohomology_data(C, degree_index(C, t))
+    return _group_at(CohomologyData{K}, C.d, C.dims, degree_index(C, t), t)
 end
 
 """
@@ -1275,49 +681,24 @@ function cohomology_data(C::CochainComplex{K};
         throw(ArgumentError("cohomology_data: degrees must lie within $(C.tmin):$(C.tmax)"))
     first_idx = degree_index(C, Int(first(degrees)))
     last_idx = degree_index(C, Int(last(degrees)))
-    out = Vector{CohomologyData{K}}(undef, length(degrees))
-    # Only the incoming neighbor and the requested outgoing differentials can
-    # affect this window. In particular, a halo term's zero outgoing map can
-    # have a large identity kernel that the requested groups never use.
-    summary_indices = max(1, first_idx - 1):min(last_idx, length(C.d))
-    summaries = _diff_summaries(C, summary_indices)
-    summary_first_idx = first(summary_indices)
-    if Threads.nthreads() > 1 && length(out) >= 2
-        Threads.@threads for i in eachindex(out)
-            out[i] = _cohomology_data(C, first_idx + i - 1, summaries, summary_first_idx)
-        end
-    else
-        for i in eachindex(out)
-            out[i] = _cohomology_data(C, first_idx + i - 1, summaries, summary_first_idx)
-        end
-    end
-    return out
+    return _graded_range(CohomologyData{K}, C.d, C.dims, first_idx:last_idx, C.tmin)
 end
 
 """
-    cohomology_dims(C::CochainComplex{K}; backend=:auto, max_primes=4, small_threshold=20_000) -> Vector{Int}
+    cohomology_dims(C::CochainComplex; rank_options...) -> Vector{Int}
 
-Return the cohomology dimensions for all degrees.
-
-Uses:
-    dim H^t = dim C^t - rank(d^{t+1}) - rank(d^t)
-
-Calls FieldLinAlg.rank_dim for fast modular/exact hybrid computation.
+Return the cohomology dimensions in order of degree. In degree t the
+dimension is `dim C^t - rank(d^{t-1}) - rank(d^t)`. Compute the rank of
+each differential once. Keyword arguments pass to `FieldLinAlg.rank`,
+including the backend and the options for rational certification.
 """
-function cohomology_dims(C::CochainComplex{K};
-                         backend::Symbol=:auto,
-                         max_primes::Int=4,
-                         small_threshold::Int=20_000)::Vector{Int} where {K}
+function cohomology_dims(C::CochainComplex; rank_options...)::Vector{Int}
     ndeg = C.tmax - C.tmin + 1
     out = Vector{Int}(undef, ndeg)
-    field = C.field
     ranks = Vector{Int}(undef, max(0, ndeg - 1))
 
     for i in eachindex(ranks)
-        ranks[i] = FieldLinAlg.rank_dim(field, C.d[i];
-                                        backend=backend,
-                                        max_primes=max_primes,
-                                        small_threshold=small_threshold)
+        ranks[i] = FieldLinAlg.rank(C.d[i]; rank_options...)
     end
 
     for i in 1:ndeg
@@ -1416,411 +797,6 @@ This alias is purely a convenience and does not change any grading conventions.
 """
 homology_dims(C::CochainComplex{K}) where {K} = cohomology_dims(C)
 
-
-# Reduce a cocycle z in C^t to coordinates in H^t, using precomputed cohomology data.
-#
-# Important: even when dimH == 0, we MUST still validate that z is a cocycle
-# (i.e. z lies in Z^t = ker(d^t)). Therefore we do NOT early-return on dimH==0
-# without first enforcing z in im(K).
-function cohomology_coordinates(H::CohomologyData{K}, z::AbstractMatrix{K}) where {K}
-    # Allow a 1 times dimC row matrix to be treated as a vector input.
-    if size(z, 1) != H.dimC
-        if size(z, 1) == 1 && size(z, 2) == H.dimC
-            return cohomology_coordinates(H, vec(z))
-        end
-        error("cohomology_coordinates: wrong ambient dimension; got size $(size(z)), expected $(H.dimC) times k")
-    end
-
-    if K === QQ
-        return _checked_quotient_coordinates(H, H.K, H.Kfactor, z)
-    end
-
-    # Enforce cocycle condition and compute Z-coordinates:
-    # z in Z^t  iff  z in im(K), and then z = K * alpha for unique alpha.
-    # This also validates the zero-cycle-space case with the retained field.
-    field = H.field
-    alpha = _solve_fullcolumn_cached(field, H.K, z, H.Kfactor)
-
-    # If H^t = 0, every cocycle represents the zero class, but we already validated z in Z^t.
-    if H.dimH == 0
-        return zeros(K, 0, size(z, 2))
-    end
-
-    # Decompose alpha in the basis Bfull = [boundary-subspace | complement].
-    # The last dimH entries are the cohomology coordinates.
-    gamma = _solve_fullcolumn_cached(field, H.Bfull, alpha, H.Bfull_factor)
-    rB = H.dimB
-    return gamma[rB+1:end, :]                       # dimH times k
-end
-
-# Vector overload: treat a vector cocycle as a single RHS column.
-function cohomology_coordinates(H::CohomologyData{K}, z::AbstractVector{K}) where {K}
-    return cohomology_coordinates(H, reshape(z, :, 1))
-end
-
-"""
-    cohomology_representative(H::CohomologyData{K}, coords::AbstractVector{K})
-
-Given coordinates in H^t (with respect to the basis encoded by `H.Hrep`), return
-a cocycle representative in C^t.
-"""
-function cohomology_representative(H::CohomologyData{K}, coords::AbstractVector{K}) where {K}
-    length(coords) == H.dimH || throw(DimensionMismatch(
-        "cohomology_representative: expected coords of length $(H.dimH), got $(length(coords))"))
-    if H.dimH == 0
-        return zeros(K, H.dimC)
-    end
-    return H.Hrep * coords
-end
-
-"""
-    cohomology_representative(H::CohomologyData{K}, coords::AbstractMatrix{K})
-
-Column-wise version: each column of `coords` is a coordinate vector in H^t.
-Returns a matrix whose columns are cocycle representatives in C^t.
-"""
-function cohomology_representative(H::CohomologyData{K}, coords::AbstractMatrix{K}) where {K}
-    size(coords, 1) == H.dimH || throw(DimensionMismatch(
-        "cohomology_representative: expected coords with $(H.dimH) rows, got $(size(coords, 1))"))
-    if H.dimH == 0
-        return zeros(K, H.dimC, size(coords, 2))
-    end
-    return H.Hrep * coords
-end
-
-
-# Given a linear map f: C^t -> D^t and cohomology data for both sides, compute induced map on H^t.
-function induced_map_on_cohomology(src::CohomologyData{K}, tgt::CohomologyData{K}, f::AbstractMatrix{K}) where {K}
-    src.field == tgt.field || throw(ArgumentError(
-        "induced_map_on_cohomology: source and target coefficient fields must agree"))
-    size(f, 1) == tgt.dimC && size(f, 2) == src.dimC || error(
-        "induced_map_on_cohomology: expected a linear map C^t -> D^t with size ($(tgt.dimC), $(src.dimC)); got $(size(f))",
-    )
-    if src.dimH == 0 || tgt.dimH == 0
-        return zeros(K, tgt.dimH, src.dimH)
-    end
-    if _use_batched_coordinate_solves(K, src.dimH, tgt.dimH) ||
-       _use_exact_batched_coordinate_solves(K, src.dimH, tgt.dimH)
-        Y = Matrix{K}(undef, tgt.dimC, src.dimH)
-        FieldLinAlg._matmul!(Y, f, src.Hrep)
-        return _cohomology_coordinates_from_cocycles(tgt, Y)
-    end
-    M = zeros(K, tgt.dimH, src.dimH)
-    y = Vector{K}(undef, tgt.dimC)
-    for j in 1:src.dimH
-        FieldLinAlg._matmul!(y, f, @view src.Hrep[:, j])
-        M[:, j] = _cohomology_coordinates_vector(tgt, y)
-    end
-    return M
-end
-
-# ----------------------------
-# Homology (chain complexes) for Tor, etc.
-# ----------------------------
-
-"""
-    HomologyData{K}
-
-Explicit model of a homology group `H_s(C)` in homological degree `s`.
-
-This is the homological analogue of `CohomologyData`: it stores cycles,
-boundaries, a chosen quotient basis, and ambient representatives.
-For ordinary use, prefer `dimensions`, `basis`, `representatives`, and
-`coordinates`.
-Lazy representatives support concurrent queries. Returned basis matrices are
-shared cached data and must be treated as read-only.
-"""
-mutable struct HomologyData{K}
-    _cache_lock::ReentrantLock
-    s::Int
-    dimC::Int
-    dimZ::Int
-    dimB::Int
-    dimH::Int
-    Z::Matrix{K}          # cycles in C_s
-    B::Matrix{K}          # boundaries in C_s
-    Cx::Matrix{K}         # boundaries in Z-coordinates
-    _Q::Union{Nothing,Matrix{K}}      # complement in Z-coordinates
-    _Bfull::Union{Nothing,Matrix{K}}
-    _Hrep::Union{Nothing,Matrix{K}}   # cycle representatives in C_s
-    Zfactor::Base.RefValue{Union{Nothing,FieldLinAlg.FullColumnFactor{K}}}
-    Bfull_factor::Base.RefValue{Union{Nothing,FieldLinAlg.FullColumnFactor{K}}}
-    _checked_coord_plan::Union{Nothing,_CheckedQuotientCoordPlan{K}}
-    field::AbstractCoeffField
-end
-
-function _zero_homology_data(::Type{K}, s::Int;
-                             field::AbstractCoeffField=field_from_eltype(K)) where {K}
-    _validate_complex_field(K, field)
-    Z0 = _empty_mat(K, 0, 0)
-    return HomologyData{K}(ReentrantLock(), s, 0, 0, 0, 0, Z0, Z0, Z0, Z0, Z0, Z0,
-                           _fullcolumn_factor_ref(K), _fullcolumn_factor_ref(K), nothing, field)
-end
-
-function _ensure_homology_reps!(H::HomologyData{K}) where {K}
-    Bfull, Q, Hrep = lock(getfield(H, :_cache_lock)) do
-        (getfield(H, :_Bfull), getfield(H, :_Q), getfield(H, :_Hrep))
-    end
-    if Bfull !== nothing && Q !== nothing && Hrep !== nothing
-        return Bfull::Matrix{K}, Q::Matrix{K}, Hrep::Matrix{K}
-    end
-
-    dimZ = getfield(H, :dimZ)
-    dimB = getfield(H, :dimB)
-    dimC = getfield(H, :dimC)
-    Zbasis = getfield(H, :Z)
-
-    if dimZ == 0
-        Bfull_new = _empty_mat(K, 0, 0)
-        Q_new = _empty_mat(K, 0, 0)
-        Hrep_new = _empty_mat(K, dimC, 0)
-    elseif dimB == 0
-        Bfull_new = _eye_mat(K, dimZ)
-        Q_new = Bfull_new
-        Hrep_new = Zbasis
-    else
-        Bfull_new, Q_new, comp_rows = _cohomology_completion_from_basis(getfield(H, :Cx); field=H.field)
-        Hrep_new = Zbasis[:, comp_rows]
-    end
-
-    return lock(getfield(H, :_cache_lock)) do
-        Bfull = getfield(H, :_Bfull)
-        Q = getfield(H, :_Q)
-        Hrep = getfield(H, :_Hrep)
-        if Bfull !== nothing && Q !== nothing && Hrep !== nothing
-            return Bfull::Matrix{K}, Q::Matrix{K}, Hrep::Matrix{K}
-        end
-        setfield!(H, :_Bfull, Bfull_new)
-        setfield!(H, :_Q, Q_new)
-        setfield!(H, :_Hrep, Hrep_new)
-        return Bfull_new, Q_new, Hrep_new
-    end
-end
-
-@inline _homology_Bfull(H::HomologyData{K}) where {K} = (_ensure_homology_reps!(H)[1]::Matrix{K})
-@inline _homology_Q(H::HomologyData{K}) where {K} = (_ensure_homology_reps!(H)[2]::Matrix{K})
-@inline _homology_Hrep(H::HomologyData{K}) where {K} = (_ensure_homology_reps!(H)[3]::Matrix{K})
-
-function Base.getproperty(H::HomologyData{K}, s::Symbol) where {K}
-    if s === :Bfull
-        return _homology_Bfull(H)
-    elseif s === :Q
-        return _homology_Q(H)
-    elseif s === :Hrep
-        return _homology_Hrep(H)
-    end
-    return getfield(H, s)
-end
-
-Base.propertynames(::HomologyData, private::Bool=false) =
-    private ? (:_cache_lock, :s, :dimC, :dimZ, :dimB, :dimH, :Z, :B, :Cx, :_Q, :_Bfull, :_Hrep, :Zfactor, :Bfull_factor, :_checked_coord_plan, :field) :
-              (:s, :dimC, :dimZ, :dimB, :dimH, :Z, :B, :Cx, :Q, :Bfull, :Hrep, :Zfactor, :Bfull_factor, :field)
-
-# Induced map on homology in a fixed degree.
-# src, tgt are HomologyData objects for that degree, and f is the chain map matrix in that degree.
-function induced_map_on_homology(src::HomologyData{K}, tgt::HomologyData{K}, f::AbstractMatrix{K}) where {K}
-    src.field == tgt.field || throw(ArgumentError("homology source and target must use the same coefficient field and tolerances"))
-    size(f, 1) == tgt.dimC && size(f, 2) == src.dimC || error(
-        "induced_map_on_homology: expected a linear map C_s -> D_s with size ($(tgt.dimC), $(src.dimC)); got $(size(f))",
-    )
-    if src.dimH == 0 || tgt.dimH == 0
-        return zeros(K, tgt.dimH, src.dimH)
-    end
-    if _use_batched_coordinate_solves(K, src.dimH, tgt.dimH) ||
-       _use_exact_batched_coordinate_solves(K, src.dimH, tgt.dimH)
-        return homology_coordinates(tgt, FieldLinAlg._matmul(f, src.Hrep))
-    end
-    H = zeros(K, tgt.dimH, src.dimH)
-    for i in 1:src.dimH
-        y = FieldLinAlg._matmul(f, view(src.Hrep, :, i))
-        H[:, i] .= vec(homology_coordinates(tgt, y))
-    end
-    return H
-end
-
-function _homology_data_from_bases(::Type{K},
-                                   s::Int,
-                                   dimCs::Int,
-                                   Zin::AbstractMatrix{K},
-                                   Bin::AbstractMatrix{K};
-                                   lazy_reps::Bool=true,
-                                   field::AbstractCoeffField=field_from_eltype(K)) where {K}
-    Z = _concrete_mat(Zin)
-    B = _concrete_mat(Bin)
-    dimZ = size(Z, 2)
-    dimB = size(B, 2)
-    _validate_complex_field(K, field)
-
-    if dimCs == 0
-        return _zero_homology_data(K, s; field=field)
-    end
-
-    if dimB == 0
-        Bcoords = _empty_mat(K, dimZ, 0)
-        if lazy_reps
-            return HomologyData{K}(ReentrantLock(), s, dimCs, dimZ, 0, dimZ, Z, B, Bcoords, nothing, nothing, nothing,
-                                   _fullcolumn_factor_ref(K),
-                                   _fullcolumn_factor_ref(K), nothing, field)
-        end
-        Bfull = _eye_mat(K, dimZ)
-        return HomologyData{K}(ReentrantLock(), s, dimCs, dimZ, 0, dimZ, Z, B, Bcoords, Bfull, Bfull, Z,
-                               _fullcolumn_factor_ref(K),
-                               _fullcolumn_factor_ref(K), nothing, field)
-    end
-
-    # As in the cohomology path, the coordinate matrix X in Z * X = B already has
-    # full column rank because Z and B are bases and B subseteq span(Z).
-    cycle_factor = _fullcolumn_factor_ref(K)
-    field isa QQField && (cycle_factor[] = FieldLinAlg._cached_fullcolumn_factorQQ(Z; backend=:auto))
-    Cx = _solve_fullcolumn_cached(field, Z, B, cycle_factor)
-    rB = size(Cx, 2)
-    if rB == dimZ
-        Bfull = extend_to_basis_from_basis(Cx; field=field)
-        return HomologyData{K}(ReentrantLock(), s, dimCs, dimZ, rB, 0, Z, B, Cx, _empty_mat(K, dimZ, 0), Bfull, _empty_mat(K, dimCs, 0),
-                               cycle_factor,
-                               _fullcolumn_factor_ref(K), nothing, field)
-    end
-
-    dimH = dimZ - rB
-    if lazy_reps
-        return HomologyData{K}(ReentrantLock(), s, dimCs, dimZ, rB, dimH, Z, B, Cx, nothing, nothing, nothing,
-                               cycle_factor,
-                               _fullcolumn_factor_ref(K), nothing, field)
-    end
-    Bfull, Q, comp_rows = _cohomology_completion_from_basis(Cx; field=field)
-    Hrep = Z[:, comp_rows]
-    return HomologyData{K}(ReentrantLock(), s, dimCs, dimZ, rB, dimH, Z, B, Cx, Q, Bfull, Hrep,
-                           cycle_factor,
-                           _fullcolumn_factor_ref(K), nothing, field)
-end
-
-function _homology_data_from_diffs(::Type{K},
-                                   s::Int,
-                                   dimCs::Int,
-                                   bd_next::AbstractMatrix{K},
-                                   bd_curr::AbstractMatrix{K};
-                                   lazy_reps::Bool=true,
-                                   field::AbstractCoeffField=field_from_eltype(K)) where {K}
-    _validate_complex_field(K, field)
-    dimCs == 0 && return _zero_homology_data(K, s; field=field)
-
-    Z = if size(bd_curr, 1) == 0
-        _eye_mat(K, dimCs)
-    else
-        _diff_summary(field, bd_curr).ker
-    end
-
-    B = if size(bd_next, 2) == 0
-        _empty_mat(K, dimCs, 0)
-    else
-        _diff_summary(field, bd_next).img
-    end
-
-    return _homology_data_from_bases(K, s, dimCs, Z, B; lazy_reps=lazy_reps, field=field)
-end
-
-# Homology at degree s uses:
-# cycles = ker(bd_s : C_s -> C_{s-1})
-# boundaries = im(bd_{s+1} : C_{s+1} -> C_s)
-function homology_data(bd_next::AbstractMatrix{K}, bd_curr::AbstractMatrix{K}, s::Int;
-                       field::AbstractCoeffField=field_from_eltype(K)) where {K}
-    bdN = bd_next
-    bdC = bd_curr
-    dimCs = size(bdC, 2)
-    return _homology_data_from_diffs(K, s, dimCs, bdN, bdC; lazy_reps=true, field=field)
-end
-
-# Reduce a cycle z in C_s to coordinates in H_s, using precomputed homology data.
-#
-# Important: even when dimH == 0, we MUST still validate that z is a cycle
-# (i.e. z lies in Z_s = ker(bd_s)). Therefore we do NOT early-return on dimH==0.
-function homology_coordinates(data::HomologyData{K}, z::AbstractVector{K}) where {K}
-    return homology_coordinates(data, reshape(z, :, 1))
-end
-
-# Convenience overload: allow matrix batches with ambient dimension in rows,
-# and also tolerate a single row-vector input.
-function homology_coordinates(data::HomologyData{K}, z::AbstractMatrix{K}) where {K}
-    if size(z, 1) != data.dimC
-        if size(z, 1) == 1 && size(z, 2) == data.dimC
-            return homology_coordinates(data, reshape(vec(Matrix{K}(z)), :, 1))
-        end
-        error("homology_coordinates: wrong ambient dimension; got size $(size(z)), expected $(data.dimC) x k")
-    end
-
-    if K === QQ
-        return _checked_quotient_coordinates(data, data.Z, data.Zfactor, z)
-    end
-
-    field = data.field
-    z0 = Matrix{K}(z)
-    alpha = _solve_fullcolumn_cached(field, data.Z, z0, data.Zfactor)
-    gamma = _solve_fullcolumn_cached(field, data.Bfull, alpha, data.Bfull_factor)
-    rB = data.dimB
-    return gamma[rB+1:end, :]
-end
-
-# Trusted and checked cohomology queries share their projection. Homology's
-# checked plan owns its projection directly. Both retain the original quotient
-# basis convention without materializing quotient representatives.
-_quotient_coord_projection(H::CohomologyData{QQ}, factor) =
-    _cohomology_coord_plan(H).proj
-
-function _quotient_coord_projection(H::HomologyData{QQ}, factor)
-    return _quotient_projection_from_boundary_coordinates(H.Cx, factor.invB)
-end
-
-function _checked_quotient_coordinates(H, Z::Matrix{QQ}, factor_ref,
-                                       z::AbstractMatrix{QQ})
-    plan = lock(() -> getfield(H, :_checked_coord_plan), getfield(H, :_cache_lock))
-    if plan === nothing
-        factor = _fullcolumn_factor!(QQField(), Z, factor_ref)
-        rows = factor === nothing ? Int[] : factor.rows
-        selected_rows = falses(H.dimC)
-        selected_rows[rows] .= true
-        check_rows = findall(!, selected_rows)
-        # Z[rows,:] is invertible. Thus z belongs to im(Z) exactly when every
-        # other row agrees with Z[check_rows,:] * inv(Z[rows,:]) * z[rows,:].
-        # This certificate retains the part of an arbitrary input outside the
-        # cycle space, independently of whether its quotient class is zero.
-        check = factor === nothing || isempty(check_rows) ?
-            zeros(QQ, length(check_rows), H.dimZ) :
-            FieldLinAlg._mulQQ(view(Z, check_rows, :), factor.invB)
-    else
-        rows, check_rows, check = plan.rows, plan.check_rows, plan.check
-    end
-
-    selected = view(z, rows, :)
-    FieldLinAlg._verify_solveQQ(check, selected, view(z, check_rows, :)) ||
-        error("right-hand side is not in column space of B")
-
-    # An invalid first query must fail before materializing quotient data.
-    if plan === nothing
-        proj = H.dimH == 0 ? zeros(QQ, 0, H.dimZ) : _quotient_coord_projection(H, factor)
-        computed = _CheckedQuotientCoordPlan{QQ}(rows, check_rows, check, proj)
-        plan = lock(getfield(H, :_cache_lock)) do
-            cached = getfield(H, :_checked_coord_plan)
-            cached !== nothing && return cached::_CheckedQuotientCoordPlan{QQ}
-            setfield!(H, :_checked_coord_plan, computed)
-            computed
-        end
-    end
-    return FieldLinAlg._mulQQ(plan.proj, selected)
-end
-
-function homology_representative(H::HomologyData{K}, coords::AbstractVector{K}) where {K}
-    length(coords) == H.dimH || throw(DimensionMismatch(
-        "homology_representative: expected coords of length $(H.dimH), got $(length(coords))"))
-    return H.dimH == 0 ? zeros(K, H.dimC) : H.Hrep * coords
-end
-
-function homology_representative(H::HomologyData{K}, coords::AbstractMatrix{K}) where {K}
-    size(coords, 1) == H.dimH || throw(DimensionMismatch(
-        "homology_representative: expected coords with $(H.dimH) rows, got $(size(coords, 1))"))
-    return H.dimH == 0 ? zeros(K, H.dimC, size(coords, 2)) : H.Hrep * coords
-end
-
-
 # -----------------------------------------------------------------------------
 # Typed accessors for chain-level result objects
 # -----------------------------------------------------------------------------
@@ -1849,8 +825,7 @@ written in the ambient chain/cochain basis.
 For `SubquotientData`, this is a basis of the quotient term written in its
 ambient vector space.
 """
-basis(H::CohomologyData{K}) where {K} = H.Hrep
-basis(H::HomologyData{K}) where {K} = H.Hrep
+basis(H::_GradedQuotient) = _representatives(H.quotient)
 
 """
     representatives(data)
@@ -1861,8 +836,7 @@ the chosen quotient basis.
 This is the preferred public name when the mathematical meaning is "chosen
 representatives of quotient classes".
 """
-representatives(H::CohomologyData{K}) where {K} = basis(H)
-representatives(H::HomologyData{K}) where {K} = basis(H)
+representatives(H::_GradedQuotient) = basis(H)
 
 """
     coordinates(data, x)
@@ -1873,10 +847,7 @@ Inputs are expected to be actual cocycles/cycles/numerator elements for the
 relevant quotient. If they are not, the function throws an error explaining
 which mathematical condition failed.
 """
-coordinates(H::CohomologyData{K}, z::AbstractVector{K}) where {K} = cohomology_coordinates(H, z)
-coordinates(H::CohomologyData{K}, z::AbstractMatrix{K}) where {K} = cohomology_coordinates(H, z)
-coordinates(H::HomologyData{K}, z::AbstractVector{K}) where {K} = homology_coordinates(H, z)
-coordinates(H::HomologyData{K}, z::AbstractMatrix{K}) where {K} = homology_coordinates(H, z)
+coordinates(H::_GradedQuotient{K}, z::AbstractVecOrMat{K}) where {K} = _graded_coordinates(H, z)
 
 """
     describe(data)
@@ -1893,6 +864,13 @@ describe(H::CohomologyData{K}) where {K} =
     (kind=:cohomology, degree=H.t, field=H.field, dimensions=dimensions(H))
 describe(H::HomologyData{K}) where {K} =
     (kind=:homology, degree=H.s, field=H.field, dimensions=dimensions(H))
+dimensions(SQ::SubquotientData) = (ambient=SQ.ambient_dim, numerator=SQ.dimZ, denominator=SQ.dimB, quotient=SQ.dimH)
+basis(SQ::SubquotientData) = _representatives(SQ)
+representatives(SQ::SubquotientData) = basis(SQ)
+coordinates(SQ::SubquotientData{K}, z::AbstractVecOrMat{K}) where {K} = subquotient_coordinates(SQ, z)
+describe(SQ::SubquotientData{K}) where {K} =
+    (kind=:subquotient, field=SQ.field, dimensions=dimensions(SQ))
+
 
 
 
@@ -1939,7 +917,7 @@ function extend_range(C::CochainComplex{K}, tmin::Int, tmax::Int) where {K}
         push!(d_new, _diff_at(C, t))
     end
     labels_new = [ Vector{Int}(_labels_at(C, t)) for t in tmin:tmax ]
-    return CochainComplex{K}(tmin, tmax, dims_new, d_new; labels=labels_new, field=C.field)
+    return CochainComplex{K}(tmin, tmax, dims_new, d_new; labels=labels_new)
 end
 
 """
@@ -1966,7 +944,7 @@ function shift(C::CochainComplex{K}, k::Int) where {K}
         push!(d, dt)
     end
     labels = [ Vector{Int}(_labels_at(C, t+k)) for t in tmin:tmax ]
-    return CochainComplex{K}(tmin, tmax, dims, d; labels=labels, field=C.field)
+    return CochainComplex{K}(tmin, tmax, dims, d; labels=labels)
 end
 
 """
@@ -1975,7 +953,7 @@ A cochain map f : C -> D, stored on a chosen degree interval f.tmin..f.tmax.
 For degrees outside this interval, `f` is treated as the zero map.
 This makes mapping cones and triangles robust under differing degree ranges.
 """
-struct CochainMap{K}
+struct CochainMap{K} <: _CoefficientObject{K}
     C::CochainComplex{K}
     D::CochainComplex{K}
     tmin::Int
@@ -1991,17 +969,11 @@ function _map_at(f::CochainMap{K}, t::Int) where {K}
 end
 
 function is_cochain_map(f::CochainMap{K})::Bool where {K}
-    f.C.field == f.D.field || return false
     for t in f.tmin:f.tmax
         # Compare as sparse, do not densify:
         lhs = _diff_at(f.D, t) * _map_at(f, t)
         rhs = _map_at(f, t + 1) * _diff_at(f.C, t)
-        diff = lhs - rhs
-        dropzeros!(diff)
-        scale = f.C.field isa RealField ? max(norm(lhs), norm(rhs)) : 1
-        if !_check_zero_matrix(diff; field=f.C.field, scale=scale)
-            return false
-        end
+        lhs == rhs || return false
     end
     return true
 end
@@ -2020,8 +992,6 @@ function CochainMap(C::CochainComplex{K},
                     tmin::Union{Nothing,Int}=nothing,
                     tmax::Union{Nothing,Int}=nothing,
                     check::Bool=true) where {K}
-    C.field == D.field || throw(ArgumentError(
-        "CochainMap: source and target coefficient fields must agree"))
     tmin2 = tmin === nothing ? min(C.tmin, D.tmin) : tmin
     tmax2 = tmax === nothing ? max(C.tmax, D.tmax) : tmax
     if length(maps) != tmax2 - tmin2 + 1
@@ -2094,8 +1064,6 @@ tmin = min(D.tmin, C.tmin - 1), tmax = max(D.tmax, C.tmax - 1).
 """
 function mapping_cone(f::CochainMap{K}) where {K}
     C, D = f.C, f.D
-    C.field == D.field || throw(ArgumentError(
-        "mapping_cone: source and target coefficient fields must agree"))
     tmin = min(D.tmin, C.tmin - 1)
     tmax = max(D.tmax, C.tmax - 1)
 
@@ -2128,10 +1096,10 @@ function mapping_cone(f::CochainMap{K}) where {K}
         push!(d, d_cone_t)
     end
 
-    return CochainComplex{K}(tmin, tmax, dims, d; labels=labels, field=C.field)
+    return CochainComplex{K}(tmin, tmax, dims, d; labels=labels)
 end
 
-struct DistinguishedTriangle{K}
+struct DistinguishedTriangle{K} <: _CoefficientObject{K}
     C::CochainComplex{K}
     D::CochainComplex{K}
     cone::CochainComplex{K}
@@ -2192,7 +1160,7 @@ and the induced maps `f`, `i`, `p`, and `delta`.
 Use `long_exact_sequence(...; output=:dims)` for a cheap summary and request
 `output=:maps` or `output=:full` only when those heavier objects are needed.
 """
-struct LongExactSequence{K}
+struct LongExactSequence{K} <: _CoefficientObject{K}
     triangle::DistinguishedTriangle{K}
     tmin::Int
     tmax::Int
@@ -2221,7 +1189,7 @@ function _long_exact_sequence_full(tri::DistinguishedTriangle{K}) where {K}
                 if X.tmin <= t <= X.tmax
                     out[idx] = local_data[t - X.tmin + 1]
                 else
-                    out[idx] = _zero_cohomology_data(K, t; field=X.field)
+                    out[idx] = _zero_cohomology_data(K, t)
                 end
             end
         else
@@ -2230,7 +1198,7 @@ function _long_exact_sequence_full(tri::DistinguishedTriangle{K}) where {K}
                 if X.tmin <= t <= X.tmax
                     out[idx] = cohomology_data(X, t)
                 else
-                    out[idx] = _zero_cohomology_data(K, t; field=X.field)
+                    out[idx] = _zero_cohomology_data(K, t)
                 end
             end
         end
@@ -2243,19 +1211,9 @@ function _long_exact_sequence_full(tri::DistinguishedTriangle{K}) where {K}
     HCshift = Vector{CohomologyData{K}}(undef, ndeg)
     for (k, t) in enumerate(tmin:tmax)
         if t + 1 <= tmax
-            Hn = HC[k + 1]
-            # Changing the degree does not require materializing quotient
-            # coordinates. Copy the published cache state as one locked snapshot.
-            HCshift[k] = lock(getfield(Hn, :_cache_lock)) do
-                CohomologyData{K}(ReentrantLock(), t,
-                    Hn.dimC, Hn.dimZ, Hn.dimB, Hn.dimH, Hn.K, Hn.B,
-                    getfield(Hn, :_Cx), getfield(Hn, :_Q),
-                    getfield(Hn, :_Bfull), getfield(Hn, :_Hrep),
-                    getfield(Hn, :_coord_rows), getfield(Hn, :_coord_proj),
-                    Hn.Kfactor, Hn.Bfull_factor, getfield(Hn, :_checked_coord_plan), Hn.field)
-            end
+            HCshift[k] = CohomologyData(t, HC[k + 1].quotient)
         else
-            HCshift[k] = _zero_cohomology_data(K, t; field=C.field)
+            HCshift[k] = _zero_cohomology_data(K, t)
         end
     end
 
@@ -2458,10 +1416,10 @@ Storage convention:
 - `dv[aidx,bidx]` is the matrix for dv^{a,b} (or a correctly-sized zero matrix at the boundary).
 - `dh[aidx,bidx]` is the matrix for dh^{a,b} (or a correctly-sized zero matrix at the boundary).
 
-Pass `field=...` to preserve a numerical field's tolerances. The same field is
+The same coefficient field is
 used in total cohomology, spectral pages, quotient coordinates, and validation.
 """
-struct DoubleComplex{K}
+struct DoubleComplex{K} <: _CoefficientObject{K}
     amin::Int
     amax::Int
     bmin::Int
@@ -2469,21 +1427,18 @@ struct DoubleComplex{K}
     dims::Matrix{Int}
     dv::Array{SparseMatrixCSC{K,Int},2}
     dh::Array{SparseMatrixCSC{K,Int},2}
-    field::AbstractCoeffField
 
     function DoubleComplex{K}(amin::Int, amax::Int, bmin::Int, bmax::Int,
-                               dims, dv, dh;
-                               field::AbstractCoeffField=field_from_eltype(K)) where {K}
-        return new{K}(amin, amax, bmin, bmax, dims, dv, dh,
-                      _validate_complex_field(K, field))
+                               dims, dv, dh) where {K}
+        _check_field(K)
+        return new{K}(amin, amax, bmin, bmax, dims, dv, dh)
     end
 end
 
 function DoubleComplex(amin::Int, amax::Int, bmin::Int, bmax::Int,
                        dims, dv::Array{SparseMatrixCSC{K,Int},2},
-                       dh::Array{SparseMatrixCSC{K,Int},2};
-                       field::AbstractCoeffField=field_from_eltype(K)) where {K}
-    return DoubleComplex{K}(amin, amax, bmin, bmax, dims, dv, dh; field=field)
+                       dh::Array{SparseMatrixCSC{K,Int},2}) where {K}
+    return DoubleComplex{K}(amin, amax, bmin, bmax, dims, dv, dh)
 end
 
 """
@@ -2531,8 +1486,7 @@ function check_bicomplex(DC::DoubleComplex{K}; throw::Bool=false) where {K}
         b = DC.bmin + bi - 1
         if bi < nb
             try
-                _check_zero_matrix(DC.dv[ai, bi + 1] * DC.dv[ai, bi]; field=DC.field,
-                    scale=DC.field isa RealField ? norm(DC.dv[ai, bi + 1]) * norm(DC.dv[ai, bi]) : 1) || push!(issues,
+                _check_zero_matrix(DC.dv[ai, bi + 1] * DC.dv[ai, bi]) || push!(issues,
                     "expected d_v^($(a),$(b + 1)) circ d_v^($(a),$(b)) = 0")
             catch
                 push!(issues, "could not form d_v^($(a),$(b + 1)) circ d_v^($(a),$(b)) because the block sizes are incompatible")
@@ -2540,8 +1494,7 @@ function check_bicomplex(DC::DoubleComplex{K}; throw::Bool=false) where {K}
         end
         if ai < na
             try
-                _check_zero_matrix(DC.dh[ai + 1, bi] * DC.dh[ai, bi]; field=DC.field,
-                    scale=DC.field isa RealField ? norm(DC.dh[ai + 1, bi]) * norm(DC.dh[ai, bi]) : 1) || push!(issues,
+                _check_zero_matrix(DC.dh[ai + 1, bi] * DC.dh[ai, bi]) || push!(issues,
                     "expected d_h^($(a + 1),$(b)) circ d_h^($(a),$(b)) = 0")
             catch
                 push!(issues, "could not form d_h^($(a + 1),$(b)) circ d_h^($(a),$(b)) because the block sizes are incompatible")
@@ -2550,10 +1503,7 @@ function check_bicomplex(DC::DoubleComplex{K}; throw::Bool=false) where {K}
         if ai < na && bi < nb
             try
                 mixed = DC.dv[ai + 1, bi] * DC.dh[ai, bi] + DC.dh[ai, bi + 1] * DC.dv[ai, bi]
-                _check_zero_matrix(mixed; field=DC.field,
-                    scale=DC.field isa RealField ?
-                        norm(DC.dv[ai + 1, bi]) * norm(DC.dh[ai, bi]) +
-                        norm(DC.dh[ai, bi + 1]) * norm(DC.dv[ai, bi]) : 1) || push!(issues,
+                _check_zero_matrix(mixed) || push!(issues,
                     "expected d_v d_h + d_h d_v = 0 at bidegree ($(a),$(b))")
             catch
                 push!(issues, "could not form d_v d_h + d_h d_v at bidegree ($(a),$(b)) because the block sizes are incompatible")
@@ -2638,7 +1588,6 @@ object.
 
 """
     filtered_cochain_complex(::Type{K};
-        field=field_from_eltype(K),
         first=:vertical,
         pieces,
         d0=Dict(),
@@ -2664,7 +1613,6 @@ This constructor is the canonical user-facing path when the spectral input is
 known in filtration/degree coordinates rather than raw bicomplex indices.
 """
 function filtered_cochain_complex(::Type{K};
-                                  field::AbstractCoeffField=field_from_eltype(K),
                                   first::Symbol=:vertical,
                                   pieces,
                                   d0=Dict{Tuple{Int,Int},SparseMatrixCSC{K,Int}}(),
@@ -2743,7 +1691,7 @@ function filtered_cochain_complex(::Type{K};
         end
     end
 
-    DC = DoubleComplex{K}(amin, amax, bmin, bmax, dims, dv, dh; field=field)
+    DC = DoubleComplex{K}(amin, amax, bmin, bmax, dims, dv, dh)
     check && check_bicomplex(DC; throw=true)
     return DC
 end
@@ -2851,221 +1799,6 @@ end
 # Spectral sequences from double complexes
 # -----------------------------------------------------------------------------
 
-# NOTE: Everything in this section is intended to be ASCII-only and uses exact
-# field linear algebra (FieldLinAlg.jl) throughout.
-
-# -----------------------------------------------------------------------------
-# Linear algebra helper: explicit subquotients (for E_r terms)
-# -----------------------------------------------------------------------------
-
-"""
-    SubquotientData{K}
-
-Explicit subquotient space `Z / B` inside a fixed ambient vector space `V`.
-
-The ambient space is identified with `K^N` for `N = ambient_dim`, and the data
-is stored using explicit bases:
-
-  * numerator basis `Zbasis` (matrix with columns spanning Z)
-  * denominator basis `Bbasis` (matrix with columns spanning B, with B subset Z)
-  * a chosen complement basis, giving representatives of a basis of `Z/B`
-
-In the spectral-sequence API, each term `E_r^{p,q}` is represented by a
-`SubquotientData`, with public bidegree notation `(p,q)`.
-
-For ordinary use, prefer `dimensions`, `basis`, `representatives`, and
-`coordinates` instead of reading these fields directly.
-"""
-struct SubquotientData{K}
-    ambient_dim::Int
-    dimZ::Int
-    dimB::Int
-    dimH::Int
-
-    Zbasis::Matrix{K}   # ambient_dim x dimZ
-    Bbasis::Matrix{K}   # ambient_dim x dimB
-
-    Bcoords::Matrix{K}  # dimZ x dimB
-    Bfull::Matrix{K}    # dimZ x dimZ (invertible extension of Bcoords)
-    Hcoords::Matrix{K}  # dimZ x dimH
-    Hrep::Matrix{K}     # ambient_dim x dimH
-    Zsolve_rows::UnitRange{Int}
-    Zsolve_basis::Matrix{K}
-    Zsolve_factor::Base.RefValue{Union{Nothing,FieldLinAlg.FullColumnFactor{K}}}
-    Bfull_factor::Base.RefValue{Union{Nothing,FieldLinAlg.FullColumnFactor{K}}}
-    field::AbstractCoeffField
-end
-
-"""
-    subquotient_data(Zbasis, Bgens; field=field_from_eltype(eltype(Zbasis))) -> SubquotientData{K}
-
-Build explicit data for a subquotient `Z/B`.
-
-Inputs:
-  * `Zbasis`: ambient_dim x dimZ, columns form a basis of Z.
-  * `Bgens`:  ambient_dim x m, columns generate B, with B subset span(Zbasis).
-
-All arithmetic is exact for exact fields. The supplied field, including
-numerical tolerances, is retained for later representative/coordinate queries.
-"""
-@inline function _solve_fullcolumn_cached(field::AbstractCoeffField, B, Y; check_rhs::Bool=true)
-    if field isa QQField
-        return FieldLinAlg._solve_fullcolumnQQ(B, Y; check_rhs=check_rhs, cache=true)
-    end
-    return FieldLinAlg.solve_fullcolumn(field, B, Y; check_rhs=check_rhs)
-end
-
-@inline function _solve_fullcolumn_cached(field::QQField, B, Y, factor::FieldLinAlg.FullColumnFactor{QQ}; check_rhs::Bool=true)
-    return FieldLinAlg._solve_fullcolumn_factorQQ(B, factor, Y; check_rhs=check_rhs, backend=:auto)
-end
-
-@inline function _solve_fullcolumn_cached(field::PrimeField, B::AbstractMatrix{FpElem{p}}, Y,
-                                          factor::FieldLinAlg.FullColumnFactor{FpElem{p}};
-                                          check_rhs::Bool=true) where {p}
-    return FieldLinAlg._solve_fullcolumn_factor_fp(B, factor, Y; check_rhs=check_rhs)
-end
-
-@inline function _solve_fullcolumn_cached(field::AbstractCoeffField,
-                                          B, Y,
-                                          factor_ref::Base.RefValue{Union{Nothing,FieldLinAlg.FullColumnFactor{K}}};
-                                          check_rhs::Bool=true) where {K}
-    factor = _fullcolumn_factor!(field, B, factor_ref)
-    return factor === nothing ?
-        _solve_fullcolumn_cached(field, B, Y; check_rhs=check_rhs) :
-        _solve_fullcolumn_cached(field, B, Y, factor; check_rhs=check_rhs)
-end
-
-function _subquotient_data_from_coords(Zbasis::AbstractMatrix{K},
-                                       Bcoords_in_Z::AbstractMatrix{K};
-                                       Zsolve_rows::UnitRange{Int}=1:size(Zbasis, 1),
-                                       Zsolve_basis::AbstractMatrix{K}=Zbasis,
-                                       field::AbstractCoeffField=field_from_eltype(K)) where {K}
-    _validate_complex_field(K, field)
-    Zmat = _concrete_mat(Zbasis)
-    ambient_dim = size(Zmat, 1)
-    dimZ = size(Zmat, 2)
-    Zsolve = _concrete_mat(Zsolve_basis)
-
-    if dimZ == 0
-        Z0 = _empty_mat(K, ambient_dim, 0)
-        return SubquotientData{K}(ambient_dim, 0, 0, 0,
-                                  Z0, Z0, zeros(K, 0, 0), zeros(K, 0, 0),
-                                  zeros(K, 0, 0), Z0, Zsolve_rows, Zsolve,
-                                  _fullcolumn_factor_ref(K), _fullcolumn_factor_ref(K), field)
-    end
-
-    if size(Bcoords_in_Z, 2) == 0
-        Bcoords = _empty_mat(K, dimZ, 0)
-    else
-        Bcoords = FieldLinAlg.colspace(field, _concrete_mat(Bcoords_in_Z))
-    end
-    dimB = size(Bcoords, 2)
-    Bbasis = Zmat * Bcoords
-
-    Bfull, Hcoords, comp_rows = _cohomology_completion_from_basis(Bcoords; field=field)
-    Hrep = Zmat[:, comp_rows]
-    dimH = size(Hcoords, 2)
-
-    return SubquotientData{K}(ambient_dim, dimZ, dimB, dimH,
-                              Zmat, Bbasis, Bcoords, Bfull, Hcoords, Hrep,
-                              Zsolve_rows, Zsolve,
-                              _fullcolumn_factor_ref(K),
-                              _fullcolumn_factor_ref(K), field)
-end
-
-function subquotient_data(Zbasis::AbstractMatrix{K}, Bgens::AbstractMatrix{K};
-                         field::AbstractCoeffField=field_from_eltype(K)) where {K}
-    size(Bgens, 1) == size(Zbasis, 1) || error(
-        "subquotient_data: expected numerator and denominator generators in the same ambient dimension; got $(size(Zbasis, 1)) and $(size(Bgens, 1))",
-    )
-    _validate_complex_field(K, field)
-    Zmat = _concrete_mat(Zbasis)
-    dimZ = size(Zmat, 2)
-    Bcoords = if size(Bgens, 2) == 0
-        _empty_mat(K, dimZ, 0)
-    else
-        try
-            _solve_fullcolumn_cached(field, Zmat, Bgens)
-        catch err
-            error("subquotient_data: expected denominator generators to lie in the span of the numerator basis")
-        end
-    end
-    return _subquotient_data_from_coords(Zmat, Bcoords; Zsolve_rows=1:size(Zmat, 1), Zsolve_basis=Zmat, field=field)
-end
-
-function _subquotient_coordinates_rows(SQ::SubquotientData{K}, zrows::AbstractMatrix{K}) where {K}
-    size(zrows, 1) == size(SQ.Zsolve_basis, 1) ||
-        error("subquotient_coordinates: restricted dimension mismatch")
-    field = SQ.field
-    alpha = _solve_fullcolumn_cached(field, SQ.Zsolve_basis, Matrix{K}(zrows), SQ.Zsolve_factor)
-    gamma = _solve_fullcolumn_cached(field, SQ.Bfull, alpha, SQ.Bfull_factor)
-    return gamma[(SQ.dimB+1):SQ.dimZ, :]
-end
-
-"""
-    subquotient_coordinates(SQ, z) -> Matrix{K}
-
-Given `SQ = Z/B` and column vector(s) `z` in Z, return coordinates in the
-chosen basis of `Z/B`.
-"""
-function subquotient_coordinates(SQ::SubquotientData{K}, z::Matrix{K}) where {K}
-    if size(z, 1) != SQ.ambient_dim
-        error("subquotient_coordinates: ambient dimension mismatch")
-    end
-    rows = SQ.Zsolve_rows
-    if !all(iszero, @view z[1:first(rows)-1, :]) ||
-       !all(iszero, @view z[last(rows)+1:SQ.ambient_dim, :])
-        # Restricted-row elimination is valid only on the supported subspace;
-        # it must not project an arbitrary ambient vector onto that subspace.
-        # Fall back to full membership validation, retaining numerical field
-        # tolerances when the omitted entries are small roundoff errors.
-        alpha = _solve_fullcolumn_cached(SQ.field, SQ.Zbasis, z)
-        gamma = _solve_fullcolumn_cached(SQ.field, SQ.Bfull, alpha, SQ.Bfull_factor)
-        return gamma[(SQ.dimB+1):SQ.dimZ, :]
-    end
-    return _subquotient_coordinates_rows(SQ, @view(z[SQ.Zsolve_rows, :]))
-end
-
-subquotient_coordinates(SQ::SubquotientData{K}, z::Vector{K}) where {K} =
-    subquotient_coordinates(SQ, reshape(z, :, 1))
-
-function subquotient_representative(SQ::SubquotientData{K}, coords::AbstractVector{K}) where {K}
-    length(coords) == SQ.dimH || throw(DimensionMismatch(
-        "subquotient_representative: expected coords of length $(SQ.dimH), got $(length(coords))"))
-    return SQ.dimH == 0 ? zeros(K, SQ.ambient_dim) : SQ.Hrep * coords
-end
-
-function subquotient_representative(SQ::SubquotientData{K}, coords::AbstractMatrix{K}) where {K}
-    size(coords, 1) == SQ.dimH || throw(DimensionMismatch(
-        "subquotient_representative: expected coords with $(SQ.dimH) rows, got $(size(coords, 1))"))
-    return SQ.dimH == 0 ? zeros(K, SQ.ambient_dim, size(coords, 2)) : SQ.Hrep * coords
-end
-
-dimensions(SQ::SubquotientData) = (ambient=SQ.ambient_dim, numerator=SQ.dimZ, denominator=SQ.dimB, quotient=SQ.dimH)
-basis(SQ::SubquotientData{K}) where {K} = SQ.Hrep
-representatives(SQ::SubquotientData{K}) where {K} = basis(SQ)
-coordinates(SQ::SubquotientData{K}, z::AbstractVector{K}) where {K} = subquotient_coordinates(SQ, z)
-coordinates(SQ::SubquotientData{K}, z::AbstractMatrix{K}) where {K} = subquotient_coordinates(SQ, z)
-describe(SQ::SubquotientData{K}) where {K} =
-    (kind=:subquotient, field=SQ.field, dimensions=dimensions(SQ))
-
-function _subquotient_pushforward_coords(src::SubquotientData{K},
-                                         tgt::SubquotientData{K},
-                                         f::AbstractMatrix{K}) where {K}
-    if src.dimH == 0 || tgt.dimH == 0
-        return zeros(K, tgt.dimH, src.dimH)
-    end
-    src_rows = src.Zsolve_rows
-    tgt_rows = tgt.Zsolve_rows
-    src_block = @view src.Hrep[src_rows, :]
-    rhs_full = (@view f[:, src_rows]) * src_block
-    return _subquotient_coordinates_rows(tgt, @view(rhs_full[tgt_rows, :]))
-end
-
-# -----------------------------------------------------------------------------
-# Internal cached page and splitting types
-# -----------------------------------------------------------------------------
-
 struct SSPageData{K}
     r::Int
     dims::Matrix{Int}
@@ -3079,29 +1812,8 @@ struct SSSplitData{K}
     ranges::Dict{Tuple{Int,Int},UnitRange{Int}}
 end
 
-mutable struct _SSPageWorkspace{K}
-    den_buf::Matrix{K}
-end
-
-_SSPageWorkspace(::Type{K}) where {K} = _SSPageWorkspace{K}(_empty_mat(K, 0, 0))
-
-function _ss_den_buf!(ws::_SSPageWorkspace{K},
-                      B::AbstractMatrix{K},
-                      Zint::AbstractMatrix{K}) where {K}
-    m = size(B, 1)
-    nb = size(B, 2)
-    nz = size(Zint, 2)
-    n = nb + nz
-    if size(ws.den_buf, 1) != m || size(ws.den_buf, 2) != n
-        ws.den_buf = Matrix{K}(undef, m, n)
-    end
-    if nb > 0
-        @views ws.den_buf[1:m, 1:nb] .= B
-    end
-    if nz > 0
-        @views ws.den_buf[1:m, nb+1:n] .= Zint
-    end
-    return ws.den_buf
+mutable struct _LazyValue{T}
+    value::Union{Nothing,T}
 end
 
 """
@@ -3129,19 +1841,7 @@ Implementation note:
 the stored bicomplex axes are still indexed internally in matrix order, but the
 public-facing accessors use spectral notation `(p,q)`.
 """
-mutable struct _LazyValue{T}
-    value::Union{Nothing,T}
-end
-
-const _QQEliminationSummary = Union{
-    FieldLinAlg.DenseQQEliminationSummary,
-    FieldLinAlg.SparseQQEliminationSummary,
-}
-
-@inline _ss_filtimg_summary_cache(tlen::Int) =
-    [Dict{NTuple{6,Int},_QQEliminationSummary}() for _ in 1:tlen]
-
-struct SpectralSequence{K}
+struct SpectralSequence{K} <: _CoefficientObject{K}
     DC::DoubleComplex{K}
     first::Symbol
 
@@ -3158,12 +1858,8 @@ struct SpectralSequence{K}
     pmax::Int
     rmax_possible::Int
 
-    blocks::Vector{Vector{NTuple{4,Int}}}
     fp_ranges::Matrix{UnitRange{Int}}
-    filt_img_dims::Matrix{Int}
-    filt_img::_LazyValue{Array{Matrix{K},2}}
-    filt_img_cols::Vector{_LazyValue{Vector{Matrix{K}}}}
-    filt_img_summary_cache::Vector{Dict{NTuple{6,Int},_QQEliminationSummary}}
+    filt_img::Matrix{Matrix{K}}
     Einf_spaces::_LazyValue{Array{SubquotientData{K},2}}
 
     page_cache::Dict{Int,SSPageData{K}}
@@ -3189,13 +1885,16 @@ Base.IndexStyle(::Type{<:SpectralPage}) = IndexCartesian()
 Base.size(P::SpectralPage) = size(P.dims)
 Base.getindex(P::SpectralPage, i::Int, j::Int) = P.dims[i,j]
 
-function Base.getindex(P::SpectralPage, ab::Tuple{Int,Int})
-    ss = P.ss
+# Tuples name bidegrees, including when either axis starts below zero.
+function _ss_index(ss, ab)
     a, b = ab
-    if a < ss.DC.amin || a > ss.DC.amax || b < ss.DC.bmin || b > ss.DC.bmax
-        return 0
-    end
-    return P.dims[a - ss.DC.amin + 1, b - ss.DC.bmin + 1]
+    a in a_range(ss.DC) && b in b_range(ss.DC) || return nothing
+    return CartesianIndex(a - ss.DC.amin + 1, b - ss.DC.bmin + 1)
+end
+
+function Base.getindex(P::SpectralPage, ab::Tuple{Int,Int})
+    index = _ss_index(P.ss, ab)
+    return index === nothing ? 0 : P.dims[index]
 end
 
 """
@@ -3216,40 +1915,13 @@ struct SpectralTermsPage{K} <: AbstractMatrix{SubquotientData{K}}
     terms::Matrix{SubquotientData{K}}
 end
 
-const _spectral_exact_diff_mode = Ref{Symbol}(:coords)
-const _spectral_exact_filtimg_cache_mode = Ref{Symbol}(:auto)
-const _spectral_exact_filtimg_basis_mode = Ref{Symbol}(:auto)
-const _spectral_exact_filtimg_summary_reuse = Ref(true)
-
-@inline function _use_exact_diff_coords()
-    mode = _spectral_exact_diff_mode[]
-    mode === :coords && return true
-    mode === :ambient && return false
-    error("_spectral_exact_diff_mode must be :coords or :ambient")
-end
-
-@inline _use_exact_filtimg_summary_reuse() = _spectral_exact_filtimg_summary_reuse[]
-
-function _ss_clear_filtimg_summary_cache!(ss::SpectralSequence)
-    for cache in ss.filt_img_summary_cache
-        empty!(cache)
-    end
-    return ss
-end
-
 Base.size(P::SpectralTermsPage) = size(P.terms)
 Base.getindex(P::SpectralTermsPage, i::Int, j::Int) = P.terms[i, j]
 
 function Base.getindex(P::SpectralTermsPage{K}, ab::Tuple{Int,Int}) where {K}
-    ss = P.ss
-    a, b = ab
-    if a < ss.DC.amin || a > ss.DC.amax || b < ss.DC.bmin || b > ss.DC.bmax
-        # Outside the defined rectangle, terms are zero.
-        return _ss_zero_subquotient(K, 0; field=ss.DC.field)
-    end
-    return P.terms[a - ss.DC.amin + 1, b - ss.DC.bmin + 1]
+    index = _ss_index(P.ss, ab)
+    return index === nothing ? _zero_subquotient(K, 0) : P.terms[index]
 end
-
 
 # -----------------------------------------------------------------------------
 # Internal helpers
@@ -3263,13 +1935,9 @@ end
 
 _ss_p(first::Symbol, a::Int, b::Int) = (first == :vertical ? a : b)
 
-function _ss_dr_target(first::Symbol, r::Int, a::Int, b::Int)
-    if first == :vertical
-        return (a + r, b - r + 1)
-    else
-        return (a - r + 1, b + r)
-    end
-end
+# On matrix indices the first total degree occurs at (1, 1).
+_ss_indices(first, i, j) = (_ss_p(first, i, j), i + j - 1)
+_ss_dr_step(first, r) = first === :vertical ? (r, 1-r) : (1-r, r)
 
 function _ss_blocks(DC::DoubleComplex{K}) where {K}
     tmin = DC.amin + DC.bmin
@@ -3299,13 +1967,6 @@ end
     return blk[3] + blk[4] - 1
 end
 
-function _ss_totdim(Tot::CochainComplex{K}, t::Int) where {K}
-    if t < Tot.tmin || t > Tot.tmax
-        return 0
-    end
-    return Tot.dims[t - Tot.tmin + 1]
-end
-
 """
     ss_key(first, a, b) -> (p, t)
 
@@ -3321,13 +1982,6 @@ ss_key(first::Symbol, a::Int, b::Int) = (_ss_p(first, a, b), a + b)
 Convenience wrapper using `ss.first`.
 """
 ss_key(ss::SpectralSequence, a::Int, b::Int) = ss_key(ss.first, a, b)
-
-function _ss_blocks_at(blocks::Vector{Vector{NTuple{4,Int}}}, tmin::Int, t::Int)
-    if t < tmin || t > tmin + length(blocks) - 1
-        return NTuple{4,Int}[]
-    end
-    return blocks[t - tmin + 1]
-end
 
 function _ss_Fp_range(first::Symbol,
                       blocks_t::Vector{NTuple{4,Int}},
@@ -3367,473 +2021,7 @@ function _ss_Fp_range(first::Symbol,
     end
 end
 
-function _ss_low_range(first::Symbol,
-                       blocks_t::Vector{NTuple{4,Int}},
-                       dim_t::Int,
-                       t::Int,
-                       p::Int)
-    F = _ss_Fp_range(first, blocks_t, dim_t, t, p)
-    if isempty(F)
-        return 1:dim_t
-    end
-    if length(F) == dim_t
-        return 1:0
-    end
-    if first == :vertical
-        return 1:(Base.first(F) - 1)
-    else
-        return (Base.last(F) + 1):dim_t
-    end
-end
-
-function _ss_inclusion_matrix(::Type{K}, dim::Int, r::UnitRange{Int}) where {K}
-    k = length(r)
-    if k == 0
-        return spzeros(K, dim, 0)
-    end
-    return sparse(collect(r), collect(1:k), fill(one(K), k), dim, k)
-end
-
-@inline _ss_range_sig(r::UnitRange{Int}) = isempty(r) ? (1, 0) : (first(r), last(r))
-
-@inline function _ss_filtered_signature(r_tm1::UnitRange{Int},
-                                        r_t::UnitRange{Int},
-                                        r_tp1::UnitRange{Int})
-    s0, e0 = _ss_range_sig(r_tm1)
-    s1, e1 = _ss_range_sig(r_t)
-    s2, e2 = _ss_range_sig(r_tp1)
-    return (s0, e0, s1, e1, s2, e2)
-end
-
-function _ss_filtered_cohomology_data(Tot::CochainComplex{K},
-                                      fp_ranges::AbstractMatrix{UnitRange{Int}},
-                                      ip::Int,
-                                      tidx::Int) where {K}
-    t = Tot.tmin + tidx - 1
-    tlen = size(fp_ranges, 2)
-    r_t = fp_ranges[ip, tidx]
-    dimCt = length(r_t)
-
-    if tidx == 1
-        d_prev = zeros(K, dimCt, 0)
-    else
-        r_tm1 = fp_ranges[ip, tidx - 1]
-        d_prev = Tot.d[tidx - 1][r_t, r_tm1]
-    end
-
-    if tidx == tlen
-        d_curr = zeros(K, 0, dimCt)
-    else
-        r_tp1 = fp_ranges[ip, tidx + 1]
-        d_curr = Tot.d[tidx][r_tp1, r_t]
-    end
-
-    return _cohomology_data_from_diffs(K, t, dimCt, d_prev, d_curr; field=Tot.field)
-end
-
-function _ss_E2_dims_from_d1(DC::DoubleComplex{K},
-                             first::Symbol,
-                             E1_dims::Matrix{Int},
-                             d1::Array{SparseMatrixCSC{K,Int},2}) where {K}
-    field = DC.field
-    Alen, Blen = size(E1_dims)
-    dranks = zeros(Int, Alen, Blen)
-    dims = zeros(Int, Alen, Blen)
-
-    for ai in 1:Alen, bi in 1:Blen
-        D = d1[ai, bi]
-        dranks[ai, bi] = nnz(D) == 0 ? 0 : FieldLinAlg.rank(field, D)
-    end
-
-    for ai in 1:Alen, bi in 1:Blen
-        incoming = 0
-        src_ai, src_bi = if first == :vertical
-            (ai - 1, bi)
-        else
-            (ai, bi - 1)
-        end
-        if 1 <= src_ai <= Alen && 1 <= src_bi <= Blen
-            incoming = dranks[src_ai, src_bi]
-        end
-        dims[ai, bi] = max(0, E1_dims[ai, bi] - dranks[ai, bi] - incoming)
-    end
-
-    return dims
-end
-
-# -----------------------------------------------------------------------------
-# Page construction: explicit Z_r, B_r, and quotient models
-# -----------------------------------------------------------------------------
-
-function _ss_Z_basis(Tot::CochainComplex{K},
-                     blocks::Vector{Vector{NTuple{4,Int}}},
-                     first::Symbol,
-                     t::Int,
-                     p::Int,
-                     r::Int) where {K}
-    dim_t = _ss_totdim(Tot, t)
-    if dim_t == 0
-        return zeros(K, 0, 0)
-    end
-
-    tmin = Tot.tmin
-    blocks_t = _ss_blocks_at(blocks, tmin, t)
-    high = _ss_Fp_range(first, blocks_t, dim_t, t, p)
-    dim_tp1 = _ss_totdim(Tot, t + 1)
-    blocks_tp1 = _ss_blocks_at(blocks, tmin, t + 1)
-    low_tp1 = _ss_low_range(first, blocks_tp1, dim_tp1, t + 1, p + r)
-    return _ss_Z_basis(Tot, t, high, low_tp1)
-end
-
-function _ss_Z_basis(Tot::CochainComplex{K},
-                     t::Int,
-                     high::UnitRange{Int},
-                     low_tp1::UnitRange{Int}) where {K}
-    Z, _ = _ss_Z_basis_with_coords(Tot, t, high, low_tp1)
-    return Z
-end
-
-function _ss_Z_basis_with_coords(Tot::CochainComplex{K},
-                                 t::Int,
-                                 high::UnitRange{Int},
-                                 low_tp1::UnitRange{Int}) where {K}
-    field = Tot.field
-    dim_t = _ss_totdim(Tot, t)
-    if length(high) == 0
-        return zeros(K, dim_t, 0), zeros(K, 0, 0)
-    end
-
-    D = _diff_at(Tot, t)
-    A = @view D[low_tp1, high]
-    Zcoords = FieldLinAlg.nullspace(field, A)
-
-    Z = zeros(K, dim_t, size(Zcoords, 2))
-    Z[high, :] = Zcoords
-    return Z, Zcoords
-end
-
-function _ss_Z_intersection_Fp1(Zbasis::Matrix{K},
-                                first::Symbol,
-                                blocks_t::Vector{NTuple{4,Int}},
-                                dim_t::Int,
-                                t::Int,
-                                p1::Int; field::AbstractCoeffField) where {K}
-    low_p1 = _ss_low_range(first, blocks_t, dim_t, t, p1)
-    return _ss_Z_intersection_Fp1(Zbasis, low_p1; field=field)
-end
-
-function _ss_Z_intersection_Fp1(Zbasis::Matrix{K},
-                                low_p1::UnitRange{Int}; field::AbstractCoeffField) where {K}
-    Zint_coords = _ss_Z_intersection_Fp1_coords(Zbasis, low_p1; field=field)
-    if size(Zbasis, 2) == 0
-        return zeros(K, size(Zbasis, 1), 0)
-    end
-    Zint = Zbasis * Zint_coords
-    return FieldLinAlg.colspace(field, Zint)
-end
-
-function _ss_Z_intersection_Fp1_coords(Zbasis::Matrix{K},
-                                       low_p1::UnitRange{Int}; field::AbstractCoeffField) where {K}
-    dimZ = size(Zbasis, 2)
-    if dimZ == 0
-        return zeros(K, 0, 0)
-    end
-
-    A = @view Zbasis[low_p1, :]
-    return FieldLinAlg.nullspace(field, A)
-end
-
-function _ss_B_basis(Tot::CochainComplex{K},
-                     blocks::Vector{Vector{NTuple{4,Int}}},
-                     first::Symbol,
-                     t::Int,
-                     p::Int,
-                     r::Int) where {K}
-    dim_t = _ss_totdim(Tot, t)
-    if dim_t == 0
-        return zeros(K, 0, 0)
-    end
-
-    tmin = Tot.tmin
-    blocks_t = _ss_blocks_at(blocks, tmin, t)
-
-    dim_tm1 = _ss_totdim(Tot, t - 1)
-    blocks_tm1 = _ss_blocks_at(blocks, tmin, t - 1)
-    dom_range = _ss_Fp_range(first, blocks_tm1, dim_tm1, t - 1, p - r + 1)
-    low_p = _ss_low_range(first, blocks_t, dim_t, t, p)
-    return _ss_B_basis(Tot, t, dim_t, dom_range, low_p)
-end
-
-function _ss_B_basis(Tot::CochainComplex{K},
-                     t::Int,
-                     dim_t::Int,
-                     dom_range::UnitRange{Int},
-                     low_p::UnitRange{Int}) where {K}
-    field = Tot.field
-    if length(dom_range) == 0
-        return zeros(K, dim_t, 0)
-    end
-
-    D = _diff_at(Tot, t - 1)
-    Dsub = @view D[:, dom_range]
-
-    A = @view Dsub[low_p, :]
-    Kmat = FieldLinAlg.nullspace(field, A)
-
-    Bd = Dsub * Kmat
-    return FieldLinAlg.colspace(field, Bd)
-end
-
-function _ss_compute_page_term(DC::DoubleComplex{K},
-                               Tot::CochainComplex{K},
-                               blocks::Vector{Vector{NTuple{4,Int}}},
-                               first::Symbol,
-                               r::Int,
-                               a::Int,
-                               b::Int,
-                               ws::_SSPageWorkspace{K}) where {K}
-    if field_from_eltype(K) isa QQField
-        return _ss_compute_page_term_exact(DC, Tot, blocks, first, r, a, b, ws)
-    end
-    return _ss_compute_page_term_ambient(DC, Tot, blocks, first, r, a, b, ws)
-end
-
-function _ss_compute_page_term_ambient(DC::DoubleComplex{K},
-                                       Tot::CochainComplex{K},
-                                       blocks::Vector{Vector{NTuple{4,Int}}},
-                                       first::Symbol,
-                                       r::Int,
-                                       a::Int,
-                                       b::Int,
-                                       ws::_SSPageWorkspace{K}) where {K}
-    field = DC.field
-    p = _ss_p(first, a, b)
-    t = a + b
-
-    dim_t = _ss_totdim(Tot, t)
-    blocks_t = _ss_blocks_at(blocks, Tot.tmin, t)
-    high = _ss_Fp_range(first, blocks_t, dim_t, t, p)
-    dim_tp1 = _ss_totdim(Tot, t + 1)
-    blocks_tp1 = _ss_blocks_at(blocks, Tot.tmin, t + 1)
-    low_tp1 = _ss_low_range(first, blocks_tp1, dim_tp1, t + 1, p + r)
-    low_p1 = _ss_low_range(first, blocks_t, dim_t, t, p + 1)
-    dim_tm1 = _ss_totdim(Tot, t - 1)
-    blocks_tm1 = _ss_blocks_at(blocks, Tot.tmin, t - 1)
-    dom_range = _ss_Fp_range(first, blocks_tm1, dim_tm1, t - 1, p - r + 1)
-    low_p = _ss_low_range(first, blocks_t, dim_t, t, p)
-
-    Z = _ss_Z_basis(Tot, t, high, low_tp1)
-    B = _ss_B_basis(Tot, t, dim_t, dom_range, low_p)
-    Zint = _ss_Z_intersection_Fp1(Z, low_p1; field=field)
-    Den = if _use_page_workspace(K)
-        FieldLinAlg.colspace(field, _ss_den_buf!(ws, B, Zint))
-    elseif _use_precolspace_den(K)
-        FieldLinAlg.colspace(field, hcat(B, Zint))
-    else
-        hcat(B, Zint)
-    end
-    return subquotient_data(Z, Den; field=field)
-end
-
-function _ss_compute_page_term_exact(DC::DoubleComplex{K},
-                                     Tot::CochainComplex{K},
-                                     blocks::Vector{Vector{NTuple{4,Int}}},
-                                     first::Symbol,
-                                     r::Int,
-                                     a::Int,
-                                     b::Int,
-                                     ws::_SSPageWorkspace{K}) where {K}
-    field = DC.field
-    p = _ss_p(first, a, b)
-    t = a + b
-
-    dim_t = _ss_totdim(Tot, t)
-    blocks_t = _ss_blocks_at(blocks, Tot.tmin, t)
-    high = _ss_Fp_range(first, blocks_t, dim_t, t, p)
-    dim_tp1 = _ss_totdim(Tot, t + 1)
-    blocks_tp1 = _ss_blocks_at(blocks, Tot.tmin, t + 1)
-    low_tp1 = _ss_low_range(first, blocks_tp1, dim_tp1, t + 1, p + r)
-    low_p1 = _ss_low_range(first, blocks_t, dim_t, t, p + 1)
-    dim_tm1 = _ss_totdim(Tot, t - 1)
-    blocks_tm1 = _ss_blocks_at(blocks, Tot.tmin, t - 1)
-    dom_range = _ss_Fp_range(first, blocks_tm1, dim_tm1, t - 1, p - r + 1)
-    low_p = _ss_low_range(first, blocks_t, dim_t, t, p)
-
-    Z, Zcoords = _ss_Z_basis_with_coords(Tot, t, high, low_tp1)
-    B = _ss_B_basis(Tot, t, dim_t, dom_range, low_p)
-    Zint_coords = _ss_Z_intersection_Fp1_coords(Z, low_p1; field=field)
-    Zint = size(Zint_coords, 2) == 0 ? zeros(K, dim_t, 0) : Z * Zint_coords
-    Den = if size(B, 2) == 0
-        Zint
-    elseif size(Zint, 2) == 0
-        B
-    else
-        FieldLinAlg.colspace(field, _ss_den_buf!(ws, B, Zint))
-    end
-    Dencoords = if size(Den, 2) == 0
-        zeros(K, size(Zcoords, 2), 0)
-    else
-        _solve_fullcolumn_cached(field, Zcoords, @view Den[high, :])
-    end
-    return _subquotient_data_from_coords(Z, Dencoords; Zsolve_rows=high, Zsolve_basis=Zcoords, field=field)
-end
-
-function _ss_compute_page_spaces(DC::DoubleComplex{K},
-                                 Tot::CochainComplex{K},
-                                 blocks::Vector{Vector{NTuple{4,Int}}},
-                                 first::Symbol,
-                                 r::Int;
-                                 compute_dims::Bool=true,
-                                 known_dims::Union{Nothing,AbstractMatrix{Int}}=nothing) where {K}
-    Alen = DC.amax - DC.amin + 1
-    Blen = DC.bmax - DC.bmin + 1
-    dims = compute_dims ? (known_dims === nothing ? zeros(Int, Alen, Blen) : Matrix{Int}(known_dims)) : nothing
-    spaces = Array{SubquotientData{K},2}(undef, Alen, Blen)
-    ws = _SSPageWorkspace(K)
-
-    for ai in 1:Alen, bi in 1:Blen
-        a = DC.amin + ai - 1
-        b = DC.bmin + bi - 1
-        dim_hint = known_dims === nothing ? -1 : known_dims[ai, bi]
-        SQ = if dim_hint == 0
-            _ss_zero_subquotient(K, _ss_totdim(Tot, a + b); field=DC.field)
-        else
-            _ss_compute_page_term(DC, Tot, blocks, first, r, a, b, ws)
-        end
-        spaces[ai, bi] = SQ
-        compute_dims && known_dims === nothing && (dims[ai, bi] = SQ.dimH)
-    end
-
-    return dims, spaces
-end
-
-function _ss_compute_page_data(DC::DoubleComplex{K},
-                               Tot::CochainComplex{K},
-                               blocks::Vector{Vector{NTuple{4,Int}}},
-                               first::Symbol,
-                               r::Int) where {K}
-    dims, spaces = _ss_compute_page_spaces(DC, Tot, blocks, first, r; compute_dims=true)
-    return SSPageData{K}(r, dims, spaces)
-end
-
-function _ss_compute_page2_data(ss::SpectralSequence{K}) where {K}
-    dims, spaces = _ss_compute_page_spaces(ss.DC, ss.Tot, ss.blocks, ss.first, 2;
-                                           compute_dims=true,
-                                           known_dims=ss.E2_dims)
-    return SSPageData{K}(2, dims, spaces)
-end
-
-function _ss_compute_page_data_ambient(DC::DoubleComplex{K},
-                                       Tot::CochainComplex{K},
-                                       blocks::Vector{Vector{NTuple{4,Int}}},
-                                       first::Symbol,
-                                       r::Int) where {K}
-    Alen = DC.amax - DC.amin + 1
-    Blen = DC.bmax - DC.bmin + 1
-    dims = zeros(Int, Alen, Blen)
-    spaces = Array{SubquotientData{K},2}(undef, Alen, Blen)
-    ws = _SSPageWorkspace(K)
-    for ai in 1:Alen, bi in 1:Blen
-        a = DC.amin + ai - 1
-        b = DC.bmin + bi - 1
-        SQ = _ss_compute_page_term_ambient(DC, Tot, blocks, first, r, a, b, ws)
-        spaces[ai, bi] = SQ
-        dims[ai, bi] = SQ.dimH
-    end
-    return SSPageData{K}(r, dims, spaces)
-end
-
-function _ss_compute_differential_spaces(DC::DoubleComplex{K},
-                                         Tot::CochainComplex{K},
-                                         first::Symbol,
-                                         spaces::AbstractMatrix{SubquotientData{K}},
-                                         r::Int) where {K}
-    Alen = DC.amax - DC.amin + 1
-    Blen = DC.bmax - DC.bmin + 1
-    dr = Array{SparseMatrixCSC{K,Int},2}(undef, Alen, Blen)
-    Itrip = Int[]
-    Jtrip = Int[]
-    Vtrip = K[]
-
-    for ai in 1:Alen, bi in 1:Blen
-        a = DC.amin + ai - 1
-        b = DC.bmin + bi - 1
-        src = spaces[ai, bi]
-        dim_src = src.dimH
-
-        a2, b2 = _ss_dr_target(first, r, a, b)
-
-        if a2 < DC.amin || a2 > DC.amax || b2 < DC.bmin || b2 > DC.bmax
-            dr[ai, bi] = spzeros(K, 0, dim_src)
-            continue
-        end
-
-        tgt = spaces[a2 - DC.amin + 1, b2 - DC.bmin + 1]
-        dim_tgt = tgt.dimH
-
-        if dim_src == 0 || dim_tgt == 0
-            dr[ai, bi] = spzeros(K, dim_tgt, dim_src)
-            continue
-        end
-
-        tdeg = a + b
-        d = _diff_at(Tot, tdeg)
-        src_sq = src
-        tgt_sq = tgt
-
-        empty!(Itrip)
-        empty!(Jtrip)
-        empty!(Vtrip)
-
-        if field_from_eltype(K) isa QQField && _use_exact_diff_coords()
-            coords = _subquotient_pushforward_coords(src_sq, tgt_sq, d)
-            @inbounds for j in 1:dim_src
-                for i in 1:dim_tgt
-                    aij = coords[i, j]
-                    iszero(aij) && continue
-                    push!(Itrip, i)
-                    push!(Jtrip, j)
-                    push!(Vtrip, aij)
-                end
-            end
-        elseif _use_batched_coordinate_solves(K, dim_src, dim_tgt)
-            coords = subquotient_coordinates(tgt_sq, d * src_sq.Hrep)
-            @inbounds for j in 1:dim_src
-                for i in 1:dim_tgt
-                    aij = coords[i, j]
-                    iszero(aij) && continue
-                    push!(Itrip, i)
-                    push!(Jtrip, j)
-                    push!(Vtrip, aij)
-                end
-            end
-        else
-            for j in 1:dim_src
-                vec = d * src_sq.Hrep[:, j]
-                coords = subquotient_coordinates(tgt_sq, vec)[:, 1]
-                @inbounds for i in 1:dim_tgt
-                    aij = coords[i]
-                    iszero(aij) && continue
-                    push!(Itrip, i)
-                    push!(Jtrip, j)
-                    push!(Vtrip, aij)
-                end
-            end
-        end
-
-        dr[ai, bi] = sparse(Itrip, Jtrip, Vtrip, dim_tgt, dim_src)
-    end
-
-    return dr
-end
-
-function _ss_compute_differential(DC::DoubleComplex{K},
-                                  Tot::CochainComplex{K},
-                                  first::Symbol,
-                                  pagedata::SSPageData{K},
-                                  r::Int) where {K}
-    return _ss_compute_differential_spaces(DC, Tot, first, pagedata.spaces, r)
-end
+include("chain_complexes/spectral_pages.jl")
 
 function _total_complex_with_blocks(DC::DoubleComplex{K}) where {K}
     amin, amax = DC.amin, DC.amax
@@ -3919,520 +2107,60 @@ function _total_complex_with_blocks(DC::DoubleComplex{K}) where {K}
         d_tot[tidx] = sparse(I, J, V, cod_dim, dom_dim)
     end
 
-    return CochainComplex{K}(tmin, tmax, dims_tot, d_tot; field=DC.field), blocks
+    return CochainComplex{K}(tmin, tmax, dims_tot, d_tot), blocks
 end
 
-function _ss_inclusion_coords(tgt::CohomologyData{K},
-                              src::CohomologyData{K},
-                              ambient_dim::Int,
-                              r::UnitRange{Int}) where {K}
-    if src.dimH == 0 || tgt.dimH == 0
-        return zeros(K, tgt.dimH, src.dimH)
-    end
-    Y = zeros(K, ambient_dim, src.dimH)
-    @views Y[r, :] .= src.Hrep
-    return cohomology_coordinates(tgt, Y)
+function _ss_fp_ranges(Tot, blocks, first, pmin, pmax)
+    return [_ss_Fp_range(first, blocks[it], Tot.dims[it], Tot.tmin + it - 1, p)
+            for p in pmin:pmax, it in eachindex(blocks)]
 end
 
-@inline function _use_exact_filtimg_cache(repeats::Bool)
-    mode = _spectral_exact_filtimg_cache_mode[]
-    mode === :on && return true
-    mode === :off && return false
-    mode === :auto && return repeats
-    error("_spectral_exact_filtimg_cache_mode must be :auto, :on, or :off")
-end
+include("chain_complexes/filtration_images.jl")
 
-function _ss_fp_ranges(Tot::CochainComplex{K},
-                       blocks::Vector{Vector{NTuple{4,Int}}},
-                       first::Symbol,
-                       pmin::Int,
-                       pmax::Int) where {K}
-    tmin = Tot.tmin
-    tmax = Tot.tmax
-    tlen = tmax - tmin + 1
-    plen = pmax - pmin + 1
-    fp_ranges = Matrix{UnitRange{Int}}(undef, plen, tlen)
-    for ip in 1:plen
-        p = pmin + ip - 1
-        for tidx in 1:tlen
-            t = tmin + tidx - 1
-            blocks_t = blocks[tidx]
-            dim_t = _ss_blocks_dim(blocks_t)
-            fp_ranges[ip, tidx] = _ss_Fp_range(first, blocks_t, dim_t, t, p)
-        end
-    end
-    return fp_ranges
-end
-
-function _ss_exact_filtimg_cache_plan(fp_ranges::AbstractMatrix{UnitRange{Int}}; prefer_cache::Bool=false)
-    plen, tlen = size(fp_ranges)
-    prefer_cache && return fill(true, tlen)
-    use_cache = falses(tlen)
-    empty_range = 1:0
-    for tidx in 1:tlen
-        seen = Set{NTuple{6,Int}}()
-        for ip in 1:plen
-            r_t = fp_ranges[ip, tidx]
-            r_tm1 = tidx == 1 ? empty_range : fp_ranges[ip, tidx - 1]
-            r_tp1 = tidx == tlen ? empty_range : fp_ranges[ip, tidx + 1]
-            sig = _ss_filtered_signature(r_tm1, r_t, r_tp1)
-            if sig in seen
-                use_cache[tidx] = _use_exact_filtimg_cache(true)
-                break
-            end
-            push!(seen, sig)
-        end
-        use_cache[tidx] || (use_cache[tidx] = _use_exact_filtimg_cache(false))
-    end
-    return use_cache
-end
-
-@inline function _exact_columnwise_filtimg_auto(ss::SpectralSequence{K}, tidx::Int) where {K}
-    if !(field_from_eltype(K) isa QQField)
-        return false
-    end
-    plen = size(ss.fp_ranges, 1)
-    hdim = ss.Htot_dims[tidx]
-    hdim == 0 && return false
-    total_img = sum(@view ss.filt_img_dims[:, tidx])
-    max_img = maximum(@view ss.filt_img_dims[:, tidx])
-    work = plen * hdim
-    return work >= 64 || total_img >= 64 || max_img >= 16
-end
-
-@inline function _use_exact_columnwise_filtimg_basis(ss::SpectralSequence{K}, tidx::Int) where {K}
-    if !(field_from_eltype(K) isa QQField)
-        return false
-    end
-    mode = _spectral_exact_filtimg_basis_mode[]
-    mode === :columnwise && return true
-    mode === :full && return false
-    mode === :auto && return true
-    error("_spectral_exact_filtimg_basis_mode must be :auto, :columnwise, or :full")
-end
-
-@inline function _use_exact_columnwise_einf_basis(ss::SpectralSequence{K}, tidx::Int) where {K}
-    if !(field_from_eltype(K) isa QQField)
-        return false
-    end
-    mode = _spectral_exact_filtimg_basis_mode[]
-    mode === :columnwise && return true
-    mode === :full && return false
-    if mode === :auto
-        # Horizontal exact Einf materialization is consistently better on the
-        # full-basis path in current QQ benchmarks; keep auto conservative here.
-        ss.first == :horizontal && return false
-        return _exact_columnwise_filtimg_auto(ss, tidx)
-    end
-    error("_spectral_exact_filtimg_basis_mode must be :auto, :columnwise, or :full")
-end
-
-@inline function _ss_filtimg_dim(field::AbstractCoeffField,
-                                 Htot_t::CohomologyData{K},
-                                 dimHtot_t::Int,
-                                 Ht::CohomologyData{K},
-                                 ambient_dim::Int,
-                                 r_t::UnitRange{Int}) where {K}
-    if dimHtot_t == 0 || Ht.dimH == 0
-        return 0
-    end
-    return FieldLinAlg.rank(field, _ss_inclusion_coords(Htot_t, Ht, ambient_dim, r_t))
-end
-
-@inline function _ss_filtimg_summary(
-    field::QQField,
-    Htot_t::CohomologyData{K},
-    dimHtot_t::Int,
-    Ht::CohomologyData{K},
-    ambient_dim::Int,
-    r_t::UnitRange{Int},
-) where {K}
-    if dimHtot_t == 0 || Ht.dimH == 0
-        return nothing
-    end
-    return FieldLinAlg.elimination_summary(field, _ss_inclusion_coords(Htot_t, Ht, ambient_dim, r_t))
-end
-
-@inline function _ss_filtimg_dim(
-    field::QQField,
-    Htot_t::CohomologyData{K},
-    dimHtot_t::Int,
-    Ht::CohomologyData{K},
-    ambient_dim::Int,
-    r_t::UnitRange{Int},
-    cache::Dict{NTuple{6,Int},_QQEliminationSummary},
-    sig::NTuple{6,Int},
-) where {K}
-    if dimHtot_t == 0 || Ht.dimH == 0
-        return 0
-    end
-    summary = get!(cache, sig) do
-        _ss_filtimg_summary(field, Htot_t, dimHtot_t, Ht, ambient_dim, r_t)::FieldLinAlg.AbstractQQEliminationSummary
-    end
-    return FieldLinAlg.rank(summary)
-end
-
-@inline function _ss_filtimg_basis(
-    field::QQField,
-    Htot_t::CohomologyData{K},
-    dimHtot_t::Int,
-    Ht::CohomologyData{K},
-    ambient_dim::Int,
-    r_t::UnitRange{Int},
-    cache::Dict{NTuple{6,Int},_QQEliminationSummary},
-    sig::NTuple{6,Int},
-) where {K}
-    if dimHtot_t == 0 || Ht.dimH == 0
-        return zeros(K, dimHtot_t, 0)
-    end
-    summary = get!(cache, sig) do
-        _ss_filtimg_summary(field, Htot_t, dimHtot_t, Ht, ambient_dim, r_t)::FieldLinAlg.AbstractQQEliminationSummary
-    end
-    return FieldLinAlg.colspace(summary)
-end
-
-function _ss_build_filt_img_exact_dims(Tot::CochainComplex{K},
-                                       Htot::Vector{CohomologyData{K}},
-                                       Htot_dims::Vector{Int},
-                                       fp_ranges::AbstractMatrix{UnitRange{Int}};
-                                       prefer_cache::Bool=false,
-                                       summary_cache::Union{Nothing,Vector{Dict{NTuple{6,Int},_QQEliminationSummary}}}=nothing) where {K}
-    field = Tot.field
-    tmin = Tot.tmin
-    tmax = Tot.tmax
-    tlen = tmax - tmin + 1
-    plen = size(fp_ranges, 1)
-    dims = zeros(Int, plen, tlen)
-    hf_cache = [Dict{NTuple{6,Int},CohomologyData{K}}() for _ in 1:tlen]
-    imgdim_cache = [Dict{NTuple{6,Int},Int}() for _ in 1:tlen]
-    use_cache = _ss_exact_filtimg_cache_plan(fp_ranges; prefer_cache=prefer_cache)
-    empty_range = 1:0
-
-    for ip in 1:plen
-        sigs = Vector{NTuple{6,Int}}(undef, tlen)
-        for tidx in 1:tlen
-            r_t = fp_ranges[ip, tidx]
-            r_tm1 = tidx == 1 ? empty_range : fp_ranges[ip, tidx - 1]
-            r_tp1 = tidx == tlen ? empty_range : fp_ranges[ip, tidx + 1]
-            sig = _ss_filtered_signature(r_tm1, r_t, r_tp1)
-            sigs[tidx] = sig
-        end
-
-        for tidx in 1:tlen
-            sig = sigs[tidx]
-            Ht = if use_cache[tidx]
-                get!(hf_cache[tidx], sig) do
-                    _ss_filtered_cohomology_data(Tot, fp_ranges, ip, tidx)
-                end
-            else
-                _ss_filtered_cohomology_data(Tot, fp_ranges, ip, tidx)
-            end
-            if use_cache[tidx]
-                dims[ip, tidx] = get!(imgdim_cache[tidx], sig) do
-                    if summary_cache === nothing || !_use_exact_filtimg_summary_reuse()
-                        _ss_filtimg_dim(field, Htot[tidx], Htot_dims[tidx], Ht, Tot.dims[tidx], fp_ranges[ip, tidx])
-                    else
-                        _ss_filtimg_dim(field, Htot[tidx], Htot_dims[tidx], Ht, Tot.dims[tidx], fp_ranges[ip, tidx], summary_cache[tidx], sig)
-                    end
-                end
-            else
-                dims[ip, tidx] = if summary_cache === nothing || !_use_exact_filtimg_summary_reuse()
-                    _ss_filtimg_dim(field, Htot[tidx], Htot_dims[tidx], Ht, Tot.dims[tidx], fp_ranges[ip, tidx])
-                else
-                    _ss_filtimg_dim(field, Htot[tidx], Htot_dims[tidx], Ht, Tot.dims[tidx], fp_ranges[ip, tidx], summary_cache[tidx], sig)
-                end
-            end
-        end
-    end
-
-    return dims
-end
-
-function _ss_build_filt_img_exact_bases(Tot::CochainComplex{K},
-                                        Htot::Vector{CohomologyData{K}},
-                                        Htot_dims::Vector{Int},
-                                        fp_ranges::AbstractMatrix{UnitRange{Int}};
-                                        prefer_cache::Bool=false,
-                                        summary_cache::Union{Nothing,Vector{Dict{NTuple{6,Int},_QQEliminationSummary}}}=nothing) where {K}
-    field = Tot.field
-    tmin = Tot.tmin
-    tmax = Tot.tmax
-    tlen = tmax - tmin + 1
-    plen = size(fp_ranges, 1)
-    filt_img = Array{Matrix{K},2}(undef, plen, tlen)
-    hf_cache = [Dict{NTuple{6,Int},CohomologyData{K}}() for _ in 1:tlen]
-    img_cache = [Dict{NTuple{6,Int},Matrix{K}}() for _ in 1:tlen]
-    use_cache = _ss_exact_filtimg_cache_plan(fp_ranges; prefer_cache=prefer_cache)
-    empty_range = 1:0
-
-    for ip in 1:plen
-        sigs = Vector{NTuple{6,Int}}(undef, tlen)
-        for tidx in 1:tlen
-            r_t = fp_ranges[ip, tidx]
-            r_tm1 = tidx == 1 ? empty_range : fp_ranges[ip, tidx - 1]
-            r_tp1 = tidx == tlen ? empty_range : fp_ranges[ip, tidx + 1]
-            sig = _ss_filtered_signature(r_tm1, r_t, r_tp1)
-            sigs[tidx] = sig
-        end
-
-        for tidx in 1:tlen
-            sig = sigs[tidx]
-            Ht = if use_cache[tidx]
-                get!(hf_cache[tidx], sig) do
-                    _ss_filtered_cohomology_data(Tot, fp_ranges, ip, tidx)
-                end
-            else
-                _ss_filtered_cohomology_data(Tot, fp_ranges, ip, tidx)
-            end
-            if use_cache[tidx]
-                filt_img[ip, tidx] = get!(img_cache[tidx], sig) do
-                    if summary_cache === nothing || !_use_exact_filtimg_summary_reuse()
-                        if Htot_dims[tidx] == 0 || Ht.dimH == 0
-                            zeros(K, Htot_dims[tidx], 0)
-                        else
-                            FieldLinAlg.colspace(field, _ss_inclusion_coords(Htot[tidx], Ht, Tot.dims[tidx], fp_ranges[ip, tidx]))
-                        end
-                    else
-                        _ss_filtimg_basis(field, Htot[tidx], Htot_dims[tidx], Ht, Tot.dims[tidx], fp_ranges[ip, tidx], summary_cache[tidx], sig)
-                    end
-                end
-            else
-                filt_img[ip, tidx] =
-                    if summary_cache === nothing || !_use_exact_filtimg_summary_reuse()
-                        if Htot_dims[tidx] == 0 || Ht.dimH == 0
-                            zeros(K, Htot_dims[tidx], 0)
-                        else
-                            FieldLinAlg.colspace(field, _ss_inclusion_coords(Htot[tidx], Ht, Tot.dims[tidx], fp_ranges[ip, tidx]))
-                        end
-                    else
-                        _ss_filtimg_basis(field, Htot[tidx], Htot_dims[tidx], Ht, Tot.dims[tidx], fp_ranges[ip, tidx], summary_cache[tidx], sig)
-                    end
-            end
-        end
-    end
-
-    return filt_img
-end
-
-function _ss_build_filt_img_exact_bases_t(Tot::CochainComplex{K},
-                                          Htot::Vector{CohomologyData{K}},
-                                          Htot_dims::Vector{Int},
-                                          fp_ranges::AbstractMatrix{UnitRange{Int}},
-                                          tidx::Int;
-                                          prefer_cache::Bool=false,
-                                          summary_cache::Union{Nothing,Vector{Dict{NTuple{6,Int},_QQEliminationSummary}}}=nothing) where {K}
-    field = Tot.field
-    plen = size(fp_ranges, 1)
-    bases = Vector{Matrix{K}}(undef, plen)
-    hf_cache = Dict{NTuple{6,Int},CohomologyData{K}}()
-    img_cache = Dict{NTuple{6,Int},Matrix{K}}()
-    empty_range = 1:0
-    repeated = false
-    if !prefer_cache
-        seen = Set{NTuple{6,Int}}()
-        for ip in 1:plen
-            r_t = fp_ranges[ip, tidx]
-            r_tm1 = tidx == 1 ? empty_range : fp_ranges[ip, tidx - 1]
-            r_tp1 = tidx == size(fp_ranges, 2) ? empty_range : fp_ranges[ip, tidx + 1]
-            sig = _ss_filtered_signature(r_tm1, r_t, r_tp1)
-            if sig in seen
-                repeated = true
-                break
-            end
-            push!(seen, sig)
-        end
-    end
-    use_cache = _use_exact_filtimg_cache(prefer_cache || repeated)
-
-    for ip in 1:plen
-        r_t = fp_ranges[ip, tidx]
-        r_tm1 = tidx == 1 ? empty_range : fp_ranges[ip, tidx - 1]
-        r_tp1 = tidx == size(fp_ranges, 2) ? empty_range : fp_ranges[ip, tidx + 1]
-        sig = _ss_filtered_signature(r_tm1, r_t, r_tp1)
-        Ht = if use_cache
-            get!(hf_cache, sig) do
-                _ss_filtered_cohomology_data(Tot, fp_ranges, ip, tidx)
-            end
-        else
-            _ss_filtered_cohomology_data(Tot, fp_ranges, ip, tidx)
-        end
-        if use_cache
-            bases[ip] = get!(img_cache, sig) do
-                if summary_cache === nothing || !_use_exact_filtimg_summary_reuse()
-                    if Htot_dims[tidx] == 0 || Ht.dimH == 0
-                        zeros(K, Htot_dims[tidx], 0)
-                    else
-                        FieldLinAlg.colspace(field, _ss_inclusion_coords(Htot[tidx], Ht, Tot.dims[tidx], r_t))
-                    end
-                else
-                    _ss_filtimg_basis(field, Htot[tidx], Htot_dims[tidx], Ht, Tot.dims[tidx], r_t, summary_cache[tidx], sig)
-                end
-            end
-        else
-            bases[ip] =
-                if summary_cache === nothing || !_use_exact_filtimg_summary_reuse()
-                    if Htot_dims[tidx] == 0 || Ht.dimH == 0
-                        zeros(K, Htot_dims[tidx], 0)
-                    else
-                        FieldLinAlg.colspace(field, _ss_inclusion_coords(Htot[tidx], Ht, Tot.dims[tidx], r_t))
-                    end
-                else
-                    _ss_filtimg_basis(field, Htot[tidx], Htot_dims[tidx], Ht, Tot.dims[tidx], r_t, summary_cache[tidx], sig)
-                end
-        end
-    end
-
-    return bases
-end
-
-# -----------------------------------------------------------------------------
-# Public constructor
-# -----------------------------------------------------------------------------
-
-function _spectral_sequence_full(DC::DoubleComplex{K}; first::Symbol = :vertical) where {K}
+function _spectral_sequence_full(DC::DoubleComplex{K}; first::Symbol=:vertical) where {K}
     _ss_check_first(first)
-
     Tot, blocks = _total_complex_with_blocks(DC)
     Htot = cohomology_data(Tot)
     Htot_dims = [H.dimH for H in Htot]
-    field = DC.field
 
-    if first == :vertical
-        pmin = DC.amin
-        pmax = DC.amax + 1
-        rmax_possible = (DC.amax - DC.amin) + 1
-    else
-        pmin = DC.bmin
-        pmax = DC.bmax + 1
-        rmax_possible = (DC.bmax - DC.bmin) + 1
-    end
+    # Include the zero filtration step so every graded piece has a successor.
+    pmin = _ss_p(first, DC.amin, DC.bmin)
+    pmax = _ss_p(first, DC.amax, DC.bmax) + 1
+    ranges = _ss_fp_ranges(Tot, blocks, first, pmin, pmax)
+    images = _ss_filtration_images(Tot, Htot, ranges)
+    Einf_dims = _ss_limit_dims(DC, first, images)
 
-    tmin = Tot.tmin
-    tmax = Tot.tmax
-    tlen = tmax - tmin + 1
-    plen = pmax - pmin + 1
-    fp_ranges = _ss_fp_ranges(Tot, blocks, first, pmin, pmax)
-    # The vertical exact filtered-image route remains canonical for QQ; the
-    # horizontal exact lazy route was removed after staying off by default and
-    # failing to justify itself in benchmarks.
-    use_lazy_exact_filtimg = field isa QQField && first == :vertical
-    prefer_exact_filtimg_cache = field isa QQField && first == :horizontal
-    filt_img_summary_cache = _ss_filtimg_summary_cache(tlen)
-
-    filt_img_dims, filt_img = if use_lazy_exact_filtimg
-        (_ss_build_filt_img_exact_dims(Tot, Htot, Htot_dims, fp_ranges;
-                                       prefer_cache=prefer_exact_filtimg_cache,
-                                       summary_cache=filt_img_summary_cache),
-         _LazyValue{Array{Matrix{K},2}}(nothing))
-    else
-        tmp = Array{Matrix{K},2}(undef, plen, tlen)
-
-        hf_cache = [Dict{NTuple{6,Int},CohomologyData{K}}() for _ in 1:tlen]
-        img_cache = [Dict{NTuple{6,Int},Matrix{K}}() for _ in 1:tlen]
-        empty_range = 1:0
-
-        for ip in 1:plen
-            for tidx in 1:tlen
-                r_t = fp_ranges[ip, tidx]
-                r_tm1 = tidx == 1 ? empty_range : fp_ranges[ip, tidx - 1]
-                r_tp1 = tidx == tlen ? empty_range : fp_ranges[ip, tidx + 1]
-                sig = _ss_filtered_signature(r_tm1, r_t, r_tp1)
-
-                Ht = if haskey(hf_cache[tidx], sig)
-                    hf_cache[tidx][sig]
-                else
-                    Hloc = _ss_filtered_cohomology_data(Tot, fp_ranges, ip, tidx)
-                    hf_cache[tidx][sig] = Hloc
-                    Hloc
-                end
-
-                if haskey(img_cache[tidx], sig)
-                    tmp[ip, tidx] = img_cache[tidx][sig]
-                else
-                    M = if Htot_dims[tidx] == 0 || Ht.dimH == 0
-                        zeros(K, Htot_dims[tidx], 0)
-                    else
-                        FieldLinAlg.colspace(field, _ss_inclusion_coords(Htot[tidx], Ht, Tot.dims[tidx], r_t))
-                    end
-                    img_cache[tidx][sig] = M
-                    tmp[ip, tidx] = M
-                end
-            end
-        end
-        dims = zeros(Int, plen, tlen)
-        for ip in 1:plen, tidx in 1:tlen
-            dims[ip, tidx] = size(tmp[ip, tidx], 2)
-        end
-        (dims, _LazyValue{Array{Matrix{K},2}}(tmp))
-    end
-
-    Alen = DC.amax - DC.amin + 1
-    Blen = DC.bmax - DC.bmin + 1
-    Einf_dims = zeros(Int, Alen, Blen)
-
-    for ai in 1:Alen, bi in 1:Blen
-        a = DC.amin + ai - 1
-        b = DC.bmin + bi - 1
-        p = _ss_p(first, a, b)
-        t = a + b
-
-        tidx = t - tmin + 1
-        ip = p - pmin + 1
-        ip1 = ip + 1
-        Einf_dims[ai, bi] = max(0, filt_img_dims[ip, tidx] - filt_img_dims[ip1, tidx])
-    end
-
-    page_cache = Dict{Int,SSPageData{K}}()
-    diff_cache = Dict{Int,Array{SparseMatrixCSC{K,Int},2}}()
-    split_cache = Dict{Int,SSSplitData{K}}()
-    E1 = _ss_compute_page_data(DC, Tot, blocks, first, 1)
-    d1 = _ss_compute_differential(DC, Tot, first, E1, 1)
-    E2_dims = _ss_E2_dims_from_d1(DC, first, E1.dims, d1)
-
-    page_cache[1] = E1
-    diff_cache[1] = d1
-
-    return SpectralSequence{K}(DC, first,
-                               E1.dims, d1, E2_dims,
-                               Einf_dims, Htot_dims,
-                               Tot, Htot,
-                               pmin, pmax, rmax_possible,
-                               blocks, fp_ranges, filt_img_dims, filt_img,
-                               [_LazyValue{Vector{Matrix{K}}}(nothing) for _ in 1:tlen],
-                               filt_img_summary_cache,
-                               _LazyValue{Array{SubquotientData{K},2}}(nothing),
-                               page_cache, diff_cache, split_cache)
+    E1 = _ss_compute_page_data(DC, Tot, ranges, first, 1)
+    d1 = _ss_compute_differential(Tot, first, E1)
+    E2_dims = _ss_E2_dims_from_d1(first, E1.dims, d1)
+    return SpectralSequence{K}(DC, first, E1.dims, d1, E2_dims, Einf_dims, Htot_dims,
+                               Tot, Htot, pmin, pmax, pmax - pmin, ranges, images,
+                               _LazyValue{Matrix{SubquotientData{K}}}(nothing),
+                               Dict(1 => E1), Dict(1 => d1), Dict{Int,SSSplitData{K}}())
 end
 
-function _page_differentials_dict(ss::SpectralSequence{K},
-                                  r::Union{Int,Symbol};
-                                  nonzero_only::Bool=true) where {K}
-    rout = if r isa Int
-        r
-    elseif r == :inf || r == :infty
-        ss.rmax_possible
-    else
-        error("_page_differentials_dict: unsupported page selector")
-    end
-    rout >= 1 || error("_page_differentials_dict: page must be >= 1")
+# Validate before constructing a sequence or touching any of its caches.
+function _ss_page_selector(r::Int)
+    r >= 1 || error("spectral sequence pages start at 1")
+    return r
+end
 
-    dr = differential(ss, rout)
-    out = Dict{Tuple{Int,Int},SparseMatrixCSC{K,Int}}()
-    for a in ss.DC.amin:ss.DC.amax
-        for b in ss.DC.bmin:ss.DC.bmax
-            ai = a - ss.DC.amin + 1
-            bi = b - ss.DC.bmin + 1
-            mat = dr[ai, bi]
-            if nonzero_only
-                src_dim = term(ss, r, (a, b)).dimH
-                tgt = dr_target(ss, rout, (a, b))
-                tgt_dim = tgt === nothing ? 0 : term(ss, r, tgt).dimH
-                if src_dim == 0 && tgt_dim == 0 && nnz(mat) == 0
-                    continue
-                end
-            end
-            out[(a, b)] = mat
-        end
+function _ss_page_selector(r::Symbol)
+    r in (:inf, :infty) || error("expected an integer page, :inf or :infty")
+    return :inf
+end
+
+function _ss_page_key(ss, r)
+    key = _ss_page_selector(r)
+    return (key === :inf || key >= ss.rmax_possible) ? :inf : key
+end
+
+function _ss_dictionary(ss, entries::AbstractMatrix{T}, nonzero_only, is_empty) where {T}
+    out = Dict{Tuple{Int,Int},T}()
+    for (i, a) in enumerate(a_range(ss.DC)), (j, b) in enumerate(b_range(ss.DC))
+        value = entries[i, j]
+        nonzero_only && is_empty(value) && continue
+        out[(a, b)] = value
     end
     return out
 end
@@ -4444,11 +2172,13 @@ end
 Return the explicit `d_r` differentials on page `r`, keyed by source spectral
 bidegree `(p,q)`.
 
-This is heavier than `page_dims` or `term_dims`, because the differential
-matrices are materialized explicitly.
+By default only maps between two zero spaces are omitted. A zero matrix
+with a nonzero source or target still records their dimensions. Use
+`nonzero_only=false` to include every bidegree.
 """
 function page_differentials(ss::SpectralSequence{K}, r::Union{Int,Symbol}; nonzero_only::Bool=true) where {K}
-    return _page_differentials_dict(ss, r; nonzero_only=nonzero_only)
+    # A zero map with a nonzero source or target carries dimension data.
+    return _ss_dictionary(ss, differential(ss, r), nonzero_only, d -> size(d) == (0, 0))
 end
 
 function page_differentials(ss::SpectralSequence{K}; page::Union{Int,Symbol}=1, nonzero_only::Bool=true) where {K}
@@ -4456,22 +2186,23 @@ function page_differentials(ss::SpectralSequence{K}; page::Union{Int,Symbol}=1, 
 end
 
 """
-    spectral_sequence(F; page=2, output=:dims, first=:vertical)
+    spectral_sequence(DC; page=2, output=:dims, first=:vertical)
 
-Canonical public front door for spectral-sequence computations on a double complex.
+Compute a page of the spectral sequence of a bounded double complex.
 
 If your input is naturally described by filtration index and total cohomological
 degree, first build a bicomplex with `filtered_cochain_complex(...)`.
 
-Arguments
-- `page` selects which page to inspect (`1`, `2`, ..., `:inf`).
-- `output=:dims` returns page dimensions keyed by spectral bidegree `(p,q)`.
-- `output=:terms` returns page terms keyed by spectral bidegree `(p,q)`.
+Use a positive integer for `page`, or `:inf` (also `:infty`) for the limit.
+
+- `output=:dims` returns the dimensions of nonzero terms by bidegree.
+- `output=:terms` returns the nonzero terms by bidegree.
 - `output=:differentials` returns page differentials keyed by source spectral bidegree `(p,q)`.
 - `output=:full` returns the full `SpectralSequence` object.
 
-The full object remains the low-level access point for `page`, `term`,
-`differential`, filtration data, and convergence helpers.
+For the whole bidegree window including zeros, pass `output=:full` and
+call `page_dims_dict(ss, r; nonzero_only=false)` or
+`page_terms_dict(ss, r; nonzero_only=false)`.
 
 For first-pass exploration, prefer the cheap dimension-only helpers
 `page_dims`, `term_dims`, and `nonzero_terms`. Request `output=:terms` or
@@ -4482,150 +2213,39 @@ function spectral_sequence(DC::DoubleComplex{K};
                            output::Symbol=:dims,
                            first::Symbol=:vertical) where {K}
     _validate_chain_output("spectral_sequence", output, (:dims, :terms, :differentials, :full))
-    if !(page isa Int || page === :inf || page === :infty)
-        error("spectral_sequence: page must be an integer page or :inf")
-    end
-    if page isa Int && page < 1
-        error("spectral_sequence: page must be >= 1")
-    end
-
+    page = _ss_page_selector(page)
     ss = _spectral_sequence_full(DC; first=first)
     if output === :dims
         return page_dims_dict(ss, page)
     elseif output === :terms
         return page_terms_dict(ss, page)
     elseif output === :differentials
-        return _page_differentials_dict(ss, page)
+        return page_differentials(ss, page)
     end
     return ss
 end
 
-function _ss_filt_img_bases!(ss::SpectralSequence{K}) where {K}
-    bases = ss.filt_img.value
-    bases !== nothing && return bases
-    prefer_cache = field_from_eltype(K) isa QQField && ss.first == :horizontal
-    bases = _ss_build_filt_img_exact_bases(ss.Tot, ss.Htot, ss.Htot_dims, ss.fp_ranges;
-                                           prefer_cache=prefer_cache,
-                                           summary_cache=ss.filt_img_summary_cache)
-    ss.filt_img.value = bases
-    for tidx in 1:size(bases, 2)
-        ss.filt_img_cols[tidx].value = collect(@view bases[:, tidx])
-    end
-    return bases
-end
-
-function _ss_filt_img_basis_col!(ss::SpectralSequence{K}, tidx::Int) where {K}
-    bases = ss.filt_img.value
-    if bases !== nothing
-        col = ss.filt_img_cols[tidx].value
-        if col === nothing
-            col = collect(@view bases[:, tidx])
-            ss.filt_img_cols[tidx].value = col
-        end
-        return col
-    end
-    col = ss.filt_img_cols[tidx].value
-    col !== nothing && return col
-    prefer_cache = field_from_eltype(K) isa QQField && ss.first == :horizontal
-    col = _ss_build_filt_img_exact_bases_t(ss.Tot, ss.Htot, ss.Htot_dims, ss.fp_ranges, tidx;
-                                           prefer_cache=prefer_cache,
-                                           summary_cache=ss.filt_img_summary_cache)
-    ss.filt_img_cols[tidx].value = col
-    return col
-end
-
-function _ss_build_einf_spaces(ss::SpectralSequence{K}) where {K}
-    Alen = ss.DC.amax - ss.DC.amin + 1
-    Blen = ss.DC.bmax - ss.DC.bmin + 1
-    spaces = Array{SubquotientData{K},2}(undef, Alen, Blen)
-    tcols = Vector{Union{Nothing,Vector{Matrix{K}}}}(undef, length(ss.Htot_dims))
-    fill!(tcols, nothing)
-    use_col = BitVector(undef, length(ss.Htot_dims))
-    need_full = false
-    for tidx in eachindex(use_col)
-        use_col[tidx] = _use_exact_columnwise_einf_basis(ss, tidx)
-        need_full |= !use_col[tidx]
-    end
-    full_bases = need_full ? _ss_filt_img_bases!(ss) : nothing
-
-    for ai in 1:Alen, bi in 1:Blen
-        a = ss.DC.amin + ai - 1
-        b = ss.DC.bmin + bi - 1
-        p = _ss_p(ss.first, a, b)
-        t = a + b
-        tidx = t - ss.Tot.tmin + 1
-        dimH = ss.Htot_dims[tidx]
-
-        if dimH == 0
-            spaces[ai, bi] = _ss_zero_subquotient(K, 0; field=ss.DC.field)
-            continue
-        end
-
-        if ss.Einf_dims[ai, bi] == 0
-            spaces[ai, bi] = _ss_zero_subquotient(K, dimH; field=ss.DC.field)
-            continue
-        end
-
-        ip = p - ss.pmin + 1
-        ip1 = ip + 1
-        col = tcols[tidx]
-        if col === nothing
-            col = use_col[tidx] ?
-                _ss_filt_img_basis_col!(ss, tidx) :
-                collect(@view full_bases[:, tidx])
-            tcols[tidx] = col
-        end
-        spaces[ai, bi] = subquotient_data(col[ip], col[ip1]; field=ss.DC.field)
-    end
-
-    return spaces
-end
-
-function _ss_einf_spaces!(ss::SpectralSequence{K}) where {K}
-    spaces = ss.Einf_spaces.value
-    spaces !== nothing && return spaces
-
-    spaces = _ss_build_einf_spaces(ss)
-
-    ss.Einf_spaces.value = spaces
-    return spaces
-end
-
-# -----------------------------------------------------------------------------
-# Public API: pages, terms, differentials
-# -----------------------------------------------------------------------------
-
 @inline _page_label(r::Int) = string(r)
 @inline _page_label(r::Symbol) = (r == :inf || r == :infty) ? "\\infty" : string(r)
 
-function _ss_validate_bidegree(ss::SpectralSequence, r::Union{Int,Symbol}, a::Int, b::Int; fn::AbstractString)
-    if a < ss.DC.amin || a > ss.DC.amax || b < ss.DC.bmin || b > ss.DC.bmax
-        error("$(fn): requested term E_$(_page_label(r))^($(a),$(b)) is outside the supported bidegree window a in [$(ss.DC.amin), $(ss.DC.amax)], b in [$(ss.DC.bmin), $(ss.DC.bmax)]")
-    end
-    return nothing
+function _ss_checked_index(ss, r, ab, fn)
+    index = _ss_index(ss, ab)
+    index === nothing && error(
+        "$fn: requested term E_$(_page_label(r))^$ab is outside the supported bidegree window " *
+        "a in [$(ss.DC.amin), $(ss.DC.amax)], b in [$(ss.DC.bmin), $(ss.DC.bmax)]")
+    return index
 end
 
-function page(ss::SpectralSequence{K}, r::Int) where {K}
-    if r < 1
-        error("page(ss,r): r must be >= 1")
+function page(ss::SpectralSequence, r::Union{Int,Symbol})
+    key = _ss_page_key(ss, r)
+    dims = if key === :inf
+        ss.Einf_dims
+    elseif key == 2
+        ss.E2_dims
+    else
+        _ss_finite_page(ss, key).dims
     end
-    if r >= ss.rmax_possible
-        return SpectralPage{K}(ss, :inf, ss.Einf_dims)
-    end
-    if r == 2
-        return SpectralPage{K}(ss, 2, ss.E2_dims)
-    end
-    if !haskey(ss.page_cache, r)
-        ss.page_cache[r] = _ss_compute_page_data(ss.DC, ss.Tot, ss.blocks, ss.first, r)
-    end
-    return SpectralPage{K}(ss, r, ss.page_cache[r].dims)
-end
-
-function page(ss::SpectralSequence{K}, r::Symbol) where {K}
-    if r == :inf || r == :infty
-        return SpectralPage{K}(ss, :inf, ss.Einf_dims)
-    end
-    error("page(ss,r): unsupported symbol")
+    return SpectralPage(ss, key, dims)
 end
 
 """
@@ -4639,26 +2259,9 @@ function page(ss::SpectralSequence{K}; page::Union{Int,Symbol}=2) where {K}
     return ChainComplexes.page(ss, page)
 end
 
-function term(ss::SpectralSequence{K}, r::Int, ab::Tuple{Int,Int}) where {K}
-    a, b = ab
-    _ss_validate_bidegree(ss, r, a, b; fn="term")
-    if r >= ss.rmax_possible
-        return term(ss, :inf, ab)
-    end
-    if r == 2 && !haskey(ss.page_cache, 2)
-        ss.page_cache[2] = _ss_compute_page2_data(ss)
-    end
-    if !haskey(ss.page_cache, r)
-        ss.page_cache[r] = _ss_compute_page_data(ss.DC, ss.Tot, ss.blocks, ss.first, r)
-    end
-    return ss.page_cache[r].spaces[a - ss.DC.amin + 1, b - ss.DC.bmin + 1]
-end
-
-function term(ss::SpectralSequence{K}, r::Symbol, ab::Tuple{Int,Int}) where {K}
-    a, b = ab
-    _ss_validate_bidegree(ss, r, a, b; fn="term")
-    spaces = _ss_einf_spaces!(ss)
-    return spaces[a - ss.DC.amin + 1, b - ss.DC.bmin + 1]
+function term(ss::SpectralSequence, r::Union{Int,Symbol}, ab::Tuple{Int,Int})
+    index = _ss_checked_index(ss, r, ab, "term")
+    return page_terms(ss, r)[index]
 end
 
 """
@@ -4676,57 +2279,18 @@ function term(ss::SpectralSequence{K};
     return term(ss, page, (p, q))
 end
 
-function _ss_compute_page_and_differential(DC::DoubleComplex{K},
-                                           Tot::CochainComplex{K},
-                                           blocks::Vector{Vector{NTuple{4,Int}}},
-                                           first::Symbol,
-                                           r::Int,
-                                           pagedata::Union{Nothing,SSPageData{K}}=nothing) where {K}
-    pagedata === nothing && (pagedata = _ss_compute_page_data(DC, Tot, blocks, first, r))
-    return pagedata, _ss_compute_differential(DC, Tot, first, pagedata, r)
+function differential(ss::SpectralSequence{K}, r::Union{Int,Symbol}) where {K}
+    key = _ss_page_key(ss, r)
+    key === :inf && return map(n -> spzeros(K, 0, n), ss.Einf_dims)
+    return get!(ss.diff_cache, key) do
+        data = _ss_finite_page(ss, key; retain=false)
+        _ss_compute_differential(ss.Tot, ss.first, data)
+    end
 end
 
-function differential(ss::SpectralSequence{K}, r::Int) where {K}
-    if r < 1
-        error("differential(ss,r): r must be >= 1")
-    end
-    if r >= ss.rmax_possible
-        Alen = ss.DC.amax - ss.DC.amin + 1
-        Blen = ss.DC.bmax - ss.DC.bmin + 1
-        out = Array{SparseMatrixCSC{K,Int},2}(undef, Alen, Blen)
-        for ai in 1:Alen, bi in 1:Blen
-            out[ai, bi] = spzeros(K, 0, ss.Einf_dims[ai, bi])
-        end
-        return out
-    end
-    if !haskey(ss.diff_cache, r)
-        if haskey(ss.page_cache, r)
-            ss.diff_cache[r] = _ss_compute_differential(ss.DC, ss.Tot, ss.first, ss.page_cache[r], r)
-        elseif r == 2
-            pagedata = _ss_compute_page2_data(ss)
-            _, ss.diff_cache[r] = _ss_compute_page_and_differential(ss.DC, ss.Tot, ss.blocks, ss.first, r, pagedata)
-        elseif field_from_eltype(K) isa QQField && r >= 2
-            _, ss.diff_cache[r] = _ss_compute_page_and_differential(ss.DC, ss.Tot, ss.blocks, ss.first, r)
-        else
-            ss.page_cache[r] = _ss_compute_page_data(ss.DC, ss.Tot, ss.blocks, ss.first, r)
-            ss.diff_cache[r] = _ss_compute_differential(ss.DC, ss.Tot, ss.first, ss.page_cache[r], r)
-        end
-    end
-    return ss.diff_cache[r]
-end
-
-function differential(ss::SpectralSequence{K}, r::Int, ab::Tuple{Int,Int}) where {K}
-    a, b = ab
-    _ss_validate_bidegree(ss, r, a, b; fn="differential")
-    dr = differential(ss, r)
-    return dr[a - ss.DC.amin + 1, b - ss.DC.bmin + 1]
-end
-
-function differential(ss::SpectralSequence{K}, r::Symbol, ab::Tuple{Int,Int}) where {K}
-    a, b = ab
-    _ss_validate_bidegree(ss, r, a, b; fn="differential")
-    dr = differential(ss, r)
-    return dr[a - ss.DC.amin + 1, b - ss.DC.bmin + 1]
+function differential(ss::SpectralSequence, r::Union{Int,Symbol}, ab::Tuple{Int,Int})
+    index = _ss_checked_index(ss, r, ab, "differential")
+    return differential(ss, r)[index]
 end
 
 """
@@ -4777,27 +2341,8 @@ dimensions via `page_dims(ss, r)` or `term_dims(ss, r)`.
 This is a heavier operation than `page_dims` because it materializes explicit
 quotient objects.
 """
-function page_terms(ss::SpectralSequence{K}, r::Int) where {K}
-    if r < 1
-        error("page_terms(ss,r): r must be >= 1")
-    end
-    if r >= ss.rmax_possible
-        return _ss_einf_spaces!(ss)
-    end
-    if r == 2 && !haskey(ss.page_cache, 2)
-        ss.page_cache[2] = _ss_compute_page2_data(ss)
-    end
-    if !haskey(ss.page_cache, r)
-        ss.page_cache[r] = _ss_compute_page_data(ss.DC, ss.Tot, ss.blocks, ss.first, r)
-    end
-    return ss.page_cache[r].spaces
-end
-
-function page_terms(ss::SpectralSequence{K}, r::Symbol) where {K}
-    if r == :inf || r == :infty
-        return _ss_einf_spaces!(ss)
-    end
-    error("page_terms(ss,r): unsupported symbol")
+function page_terms(ss::SpectralSequence, r::Union{Int,Symbol})
+    return E_r_terms(ss, r).terms
 end
 
 """
@@ -4807,29 +2352,6 @@ Named-keyword access to the explicit term models on page `page`.
 """
 function page_terms(ss::SpectralSequence{K}; page::Union{Int,Symbol}=2) where {K}
     return ChainComplexes.page_terms(ss, page)
-end
-
-# Internal helper used by page_terms_dict/page_dims_dict and higher-level wrappers.
-function _ss_page_data(ss::SpectralSequence{K}, r::Union{Int,Symbol}) where {K}
-    if r isa Int
-        if r < 1
-            error("_ss_page_data: r must be >= 1")
-        end
-        if r >= ss.rmax_possible
-            return SSPageData{K}(r, ss.Einf_dims, _ss_einf_spaces!(ss))
-        end
-        if r == 2 && !haskey(ss.page_cache, 2)
-            ss.page_cache[2] = _ss_compute_page2_data(ss)
-        end
-        if !haskey(ss.page_cache, r)
-            ss.page_cache[r] = _ss_compute_page_data(ss.DC, ss.Tot, ss.blocks, ss.first, r)
-        end
-        return ss.page_cache[r]
-    end
-    if r == :inf || r == :infty
-        return SSPageData{K}(ss.rmax_possible, ss.Einf_dims, _ss_einf_spaces!(ss))
-    end
-    error("_ss_page_data: unsupported symbol")
 end
 
 """
@@ -4843,13 +2365,10 @@ Conventions:
 
 Returns `nothing` if the target lies outside the bidegree window of `ss.DC`.
 """
-function dr_target(ss::SpectralSequence{K}, r::Int, ab::Tuple{Int,Int}) where {K}
-    a, b = ab
-    a2, b2 = _ss_dr_target(ss.first, r, a, b)
-    if a2 < ss.DC.amin || a2 > ss.DC.amax || b2 < ss.DC.bmin || b2 > ss.DC.bmax
-        return nothing
-    end
-    return (a2, b2)
+function dr_target(ss::SpectralSequence, r::Int, ab::Tuple{Int,Int})
+    _ss_page_key(ss, r) === :inf && return nothing
+    target = ab .+ _ss_dr_step(ss.first, r)
+    return _ss_index(ss, target) === nothing ? nothing : target
 end
 
 dr_target(ss::SpectralSequence{K}, r::Int, a::Int, b::Int) where {K} = dr_target(ss, r, (a, b))
@@ -4867,17 +2386,10 @@ This is the inverse of `dr_target` on bidegrees:
 
 Returns `nothing` if the source lies outside the bidegree window of `ss.DC`.
 """
-function dr_source(ss::SpectralSequence{K}, r::Int, ab::Tuple{Int,Int}) where {K}
-    a, b = ab
-    a0, b0 = if ss.first == :vertical
-        (a - r, b + r - 1)
-    else
-        (a + r - 1, b - r)
-    end
-    if a0 < ss.DC.amin || a0 > ss.DC.amax || b0 < ss.DC.bmin || b0 > ss.DC.bmax
-        return nothing
-    end
-    return (a0, b0)
+function dr_source(ss::SpectralSequence, r::Int, ab::Tuple{Int,Int})
+    _ss_page_key(ss, r) === :inf && return nothing
+    source = ab .- _ss_dr_step(ss.first, r)
+    return _ss_index(ss, source) === nothing ? nothing : source
 end
 
 dr_source(ss::SpectralSequence{K}, r::Int, a::Int, b::Int) where {K} = dr_source(ss, r, (a, b))
@@ -4887,14 +2399,6 @@ dr_source(ss::SpectralSequence{K}; page::Int, p::Int, q::Int) where {K} = dr_sou
 # Allow `ss[r]` and `ss[r,(a,b)]` for quick interactive exploration.
 Base.getindex(ss::SpectralSequence{K}, r::Union{Int,Symbol}) where {K} = page(ss, r)
 Base.getindex(ss::SpectralSequence{K}, r::Union{Int,Symbol}, ab::Tuple{Int,Int}) where {K} = page(ss, r)[ab]
-
-# A small convenience: `differential(ss, :inf)` returns the zero differential.
-function differential(ss::SpectralSequence{K}, r::Symbol) where {K}
-    if r == :inf || r == :infty
-        return differential(ss, ss.rmax_possible)
-    end
-    error("differential(ss,r): unsupported symbol")
-end
 
 # -----------------------------------------------------------------------------
 # Multiplicative structures (optional)
@@ -4935,10 +2439,6 @@ function product_matrix(
     ab2::Tuple{Int,Int},
     mul::Function
 ) where {K}
-    if r < 1
-        error("product_matrix(ss,r,...): r must be >= 1")
-    end
-
     a1, b1 = ab1
     a2, b2 = ab2
     tgt = (a1 + a2, b1 + b2)
@@ -4960,11 +2460,12 @@ function product_matrix(
     t2 = a2 + b2
     expected_len = SQt.ambient_dim
 
+    R1, R2 = basis(SQ1), basis(SQ2)
     col = 1
     for j in 1:n
-        y = SQ2.Hrep[:, j]
+        y = R2[:, j]
         for i in 1:m
-            x = SQ1.Hrep[:, i]
+            x = R1[:, i]
             z = mul(t1, x, t2, y)
             zv = Vector{K}(z)
             if length(zv) != expected_len
@@ -4999,10 +2500,6 @@ function product_coords(
     ycoords::Vector{K},
     mul::Function
 ) where {K}
-    if r < 1
-        error("product_coords(ss,r,...): r must be >= 1")
-    end
-
     a1, b1 = ab1
     a2, b2 = ab2
     tgt = (a1 + a2, b1 + b2)
@@ -5021,12 +2518,12 @@ function product_coords(
         return zeros(K, 0, 1)
     end
 
-    xrep = SQ1.Hrep * reshape(xcoords, :, 1)
-    yrep = SQ2.Hrep * reshape(ycoords, :, 1)
+    xrep = subquotient_representative(SQ1, xcoords)
+    yrep = subquotient_representative(SQ2, ycoords)
 
     t1 = a1 + b1
     t2 = a2 + b2
-    z = mul(t1, vec(xrep), t2, vec(yrep))
+    z = mul(t1, xrep, t2, yrep)
     zv = Vector{K}(z)
     if length(zv) != SQt.ambient_dim
         error("product_coords: mul returned wrong length")
@@ -5057,31 +2554,14 @@ Use the keyword forms in public-facing code when clarity matters:
 - `filtration_dims(ss; filtration=p, degree=t)` returns the single dimension
   `dim F^p H^t`.
 """
-function filtration_dims(ss::SpectralSequence{K}, t::Int) where {K}
-    if t < ss.Tot.tmin || t > ss.Tot.tmax
-        return Dict{Int,Int}()
-    end
-    tidx = t - ss.Tot.tmin + 1
-    out = Dict{Int,Int}()
-    for p in ss.pmin:ss.pmax
-        ip = p - ss.pmin + 1
-        out[p] = ss.filt_img_dims[ip, tidx]
-    end
-    return out
+function filtration_dims(ss::SpectralSequence, t::Int)
+    ss.Tot.tmin <= t <= ss.Tot.tmax || return Dict{Int,Int}()
+    return Dict(p => filtration_dims(ss, p, t) for p in ss.pmin:ss.pmax)
 end
 
-function filtration_dims(ss::SpectralSequence{K}, p::Int, t::Int) where {K}
-    if t < ss.Tot.tmin || t > ss.Tot.tmax
-        return 0
-    end
-    tidx = t - ss.Tot.tmin + 1
-    if p <= ss.pmin
-        return ss.filt_img_dims[1, tidx]
-    elseif p >= ss.pmax
-        return 0
-    else
-        return ss.filt_img_dims[p - ss.pmin + 1, tidx]
-    end
+function filtration_dims(ss::SpectralSequence, p::Int, t::Int)
+    ss.Tot.tmin <= t <= ss.Tot.tmax || return 0
+    return size(filtration_basis(ss, p, t), 2)
 end
 
 function filtration_dims(ss::SpectralSequence{K}; filtration::Union{Nothing,Int}=nothing, degree::Int) where {K}
@@ -5093,7 +2573,8 @@ end
     filtration_basis(ss; filtration=p, degree=t) -> Matrix
 
 Return a basis for the filtration step `F^p H^t` inside the chosen coordinate
-space for `H^t`.
+space for `H^t`. The returned basis can be shared by successive steps.
+Treat it as read-only.
 
 Public notation:
 - `t` is the cohomology degree,
@@ -5106,20 +2587,8 @@ function filtration_basis(ss::SpectralSequence{K}, p::Int, t::Int) where {K}
     if t < ss.Tot.tmin || t > ss.Tot.tmax
         return zeros(K, 0, 0)
     end
-    tidx = t - ss.Tot.tmin + 1
-    use_col = _use_exact_columnwise_filtimg_basis(ss, tidx)
-    if p <= ss.pmin
-        return use_col && ss.filt_img.value === nothing ?
-            _ss_filt_img_basis_col!(ss, tidx)[1] :
-            _ss_filt_img_bases!(ss)[1, tidx]
-    elseif p >= ss.pmax
-        return zeros(K, ss.Htot_dims[tidx], 0)
-    else
-        ip = p - ss.pmin + 1
-        return use_col && ss.filt_img.value === nothing ?
-            _ss_filt_img_basis_col!(ss, tidx)[ip] :
-            _ss_filt_img_bases!(ss)[ip, tidx]
-    end
+    ip = clamp(p, ss.pmin, ss.pmax) - ss.pmin + 1
+    return ss.filt_img[ip, t - ss.Tot.tmin + 1]
 end
 
 function filtration_basis(ss::SpectralSequence{K}; filtration::Int, degree::Int) where {K}
@@ -5159,16 +2628,6 @@ end
 # E_infty edge maps and explicit splittings (vector-space case)
 # -----------------------------------------------------------------------------
 
-# Internal helper: a canonical "zero" SubquotientData with a prescribed ambient dimension.
-function _ss_zero_subquotient(::Type{K}, ambient_dim::Int;
-                              field::AbstractCoeffField=field_from_eltype(K)) where {K}
-    _validate_complex_field(K, field)
-    Z0 = zeros(K, ambient_dim, 0)
-    return SubquotientData{K}(ambient_dim, 0, 0, 0,
-                              Z0, Z0, zeros(K, 0, 0), zeros(K, 0, 0),
-                              zeros(K, 0, 0), Z0, 1:ambient_dim, Z0, _fullcolumn_factor_ref(K), _fullcolumn_factor_ref(K), field)
-end
-
 """
     filtration_subquotient(ss, p, t) -> SubquotientData{K}
     filtration_subquotient(ss; filtration=p, degree=t) -> SubquotientData{K}
@@ -5189,12 +2648,12 @@ Prefer the keyword form in public-facing code:
 """
 function filtration_subquotient(ss::SpectralSequence{K}, p::Int, t::Int) where {K}
     if t < ss.Tot.tmin || t > ss.Tot.tmax
-        return _ss_zero_subquotient(K, 0; field=ss.DC.field)
+        return _zero_subquotient(K, 0)
     end
     tidx = t - ss.Tot.tmin + 1
     dimH = ss.Htot_dims[tidx]
     if dimH == 0
-        return _ss_zero_subquotient(K, 0; field=ss.DC.field)
+        return _zero_subquotient(K, 0)
     end
 
     a, b = if ss.first == :vertical
@@ -5204,7 +2663,7 @@ function filtration_subquotient(ss::SpectralSequence{K}, p::Int, t::Int) where {
     end
 
     if a < ss.DC.amin || a > ss.DC.amax || b < ss.DC.bmin || b > ss.DC.bmax
-        return _ss_zero_subquotient(K, dimH; field=ss.DC.field)
+        return _zero_subquotient(K, dimH)
     end
 
     return term(ss, :inf, (a, b))
@@ -5212,15 +2671,6 @@ end
 
 function filtration_subquotient(ss::SpectralSequence{K}; filtration::Int, degree::Int) where {K}
     return filtration_subquotient(ss, filtration, degree)
-end
-
-# Small helper for identity matrices over K.
-function _ss_identity(::Type{K}, n::Int) where {K}
-    M = zeros(K, n, n)
-    for i in 1:n
-        M[i, i] = one(K)
-    end
-    return M
 end
 
 # Build (and cache) an explicit splitting of H^t into a direct sum of its E_infty pieces.
@@ -5278,8 +2728,7 @@ function _ss_split_tot_cohomology!(ss::SpectralSequence{K}, t::Int) where {K}
 
     B = hcat(blocks...)
     # Invert B exactly via a full-column solve against the identity.
-    field = ss.DC.field
-    Binv = FieldLinAlg.solve_fullcolumn(field, B, _ss_identity(K, dimH))
+    Binv = FieldLinAlg.solve_fullcolumn(B, _eye_mat(K, dimH))
 
     sd = SSSplitData{K}(t, B, Binv, ranges)
     ss.split_cache[t] = sd
@@ -5330,7 +2779,9 @@ This is a thin wrapper around `page_terms(ss, r)` with bidegree indexing via
 See also: `E_r`, `page_terms`, `term`.
 """
 function E_r_terms(ss::SpectralSequence{K}, r::Union{Int,Symbol}) where {K}
-    return SpectralTermsPage(ss, r, page_terms(ss, r))
+    key = _ss_page_key(ss, r)
+    terms = key === :inf ? _ss_einf_spaces!(ss) : _ss_finite_page(ss, key).spaces
+    return SpectralTermsPage(ss, key, terms)
 end
 
 """
@@ -5354,37 +2805,11 @@ E2_terms(ss::SpectralSequence{K}) where {K} = E_r_terms(ss, 2)
 Return a dictionary keyed by spectral bidegree `(p,q)` whose values are the
 term models on the `E_r` page.
 
-Speed note:
-- If `nonzero_only=true` (default), iteration is restricted to `ss.support`.
-  This avoids scanning the full rectangular bounding box.
-- If you only need dimensions, use `page_dims_dict` or `term_dims` instead.
+By default, omit terms of dimension zero. Pass `nonzero_only=false` for
+the entire bidegree window, or use `page_dims_dict` for dimensions alone.
 """
 function page_terms_dict(ss::SpectralSequence{K}, r::Union{Int,Symbol}; nonzero_only::Bool=true) where {K}
-    pd = _ss_page_data(ss, r)
-    out = Dict{Tuple{Int,Int},SubquotientData{K}}()
-    if nonzero_only
-        if hasproperty(ss, :support)
-            for (a, b) in ss.support
-                sq = pd.spaces[a - ss.DC.amin + 1, b - ss.DC.bmin + 1]
-                if sq.dimH != 0
-                    out[(a,b)] = sq
-                end
-            end
-        else
-            for a in ss.DC.amin:ss.DC.amax
-                for b in ss.DC.bmin:ss.DC.bmax
-                    out[(a,b)] = pd.spaces[a - ss.DC.amin + 1, b - ss.DC.bmin + 1]
-                end
-            end
-        end
-    else
-        for a in ss.DC.amin:ss.DC.amax
-            for b in ss.DC.bmin:ss.DC.bmax
-                out[(a,b)] = pd.spaces[a - ss.DC.amin + 1, b - ss.DC.bmin + 1]
-            end
-        end
-    end
-    return out
+    return _ss_dictionary(ss, page_terms(ss, r), nonzero_only, term -> term.dimH == 0)
 end
 
 """
@@ -5407,40 +2832,7 @@ dimensions on the `E_r` page.
 This is the cheap dimension-only companion to `page_terms_dict`.
 """
 function page_dims_dict(ss::SpectralSequence{K}, r::Union{Int,Symbol}; nonzero_only::Bool=true) where {K}
-    dims = if r isa Int
-        page(ss, r).dims
-    elseif r == :inf || r == :infty
-        ss.Einf_dims
-    else
-        error("page_dims_dict: unsupported symbol")
-    end
-    out = Dict{Tuple{Int,Int},Int}()
-    if nonzero_only
-        if hasproperty(ss, :support)
-            for (a, b) in ss.support
-                d = dims[a - ss.DC.amin + 1, b - ss.DC.bmin + 1]
-                if d != 0
-                    out[(a,b)] = d
-                end
-            end
-        else
-            for a in ss.DC.amin:ss.DC.amax
-                for b in ss.DC.bmin:ss.DC.bmax
-                    d = dims[a - ss.DC.amin + 1, b - ss.DC.bmin + 1]
-                    if d != 0
-                        out[(a,b)] = d
-                    end
-                end
-            end
-        end
-    else
-        for a in ss.DC.amin:ss.DC.amax
-            for b in ss.DC.bmin:ss.DC.bmax
-                out[(a,b)] = dims[a - ss.DC.amin + 1, b - ss.DC.bmin + 1]
-            end
-        end
-    end
-    return out
+    return _ss_dictionary(ss, page_dims(ss, r), nonzero_only, iszero)
 end
 
 """
@@ -5637,7 +3029,7 @@ Fields:
 - `bases[p]` : a basis matrix for F^p H^t embedded in H^t (columns in H^t)
 - `graded[p]`: subquotient model for gr^p H^t = F^p/F^{p+1} as `SubquotientData`
 """
-struct FiltrationData{K}
+struct FiltrationData{K} <: _CoefficientObject{K}
     t::Int
     pmin::Int
     pmax::Int
@@ -5775,7 +3167,7 @@ Fields:
 - `Binv`   : inverse of B
 - `ranges` : column ranges in B corresponding to each diagonal piece
 """
-struct ExtensionProblem{K}
+struct ExtensionProblem{K} <: _CoefficientObject{K}
     t::Int
     pieces::Vector{NamedTuple{(:a,:b,:p,:term),Tuple{Int,Int,Int,SubquotientData{K}}}}
     B::Matrix{K}
@@ -5798,33 +3190,14 @@ Implementation details:
 - Splitting is obtained from `split_total_cohomology(ss, t)` (cached internally).
 """
 function extension_problem(ss::SpectralSequence{K}, t::Int) where {K}
-    pd = _ss_page_data(ss, :inf)
-
     pieces = NamedTuple{(:a,:b,:p,:term),Tuple{Int,Int,Int,SubquotientData{K}}}[]
-    if hasproperty(ss, :support)
-        for (a, b) in ss.support
-            if a + b != t
-                continue
-            end
-            sq = pd.spaces[a - ss.DC.amin + 1, b - ss.DC.bmin + 1]
-            if sq.dimH == 0
-                continue
-            end
-            p = (ss.first == :vertical) ? a : b
-            push!(pieces, (a=a, b=b, p=p, term=sq))
-        end
-    else
-        for a in ss.DC.amin:ss.DC.amax
-            for b in ss.DC.bmin:ss.DC.bmax
-                a + b == t || continue
-                sq = pd.spaces[a - ss.DC.amin + 1, b - ss.DC.bmin + 1]
-                sq.dimH == 0 && continue
-                p = (ss.first == :vertical) ? a : b
-                push!(pieces, (a=a, b=b, p=p, term=sq))
-            end
-        end
+    for a in a_range(ss.DC)
+        b = t - a
+        b in b_range(ss.DC) || continue
+        sq = term(ss, :inf, (a, b))
+        sq.dimH == 0 && continue
+        push!(pieces, (a=a, b=b, p=_ss_p(ss.first, a, b), term=sq))
     end
-
     spl = split_total_cohomology(ss, t)
     return ExtensionProblem(t, pieces, spl.B, spl.Binv, spl.ranges)
 end

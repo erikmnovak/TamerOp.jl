@@ -35,9 +35,9 @@ zero-dimensional stalk. A finite-label selection makes no ambient-order claim.
 
 Matrices use source columns and target rows in the stored module's coordinate
 bases, not embedded presentation-image bases or source cycle representatives.
-Field coefficients remain literal text. Numerical ranks follow the module's
-`RealField` tolerances. `matrix_limit` limits displayed rows/columns, not the
-retained matrix or the rank computation. Inspection snapshots copy selected maps.
+Field coefficients remain literal text.
+The `matrix_limit` option limits the displayed rows and columns.
+The rank calculation uses the full matrix. Inspection snapshots copy selected maps.
 
 Dimensions-only views keep lazy structure maps uncomputed. A defined pair
 selection materializes a lazy encoded module through `encoding_module`, which
@@ -95,7 +95,7 @@ views compute no ranks or bases. Only selected fibers are materialized.
 The presented image coordinates belong to this retained witness; no equality
 with separately stored module coordinates is asserted. Exact coefficients and
 full matrices remain in metadata; `matrix_limit` only truncates their display.
-`RealField` rank and solve semantics use its recorded tolerances. Selections are
+Selections are
 static API arguments. Click/hover linkage is not part of this view.
 
 # Morphisms and exact sequences
@@ -119,7 +119,6 @@ The subquotient recipe explicitly constructs three modules with their inclusion
 and projection morphisms. No direct-summand claim follows. An exact-sequence
 view performs fresh algebra-owner checks, including the image/kernel equation;
 cached status or matching dimensions alone is not accepted as a certificate.
-For `RealField`, equation panels retain residuals and declared tolerances.
 
 Support plots require an `EncodingResult` whose finite poset is the identical
 base of the supplied morphism. Both modules are pulled back along its supported
@@ -202,7 +201,7 @@ An invalid naturality equation is retained visibly. Wrong endpoints are rejected
 A side label selects all common preimages. A point requires both retained planar
 classifiers. Missing labels and incomparable pairs are not replaced by zero maps.
 The graph budget refuses oversized layouts; the pair budget omits only the
-Cartesian background. Numerical equations/ranks use the declared field policy.
+Cartesian background.
 No Kan extension, missing comparison or derived computation is invoked by a view.
 Even a verified natural isomorphism concerns the declared finite category, not
 encoding-independent Ext/Tor. `inspection_session(result; ...)` reuses preparation
@@ -385,7 +384,7 @@ function _visual_spec(FG::Flange, kind::Symbol; box=nothing, alpha_up::Real=0.25
             g = [xlo + ix - 1, ylo + iy - 1]
             cols = active_flats(FG, g)
             rows = active_injectives(FG, g)
-            vals[iy, ix] = (isempty(cols) || isempty(rows)) ? 0.0 : float(rank_restricted(FG.field, FG.phi, rows, cols))
+            vals[iy, ix] = (isempty(cols) || isempty(rows)) ? 0.0 : float(rank_restricted(FG.phi, rows, cols))
         end
         return VisualizationSpec(:constant_subdivision;
                                  title="Flange constant subdivision",
@@ -404,7 +403,7 @@ available_visuals(pi::PLEncodingMapBoxes) = pi.n == 2 ? (:regions, :region_label
 available_visuals(pi::PLEncodingMap) = pi.n == 2 ? (:regions, :region_labels, :query_overlay) : ()
 available_visuals(pi::ZnEncodingMap) = pi.n == 2 ? (:regions, :region_labels, :query_overlay) : ()
 
-available_visuals(pi::Serialization._FencMap) = Serialization._fenc_cut_plane(pi) === nothing ?
+available_visuals(pi::FiniteEncodings._PartitionMap) = FiniteEncodings._cut_plane(pi) === nothing ?
     () : (:regions, :region_labels, :query_overlay)
 
 function _visual_spec(pi::_GeometricEncoding2D,
@@ -454,7 +453,7 @@ function _visual_spec(pi::_GeometricEncoding2D,
     isempty(geometry.dimension_collapses) || push!(warnings, "A region loses dimension at drawing precision; inspect metadata.geometry.dimension_collapses for its exact geometry.")
     isempty(query_collisions) || push!(warnings, "Distinct exact queries coincide in this display; inspect metadata.query_readout.")
     any(q.display_rounded for q in readout) && push!(warnings, "Query markers are rounded for drawing; labels use the original coordinates in metadata.query_readout.")
-    object, title = pi isa Serialization._FencMap ? (:cut_classifier, "Cut classifier") :
+    object, title = pi isa FiniteEncodings._PartitionMap ? (:cut_classifier, "Cut classifier") :
                     pi isa GridEncodingMap ? (:grid_encoding_map, "Grid encoding") :
                     pi isa PLEncodingMapBoxes ? (:pl_boxes, "Box encoding") :
                     pi isa ZnEncodingMap ? (:zn_encoding_map, "Integer encoding") : (:pl_encoding_map, "Polyhedral encoding")

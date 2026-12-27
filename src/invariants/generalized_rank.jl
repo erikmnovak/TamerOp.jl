@@ -42,7 +42,7 @@ end
 function _gr_field(M::_QueryDiagram)
     field = _coefficient_field(M)
     field isa Union{QQField,PrimeField} ||
-        throw(ArgumentError("generalized rank requires an exact QQField or PrimeField; RealField is not supported"))
+        throw(ArgumentError("generalized rank requires a rational or prime field"))
     return field
 end
 
@@ -146,9 +146,8 @@ region. `limit_basis` uses the direct sum of stalks in `selected_vertices` order
 `colimit_projection` maps that direct sum onto quotient coordinates.
 Witness bases are coordinate choices, not canonical bases.
 """
-struct GeneralizedRankResult{K,P,F}
+struct GeneralizedRankResult{K,P} <: _CoefficientObject{K}
     Q::P
-    field::F
     vertices::Vector{Int}
     dims::Vector{Int}
     rank::Int
@@ -193,40 +192,18 @@ function _gr_diagram(M::_QueryDiagram, labels, edges, budget; witnesses=false)
         a,b = only(edges)
         return rank_map(M, labels[a], labels[b])
     end
-    C, R, offsets = _gr_presentations(M, labels, edges, dims, nr, nc, d)
-    L = Matrix(FieldLinAlg.nullspace(_coefficient_field(M), C))
-    Q = Matrix(transpose(FieldLinAlg.nullspace(_coefficient_field(M), transpose(R))))
-    # Use one anchor. A sum over vertices can vanish in finite characteristic.
-    anchor = offsets[1]+1:offsets[2]
-    comparison = Q[:,anchor] * L[anchor,:]
-    rank = FieldLinAlg.rank_dim(_coefficient_field(M), comparison)
-    witnesses || return rank
-    return GeneralizedRankResult(_query_poset(M), _coefficient_field(M), copy(labels), dims, rank, L, Q, comparison)
-end
-
-function _gr_presentations(M, labels, edges, dims, nr, nc, d)
     K = coeff_type(_coefficient_field(M))
     offsets = cumsum([0; dims])
-    ci = Int[]; cj = Int[]; cv = K[]
-    ri = Int[]; rj = Int[]; rv = K[]
-    row = 0; col = 0
-    for (a,b) in edges
-        A = structure_map(M; source=labels[a], target=labels[b])
-        for j in 1:dims[a], i in 1:dims[b]
-            v = A[i,j]
-            iszero(v) && continue
-            push!(ci,row+i); push!(cj,offsets[a]+j); push!(cv,v)
-            push!(ri,offsets[b]+i); push!(rj,col+j); push!(rv,-v)
-        end
-        for i in 1:dims[b]
-            push!(ci,row+i); push!(cj,offsets[b]+i); push!(cv,-one(K))
-        end
-        for j in 1:dims[a]
-            push!(ri,offsets[a]+j); push!(rj,col+j); push!(rv,one(K))
-        end
-        row += dims[b]; col += dims[a]
-    end
-    return sparse(ci,cj,cv,Int(nr),Int(d)), sparse(ri,rj,rv,Int(d),Int(nc)), offsets
+    arrows = ((a, b, structure_map(M; source=labels[a], target=labels[b])) for (a,b) in edges)
+    sections, quotient = _diagram_coordinates(K, offsets, arrows, _limit_arrow, _colimit_arrow)
+    L = sections.basis
+    Q = transpose(quotient.basis)
+    # Use one anchor. A sum over vertices can vanish in finite characteristic.
+    anchor = _block_range(sections, 1)
+    comparison = Q[:,anchor] * L[anchor,:]
+    rank = FieldLinAlg.rank(comparison)
+    witnesses || return rank
+    return GeneralizedRankResult(_query_poset(M), copy(labels), dims, rank, L, Matrix(Q), comparison)
 end
 
 """

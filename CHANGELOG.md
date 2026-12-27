@@ -1,5 +1,111 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+### Coefficient fields
+
+Module and homology calculations now use the rationals or a prime field.
+TamerOp no longer accepts `RealField` or uses its numerical solvers.
+This version cannot open saved objects that declare a floating point
+coefficient field. Rebuild them from the original data with the intended
+exact coefficients. Real filtration values and grading coordinates remain
+supported.
+
+Exact linear algebra now reads the field from the matrix element type.
+Use `FieldLinAlg.rank(A)` and `FieldLinAlg.solve_particular(A, B)` without
+a field argument. Both matrices in a solve must use the same coefficient
+type, either `CoreModules.QQ` or `CoreModules.FpElem{p}` for the same
+prime `p`. The `backend` keyword selects an algorithm within that field.
+Convert floating point inputs explicitly before computing an exact rank.
+
+Use `FieldLinAlg.rank(A)` for all rank queries. It replaces
+`FieldLinAlg.rank_dim(A)` and accepts the same options for rational
+certificates. With `backend=:modular`, a reduction of full rank proves
+the rational rank. If no probe proves full rank, exact elimination
+determines the answer. Use `backend=:exact` to skip probes. Operations
+that cannot use a requested backend now reject it.
+
+`Modules.PModule`, `FiniteFringe.FringeModule`, `FlangeZn.Flange` and
+complexes derive their field from their coefficients. Omit the `field`
+argument when constructing them from typed maps. A typed collection
+determines the field even when empty. The property `M.field` still reports
+the field. Given `F = CoreModules.F3()`, use
+`Modules.zero_pmodule(P; field=F)` to choose a field when no maps are
+supplied, or `Modules.change_field(M, F)` to convert an existing module.
+
+Zigzag constructors infer the field from rational or prime field matrices.
+For integer incidence matrices they still default to the field with two
+elements.
+
+`FiniteFringe.one_by_one_fringe` now keeps the field of a prime field
+element. An ordinary integer still gives a rational presentation by
+default. Pass `field` to choose how to interpret the scalar.
+
+### Finite encodings and slice features
+
+Coarsening and refinement now work directly on finite encodings. The file
+readers use the same classifiers and checks as computations in memory.
+Rewriting a Fringe diagram now preserves the names of its vertices.
+
+Stacked landscapes, persistence images and barcode statistics now put
+values in the order of their column names. Regenerate tables that used
+those names to interpret the affected columns. The axes returned by
+`slice_features` are unchanged.
+
+### Abelian constructions
+
+`pushout(f, g)` takes the cokernel of the signed map into a direct sum.
+`pullback(f, g)` takes the kernel of the signed map out of a direct sum.
+Passing the same morphism twice can give different bases from earlier
+versions. The two comparison maps and both witnesses use those bases.
+
+`quotient(i)` now checks that `i` is injective, as
+`quotient_with_projection(i)` does. For a general morphism `f`, use
+`cokernel(f)` to divide its codomain by its image. A supplied cover
+cache must belong to the poset of the input module.
+
+### Resolutions and presentations
+
+Explicit and indicator resolutions now use the same sequence of covers
+or hulls. With `maxlen=0` they construct only the initial map. A positive
+limit counts differentials. Bounded explicit resolutions still pad with
+zero terms after termination. Indicator resolutions stop at the last
+nonzero term and retain the initial presentation even for the zero module.
+Negative limits now raise `ArgumentError`.
+
+The individual upset presentation and downset copresentation come from
+the first step of the corresponding resolution and retain the original
+fringe presentation.
+
+### Derived pushforwards
+
+`derived_pushforward_left` and `derived_pushforward_right` accept a supplied
+resolution via `res` for a module, or `res_dom` and `res_cod` for a morphism.
+For degrees through `d`, the complex and its maps use terms through
+`d+1`. Longer resolutions now work even for degree zero. A shorter
+resolution raises `ArgumentError`.
+
+### Spectral sequences and quotient coordinates
+
+Homology, cohomology and spectral sequence terms now use the same
+subquotient coordinates. To compute an induced map, TamerOp lifts a
+representative, applies the ambient map and projects to the target.
+
+`page_terms_dict` and `page_dims_dict` now include the same bidegrees by
+default. Both omit terms of dimension zero. Pass `nonzero_only=false` to
+either function for the entire window. This also affects
+`spectral_sequence(DC; output=:terms)`.
+
+`term` now rejects nonpositive page numbers and unknown symbols before
+constructing a page. Use a positive integer, `:inf` or `:infty`. For Tor,
+`page(tss, r)[a, b]` now returns the dimension at homological bidegree
+`(a, b)`, including when either index is zero.
+
+Quotient coordinates over prime fields now use the same boundary relations
+as rational coordinates. Requesting coordinates no longer constructs a
+complete basis. Filtration steps share their image bases, and the limit
+page still constructs explicit quotient terms only when requested.
+
 ## 0.2.3 (2026-12-25)
 
 ### From a `.fringe` presentation to a `.fenc` encoding

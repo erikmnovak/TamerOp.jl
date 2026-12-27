@@ -2,11 +2,10 @@
 # field_linalg/thresholds.jl
 #
 # Scope:
-#   Threshold state, backend-trait plumbing, tiny-kernel heuristics, threshold
+#   Threshold state, tiny-kernel heuristics, threshold
 #   persistence helpers, and shared configuration for TamerOp.FieldLinAlg.
 # Owns:
 #   - global threshold refs and schema versioning,
-#   - backend trait definitions shared by all kernels,
 #   - threshold load/save/apply helpers.
 # Does not own:
 #   - backend choice logic (`backend_routing.jl`),
@@ -81,7 +80,6 @@ const QQ_MODULAR_SOLVE_THRESHOLD_WIDE = Ref(120_000)
 const FP_NEMO_RANK_THRESHOLD = Ref(40_000)
 const FP_NEMO_NULLSPACE_THRESHOLD = Ref(60_000)
 const FP_NEMO_SOLVE_THRESHOLD = Ref(60_000)
-const FLOAT_NULLSPACE_SVD_THRESHOLD = Ref(180_000)
 const ZN_QQ_DIMAT_SUBMATRIX_WORK_THRESHOLD = Ref(48)
 const MODULAR_NULLSPACE_THRESHOLD = Ref(120_000)
 const MODULAR_SOLVE_THRESHOLD = Ref(120_000)
@@ -89,6 +87,8 @@ const MODULAR_MIN_PRIMES = Ref(2)
 const MODULAR_MAX_PRIMES = Ref(6)
 const RANKQQ_DIM_SMALL_THRESHOLD = Ref(20_000)
 const RANKQQ_RESTRICTED_WORDS_NEMO_THRESHOLD = Ref(16)
+const RANKQQ_RESTRICTED_SPARSE_WORDS_NEMO_THRESHOLD = Ref(256)
+const RANK_RESTRICTED_WORDS_SMALL_WORK_THRESHOLD = Ref(256)
 const ROWPOS_STAMP_MIN_ROWS = Ref(128)
 const ROWPOS_STAMP_DENSITY_NUM = Ref(1) # use stamp when nr/m >= 1/5
 const ROWPOS_STAMP_DENSITY_DEN = Ref(5)
@@ -100,19 +100,6 @@ const _LINALG_THRESHOLDS_INITIALIZED = Ref(false)
 @inline function _set_zn_qq_dimat_submatrix_work_threshold!(x::Integer)
     ZN_QQ_DIMAT_SUBMATRIX_WORK_THRESHOLD[] = max(1, Int(x))
     return nothing
-end
-
-abstract type MatrixBackendTrait end
-struct JuliaMatrixBackend <: MatrixBackendTrait end
-struct NemoMatrixBackend <: MatrixBackendTrait end
-
-const _JULIA_BACKEND_TRAIT = JuliaMatrixBackend()
-const _NEMO_BACKEND_TRAIT = NemoMatrixBackend()
-
-@inline function _matrix_backend_trait(field::AbstractCoeffField, A;
-                                      op::Symbol=:rank, backend::Symbol=:auto)
-    be = _choose_linalg_backend(field, A; op=op, backend=backend)
-    return be == :nemo ? _NEMO_BACKEND_TRAIT : _JULIA_BACKEND_TRAIT
 end
 
 const _QQ_TO_NEMO_CONVERSIONS = Base.Threads.Atomic{Int}(0)
@@ -146,6 +133,8 @@ function _conversion_counters()
 end
 
 @inline _nemo_dense_compatible(A) = A isa StridedMatrix
+# Nemo packs entries by index, including selections with nonconsecutive rows.
+@inline _nemo_dense_compatible(::SubArray{<:Any,2,<:StridedMatrix}) = true
 @inline _nemo_dense_compatible(::BackendMatrix) = true
 @inline _is_sparse_like(A) =
     A isa SparseMatrixCSC ||
@@ -210,8 +199,6 @@ end
     return :high
 end
 
-@inline _qq_sparse_density_bucket(A) = _qq_sparse_density_bucket((size(A, 1) * size(A, 2)) == 0 ? 0.0 : (_sparse_nnz(A) / (size(A, 1) * size(A, 2))))
-
 @inline function _qq_sparse_solve_fill(A)::Float64
     m, n = size(A)
     nnzA = _sparse_nnz(A)
@@ -255,40 +242,6 @@ end
             QQ_NEMO_SPARSE_SOLVE_POLICY_WIDE_HIGH[]) > 0
 end
 
-@inline function _qq_sparse_solve_use_julia(_shape::Symbol, dens::Float64, nnzA::Int)::Bool
-    dens >= 0.10 && return false
-    # Sparse QQ solve_fullcolumn has a small-nnz regime where the Julia sparse
-    # factor path beats Nemo even when the autotuned bucket thresholds would
-    # otherwise promote to Nemo.
-    return nnzA <= 2_048
-end
-
-@inline function _qq_sparse_rank_use_julia(shape::Symbol, dens::Float64, nnzA::Int)::Bool
-    dens >= 0.10 && return false
-    # Sparse QQ rank cost tracks nonzero structure more closely than ambient
-    # matrix area; keep the Julia sparse engine on moderate-nnz inputs even
-    # when the dense-shape Nemo thresholds would otherwise fire.
-    return nnzA <= max(RANKQQ_DIM_SMALL_THRESHOLD[], _qq_nemo_threshold(:rank, shape))
-end
-
-@inline function _qq_sparse_nullspace_use_julia(shape::Symbol, dens::Float64, nnzA::Int)::Bool
-    dens >= 0.10 && return false
-    # Sparse QQ nullspace is much more sensitive to elimination growth than
-    # rank; only keep the Julia sparse engine on genuinely tiny-nnz inputs.
-    return nnzA <= min(_qq_nemo_threshold(:nullspace, shape), max(512, fld(RANKQQ_DIM_SMALL_THRESHOLD[], 4)))
-end
-
-@inline function _qq_sparse_colspace_use_julia(_shape::Symbol, dens::Float64, nnzA::Int, _work::Int)::Bool
-    dens >= 0.10 && return false
-    # Sparse QQ colspace relies on pivot-column extraction, which tends to
-    # benefit from Nemo much earlier than pure rank, but extremely sparse
-    # matrices still favor the Julia sparse engine.
-    return nnzA <= 2_048
-end
-@inline function _is_tiny_solve(B, Y)
-    rhs = Y isa AbstractVector ? 1 : size(Y, 2)
-    return _is_tiny_matrix_dims(size(B, 1), size(B, 2)) && _is_tiny_dim(rhs)
-end
 @inline function _is_tiny_mul(A::AbstractMatrix, B::AbstractMatrix)
     m, k = size(A)
     k2, n = size(B)
@@ -355,8 +308,8 @@ function _build_row_locator(rows::AbstractVector{Int}, m::Int)
     return _RowLocatorDict(rowpos)
 end
 
-@inline _row_lookup(loc::_RowLocatorDict, r::Int) = get(loc.rowpos, r, 0)
-@inline _row_lookup(loc::_RowLocatorStamp, r::Int) = @inbounds (loc.marks[r] == loc.tag ? loc.pos[r] : 0)
+@inline _row_lookup(loc::_RowLocatorDict, r::Integer) = get(loc.rowpos, r, 0)
+@inline _row_lookup(loc::_RowLocatorStamp, r::Integer) = @inbounds (loc.marks[r] == loc.tag ? loc.pos[r] : 0)
 
 @inline _linalg_repo_root() = normpath(joinpath(@__DIR__, "..", ".."))
 
@@ -425,7 +378,6 @@ function _current_linalg_thresholds()
         "modular_max_primes" => Int(MODULAR_MAX_PRIMES[]),
         "rankqq_dim_small_threshold" => Int(RANKQQ_DIM_SMALL_THRESHOLD[]),
         "rankqq_restricted_words_nemo_threshold" => Int(RANKQQ_RESTRICTED_WORDS_NEMO_THRESHOLD[]),
-        "float_nullspace_svd_threshold" => Int(FLOAT_NULLSPACE_SVD_THRESHOLD[]),
         "zn_qq_dimat_submatrix_work_threshold" => Int(ZN_QQ_DIMAT_SUBMATRIX_WORK_THRESHOLD[]),
     )
 end
@@ -488,7 +440,6 @@ function _apply_linalg_thresholds!(vals)::Bool
         RANKQQ_DIM_SMALL_THRESHOLD[] = Int(get(vals, "rankqq_dim_small_threshold", RANKQQ_DIM_SMALL_THRESHOLD[]))
         RANKQQ_RESTRICTED_WORDS_NEMO_THRESHOLD[] = Int(get(vals, "rankqq_restricted_words_nemo_threshold",
                                                            RANKQQ_RESTRICTED_WORDS_NEMO_THRESHOLD[]))
-        FLOAT_NULLSPACE_SVD_THRESHOLD[] = Int(get(vals, "float_nullspace_svd_threshold", FLOAT_NULLSPACE_SVD_THRESHOLD[]))
         _set_zn_qq_dimat_submatrix_work_threshold!(
             Int(get(vals, "zn_qq_dimat_submatrix_work_threshold",
                     ZN_QQ_DIMAT_SUBMATRIX_WORK_THRESHOLD[])))

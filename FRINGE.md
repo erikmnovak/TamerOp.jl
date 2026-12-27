@@ -270,9 +270,9 @@ supported encoding. To extract a presentation of the finite module, use
 `H = TamerOp.Advanced.fringe_presentation(encode(read_fenc(path)))` and
 then `write_fringe("module.fringe", H)`. This builds the finite module.
 
-A presentation can use rational coefficients or a prime field. The
-writer rejects numerical `RealField` coefficients. The real coordinates
-of a `PLFringe` describe grades, independently of its rational coefficients.
+A presentation can use rational coefficients or a prime field. In a
+`PLFringe`, real coordinates describe grades independently of the rational
+coefficients.
 For a rational `PLFringe`, `write_fringe` recovers each strict inequality
 from its stored bound and offset. It checks the column and row regions and
 every nonzero overlap before opening the destination file.

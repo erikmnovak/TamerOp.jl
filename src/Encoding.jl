@@ -566,8 +566,8 @@ function _assignment_checks(Q::AbstractPoset)
     return ((i,j) for i in 1:nvertices(Q) for j in upset_indices(Q,i) if i != j)
 end
 _assignment_checks(Q::Union{FiniteFringe.FinitePoset,RegionsPoset,
-                            FiniteFringe.ProductOfChainsPoset,FiniteFringe.GridPoset}) =
-    FiniteFringe.cover_edges(Q)
+                            FiniteFringe.ProductOfChainsPoset,FiniteFringe.GridPoset,
+                            FiniteFringe.ProductPoset}) = FiniteFringe.cover_edges(Q)
 
 function _check_assignment!(issues, Q, P, labels)
     length(labels) == nvertices(Q) || return push!(issues, "expected one label per source vertex")
@@ -1190,7 +1190,7 @@ function pullback_fringe_along_encoding(Hhat::FiniteFringe.FringeModule, pi::Enc
     @inbounds for j in eachindex(Hhat.D)
         DQ[j] = _preimage_downset(pi, Hhat.D[j])
     end
-    FiniteFringe.FringeModule{eltype(Hhat.phi)}(pi.Q, UQ, DQ, Hhat.phi; field=Hhat.field)
+    FiniteFringe.FringeModule(pi.Q, UQ, DQ, Hhat.phi)
 end
 
 """
@@ -1217,7 +1217,7 @@ function pushforward_fringe_along_encoding(H::FiniteFringe.FringeModule, pi::Enc
     @inbounds for j in eachindex(H.D)
         Dhat[j] = _image_downset(pi, H.D[j])
     end
-    FiniteFringe.FringeModule{eltype(H.phi)}(pi.P, Uhat, Dhat, H.phi; field=H.field)
+    FiniteFringe.FringeModule(pi.P, Uhat, Dhat, H.phi)
 end
 
 end # module Encoding

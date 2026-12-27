@@ -13,15 +13,12 @@ module SpectralSequences
     using LinearAlgebra
     using SparseArrays
 
-    using ...CoreModules: AbstractCoeffField, RealField, ResolutionCache,
+    using ...CoreModules: ResolutionCache,
                           ResolutionKey3, ResolutionKey5,
-                          ExtDoubleComplexPayload, TorDoubleComplexPlanPayload, TorDoubleComplexPayload,
-                          _resolution_key3, _resolution_key5, field_from_eltype
+                          ExtDoubleComplexPayload, TorDoubleComplexPayload,
+                          _resolution_key3, _resolution_key5
     using ...Options: ResolutionOptions
-    import ...CoreModules: _append_scaled_triplets!
-
-    using ...Modules: PModule, MapLeqQueryBatch, map_leq, map_leq_many, map_leq_many!,
-                       _prepare_map_leq_batch_owned, _append_map_leq_many_scaled_triplets!
+    using ...Modules: PModule
     using ...ChainComplexes
     import ...ChainComplexes: spectral_sequence_summary, convergence_page
     import ...IndicatorResolutions
@@ -29,31 +26,11 @@ module SpectralSequences
     using ...IndicatorTypes: UpsetPresentation, DownsetCopresentation
 
     import ..HomExtEngine: build_hom_bicomplex_data, _indicator_resolution_is_complete
-    import ..Resolutions: projective_resolution, _complete_projective_resolution, _resolution_is_complete
-    import ..ExtTorSpaces: ExtSpaceProjective, ExtSpaceInjective, Ext, ExtInjective, Tor, TorSpace, TorSpaceSecond,
-                           _TorCoeffPlan, _tor_coeff_plan, _tor_use_direct_triplets,
-                           _TOR_USE_DIRECT_MAP_TRIPLET_ASSEMBLY
+    import ..Resolutions: ProjectiveResolution, projective_resolution, _complete_projective_resolution, _resolution_is_complete
+    import ..ExtTorSpaces: _tensor_differentials!
     import ..DerivedFunctors: page_dimensions, double_complex_summary, wrapped_spectral_sequence,
                                check_ext_spectral_sequence, check_tor_spectral_sequence,
                                _derived_validation_report, _throw_invalid_derived_functor
-
-    @inline function _map_blocks_buffer(M::PModule{K,F,MatT}, n::Int) where {K,F,MatT<:AbstractMatrix{K}}
-        return Vector{MatT}(undef, n)
-    end
-
-    const _TOR_DOUBLE_COMPLEX_CACHE_TENSOR_OFFSETS = Ref(true)
-    const _TOR_DOUBLE_COMPLEX_CACHE_FASTPATH = Ref(true)
-
-    struct _TorDoubleComplexPlan{K}
-        amin::Int
-        amax::Int
-        bmin::Int
-        bmax::Int
-        dims::Matrix{Int}
-        gens_by_a::Vector{Vector{Int}}
-        tensor_offsets::Union{Nothing,Matrix{Vector{Int64}}}
-        hplans::Vector{_TorCoeffPlan{K}}
-    end
 
     @inline function _ext_doublecomplex_cache_key(M, N, maxlen::Int)
         return _resolution_key3(M, N, maxlen)
@@ -77,25 +54,7 @@ module SpectralSequences
         return value
     end
 
-    @inline function _cache_tor_doublecomplex_plan_get(cache::ResolutionCache, key::ResolutionKey5)
-        Base.lock(cache.lock)
-        payload = get(cache.tor_doublecomplex_plan, key, nothing)
-        Base.unlock(cache.lock)
-        return payload === nothing ? nothing : payload.value
-    end
-
-    @inline function _cache_tor_doublecomplex_plan_store!(cache::ResolutionCache, key::ResolutionKey5, value)
-        Base.lock(cache.lock)
-        cache.tor_doublecomplex_plan[key] = TorDoubleComplexPlanPayload(value)
-        Base.unlock(cache.lock)
-        return value
-    end
-
     @inline function _cache_tor_doublecomplex_get(cache::ResolutionCache, key::ResolutionKey5)
-        if _TOR_DOUBLE_COMPLEX_CACHE_FASTPATH[] && Threads.maxthreadid() == 1
-            payload = get(cache.tor_doublecomplex, key, nothing)
-            return payload === nothing ? nothing : payload.value
-        end
         Base.lock(cache.lock)
         payload = get(cache.tor_doublecomplex, key, nothing)
         Base.unlock(cache.lock)
@@ -104,146 +63,11 @@ module SpectralSequences
 
     @inline function _cache_tor_doublecomplex_store!(cache::ResolutionCache, key::ResolutionKey5, value)
         payload = TorDoubleComplexPayload(value)
-        if _TOR_DOUBLE_COMPLEX_CACHE_FASTPATH[] && Threads.maxthreadid() == 1
-            cache.tor_doublecomplex[key] = payload
-            return value
-        end
         Base.lock(cache.lock)
         cache.tor_doublecomplex[key] = payload
         Base.unlock(cache.lock)
         return value
     end
-
-    mutable struct _TorBicomplexTripletWorkspace{K}
-        I::Vector{Int}
-        J::Vector{Int}
-        V::Vector{K}
-    end
-
-    @inline _tor_bicomplex_workspace(::Type{K}) where {K} =
-        _TorBicomplexTripletWorkspace{K}(Int[], Int[], K[])
-
-    @inline function _tensor_offsets_for(gens_a::Vector{Int}, Qb::PModule{K}) where {K}
-        offs = zeros(Int64, length(gens_a) + 1)
-        @inbounds for i in 1:length(gens_a)
-            offs[i + 1] = offs[i] + Qb.dims[gens_a[i]]
-        end
-        return offs
-    end
-
-    function _build_tor_doublecomplex_plan(Rop::PModule{K},
-                                           L::PModule{K},
-                                           resR,
-                                           resL,
-                                           lenR::Int,
-                                           lenL::Int;
-                                           threads::Bool=false) where {K}
-        amin, amax = -lenR, 0
-        bmin, bmax = -lenL, 0
-        na = lenR + 1
-        nb = lenL + 1
-
-        gens_by_a = Vector{Vector{Int}}(undef, na)
-        @inbounds for ia in 1:na
-            a = -(amin + (ia - 1))
-            gens_by_a[ia] = resR.gens[a + 1]
-        end
-
-        dims = zeros(Int, na, nb)
-        if threads && Threads.nthreads() > 1
-            Threads.@threads for idx in 1:(na * nb)
-                local ia, ib, gens_a, Qb, d
-                ia = (idx - 1) % na + 1
-                ib = Int(div(idx - 1, na)) + 1
-                gens_a = gens_by_a[ia]
-                Qb = resL.Pmods[-(bmin + (ib - 1)) + 1]
-                d = 0
-                @inbounds for u in gens_a
-                    d += Qb.dims[u]
-                end
-                dims[ia, ib] = d
-            end
-        else
-            @inbounds for ia in 1:na
-                gens_a = gens_by_a[ia]
-                for ib in 1:nb
-                    Qb = resL.Pmods[-(bmin + (ib - 1)) + 1]
-                    d = 0
-                    for u in gens_a
-                        d += Qb.dims[u]
-                    end
-                    dims[ia, ib] = d
-                end
-            end
-        end
-
-        tensor_offsets = if _TOR_DOUBLE_COMPLEX_CACHE_TENSOR_OFFSETS[]
-            offs = Matrix{Vector{Int64}}(undef, na, nb)
-            @inbounds for ia in 1:na
-                gens_a = gens_by_a[ia]
-                for ib in 1:nb
-                    offs[ia, ib] = _tensor_offsets_for(gens_a, resL.Pmods[-(bmin + (ib - 1)) + 1])
-                end
-            end
-            offs
-        else
-            nothing
-        end
-
-        hplans = Vector{_TorCoeffPlan{K}}(undef, max(0, na - 1))
-        @inbounds for ia in 1:max(0, na - 1)
-            a = -(amin + (ia - 1))
-            hplans[ia] = _tor_coeff_plan(resR.d_mat[a], gens_by_a[ia], gens_by_a[ia + 1])
-        end
-
-        return _TorDoubleComplexPlan{K}(amin, amax, bmin, bmax, dims, gens_by_a, tensor_offsets, hplans)
-    end
-
-    function _tor_vertical_tensor_matrix!(ws::_TorBicomplexTripletWorkspace{K},
-                                          gens_a::AbstractVector{<:Integer},
-                                          dQ,
-                                          offs_cod::AbstractVector{<:Integer},
-                                          offs_dom::AbstractVector{<:Integer},
-                                          sgn::K,
-                                          out_dim::Int, in_dim::Int) where {K}
-        empty!(ws.I)
-        empty!(ws.J)
-        empty!(ws.V)
-        @inbounds for (i, u) in enumerate(gens_a)
-            _append_scaled_triplets!(ws.I, ws.J, ws.V, dQ.comps[Int(u)],
-                                     Int(offs_cod[i]), Int(offs_dom[i]); scale=sgn)
-        end
-        return sparse(ws.I, ws.J, ws.V, out_dim, in_dim)
-    end
-
-    function _tor_horizontal_tensor_matrix!(ws::_TorBicomplexTripletWorkspace{K},
-                                            Qb::PModule{K,F,MatT},
-                                            plan::_TorCoeffPlan{K},
-                                            offs_cod::AbstractVector{<:Integer},
-                                            offs_dom::AbstractVector{<:Integer},
-                                            out_dim::Int, in_dim::Int) where {K,F,MatT<:AbstractMatrix{K}}
-        empty!(ws.I)
-        empty!(ws.J)
-        empty!(ws.V)
-
-        if _tor_use_direct_triplets(plan, offs_cod, offs_dom; bicomplex=true)
-            _append_map_leq_many_scaled_triplets!(ws.I, ws.J, ws.V, Qb, plan.batch,
-                                                  plan.rows, plan.cols, offs_cod, offs_dom, plan.vals)
-            return sparse(ws.I, ws.J, ws.V, out_dim, in_dim)
-        end
-
-        map_blocks = _map_blocks_buffer(Qb, length(plan.rows))
-        map_leq_many!(map_blocks, Qb, plan.batch)
-        @inbounds for k in eachindex(plan.rows)
-            c = plan.vals[k]
-            iszero(c) && continue
-            _append_scaled_triplets!(ws.I, ws.J, ws.V, map_blocks[k],
-                                     Int(offs_cod[plan.rows[k]]), Int(offs_dom[plan.cols[k]]); scale=c)
-        end
-        return sparse(ws.I, ws.J, ws.V, out_dim, in_dim)
-    end
-
-
 
     """
         ExtDoubleComplex(M, N; maxlen=nothing) -> ChainComplexes.DoubleComplex{K}
@@ -268,7 +92,6 @@ module SpectralSequences
                               maxlen::Union{Nothing,Int}=nothing,
                               threads::Bool = (Threads.nthreads() > 1),
                               cache::Union{Nothing,ResolutionCache}=nothing) where {K}
-        M.field == N.field || throw(ArgumentError("ExtDoubleComplex requires the same coefficient field and tolerances."))
         maxlen === nothing || maxlen >= 0 || throw(ArgumentError("maxlen must be nonnegative."))
         cache_key = (cache === nothing || maxlen === nothing) ? nothing : _ext_doublecomplex_cache_key(M, N, maxlen)
         if cache_key !== nothing
@@ -277,7 +100,7 @@ module SpectralSequences
         end
         F, dF = IndicatorResolutions.upset_resolution(M; maxlen=maxlen, threads=threads)
         E, dE = IndicatorResolutions.downset_resolution(N; maxlen=maxlen, threads=threads)
-        DC = ExtDoubleComplex(F, dF, E, dE; field=M.field, threads=threads, cache=cache)
+        DC = ExtDoubleComplex(F, dF, E, dE; threads, cache)
         return cache_key === nothing ? DC : _cache_ext_doublecomplex_store!(cache, cache_key, DC)
     end
 
@@ -295,26 +118,12 @@ module SpectralSequences
                               dF::Vector{SparseMatrixCSC{K,Int}},
                               E::AbstractVector{<:DownsetCopresentation{K}},
                               dE::Vector{SparseMatrixCSC{K,Int}};
-                              field::Union{Nothing,AbstractCoeffField}=nothing,
                               threads::Bool = (Threads.nthreads() > 1),
                               cache::Union{Nothing,ResolutionCache}=nothing) where {K}
-        # Attached modules carry the numerical contract. Bare indicator terms
-        # have only a scalar type, so callers may supply their field explicitly.
-        for terms in (F, E), presentation in terms
-            presentation.H === nothing && continue
-            attached_field = presentation.H.field
-            if field === nothing
-                field = attached_field
-            else
-                field == attached_field || throw(ArgumentError(
-                    "ExtDoubleComplex requires indicator terms over the same coefficient field and tolerances."))
-            end
-        end
-        field === nothing && (field = field_from_eltype(K))
         dims, dv, dh = build_hom_bicomplex_data(F, dF, E, dE; threads=threads, cache=cache)
         A = length(F) - 1
         B = length(E) - 1
-        return ChainComplexes.DoubleComplex{K}(0, A, 0, B, dims, dv, dh; field=field)
+        return ChainComplexes.DoubleComplex{K}(0, A, 0, B, dims, dv, dh)
     end
 
     """
@@ -357,7 +166,6 @@ module SpectralSequences
                                 maxlen::Union{Nothing,Int}=nothing,
                                 threads::Bool = (Threads.nthreads() > 1),
                                 cache::Union{Nothing,ResolutionCache}=nothing) where {K}
-        M.field == N.field || throw(ArgumentError("ExtSpectralSequence requires the same coefficient field and tolerances."))
         maxlen === nothing || maxlen >= 0 || throw(ArgumentError("maxlen must be nonnegative."))
         # Certified entries use negative keys, disjoint from raw capped
         # ExtDoubleComplex entries (nonnegative). Never let a cached truncated
@@ -375,7 +183,7 @@ module SpectralSequences
             throw(ArgumentError("maxlen truncates an unfinished resolution. Increase maxlen or omit it for a complete Ext spectral sequence; for the explicitly truncated complex use spectral_sequence(ExtDoubleComplex(...))."))
         F, dF = up
         E, dE = down
-        DC = ExtDoubleComplex(F, dF, E, dE; field=M.field, threads=threads, cache=cache)
+        DC = ExtDoubleComplex(F, dF, E, dE; threads, cache)
         cache_key === nothing || _cache_ext_doublecomplex_store!(cache, cache_key, DC)
         return ChainComplexes.spectral_sequence(DC; output=:full, first=first)
     end
@@ -435,8 +243,7 @@ module SpectralSequences
             cached === nothing || return cached
         end
         resR, resL = _tor_resolutions(Rop, L, requestedR, requestedL; threads=threads, cache=cache)
-        lenR, lenL = length(resR.gens) - 1, length(resL.gens) - 1
-        DC = _tor_double_complex_from_resolutions(Rop, L, resR, resL, lenR, lenL; threads=threads, cache=cache)
+        DC = _tor_double_complex_from_resolutions(resR, resL; threads)
         return cache_key === nothing ? DC : _cache_tor_doublecomplex_store!(cache, cache_key, DC)
     end
 
@@ -450,7 +257,7 @@ module SpectralSequences
     end
 
     function _tor_resolutions(Rop, L, lenR, lenL; threads::Bool, cache)
-        Rop.field == L.field || throw(ArgumentError("Tor bicomplexes require the same coefficient field and tolerances."))
+        Rop.field == L.field || throw(ArgumentError("Tor bicomplexes require the same coefficient field."))
         resR = lenR === nothing ? _complete_projective_resolution(Rop; threads=threads, cache=cache) :
             projective_resolution(Rop, ResolutionOptions(maxlen=lenR); threads=threads, cache=cache)
         resL = lenL === nothing ? _complete_projective_resolution(L; threads=threads, cache=cache) :
@@ -458,121 +265,16 @@ module SpectralSequences
         return resR, resL
     end
 
-    function _tor_double_complex_from_resolutions(Rop::PModule{K}, L::PModule{K},
-                                                  resR, resL, lenR::Int, lenL::Int;
-                                                  threads::Bool, cache) where {K}
-        plan_key = cache === nothing ? nothing : _tor_doublecomplex_cache_key(resR, resL, lenR, lenL)
-        plan = if plan_key === nothing
-            _build_tor_doublecomplex_plan(Rop, L, resR, resL, lenR, lenL; threads=threads)
-        else
-            cached_plan = _cache_tor_doublecomplex_plan_get(cache, plan_key)
-            cached_plan === nothing ?
-                _cache_tor_doublecomplex_plan_store!(cache, plan_key,
-                                                     _build_tor_doublecomplex_plan(Rop, L, resR, resL, lenR, lenL; threads=threads)) :
-                cached_plan
-        end
-
-        amin = plan.amin
-        amax = plan.amax
-        bmin = plan.bmin
-        bmax = plan.bmax
-        na = amax - amin + 1
-        nb = bmax - bmin + 1
-        dims = plan.dims
-        tensor_offsets = plan.tensor_offsets
-
-        # Vertical differentials: dv_{A,B} : C^{A,B} -> C^{A,B+1}
-        # Corresponds to (-1)^a * (id otimes d_Q_b) in the original chain bicomplex.
-        dv = Array{SparseMatrixCSC{K, Int64}, 2}(undef, na, nb - 1)
-        if threads && Threads.nthreads() > 1
-            Threads.@threads for ia in 1:na
-                local A, a, gens_a, sgn, B, b, dQ, Qb, Qbm1, offs_dom, offs_cod
-                # This work item owns its scratch, including after migration.
-                local ws = _tor_bicomplex_workspace(K)
-                A = amin + (ia - 1)
-                a = -A
-                gens_a = plan.gens_by_a[ia]
-                sgn = isodd(a) ? -one(K) : one(K)
-                for ib in 1:(nb - 1)
-                    B = bmin + (ib - 1)
-                    b = -B
-                    dQ = resL.d_mor[b]
-                    Qb = resL.Pmods[b + 1]
-                    Qbm1 = resL.Pmods[b]
-
-                    offs_dom = tensor_offsets === nothing ? _tensor_offsets_for(gens_a, Qb) : tensor_offsets[ia, ib]
-                    offs_cod = tensor_offsets === nothing ? _tensor_offsets_for(gens_a, Qbm1) : tensor_offsets[ia, ib + 1]
-                    dv[ia, ib] = _tor_vertical_tensor_matrix!(ws, gens_a, dQ, offs_cod, offs_dom,
-                                                              sgn, offs_cod[end], offs_dom[end])
-                end
-            end
-        else
-            ws = _tor_bicomplex_workspace(K)
-            for ia in 1:na
-                A = amin + (ia - 1)
-                a = -A
-                gens_a = plan.gens_by_a[ia]
-                sgn = isodd(a) ? -one(K) : one(K)
-                for ib in 1:(nb - 1)
-                    B = bmin + (ib - 1)
-                    b = -B
-                    # d_Q_b : Q_b -> Q_{b-1}, stored at index b (since b>=1 here)
-                    dQ = resL.d_mor[b]
-                    Qb = resL.Pmods[b + 1]
-                    Qbm1 = resL.Pmods[b]  # b-1
-
-                    offs_dom = tensor_offsets === nothing ? _tensor_offsets_for(gens_a, Qb) : tensor_offsets[ia, ib]
-                    offs_cod = tensor_offsets === nothing ? _tensor_offsets_for(gens_a, Qbm1) : tensor_offsets[ia, ib + 1]
-                    dv[ia, ib] = _tor_vertical_tensor_matrix!(ws, gens_a, dQ, offs_cod, offs_dom,
-                                                              sgn, offs_cod[end], offs_dom[end])
-                end
-            end
-        end
-
-        dh = Array{SparseMatrixCSC{K, Int64}, 2}(undef, na - 1, nb)
-        # --- Horizontal differentials dh: (P_a otimes Q_b) -> (P_{a-1} otimes Q_b) ---
-        # dP_a is stored as a sparse coefficient matrix between generators:
-        # for each nonzero (j,i,c): gen u=gens_dom[i] maps to gen v=gens_cod[j] with scalar c.
-        # In the tensor with Q_b (a P-module), this yields Q_b[u] -> Q_b[v] via map_leq(Q_b, u, v).
-
-        if threads && Threads.nthreads() > 1
-            Threads.@threads for ia in 1:(na - 1)
-                local gens_dom, gens_cod, hplan, B, b, Qb, offs_dom, offs_cod
-                # Keep this binding local; the serial branch also uses ws.
-                local ws = _tor_bicomplex_workspace(K)
-                gens_dom = plan.gens_by_a[ia]
-                gens_cod = plan.gens_by_a[ia + 1]
-                hplan = plan.hplans[ia]
-                for ib in 1:nb
-                    B = bmin + (ib - 1)
-                    b = -B
-                    Qb = resL.Pmods[b + 1]
-                    offs_dom = tensor_offsets === nothing ? _tensor_offsets_for(gens_dom, Qb) : tensor_offsets[ia, ib]
-                    offs_cod = tensor_offsets === nothing ? _tensor_offsets_for(gens_cod, Qb) : tensor_offsets[ia + 1, ib]
-                    dh[ia, ib] = _tor_horizontal_tensor_matrix!(ws, Qb, hplan, offs_cod, offs_dom,
-                                                                offs_cod[end], offs_dom[end])
-                end
-            end
-        else
-            ws = _tor_bicomplex_workspace(K)
-            for ia in 1:(na - 1)
-                gens_dom = plan.gens_by_a[ia]
-                gens_cod = plan.gens_by_a[ia + 1]
-                hplan = plan.hplans[ia]
-
-                for ib in 1:nb
-                    B = bmin + (ib - 1)
-                    b = -B
-                    Qb = resL.Pmods[b + 1]  # Q_b (a P-module)
-                    offs_dom = tensor_offsets === nothing ? _tensor_offsets_for(gens_dom, Qb) : tensor_offsets[ia, ib]
-                    offs_cod = tensor_offsets === nothing ? _tensor_offsets_for(gens_cod, Qb) : tensor_offsets[ia + 1, ib]
-                    dh[ia, ib] = _tor_horizontal_tensor_matrix!(ws, Qb, hplan, offs_cod, offs_dom,
-                                                                offs_cod[end], offs_dom[end])
-                end
-            end
-        end
-
-        return ChainComplexes.DoubleComplex{K}(amin, amax, bmin, bmax, dims, dv, dh; field=Rop.field)
+    function _tor_double_complex_from_resolutions(resR::ProjectiveResolution{K},
+                                                  resL::ProjectiveResolution{K}; threads::Bool) where {K}
+        na, nb = length(resR.gens), length(resL.gens)
+        dv = Matrix{SparseMatrixCSC{K,Int}}(undef, na, nb-1)
+        dh = Matrix{SparseMatrixCSC{K,Int}}(undef, na-1, nb)
+        # Regard the left resolution in cochain degrees -lenL through 0.
+        terms = @view resL.Pmods[end:-1:1]
+        diffs = @view resL.d_mor[end:-1:1]
+        dims = _tensor_differentials!(dv, dh, resR, terms, diffs; threads)
+        return ChainComplexes.DoubleComplex{K}(1-na, 0, 1-nb, 0, dims, dv, dh)
     end
 
     """
@@ -613,13 +315,12 @@ module SpectralSequences
         pg::ChainComplexes.SpectralPage{K}
     end
 
-    # Reindexing: term at (a,b) corresponds to underlying (-a,-b).
-    Base.getindex(P::TorSpectralPage, a::Int, b::Int) = P.pg[-a, -b]
-
-
-    # ---------------------------------------------------------------------------
-    # Term-level access for Tor spectral sequences (SubquotientData pages)
-    # ---------------------------------------------------------------------------
+    # Passing a tuple selects a bidegree. Two integers on the underlying
+    # page instead select a matrix entry, whose indices start at one.
+    _tor_bidegree(ab::Tuple{Int,Int}) = (-ab[1], -ab[2])
+    _tor_bidegree(::Nothing) = nothing
+    Base.getindex(P::TorSpectralPage, ab::Tuple{Int,Int}) = P.pg[_tor_bidegree(ab)]
+    Base.getindex(P::TorSpectralPage, a::Int, b::Int) = P[(a, b)]
 
     """
         TorSpectralTermsPage
@@ -632,12 +333,12 @@ module SpectralSequences
     terms (object-level access).
     """
     struct TorSpectralTermsPage{K} <: AbstractMatrix{ChainComplexes.SubquotientData{K}}
-        pg::ChainComplexes.SpectralTermsPage
+        pg::ChainComplexes.SpectralTermsPage{K}
     end
 
     Base.size(P::TorSpectralTermsPage) = size(P.pg)
     Base.getindex(P::TorSpectralTermsPage, i::Int, j::Int) = P.pg[i, j]
-    Base.getindex(P::TorSpectralTermsPage, ab::Tuple{Int,Int}) = P.pg[(-ab[1], -ab[2])]
+    Base.getindex(P::TorSpectralTermsPage, ab::Tuple{Int,Int}) = P.pg[_tor_bidegree(ab)]
 
     function ChainComplexes.E_r_terms(TSS::TorSpectralSequence{K}, r::Union{Int,Symbol}) where {K}
         return TorSpectralTermsPage{K}(ChainComplexes.E_r_terms(TSS.ss, r))
@@ -648,67 +349,39 @@ module SpectralSequences
     # Convenience: allow `page_terms(TSS, r)` in Tor indexing convention.
     ChainComplexes.page_terms(TSS::TorSpectralSequence, r::Union{Int,Symbol}) = ChainComplexes.E_r_terms(TSS, r)
 
-    function ChainComplexes.page_terms_dict(TSS::TorSpectralSequence{K}, r::Union{Int,Symbol}; nonzero_only::Bool=true) where {K}
-        base = ChainComplexes.page_terms_dict(TSS.ss, r; nonzero_only=nonzero_only)
-        out = Dict{Tuple{Int,Int}, ChainComplexes.SubquotientData{K}}()
-        for ((A, B), sq) in base
-            out[(-A, -B)] = sq
-        end
-        return out
+    function _tor_dictionary(entries::Dict{Tuple{Int,Int},T}) where {T}
+        return Dict{Tuple{Int,Int},T}(_tor_bidegree(ab) => value for (ab, value) in entries)
+    end
+
+    function ChainComplexes.page_terms_dict(TSS::TorSpectralSequence, r::Union{Int,Symbol}; nonzero_only::Bool=true)
+        return _tor_dictionary(ChainComplexes.page_terms_dict(TSS.ss, r; nonzero_only))
     end
 
     function ChainComplexes.page_dims_dict(TSS::TorSpectralSequence, r::Union{Int,Symbol}; nonzero_only::Bool=true)
-        base = ChainComplexes.page_dims_dict(TSS.ss, r; nonzero_only=nonzero_only)
-        out = Dict{Tuple{Int,Int}, Int}()
-        for ((A, B), d) in base
-            out[(-A, -B)] = d
-        end
-        return out
+        return _tor_dictionary(ChainComplexes.page_dims_dict(TSS.ss, r; nonzero_only))
     end
 
+    ChainComplexes.page(TSS::TorSpectralSequence, r::Union{Int,Symbol}) =
+        TorSpectralPage(ChainComplexes.page(TSS.ss, r))
+    ChainComplexes.E_r(TSS::TorSpectralSequence, r::Union{Int,Symbol}) = ChainComplexes.page(TSS, r)
 
+    ChainComplexes.term(TSS::TorSpectralSequence, r::Union{Int,Symbol}, ab::Tuple{Int,Int}) =
+        ChainComplexes.term(TSS.ss, r, _tor_bidegree(ab))
+    ChainComplexes.differential(TSS::TorSpectralSequence, r::Union{Int,Symbol}, ab::Tuple{Int,Int}) =
+        ChainComplexes.differential(TSS.ss, r, _tor_bidegree(ab))
 
-    # Extend the ChainComplexes spectral sequence API for the Tor wrapper.
-    function ChainComplexes.E_r(TSS::TorSpectralSequence{K}, r::Int) where {K}
-        return TorSpectralPage{K}(ChainComplexes.E_r(TSS.ss, r))
-    end
-
-    ChainComplexes.page(TSS::TorSpectralSequence{K}, r::Int) where {K} = ChainComplexes.E_r(TSS, r)
-
-    function ChainComplexes.term(TSS::TorSpectralSequence, r::Int, ab::Tuple{Int, Int})
-        a, b = ab
-        return ChainComplexes.term(TSS.ss, r, (-a, -b))
-    end
-
-    function ChainComplexes.differential(TSS::TorSpectralSequence, r::Int, ab::Tuple{Int, Int})
-        a, b = ab
-        return ChainComplexes.differential(TSS.ss, r, (-a, -b))
-    end
-
-    function ChainComplexes.dr_target(TSS::TorSpectralSequence, r::Int, ab::Tuple{Int, Int})
-        a, b = ab
-        target = ChainComplexes.dr_target(TSS.ss, r, (-a, -b))
-        return target === nothing ? nothing : (-target[1], -target[2])
-    end
-
-    function ChainComplexes.dr_source(TSS::TorSpectralSequence, r::Int, ab::Tuple{Int, Int})
-        a, b = ab
-        source = ChainComplexes.dr_source(TSS.ss, r, (-a, -b))
-        return source === nothing ? nothing : (-source[1], -source[2])
-    end
+    ChainComplexes.dr_target(TSS::TorSpectralSequence, r::Int, ab::Tuple{Int,Int}) =
+        _tor_bidegree(ChainComplexes.dr_target(TSS.ss, r, _tor_bidegree(ab)))
+    ChainComplexes.dr_source(TSS::TorSpectralSequence, r::Int, ab::Tuple{Int,Int}) =
+        _tor_bidegree(ChainComplexes.dr_source(TSS.ss, r, _tor_bidegree(ab)))
 
     ChainComplexes.convergence_report(TSS::TorSpectralSequence) = ChainComplexes.convergence_report(TSS.ss)
     ChainComplexes.convergence_page(TSS::TorSpectralSequence) = ChainComplexes.convergence_page(TSS.ss)
 
-    function ChainComplexes.edge_inclusion(TSS::TorSpectralSequence, ab::Tuple{Int, Int})
-        a, b = ab
-        return ChainComplexes.edge_inclusion(TSS.ss, (-a, -b))
-    end
-
-    function ChainComplexes.edge_projection(TSS::TorSpectralSequence, ab::Tuple{Int, Int})
-        a, b = ab
-        return ChainComplexes.edge_projection(TSS.ss, (-a, -b))
-    end
+    ChainComplexes.edge_inclusion(TSS::TorSpectralSequence, ab::Tuple{Int,Int}) =
+        ChainComplexes.edge_inclusion(TSS.ss, _tor_bidegree(ab))
+    ChainComplexes.edge_projection(TSS::TorSpectralSequence, ab::Tuple{Int,Int}) =
+        ChainComplexes.edge_projection(TSS.ss, _tor_bidegree(ab))
 
     function TorSpectralSequence(Rop::PModule{K}, L::PModule{K};
                                  maxlen=nothing, maxlenR=nothing, maxlenL=nothing, first=:vertical,
@@ -727,8 +400,7 @@ module SpectralSequences
             cached === nothing || return TorSpectralSequence{K}(
                 ChainComplexes.spectral_sequence(cached; output=:full, first=first))
         end
-        lenR, lenL = length(resR.gens) - 1, length(resL.gens) - 1
-        DC = _tor_double_complex_from_resolutions(Rop, L, resR, resL, lenR, lenL; threads=threads, cache=cache)
+        DC = _tor_double_complex_from_resolutions(resR, resL; threads)
         cache_key === nothing || _cache_tor_doublecomplex_store!(cache, cache_key, DC)
         ss = ChainComplexes.spectral_sequence(DC; output=:full, first=first)
         return TorSpectralSequence{K}(ss)

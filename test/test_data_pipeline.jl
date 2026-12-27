@@ -15,12 +15,25 @@ const MD = TamerOp.Modules
 const Inv = TamerOp.Invariants
 const AC = TamerOp.AbelianCategories
 
+@testset "Coefficient fields in saved presentations" begin
+    # Even trusted readers must reject a removed field before any conversion.
+    old = """{"coeff_field":{"kind":"real","T":"Float64","rtol":1e-8,"atol":0},
+               "poset":{"n":1,"leq":[[true]]},"U":[[true]],"D":[[true]],"phi":[[1.0]]}"""
+    for validation in (:strict, :trusted), field in (nothing, CM.QQField(), CM.F2())
+        @test_throws ArgumentError SER.parse_finite_fringe_json(old; validation, field)
+    end
+end
+
 @testset "Selected encoding queries" begin
     include("helpers/encoding_queries.jl")
 end
 
 @testset "Slice grades and distances" begin
     include("helpers/slice_grades.jl")
+end
+
+@testset "Fenc components" begin
+    include("helpers/encoding_components.jl")
 end
 
 @testset "Fenc release requirements" begin
@@ -642,7 +655,7 @@ end
         F = FZ.face(1, [1])
         flats = [FZ.IndFlat(F, [0]; id=:F)]
         injectives = [FZ.IndInj(F, [1]; id=:E)]
-        FG = FZ.Flange{K}(1, flats, injectives, [c(1)]; field=field)
+        FG = FZ.Flange{K}(1, flats, injectives, [c(1)])
 
         out_tuple = TamerOp.encode((FG, FG); backend=:zn)
         out_vec = TamerOp.encode(FZ.Flange{K}[FG, FG]; backend=:zn)
@@ -2005,7 +2018,7 @@ end
                 @test !describe(enc).materialized
                 spec = SER._fringe_checked(d)
                 for item in key.active
-                    bits = SER._fringe_bits(spec, item.at)
+                    bits = TamerOp.FringePresentations._fringe_bits(spec, item.at)
                     @test findall(bits[spec.cols]) == collect(item.columns[1]:item.columns[2])
                     @test findall(bits[spec.rows]) == collect(item.rows[1]:item.rows[2])
                     @test rank_map(d, item.at, item.at) == key.dimension
@@ -2019,15 +2032,15 @@ end
                 order = spec.order
                 for (name, vertices) in pairs(key.regions)
                     region = spec.definitions[String(name)]
-                    expected = Set(SER._fringe_grade(order, v) for v in vertices)
-                    @test Set(i for i in 1:order.n if SER._fringe_contains(order, region, i)) == expected
+                    expected = Set(TamerOp.FringePresentations._fringe_grade(order, v) for v in vertices)
+                    @test Set(i for i in 1:order.n if TamerOp.FringePresentations._fringe_contains(order, region, i)) == expected
                 end
             elseif d.domain === :lattice
                 spec = SER._fringe_checked(d)
                 for (x,names) in key.membership
                     point = grade(d,x)
                     @test Set(name for (name,e) in spec.definitions if
-                              SER._fringe_contains(nothing,e,point)) == Set(names)
+                              TamerOp.FringePresentations._fringe_contains(nothing,e,point)) == Set(names)
                 end
             end
             enc = encode(d)
@@ -2102,7 +2115,7 @@ end
               FF.ProductOfChainsPoset((3,2); orientation=(1,-1)))
         U = [FF.principal_upset(P,i) for i in 1:6]
         D = [FF.principal_downset(P,i) for i in 1:6]
-        H = FF.FringeModule{QQ}(P, U, D, Diagonal(ones(QQ,6)); field=CM.QQField())
+        H = FF.FringeModule{QQ}(P, U, D, Diagonal(ones(QQ,6)))
         text = finite_copy(H)
         @test occursin("matrix identity",text)
         @test occursin("columns U[*]",text) && occursin("rows D[*]",text)
@@ -2121,7 +2134,7 @@ end
     A = spdiagm(0 => QQ[1,2,3,4,0,1,2,3])
     A[2,1] = 1
     A[2,1] = 0
-    H = FF.FringeModule{QQ}(P,U,D,A; field=CM.QQField())
+    H = FF.FringeModule{QQ}(P,U,D,A)
     text = finite_copy(H)
     @test occursin("columns U[1..3]*2 U[4]*2",text)
     @test occursin("matrix diagonal",text)
@@ -2133,7 +2146,7 @@ end
     n = 20_000
     chain = FF.ProductOfChainsPoset((n,))
     repeated = FF.FringeModule{QQ}(chain, fill(FF.Upset(chain,trues(n)),n),
-        fill(FF.Downset(chain,trues(n)),n), spdiagm(0 => fill(one(QQ),n)); field=CM.QQField())
+        fill(FF.Downset(chain,trues(n)),n), spdiagm(0 => fill(one(QQ),n)))
     doc, text = written(repeated)
     @test sizeof(text) < 300
     @test occursin("relations chain",text) && occursin("*20000",text)
@@ -2141,7 +2154,7 @@ end
     @test rank_map(doc,1,n) == n
     @test chain.cache.cover === nothing
     single = FF.FringeModule{QQ}(chain, repeated.U, repeated.D,
-        sparse([n], [n], QQ[1], n, n); field=CM.QQField())
+        sparse([n], [n], QQ[1], n, n))
     one_entry, text = written(single)
     @test sizeof(text) < 300 && occursin("matrix sparse 1",text)
     @test rank_map(one_entry,1,n) == 1
@@ -2156,7 +2169,7 @@ end
                               (fill(K(2),2,3), "constant 2"),
                               (K[1 0 1; 2 0 1], "dense"),
                               (K[0 0 1; 0 0 0], "sparse 1"))
-            fg = FZ.Flange(2,flats,inj,phi; field)
+            fg = FZ.Flange(2,flats,inj,phi)
             d, text = written(fg)
             @test d.field == field && d.matrix == phi
             @test length(d.regions) == 2
@@ -2178,11 +2191,6 @@ end
         @test_throws ArgumentError write_fringe(path, H; storage=:unknown)
         H.U[1].mask[2] = false
         @test_throws ArgumentError write_fringe(path, H)
-        numeric = CM.RealField(Float64)
-        @test_throws TOA.UnsupportedFringe write_fringe(path,
-            FF.one_by_one_fringe(P,U[2],D[2],1.0; field=numeric))
-        @test_throws TOA.UnsupportedFringe write_fringe(path,
-            FZ.Flange(2,flats,inj,ones(2,3); field=numeric))
         @test read(path,String) == saved
     end
 end
@@ -2775,7 +2783,6 @@ end
     end
     @test_throws ArgumentError read_scc(IOBuffer("scc2020\n1000000000\n0 0\n"))
     @test_throws ArgumentError read_scc(IOBuffer("scc2020\n1\n0 0\n--field QQ\n"); field=CM.F3())
-    @test_throws ArgumentError read_scc(IOBuffer("scc2020\n1\n0 0\n"); field=CM.RealField(Float64))
 end
 
 
@@ -2857,7 +2864,7 @@ end
             end
             H0 = MC.cohomology_module(chain_cochain, 0)
             @test H0.dims == [1, 1]
-            @test FL.rank(field, MD.structure_map(H0; source=1, target=2)) == 1
+            @test FL.rank(MD.structure_map(H0; source=1, target=2)) == 1
             @test MC.cohomology_module(chain_cochain, -1).dims == [0, 0]
         end
         @test DI.encode(G, spec; field=field, degree=0, stage=:module).dims == [1, 1]
@@ -2878,11 +2885,12 @@ end
     spec = OPT.FiltrationSpec(kind=:graded, axes=axes)
     expected_h1 = [0, 1, 1, 0]
     function check_circle_interval(M, field)
+        @test M.field == field
         @test M.dims == expected_h1
         @test MD.check_module(M; throw=true).valid
         for u in 1:4, v in u:4
             expected_rank = (u in (2, 3) && v in (2, 3)) ? 1 : 0
-            @test FL.rank(field, MD.structure_map(M; source=u, target=v)) == expected_rank
+            @test FL.rank(MD.structure_map(M; source=u, target=v)) == expected_rank
         end
     end
     for field in FIELDS_FULL
@@ -2921,7 +2929,7 @@ end
                 DI._H1_KERNEL_FASTPATH[] = enabled
                 H1 = DI.encode(graph, spec; degree=1, field=field, stage=:module)
                 @test H1.dims == [0, 1, 1, 1]
-                @test FL.rank(field, MD.structure_map(H1; source=2, target=4)) == 1
+                @test FL.rank(MD.structure_map(H1; source=2, target=4)) == 1
             end
         finally
             DI._H1_KERNEL_FASTPATH[] = old_gate
@@ -3009,7 +3017,7 @@ end
         A_lazy = Array(M_lazy.edge_maps[u, v])
         A_full = Array(M_full.edge_maps[u, v])
         @test size(A_lazy) == size(A_full)
-        @test TamerOp.FieldLinAlg.rank(M_lazy.field, A_lazy) == TamerOp.FieldLinAlg.rank(M_full.field, A_full)
+        @test TamerOp.FieldLinAlg.rank(A_lazy) == TamerOp.FieldLinAlg.rank(A_full)
     end
 end
 
@@ -3032,7 +3040,7 @@ end
         A_lazy = Array(M_lazy.edge_maps[u, v])
         A_full = Array(M_full.edge_maps[u, v])
         @test size(A_lazy) == size(A_full)
-        @test TamerOp.FieldLinAlg.rank(M_lazy.field, A_lazy) == TamerOp.FieldLinAlg.rank(M_full.field, A_full)
+        @test TamerOp.FieldLinAlg.rank(A_lazy) == TamerOp.FieldLinAlg.rank(A_full)
     end
 end
 
@@ -3054,8 +3062,8 @@ end
     M_generic = DI._cohomology_module_from_lazy_generic(L_generic, 0)
     @test M_fast.dims == M_generic.dims
     for (u, v) in FF.cover_edges(M_fast.Q)
-        @test FL.rank(CM.QQField(), M_fast.edge_maps[u, v]) ==
-              FL.rank(CM.QQField(), M_generic.edge_maps[u, v])
+        @test FL.rank(M_fast.edge_maps[u, v]) ==
+              FL.rank(M_generic.edge_maps[u, v])
     end
 
     # Non-edge boundary columns still agree with the generic local cohomology path.
@@ -3071,8 +3079,8 @@ end
     M_bad_generic = DI._cohomology_module_from_lazy_generic(L_bad_generic, 0)
     @test M_bad.dims == M_bad_generic.dims
     for (u, v) in FF.cover_edges(M_bad.Q)
-        @test FL.rank(CM.QQField(), M_bad.edge_maps[u, v]) ==
-              FL.rank(CM.QQField(), M_bad_generic.edge_maps[u, v])
+        @test FL.rank(M_bad.edge_maps[u, v]) ==
+              FL.rank(M_bad_generic.edge_maps[u, v])
     end
 end
 
@@ -3103,8 +3111,8 @@ end
         M_generic = DI._cohomology_module_from_lazy_generic(L_generic, 0)
         @test M_fast.dims == M_generic.dims
         for (u, v) in FF.cover_edges(M_fast.Q)
-            @test FL.rank(CM.QQField(), M_fast.edge_maps[u, v]) ==
-                  FL.rank(CM.QQField(), M_generic.edge_maps[u, v])
+            @test FL.rank(M_fast.edge_maps[u, v]) ==
+                  FL.rank(M_generic.edge_maps[u, v])
         end
     finally
         DI._H0_CHAIN_SWEEP_FASTPATH[] = old_chain
@@ -3148,59 +3156,16 @@ end
         L_generic = DI._lazy_cochain_complex_from_graded_complex(G, P, axes; field=CM.F2())
         M_generic = DI._cohomology_module_from_lazy(L_generic, 1)
 
-        @test M_fast.dims == M_generic.dims
+        # The circle appears with the edges. On this grid, the grade
+        # 1/2 lies between 9/19 and 10/19 and is placed at 9/19 (index 10).
+        expected = [Int(i >= 10) for i in eachindex(axes[1])]
+        @test M_fast.dims == M_generic.dims == expected
         for (u, v) in FF.cover_edges(M_fast.Q)
-            @test TamerOp.FieldLinAlg.rank(CM.F2(), M_fast.edge_maps[u, v]) ==
-                  TamerOp.FieldLinAlg.rank(CM.F2(), M_generic.edge_maps[u, v])
+            @test FL.rank(M_fast.edge_maps[u,v]) ==
+                  FL.rank(M_generic.edge_maps[u,v]) == expected[u]
         end
     finally
         DI._H1_KERNEL_FASTPATH[] = old_h1
-    end
-end
-
-@testset "Data pipeline: solve-check fast path parity (generic H1)" begin
-    n = 30
-    cells0 = collect(1:n)
-    cells1 = collect(1:n)
-    I = Int[]
-    J = Int[]
-    V = Int[]
-    sizehint!(I, 2n)
-    sizehint!(J, 2n)
-    sizehint!(V, 2n)
-    for e in 1:(n - 1)
-        push!(I, e); push!(J, e); push!(V, 1)
-        push!(I, e + 1); push!(J, e); push!(V, -1)
-    end
-    push!(I, 1); push!(J, n); push!(V, 1)
-    push!(I, n); push!(J, n); push!(V, -1)
-    B = sparse(I, J, V, n, n)
-    grades = [i <= n ? [0.0] : [0.5] for i in 1:(n + n)]
-    G = TamerOp.GradedComplex([cells0, cells1], [B], grades)
-    axes = (collect(range(0.0, stop=1.0, length=20)),)
-    P = DI.poset_from_axes(axes)
-
-    old_h1 = DI._H1_KERNEL_FASTPATH[]
-    old_solve = AC._FAST_SOLVE_NO_CHECK[]
-    try
-        DI._H1_KERNEL_FASTPATH[] = false
-
-        AC._FAST_SOLVE_NO_CHECK[] = true
-        L_fast = DI._lazy_cochain_complex_from_graded_complex(G, P, axes; field=CM.F2())
-        M_fast = DI._cohomology_module_from_lazy(L_fast, 1)
-
-        AC._FAST_SOLVE_NO_CHECK[] = false
-        L_base = DI._lazy_cochain_complex_from_graded_complex(G, P, axes; field=CM.F2())
-        M_base = DI._cohomology_module_from_lazy(L_base, 1)
-
-        @test M_fast.dims == M_base.dims
-        for (u, v) in FF.cover_edges(M_fast.Q)
-            @test FL.rank(CM.F2(), M_fast.edge_maps[u, v]) ==
-                  FL.rank(CM.F2(), M_base.edge_maps[u, v])
-        end
-    finally
-        DI._H1_KERNEL_FASTPATH[] = old_h1
-        AC._FAST_SOLVE_NO_CHECK[] = old_solve
     end
 end
 
@@ -3234,8 +3199,8 @@ end
 
         @test M_fast.dims == M_base.dims
         for (u, v) in FF.cover_edges(M_fast.Q)
-            @test FL.rank(CM.F2(), M_fast.edge_maps[u, v]) ==
-                  FL.rank(CM.F2(), M_base.edge_maps[u, v])
+            @test FL.rank(M_fast.edge_maps[u, v]) ==
+                  FL.rank(M_base.edge_maps[u, v])
         end
     finally
         DI._H0_ACTIVE_CHAIN_INCREMENTAL[] = old_inc
@@ -3410,7 +3375,7 @@ end
     @test C isa DI._StructuralInclusionMap
     @test Matrix(C) == Matrix(A) * Matrix(B)
 
-    @test FL.rank_dim(F, A) == FL.rank_dim(F, Matrix(A))
+    @test FL.rank(A) == FL.rank(Matrix(A))
 
     Y = Matrix{CM.QQ}(undef, 6, 2)
     fill!(Y, CM.QQ(0))
@@ -3423,8 +3388,8 @@ end
     Y[6, 1] = CM.QQ(11)
     Y[6, 2] = CM.QQ(13)
 
-    X_struct = FL.solve_fullcolumn(F, A, Y; check_rhs=true)
-    X_dense = FL.solve_fullcolumn(F, Matrix(A), Y; check_rhs=true)
+    X_struct = FL.solve_fullcolumn(A, Y; check_rhs=true)
+    X_dense = FL.solve_fullcolumn(Matrix(A), Y; check_rhs=true)
     @test X_struct == X_dense
 end
 
@@ -4308,8 +4273,8 @@ end
         @test sampled.barcodes[1, 1] == expected
         M = DI.materialize_module(enc.M)
         @test M.dims == [2, expected_dim, expected_dim]
-        @test FL.rank(field, MD.map_leq(M, 1, 2)) == expected_dim
-        @test FL.rank(field, MD.map_leq(M, 2, 3)) == expected_dim
+        @test FL.rank(MD.map_leq(M, 1, 2)) == expected_dim
+        @test FL.rank(MD.map_leq(M, 2, 3)) == expected_dim
         if expected_dim == 1
             A = Matrix(MD.map_leq(M, 1, 2))
             @test A[:, 1] == A[:, 2]
@@ -4400,8 +4365,8 @@ end
             @test M_uf.edge_maps[u, v] isa DI._StructuralInclusionMap
         end
         for (u, v) in FF.cover_edges(M_uf.Q)
-            @test FL.rank(CM.F2(), M_uf.edge_maps[u, v]) ==
-                  FL.rank(CM.F2(), M_generic.edge_maps[u, v])
+            @test FL.rank(M_uf.edge_maps[u, v]) ==
+                  FL.rank(M_generic.edge_maps[u, v])
         end
 
         # Invalid edge boundary columns force union-find path to fall back safely.
@@ -4417,8 +4382,8 @@ end
         M_bad_generic = DI._cohomology_module_from_lazy_generic(L_bad_generic, 0)
         @test M_bad.dims == M_bad_generic.dims
         for (u, v) in FF.cover_edges(M_bad.Q)
-            @test FL.rank(CM.F2(), M_bad.edge_maps[u, v]) ==
-                  FL.rank(CM.F2(), M_bad_generic.edge_maps[u, v])
+            @test FL.rank(M_bad.edge_maps[u, v]) ==
+                  FL.rank(M_bad_generic.edge_maps[u, v])
         end
     finally
         DI._H0_UNIONFIND_MIN_POS_VERTICES[] = old_min_pos
@@ -4452,8 +4417,8 @@ end
         M_fast = TamerOp.encode(data, spec; degree=0, stage=:module, cache=:auto)
         @test M_fast.dims == M_base.dims
         for (u, v) in FF.cover_edges(M_fast.Q)
-            @test FL.rank(M_fast.field, M_fast.edge_maps[u, v]) ==
-                  FL.rank(M_base.field, M_base.edge_maps[u, v])
+            @test FL.rank(M_fast.edge_maps[u, v]) ==
+                  FL.rank(M_base.edge_maps[u, v])
         end
 
         edges = [(1, 2), (2, 3), (3, 4), (4, 5), (1, 5)]
@@ -4470,8 +4435,8 @@ end
         Mg_fast = TamerOp.encode(gdata, gspec; degree=0, stage=:module, cache=:auto)
         @test Mg_fast.dims == Mg_base.dims
         for (u, v) in FF.cover_edges(Mg_fast.Q)
-            @test FL.rank(Mg_fast.field, Mg_fast.edge_maps[u, v]) ==
-                  FL.rank(Mg_base.field, Mg_base.edge_maps[u, v])
+            @test FL.rank(Mg_fast.edge_maps[u, v]) ==
+                  FL.rank(Mg_base.edge_maps[u, v])
         end
     finally
         DI._H0_CHAIN_SWEEP_FASTPATH[] = old_chain
@@ -4606,19 +4571,19 @@ end
     old_struct = DI._STRUCTURAL_MAP_FAST_KERNELS[]
     try
         DI._STRUCTURAL_MAP_FAST_KERNELS[] = true
-        rf = FL.rank_restricted(field, A, rows, cols)
-        Zf = FL.nullspace(field, A)
-        Cf = FL.colspace(field, A)
+        rf = FL.rank_restricted(A, rows, cols)
+        Zf = FL.nullspace(A)
+        Cf = FL.colspace(A)
 
         DI._STRUCTURAL_MAP_FAST_KERNELS[] = false
-        rb = FL.rank_restricted(field, A, rows, cols)
-        Zb = FL.nullspace(field, A)
-        Cb = FL.colspace(field, A)
+        rb = FL.rank_restricted(A, rows, cols)
+        Zb = FL.nullspace(A)
+        Cb = FL.colspace(A)
 
         @test rf == rb
         @test size(Zf, 2) == size(Zb, 2)
         @test Matrix(A) * Matrix(Zf) == zeros(CM.coeff_type(field), size(A, 1), size(Zf, 2))
-        @test FL.rank(field, Cf) == FL.rank(field, Cb)
+        @test FL.rank(Cf) == FL.rank(Cb)
     finally
         DI._STRUCTURAL_MAP_FAST_KERNELS[] = old_struct
     end
@@ -6378,12 +6343,12 @@ end
     end
 
     function a06_zero(matrix, field)
-        return field isa CM.RealField ? all(x -> abs(x) <= 1e-10, matrix) : all(iszero, matrix)
+        return all(iszero, matrix)
     end
 
     function a06_betti(cells, field)
-        return [length(cells[q + 1]) - FL.rank(field, a06_boundary(cells, q, field)) -
-                FL.rank(field, a06_boundary(cells, q + 1, field)) for q in 0:(length(cells) - 1)]
+        return [length(cells[q + 1]) - FL.rank(a06_boundary(cells, q, field)) -
+                FL.rank(a06_boundary(cells, q + 1, field)) for q in 0:(length(cells) - 1)]
     end
 
     function a06_check_inclusion(edges, edge_grades, vertex_grades, max_dim,
@@ -6398,16 +6363,16 @@ end
             outgoing_reduced = a06_boundary(reduced, q, field)
             incoming_reduced = a06_boundary(reduced, q + 1, field)
             inclusion = a06_inclusion(original[q + 1], reduced[q + 1], field)
-            cycles = Matrix(FL.nullspace(field, outgoing_reduced))
+            cycles = Matrix(FL.nullspace(outgoing_reduced))
             included_cycles = inclusion * cycles
-            boundary_rank = FL.rank(field, incoming_original)
+            boundary_rank = FL.rank(incoming_original)
             betti_original = length(original[q + 1]) -
-                             FL.rank(field, outgoing_original) - boundary_rank
+                             FL.rank(outgoing_original) - boundary_rank
             betti_reduced = length(reduced[q + 1]) -
-                            FL.rank(field, outgoing_reduced) - FL.rank(field, incoming_reduced)
+                            FL.rank(outgoing_reduced) - FL.rank(incoming_reduced)
             @test betti_original == betti_reduced
             # Equality of Betti numbers alone would miss a bad induced map.
-            @test FL.rank(field, hcat(incoming_original, included_cycles)) - boundary_rank == betti_original
+            @test FL.rank(hcat(incoming_original, included_cycles)) - boundary_rank == betti_original
             @test a06_zero(outgoing_original * included_cycles, field)
             @test a06_zero(outgoing_original * incoming_original, field)
             @test a06_zero(outgoing_original * inclusion - previous_inclusion * outgoing_reduced, field)
@@ -6564,7 +6529,7 @@ end
             @test DI.module_dims(reduced_module) == [3, 1, 1]
             @test DI.module_dims(reduced_module) == DI.module_dims(reference_module)
             for (edge, matrix) in reference_module.edge_maps
-                @test FL.rank(field, reduced_module.edge_maps[edge...]) == FL.rank(field, matrix)
+                @test FL.rank(reduced_module.edge_maps[edge...]) == FL.rank(matrix)
             end
             # Warm cache use must return the same mathematical answer.
             cached = DI.encode(points, fixed_spec; stage=:cohomology_dims, degree=0, field=field, cache=cache)
@@ -6651,11 +6616,13 @@ end
             G = DI.graded_complex(DI.build_graded_complex(square, filt))
             expected_counts = d == 2 ? [5, 6, 4] :
                               mode == :none ? [5, 6, 4, 1] : [5, 5, 2, 0]
-            @test length.(G.cells_by_dim) == expected_counts
+            counts = length.(G.cells_by_dim)
+            @test counts == expected_counts
             @test all(g -> g[1] <= 1.5, G.grades)
             for field in FIELDS_FULL
-                counts = length.(G.cells_by_dim)
-                ranks = [FL.rank(field, CM.coerce.(Ref(field), Matrix(B))) for B in G.boundaries]
+                # After collapse the last boundary can have no columns.
+                K = CM.coeff_type(field)
+                ranks = [FL.rank(Matrix{K}(B)) for B in G.boundaries]
                 betti = [counts[q + 1] - (q == 0 ? 0 : ranks[q]) -
                          (q == d ? 0 : ranks[q + 1]) for q in 0:d]
                 @test betti == (d == 2 ? [2, 0, 1] : [2, 0, 0, 0])
@@ -6715,7 +6682,7 @@ end
                 @test all(isfinite(g[1]) for g in G.grades)
                 # Signed boundary rank gives H0=1; graph triangle H1=1 is retained.
                 if d >= 1
-                    @test TamerOp.FieldLinAlg.rank_dim(FIELD_QQ, CM.coeff_type(FIELD_QQ).(Matrix(G.boundaries[1]))) == 2
+                    @test TamerOp.FieldLinAlg.rank(CM.coeff_type(FIELD_QQ).(Matrix(G.boundaries[1]))) == 2
                 end
                 f = DI.RipsFiltration(; max_dim=d, construction=construction, kwargs...)
                 direct = DI.graded_complex(DI.build_graded_complex(D, f))
@@ -6822,7 +6789,7 @@ end
                     matrix[rows[face], j] = CM.coerce(field, isodd(omit) ? 1 : -1)
                 end
             end
-            ranks[dim] = FL.rank(field, matrix)
+            ranks[dim] = FL.rank(matrix)
         end
         return [counts[dim + 1] - (dim == 0 ? 0 : ranks[dim]) -
                 (dim == dimension ? 0 : ranks[dim + 1]) for dim in 0:dimension]
@@ -7074,7 +7041,7 @@ end
                 @test haskey(rows, face)
                 boundary[rows[face], column] = CM.coerce(field, isodd(omit) ? 1 : -1)
             end
-            push!(ranks, FL.rank(field, boundary))
+            push!(ranks, FL.rank(boundary))
         end
         push!(ranks, 0)
         return [length(simplices[d]) - ranks[d] - ranks[d + 1] for d in eachindex(simplices)]
@@ -7379,7 +7346,7 @@ end
         @test MD.dim_at(M,second_label) == 2
         @test FF.leq(enc.P,first_label,second_label)
         @test !FF.leq(enc.P,second_label,first_label)
-        @test FL.rank(field,MD.structure_map(M;source=first_label,target=second_label)) == 1
+        @test FL.rank(MD.structure_map(M;source=first_label,target=second_label)) == 1
 
         points = DT.PointCloud([[0.],[1.],[3.]])
         for filtration in (DI.CoreFiltration(), DI.CoreDelaunayFiltration(delaunay_backend=:naive))
@@ -7393,8 +7360,8 @@ end
             @test FF.leq(encoded.P,start,merged)
             @test FF.leq(encoded.P,dense,merged)
             @test !FF.leq(encoded.P,merged,dense)
-            @test FL.rank(field,MD.structure_map(module_;source=start,target=merged)) == 1
-            @test FL.rank(field,MD.structure_map(module_;source=dense,target=merged)) == 1
+            @test FL.rank(MD.structure_map(module_;source=start,target=merged)) == 1
+            @test FL.rank(MD.structure_map(module_;source=dense,target=merged)) == 1
             @test MD.check_module(module_;throw=true).valid
         end
     end
@@ -7517,7 +7484,7 @@ end
                 rs <= rt && ks >= kt || continue
                 @test FF.leq(encoded.P, labels[source], labels[target])
                 expected = interval_inclusion_rank(components[source], components[target])
-                actual = FL.rank(field, MD.structure_map(module_;
+                actual = FL.rank(MD.structure_map(module_;
                     source=labels[source], target=labels[target]))
                 @test actual == expected
             end
@@ -7538,7 +7505,7 @@ end
                    if G.grades[offsets[s] + j][1] <= radius &&
                       G.grades[offsets[s] + j][2] >= depth] for s in eachindex(counts)]
         K = CM.coeff_type(field)
-        ranks = [0; [FL.rank(field, K[CM.coerce(field,B[i,j]) for i in active[s], j in active[s+1]])
+        ranks = [0; [FL.rank(K[CM.coerce(field,B[i,j]) for i in active[s], j in active[s+1]])
                      for (s,B) in enumerate(G.boundaries)]; 0]
         return [length(active[s]) - ranks[s] - ranks[s+1] for s in eachindex(counts)]
     end
@@ -7662,8 +7629,8 @@ end
             labels = [EC.locate(enc.pi, [r,1.0]) for r in (2.05,2.1,2.2)]
             M = _enc_module(enc)
             @test [MD.dim_at(M,i) for i in labels] == [1,1,0]
-            @test FL.rank(field, MD.structure_map(M; source=labels[1], target=labels[2])) == 1
-            @test FL.rank(field, MD.structure_map(M; source=labels[1], target=labels[3])) == 0
+            @test FL.rank(MD.structure_map(M; source=labels[1], target=labels[2])) == 1
+            @test FL.rank(MD.structure_map(M; source=labels[1], target=labels[3])) == 0
         end
         estimate = DI.estimate_ingestion(data, f)
         @test DI.cell_counts_by_dim(estimate) == BigInt[8,12,6,1]
@@ -7788,7 +7755,7 @@ end
         @test DI.describe(lazy).materialized
         labels = [EC.locate(enc.pi, x) for x in ((1.,0.),(2.,0.),(1.,1.),(2.,1.))]
         for (s,t,rank) in ((1,2,1),(1,3,1),(2,4,0),(3,4,0))
-            @test FL.rank(field, MD.structure_map(module_; source=labels[s], target=labels[t])) == rank
+            @test FL.rank(MD.structure_map(module_; source=labels[s], target=labels[t])) == rank
         end
 
         # A direct module request also fills the dimension cache; a subsequent
@@ -7803,11 +7770,12 @@ end
         before_complex = cache_state(L)
         @test RES.check_encoded_complex_result(complex).valid
         @test RES.check_encoded_complex_result(complex; throw=true).valid
-        bad_complex = RES.EncodedComplexResult(chain_poset(1), L, complex.pi; field=field)
+        bad_complex = RES.EncodedComplexResult(chain_poset(1), L, complex.pi)
         @test !RES.check_encoded_complex_result(bad_complex).valid
         other_field = field isa CM.QQField ? CM.F3() : CM.QQField()
-        bad_field = RES.EncodedComplexResult(complex.P, L, complex.pi; field=other_field)
-        @test !RES.check_encoded_complex_result(bad_field).valid
+        @test_throws MethodError RES.EncodedComplexResult(complex.P, L, complex.pi; field=other_field)
+        @test complex.field == L.field == field
+        @test all(x -> !(:field in fieldnames(typeof(x))), (complex, L))
         @test !RES.result_summary(complex).materialized
         @test DI.describe(L).cell_counts == (3,3,1)
         @test DI.describe(L).degree_range == -2:0
@@ -7862,7 +7830,7 @@ end
     active = [_a72_source_active(G, p, (1,1)) for p in queries]
     old_lazy = DI._ENCODING_RESULT_LAZY_MODULE[]
     try
-        for field in (FIELDS_FULL..., CM.RealField(Float64; atol=1e-11, rtol=1e-10))
+        for field in FIELDS_FULL
             K = CM.coeff_type(field)
             coerce_matrix(A) = K[CM.coerce(field,x) for x in A]
             reference = [_a72_reference_homology(G, a, 1, field) for a in active]
@@ -8306,7 +8274,7 @@ end
                 @test DI.module_dims(module_)[[source, target]] == expected
                 arrow = MD.structure_map(module_; source, target)
                 @test arrow == MD.structure_map(reference; source, target)
-                @test FL.rank(field, arrow) == expected[2]
+                @test FL.rank(arrow) == expected[2]
                 modules[index] = module_
             end
             @test modules[1] !== modules[2]
@@ -9146,7 +9114,7 @@ end
         function identify(N)
             merge = MD.map_leq(N, anchor, terminal)
             @test size(merge) == (1, 2)
-            pivot = findfirst(x -> field isa CM.RealField ? abs(x) > 1e-10 : !iszero(x), vec(merge))
+            pivot = findfirst(x -> !iszero(x), vec(merge))
             @test pivot !== nothing
             row = zeros(K, 1, 2)
             row[1, 3-pivot] = one(K)
@@ -9178,7 +9146,6 @@ end
                 end
             end
         end
-        field isa CM.RealField && continue
         mktemp() do path, io
             close(io)
             SER.write_fenc(path, enc)
@@ -9475,11 +9442,7 @@ end
             target = expected[v] == expected[u] ? Matrix{K}(I,expected[v],expected[u]) :
                                                 ones(K,expected[v],expected[u])
             actual = Matrix(MD.map_leq(M,u,v))
-            if field isa CM.RealField
-                @test isapprox(actual,target;atol=1e-12,rtol=0)
-            else
-                @test actual == target
-            end
+            @test actual == target
         end
     end
     AR = TamerOp.ExactReals.AlgebraicReal
@@ -9926,7 +9889,7 @@ end
                 arrow = MD.structure_map(M; source=u, target=v)
                 @test arrow == MD.structure_map(uncached; source=u, target=v)
                 @test arrow == MD.structure_map(lazyM; source=u, target=v)
-                @test FL.rank(field, arrow) == (u == v ? expected_dims[u] : 1)
+                @test FL.rank(arrow) == (u == v ? expected_dims[u] : 1)
             end
             @test Matrix(MD.structure_map(M; source=2, target=4)) ==
                   reshape([CM.coerce(field, 1), CM.coerce(field, 1)], 1, 2)
@@ -9945,8 +9908,8 @@ end
                 @test H.dims == expected_dims
                 for u in 1:4, v in 1:4
                     FF.leq(M.Q, u, v) || continue
-                    @test FL.rank(field, MD.structure_map(H; source=u, target=v)) ==
-                          FL.rank(field, MD.structure_map(M; source=u, target=v))
+                    @test FL.rank(MD.structure_map(H; source=u, target=v)) ==
+                          FL.rank(MD.structure_map(M; source=u, target=v))
                 end
             end
             H = DI.run_ingestion(plan; stage=:fringe)
@@ -9983,7 +9946,7 @@ end
         @test DI.plan_field(plan) == field
         @test _enc_dims(encoded) == expected
         @test encoded.opts.field == field
-        @test FL.rank(field, MD.structure_map(_enc_module(encoded); source=1, target=2)) == expected[2]
+        @test FL.rank(MD.structure_map(_enc_module(encoded); source=1, target=2)) == expected[2]
         explicit = DI.encode(G, spec; pipeline, field=CM.QQField(), cache=sc, degree=1)
         @test explicit.opts.field == CM.QQField()
         @test _enc_dims(explicit) == [1, 0]
@@ -10404,7 +10367,7 @@ end
     G = DT.GradedComplex([Int[],[1,2,3],[1]],
                          [spzeros(Int,0,3),sparse(reshape([1,-1,0],3,1))],
                          [(0,),(0,),(1,),(2,)])
-    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101),CM.RealField(Float64))
+    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101))
         enc = TamerOp.encode(G,DI.GradedFiltration();field,degree=1)
         A = TOA.structure_map(enc,(0,),(1,))
         B = TOA.structure_map(enc;source=2,target=3)
@@ -10422,7 +10385,7 @@ end
 end
 
 @testset "A31 lazy selected homology and Betti queries" begin
-    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101),CM.RealField(Float64)), degree in (1,2)
+    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101)), degree in (1,2)
         # One cycle killed independently in each parameter: H_t is a single
         # finite rectangle, with Betti numbers (1,2,1) at its four corners.
         cells=[Int[] for _ in 0:degree+1]
@@ -10461,7 +10424,7 @@ end
     end
     # Characteristic-dependent H1: boundary 2 kills the cycle except in F2.
     G=DT.GradedComplex([[1],[1],[1]],[spzeros(Int,1,1),sparse(reshape([2],1,1))],[(0,0),(0,0),(1,1)])
-    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101),CM.RealField(Float64))
+    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101))
         enc=TamerOp.encode(G,DI.GradedFiltration();field,degree=1)
         expected=zeros(Int,4,4);expected[1,1]=1
         field==CM.F2() || (expected[2,4]=1)
@@ -10532,7 +10495,7 @@ end
     B=sparse([1,2,1,2],[1,1,2,2],[-1,1,-1,1],2,2)
     G=DT.GradedComplex([[1,2],[1,2]],[B],[(0,0),(0,0),(1,0),(0,1)])
     expected=[2 0 0 0;0 1 1 0;0 0 0 1]
-    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101),CM.RealField(Float64))
+    for field in (CM.QQField(),CM.F2(),CM.F3(),CM.Fp(101))
         enc=TamerOp.encode(G,DI.GradedFiltration();field)
         # One constant component plus the simple at the lower corner.
         @test TamerOp.betti_table(enc;vertices=[4,1,3,4],pad_to=2)==expected[:,[4,1,3,4]]
@@ -10567,7 +10530,7 @@ end
               length(s)==3 ? (1,1) : (2,2) for group in simplices for s in group]
     filled = DT.GradedComplex([collect(eachindex(g)) for g in simplices],
         _a72_boundaries(simplices), grades)
-    for field in (FIELDS_FULL..., CM.RealField(Float64; atol=1e-11,rtol=1e-10)),
+    for field in FIELDS_FULL,
         (G,degree,axes) in ((relations,1,([0,1],[0,1])),
                            (redundant,1,([0,1],[0,1])),
                            (suspended,2,([0,1],[0,1])),
@@ -10585,7 +10548,7 @@ end
         @test H.dims == heavy.H.dims == actual.dims
         n = FF.nvertices(P)
         # Vanishing incoming boundaries use kernel shortcuts. Their bases
-        # need not agree with the frame bases, especially over RealField.
+        # need not agree with the frame bases.
         incoming, outgoing = MC._diff(C,-degree-1), MC._diff(C,-degree)
         actual_lifts = if AC.is_zero_morphism(incoming)
             AC.is_zero_morphism(outgoing) ?

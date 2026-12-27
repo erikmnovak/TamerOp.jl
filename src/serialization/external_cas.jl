@@ -127,13 +127,6 @@ function _external_parse_phi(phi_any,
                                      p=Int(phi_any["p"]),
                                      data=Vector{Int}(phi_any["data"]))
             return _decode_phi(phi_obj, saved_field, target_field, m_expected, k_expected)
-        elseif kind == "real_flat_v1"
-            phi_obj = _PhiRealFlatJSON(kind=kind,
-                                       m=Int(phi_any["m"]),
-                                       k=Int(phi_any["k"]),
-                                       T=String(phi_any["T"]),
-                                       data=Vector{Float64}(phi_any["data"]))
-            return _decode_phi(phi_obj, saved_field, target_field, m_expected, k_expected)
         end
         error("Unsupported external phi kind: $(kind)")
     end
@@ -182,7 +175,7 @@ function parse_finite_fringe_json(json_src;
     saved_field, target_field = _external_parse_field(obj, field)
     Phi = _external_parse_phi(obj["phi"], saved_field, target_field, length(D), length(U))
     K = coeff_type(target_field)
-    return FiniteFringe.FringeModule{K}(P, U, D, Phi; field=target_field)
+    return FiniteFringe.FringeModule{K}(P, U, D, Phi)
 end
 
 """

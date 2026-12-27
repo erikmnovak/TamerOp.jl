@@ -766,7 +766,7 @@
         for w in (-1.,Inf,NaN)
             @test_throws ArgumentError S.matching_distance_approx(e.M,Z,[(chain=[1,2], weight=w)])
         end
-        for field in (CM.QQField(),CM.F2(),CM.PrimeField(3),CM.RealField(Float64))
+        for field in (CM.QQField(),CM.F2(),CM.PrimeField(3))
             z = MD.zero_pmodule(e.M.Q; field)
             for metric in (S.sliced_bottleneck_distance, S.sliced_wasserstein_distance)
                 @test metric(z,z,e.pi,OPT.InvariantOptions(); req...,agg=:pmean,agg_p=Inf) == 0.

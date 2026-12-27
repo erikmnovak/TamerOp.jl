@@ -43,7 +43,7 @@ if !isdefined(@__MODULE__, :one_by_one_fringe)
         K = CM.coeff_type(field)
         phi = spzeros(K, 1, 1)
         phi[1, 1] = CM.coerce(field, 1)
-        return FF.FringeModule{K}(P, [U], [D], phi; field=field)
+        return FF.FringeModule{K}(P, [U], [D], phi)
     end
 end
 
@@ -120,7 +120,7 @@ function direct_sum(mods::AbstractVector{<:MD.PModule{K}}) where {K}
         edge_maps[(u, v)] = B
     end
 
-    return MD.PModule{K}(Q, dims, edge_maps; field=field)
+    return MD.PModule{K}(Q, dims, edge_maps)
 end
 
 """
@@ -269,7 +269,7 @@ end
     les = DF.ExtLongExactSequenceFirst(S2, I12, S1, S2, i, p, df0)
 
     # Connecting map delta: Ext^0(S2,S2) -> Ext^1(S1,S2) should be nonzero (rank 1).
-    @test FL.rank(field, les.delta[1]) == 1
+    @test FL.rank(les.delta[1]) == 1
     @test size(les.delta[1]) == (DF.dim(les.EC, 1), DF.dim(les.EA, 0))
 end
 
@@ -286,6 +286,17 @@ end
     g = MD.PMorphism(N, N, [fill(c(2), 1, 1), fill(c(3), 1, 1)])
 
     res = DF.injective_resolution(N, TO.ResolutionOptions(maxlen=2))
+    identity = MD.id_morphism(N)
+    for upto in 0:2
+        maps = DF.lift_injective_chainmap(identity, res, res; upto)
+        @test length(maps) == upto + 1
+        for (i,h) in enumerate(maps)
+            @test h.dom === h.cod === res.Emods[i]
+            @test h.comps == MD.id_morphism(res.Emods[i]).comps
+        end
+    end
+    @test_throws AssertionError DF.lift_injective_chainmap(identity, res, res; upto=3)
+
     phis = DF.lift_injective_chainmap(g, res, res; upto=2)
 
     @test length(phis) == 3
@@ -311,5 +322,5 @@ end
     lifted = DF.lift_injective_chainmap(g; maxlen=2)
     @test length(lifted.phis) == 3
     @test lifted.res_dom.N === N
-    @test lifted.res_cod.N === N
+    @test lifted.res_cod === lifted.res_dom
 end

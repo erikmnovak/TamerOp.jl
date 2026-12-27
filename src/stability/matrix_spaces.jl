@@ -2,8 +2,7 @@
 # followed by a certified Wong sequence on tensor blowups (Fersztand--Jendrysiak,
 # arXiv:2603.23560, Section 4). Commuting poset paths need only one structure map.
 # Randomness proposes a matrix; containment, descent and optimality are exact.
-struct _WeightSpace{K,F}
-    field::F
+struct _WeightSpace{K} <: _CoefficientObject{K}
     source_dims::Vector{Int}
     target_dims::Vector{Int}
     source_copies::Vector{Int}
@@ -19,11 +18,11 @@ function _block_ranges(dims,copies,p)
     out
 end
 function _space_image(S::_WeightSpace{K},p,U,cols,rows) where K
-    inputs=[_basis(S.field,reduce(hcat,(U[r,:] for r in rs);init=zeros(K,d,0)))
+    inputs=[_basis(reduce(hcat,(U[r,:] for r in rs);init=zeros(K,d,0)))
         for (d,rs) in zip(S.source_dims,cols)]
     images=[zeros(K,d,0) for d in S.target_dims]
     for (i,j,A) in S.maps
-        images[j]=_basis(S.field,hcat(images[j],A*inputs[i]))
+        images[j]=_basis(hcat(images[j],A*inputs[i]))
     end
     nr=sum(S.target_dims.*S.target_copies)*p
     W=zeros(K,nr,sum(size(A,2)*length(rs) for (A,rs) in zip(images,rows);init=0))
@@ -46,26 +45,24 @@ function _random_matrix(S::_WeightSpace{K},p,cols,rows,rng) where K
     A
 end
 function _wong_certificate(S,p,A,cols,rows,b,w)
-    F=S.field;K=coeff_type(F);nc=size(A,2)
-    R,ps=FL.rref(F,A);pivots=collect(Int,ps)
+    K=eltype(A);nc=size(A,2)
+    summary=FL.elimination_summary(A)
+    pivots=summary.pivots
     length(pivots)==nc && return zeros(K,nc,0),0
-    free=setdiff(1:nc,pivots)
-    kernel=zeros(K,nc,length(free))
-    kernel[free,:]=eye(F,length(free))
-    kernel[pivots,:]=-R[1:length(pivots),free]
-    image=A[:,pivots];U=kernel;last_dimension=0
+    kernel=FL.nullspace(summary)
+    image=FL.colspace(summary);U=kernel;last_dimension=0
     while true
         _tick!(w,b)
         W=_space_image(S,p,U,cols,rows)
         # Failure is inconclusive. In particular, a singular random matrix is
         # never itself evidence that the module is unstable.
-        _contains(F,image,W) || return nothing
+        _contains(image,W) || return nothing
         if size(W,2)==last_dimension
             size(U,2)-size(W,2)==nc-length(pivots) || error("invalid Wong defect certificate")
             return U,nc-length(pivots)
         end
         last_dimension=size(W,2)
-        X=FL.solve_fullcolumn(F,image,W;cache=false)
+        X=FL.solve_fullcolumn(image,W;cache=false)
         lift=zeros(K,nc,size(W,2));lift[pivots,:]=X
         U=hcat(kernel,lift)
     end
@@ -146,7 +143,7 @@ function _minimum_shrunk(S::_WeightSpace,b,w)
             result=_wong_certificate(S,total,A,cols,rows,b,w)
             result===nothing && continue
             U,defect=result
-            bases=[_basis(S.field,reduce(hcat,(U[r,:] for r in rs);
+            bases=[_basis(reduce(hcat,(U[r,:] for r in rs);
                 init=zeros(eltype(U),d,0))) for (d,rs) in zip(S.source_dims,cols)]
             sum(size(B,2)*length(rs) for (B,rs) in zip(bases,cols);init=0)==size(U,2) ||
                 error("Wong certificate did not descend to the original matrix space")
@@ -234,21 +231,21 @@ function _maximum_weight_submodule(M::PModule{K},theta,b,w) where K
         _tick!(w,b)
         single_bases=[eye(M.field,M.dims[v]) for v in pos]
         for (i,j,A) in maps
-            weights[pos[i]]<=-weights[neg[j]] && (single_bases[i]=Matrix{K}(FL.nullspace(M.field,A)))
+            weights[pos[i]]<=-weights[neg[j]] && (single_bases[i]=Matrix{K}(FL.nullspace(A)))
         end
         value=sum(weights[pos[i]]*size(single_bases[i],2) for i in eachindex(pos))-
-            sum(-weights[neg[j]]*_rank(M.field,A*single_bases[i]) for (i,j,A) in maps)
+            sum(-weights[neg[j]]*FL.rank(A*single_bases[i]) for (i,j,A) in maps)
         single_bases,value
     else
         _bound(6*total^2,b.max_entries,"matrix-space workspace entries")
-        S=_WeightSpace(M.field,M.dims[pos],M.dims[neg],Int.(weights[pos]),Int.(-weights[neg]),maps)
+        S=_WeightSpace(M.dims[pos],M.dims[neg],Int.(weights[pos]),Int.(-weights[neg]),maps)
         _minimum_shrunk(S,b,w)
     end
     for (i,v) in enumerate(pos);bases[v]=chosen[i];end
     # Generate the least subrepresentation containing the positive stalks.
     order=sort(collect(eachindex(M.dims));by=v->count(u->leq(M.Q,u,v),eachindex(M.dims)))
     for v in order,u in M.edge_maps.preds[v]
-        bases[v]=_basis(M.field,hcat(bases[v],M.edge_maps[u,v]*bases[u]))
+        bases[v]=_basis(hcat(bases[v],M.edge_maps[u,v]*bases[u]))
     end
     sum(weights[v]*size(bases[v],2) for v in eachindex(weights))==defect ||
         error("subrepresentation does not realize the certified optimum")

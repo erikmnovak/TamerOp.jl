@@ -11,9 +11,7 @@ end
 function _editor_field_code(field)
     field isa CoreModules.QQField && return "C.QQField()"
     field isa CoreModules.PrimeField && return "C.Fp($(field.p))"
-    T=CoreModules.coeff_type(field)
-    T in (Float16,Float32,Float64) || throw(ArgumentError("Code export supports Float16/32/64 real fields; use owned view data for other precision types."))
-    "C.RealField($T; atol=$(repr(field.atol)), rtol=$(repr(field.rtol)))"
+    throw(ArgumentError("Code export requires a rational or prime field."))
 end
 """
     editor_code(editor) -> String
@@ -22,7 +20,7 @@ Generate a self-contained Julia construction of the current validated PModule
 or finite FringeModule using exact scalar literals and qualified owner APIs.
 No text entered in the editor is evaluated. Save with `write(path, editor_code(e))`
 and review/run it explicitly. Field changes are coefficient reinterpretations.
-Code export supports QQ, prime fields and Float16/32/64 real fields.
+Code export supports rational and prime fields.
 """
 function editor_code(s::ModuleEditorSession)
     lock(s.lock) do
@@ -36,11 +34,11 @@ function editor_code(s::ModuleEditorSession)
                 A=Modules.structure_map(object;source=edge[1],target=edge[2])
                 code*="maps[$edge] = Matrix{K}("*_editor_matrix_code(A)*")\n"
             end
-            code*="object = TamerOp.Modules.PModule{K}(P, Int["*join(d.dimensions,", ")*"], maps; field)\nTamerOp.Modules.check_module_functoriality(object; throw=true)\n"
+            code*="object = TamerOp.Modules.PModule(P, Int["*join(d.dimensions,", ")*"], maps)\nTamerOp.Modules.check_module_functoriality(object; throw=true)\n"
         else
             code*="upsets = "*repr(d.upsets)*"\ndownsets = "*repr(d.downsets)*"\n"
             code*="U = [FF.Upset(P, BitVector([q in ids for q in 1:$n])) for ids in upsets]\nD = [FF.Downset(P, BitVector([q in ids for q in 1:$n])) for ids in downsets]\n"
-            code*="matrix = Matrix{K}("*_editor_matrix_code(FiniteFringe.fringe_coefficients(object))*")\nobject = FF.FringeModule{K}(P, U, D, matrix; field)\nFF.check_fringe_module(object; throw=true)\n"
+            code*="matrix = Matrix{K}("*_editor_matrix_code(FiniteFringe.fringe_coefficients(object))*")\nobject = FF.FringeModule(P, U, D, matrix)\nFF.check_fringe_module(object; throw=true)\n"
         end
         code*"object\n"
     end

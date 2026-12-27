@@ -1,6 +1,6 @@
 # Exact geometry for planar classifier fibers. Float64 is a drawing format only.
 const _GeometricEncoding2D = Union{GridEncodingMap{2},PLEncodingMapBoxes,PLEncodingMap,
-                                   ZnEncodingMap{2},Serialization._FencMap}
+                                   ZnEncodingMap{2},FiniteEncodings._PartitionMap}
 const _VisualRational = Rational{BigInt}
 const _VisualCoordinate = Union{_VisualRational,AlgebraicReal}
 const _VisualPoint = NTuple{2,_VisualCoordinate}
@@ -110,8 +110,8 @@ _visual_locate(pi::ZnEncodingMap, p) = locate(pi, (round(Int, p[1]), round(Int, 
 
 _lattice_tiles(pi) = pi isa ZnEncodingMap
 _lattice_tiles(pi::GridEncodingMap) = any(pi.integer_axes)
-_lattice_tiles(pi::Serialization._FencMap) = Serialization._fenc_cut_plane(pi;draw=false) === :lattice
-function _visual_locate(pi::Serialization._FencMap,p)
+_lattice_tiles(pi::FiniteEncodings._PartitionMap) = FiniteEncodings._cut_plane(pi;draw=false) === :lattice
+function _visual_locate(pi::FiniteEncodings._PartitionMap,p)
     return locate(pi,_lattice_tiles(pi) ? round.(BigInt,Tuple(p)) : p)
 end
 
@@ -194,7 +194,7 @@ function _visual_splits(pi)
     return ntuple(i -> [_visual_exact_coordinate(c) - 1//2 for c in coords[i]],2)
 end
 
-function _region_geometry_2d(pi::Union{GridEncodingMap{2},PLEncodingMapBoxes{2},ZnEncodingMap{2},Serialization._FencMap}; box=nothing)
+function _region_geometry_2d(pi::Union{GridEncodingMap{2},PLEncodingMapBoxes{2},ZnEncodingMap{2},FiniteEncodings._PartitionMap}; box=nothing)
     kind = _lattice_tiles(pi) ? :nearest_lattice_tiles : :classifier_fibers
     return _rectangular_geometry_2d(pi,_visual_splits(pi);box,geometry_kind=kind)
 end

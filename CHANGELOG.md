@@ -1,15 +1,15 @@
 # Changelog
 
-## 0.2.3 (unreleased)
+## 0.3.0 (unreleased)
 
 ### Coefficient fields
 
 Module and homology calculations now use the rationals or a prime field.
-Floating point coefficient fields and their numerical solvers have been
-removed. Saved objects that declare a floating point coefficient field
-cannot be opened in this version. Rebuild them from the original data
-with the intended exact coefficients. Real filtration values and grading
-coordinates remain supported.
+TamerOp no longer accepts `RealField` or uses its numerical solvers.
+This version cannot open saved objects that declare a floating point
+coefficient field. Rebuild them from the original data with the intended
+exact coefficients. Real filtration values and grading coordinates remain
+supported.
 
 Exact linear algebra now reads the field from the matrix element type.
 Use `FieldLinAlg.rank(A)` and `FieldLinAlg.solve_particular(A, B)` without
@@ -41,6 +41,17 @@ elements.
 element. An ordinary integer still gives a rational presentation by
 default. Pass `field` to choose how to interpret the scalar.
 
+### Finite encodings and slice features
+
+Coarsening and refinement now work directly on finite encodings. The file
+readers use the same classifiers and checks as computations in memory.
+Rewriting a Fringe diagram now preserves the names of its vertices.
+
+Stacked landscapes, persistence images and barcode statistics now put
+values in the order of their column names. Regenerate tables that used
+those names to interpret the affected columns. The axes returned by
+`slice_features` are unchanged.
+
 ### Abelian constructions
 
 `pushout(f, g)` takes the cokernel of the signed map into a direct sum.
@@ -68,6 +79,10 @@ fringe presentation.
 
 ### Spectral sequences and quotient coordinates
 
+Homology, cohomology and spectral sequence terms now use the same
+subquotient coordinates. To compute an induced map, TamerOp lifts a
+representative, applies the ambient map and projects to the target.
+
 `page_terms_dict` and `page_dims_dict` now include the same bidegrees by
 default. Both omit terms of dimension zero. Pass `nonzero_only=false` to
 either function for the entire window. This also affects
@@ -82,6 +97,8 @@ Quotient coordinates over prime fields now use the same boundary relations
 as rational coordinates. Requesting coordinates no longer constructs a
 complete basis. Filtration steps share their image bases, and the limit
 page still constructs explicit quotient terms only when requested.
+
+## 0.2.3 (2026-12-25)
 
 ### From a `.fringe` presentation to a `.fenc` encoding
 
@@ -185,6 +202,10 @@ constructing the full diagram.
   leaves other choices open. An obstruction rules them all out. With
   `on_limit=:report`, an unsupported check or an exhausted budget gives an
   inconclusive result.
+- For `RealField`, TamerOp checks the equations for a change of basis
+  using the exact binary values of the stored entries. To transport
+  vectors back, the basis matrices must also be invertible at the chosen
+  numerical tolerance.
 - [Transport vectors](FENC.md#keep-coordinates-through-a-transformation)
   through coarsening and refinement. Disconnected parts of a fiber can
   use different changes of basis. Reduce and lift vectors in the

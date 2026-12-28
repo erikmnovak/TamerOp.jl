@@ -45,7 +45,8 @@ need general categorical operations.
 using LinearAlgebra
 using SparseArrays
 
-using ..FiniteFringe: nvertices
+using ..CoreModules: eye
+using ..FiniteFringe: nvertices, leq, cover_edges
 
 using ..FieldLinAlg
 import ..Modules

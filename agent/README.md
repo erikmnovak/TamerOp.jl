@@ -65,18 +65,20 @@ the repository URL and `#main`. If the packages are missing, run
 `julia --startup-file=no --project=. -e 'import Pkg; Pkg.instantiate()'`
 to restore them from the manifest.
 
-For a new analysis, create a directory and run the installation command
-there. Use `main` for the SCC2020, Fringe and Fenc examples in the
-[README](../README.md#install-tamerop).
-
-```sh
-julia --startup-file=no --project=. -e 'import Pkg; Pkg.add(url="https://github.com/erikmnovak/TamerOp.jl", rev="main")'
-```
-
-For the registered release, use this command instead.
+For a new analysis, create a directory and run this command there to install
+the registered release. It supports the SCC2020, Fringe and Fenc examples in
+the [README](../README.md#install-tamerop).
 
 ```sh
 julia --startup-file=no --project=. -e 'import Pkg; Pkg.add("TamerOp")'
+```
+
+If the task requires an unreleased change, use a separate directory for
+the development version on `main`. Read the guide in that installation
+so the examples match the code you run.
+
+```sh
+julia --startup-file=no --project=. -e 'import Pkg; Pkg.add(url="https://github.com/erikmnovak/TamerOp.jl", rev="main")'
 ```
 
 Keep the resulting `Project.toml` and `Manifest.toml` with the analysis. If Julia

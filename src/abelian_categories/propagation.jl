@@ -138,8 +138,7 @@ function check_propagation(r::VectorPropagation; throw::Bool=false)
         size(r.vectors,1) == M.dims[p] || error("Source coordinate shape disagrees.")
         for q in 1:n
             A = r.images[q]; d = r.image_dimensions[q]
-            applicable = FiniteFringe.leq(M.Q,p,q)
-            if !applicable
+            if !leq(M.Q, p, q)
                 A === nothing && d === nothing || error("Vertex $q has no forward map.")
                 continue
             end

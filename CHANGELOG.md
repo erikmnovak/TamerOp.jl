@@ -138,6 +138,19 @@ For degrees through `d`, the complex and its maps use terms through
 `d+1`. Longer resolutions now work even for degree zero. A shorter
 resolution raises `ArgumentError`.
 
+### Connecting homomorphisms
+
+For a connecting map in Ext from degree `t` to `t+1`, compute the source
+and middle terms through `t` and the target through `t+1`. In the first
+argument the target is `Ext^(t+1)(C,N)`. In the second it is
+`Ext^(t+1)(M,A)`. Both functions now accept these bounds and raise
+`ArgumentError` if any required degree is missing.
+
+Ext and Tor now reuse the maps of complexes when building a long exact
+sequence. Tor lifts all basis vectors together. Its entry `delta[s+1]`
+stores the connecting map in degree `s`, including the map to zero at
+`s = 0`.
+
 ### Spectral sequences and quotient coordinates
 
 `ExtDoubleComplex(F, dF, E, dE; cache)` now uses the supplied differentials

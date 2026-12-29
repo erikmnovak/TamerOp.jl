@@ -426,7 +426,7 @@ end
     end
 end
 
-@testset "Injective connecting map on a rectangular extension" begin
+@testset "Connecting maps on a rectangular extension and its dual" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
         P = chain_poset(2)
@@ -445,6 +445,45 @@ end
             x = DF.coordinates(les.EA, 0, vec(transpose(X)))
             y = DF.coordinates(les.EC, 1, vec(transpose(D * X * U)))
             @test only(les.delta) * x == y
+        end
+        ses = TamerOp.AbelianCategories.short_exact_sequence(i, p)
+        @test only(les.delta) == DF.connecting_hom_first(les.EA, les.EB, les.EC, ses; t=0)
+        @test only(les.iH) == DF.ext_map_first(les.EA, les.EB, i; t=0)
+        @test only(les.pH) == DF.ext_map_first(les.EB, les.EC, p; t=0)
+
+        # For the simple at vertex 1 the projective resolution has just
+        # one generator in each of degrees 0 and 1. Up to its orientation,
+        # the connecting matrix is the edge U itself.
+        S1 = _chain_module(P, [1, 0], zeros(K, 0, 1), field)
+        ext = DF.ExtLongExactSequenceSecond(S1, ses; opts=OPT.DerivedFunctorOptions(maxdeg=1))
+        @test ext.delta[1] == only(ext.EA.res.d_mat[1]) .* U
+        for t in 0:1
+            @test ext.iH[t+1] == DF.ext_map_second(ext.EA, ext.EB, i; t)
+            @test ext.pH[t+1] == DF.ext_map_second(ext.EB, ext.EC, p; t)
+            @test ext.delta[t+1] == DF.connecting_hom(ext.EA, ext.EB, ext.EC, i, p; t)
+        end
+
+        # Tensoring the resolution of the right simple at 2 gives U.
+        # Dualizing the extension interchanges the roles of 1 and 2.
+        Pop = FF.FinitePoset(transpose(FF.leq_matrix(P)))
+        R2 = _chain_module(Pop, [0, 1], zeros(K, 0, 1), field)
+        Aop, Bop, Cop = MD.pointwise_dual.((C, B, A); opposite=Pop)
+        iop = MD.PMorphism(Aop, Bop, [CM.eye(field, 3), zeros(K, 2, 0)])
+        pop = MD.PMorphism(Bop, Cop, [zeros(K, 0, 3), CM.eye(field, 2)])
+        dual = TamerOp.AbelianCategories.short_exact_sequence(iop, pop)
+        opts = OPT.DerivedFunctorOptions(maxdeg=1)
+        second = DF.TorLongExactSequenceSecond(R2, ses; opts)
+        first = DF.TorLongExactSequenceFirst(S1, dual; opts)
+        @test second.delta[2] == only(second.TorA.resRop.d_mat[1]) .* U
+        @test first.delta[2] == only(first.TorA.resL.d_mat[1]) .* transpose(U)
+        for (seq, induced) in ((second, DF.tor_map_second), (first, DF.tor_map_first))
+            @test size(seq.delta[1]) == (0, DF.dim(seq.TorC, 0))
+            for s in 0:1
+                entry = DF.sequence_entry(seq; degree=s)
+                @test entry.i == induced(seq.TorA, seq.TorB, seq.i; s)
+                @test entry.p == induced(seq.TorB, seq.TorC, seq.p; s)
+                @test entry.delta === seq.delta[s+1]
+            end
         end
     end
 end

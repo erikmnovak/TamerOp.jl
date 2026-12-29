@@ -609,6 +609,38 @@ end
     end
 end
 
+@testset "Connecting maps use the degrees of the source, middle and target" begin
+    with_fields(FIELDS_FULL) do field
+        (; S1, S2, P1) = _derived_window_chain(field)
+        i = MD.PMorphism(S2, P1, [CM.zeros(field, 1, 0), CM.eye(field, 1)])
+        p = MD.PMorphism(P1, S1, [CM.eye(field, 1), CM.zeros(field, 0, 1)])
+        opts = OPT.ResolutionOptions(maxlen=3)
+        inj = DF.injective_resolution(S2, opts)
+        proj = DF.projective_resolution(S1, opts)
+        # In either variance the identity maps to the class of this nonsplit
+        # extension. A middle complex computed through degree zero stores d^0.
+        for (space, delta, source, target) in (
+            ((M, d) -> DF.ExtInjective(M, inj; maxdeg=d),
+             (X, Y, Z, t) -> DF.connecting_hom_first(X, Y, Z, i, p; t), S2, S1),
+            ((M, d) -> DF.Ext(proj, M; maxdeg=d),
+             (X, Y, Z, t) -> DF.connecting_hom(Z, Y, X, i, p; t), S1, S2))
+            X0, X1 = space(source, 0), space(source, 1)
+            Y0, Y1 = space(P1, 0), space(P1, 1)
+            Z0, Z1, Z2 = space(target, 0), space(target, 1), space(target, 2)
+            expected = delta(X1, Y1, Z1, 0)
+            @test size(expected) == (1, 1)
+            @test !iszero(only(expected))
+            @test delta(X0, Y1, Z1, 0) == expected
+            @test delta(X0, Y0, Z1, 0) == expected
+            @test_throws ArgumentError delta(X1, Y1, Z0, 0)
+            @test_throws ArgumentError delta(X0, Y1, Z2, 1)
+            @test_throws ArgumentError delta(X1, Y0, Z2, 1)
+            @test_throws ArgumentError delta(X1, Y1, Z1, -1)
+            @test_throws ArgumentError delta(X1, Y1, Z1, typemax(Int))
+        end
+    end
+end
+
 @testset "Derived long exact sequences certify connecting degrees" begin
     with_fields(FIELDS_FULL) do field
         (; S1, S2, P1, R1, R2, Rfull) = _derived_window_chain(field)
@@ -2641,53 +2673,42 @@ end
     end
 end
 
-@testset "Connecting homomorphisms: split exact sequences give zero maps" begin
+@testset "Connecting homomorphisms: split and nonsplit extensions on the diamond" begin
     with_fields(FIELDS_FULL) do field
-        Q = chain_poset(4)
-        K = CM.coeff_type(field)
-
-        Sm = Vector{MD.PModule{K}}(undef, Q.n)
-        for v in 1:Q.n
-            Hv = one_by_one_fringe(Q, FF.principal_upset(Q, v), FF.principal_downset(Q, v); scalar=one(K), field=field)
-            Sm[v] = IR.pmodule_from_fringe(Hv)
+        Q = diamond_poset()
+        Qop = FF.FinitePoset(transpose(FF.leq_matrix(Q)))
+        simple(P, v) = _derived_window_interval(P, v, v, field)
+        S1, S4, R4 = simple(Q, 1), simple(Q, 4), simple(Qop, 4)
+        function extension(P, u, v, split)
+            # 0 -> S_v -> B -> S_u -> 0, with edge u -> v zero or the identity.
+            A, C = simple(P, v), simple(P, u)
+            B = split ? MD.direct_sum(A, C) : _derived_window_interval(P, u, v, field)
+            i = MD.PMorphism(A, B, [CM.ones(field, B.dims[j], A.dims[j]) for j in 1:P.n])
+            p = MD.PMorphism(B, C, [CM.ones(field, C.dims[j], B.dims[j]) for j in 1:P.n])
+            return TamerOp.AbelianCategories.short_exact_sequence(i, p)
         end
-        S1, S2, S3, S4 = Sm
 
-        # -------------------------------------------------------------------------
-        # Second argument LES: 0 -> A -> A oplus C -> C -> 0
-        # delta : Ext^t(M,C) -> Ext^{t+1}(M,A)
-        # Choose M=S1, C=S3 (Ext^2), A=S4 (Ext^3), t=2.
-        # -------------------------------------------------------------------------
-        A = S4
-        C = S3
-        B, i, p = direct_sum_with_split_sequence(A, C)
-
-        # Computing the target Ext^(t+1) requires the resolution through degree t+2.
-        t = 2
-        resM = DF.projective_resolution(S1, TO.ResolutionOptions(maxlen=t+2))   # i.e. maxlen=4
-        EMA = DF.Ext(resM, A)
-        EMB = DF.Ext(resM, B)
-        EMC = DF.Ext(resM, C)
-
-        delta2 = DF.connecting_hom(EMA, EMB, EMC, i, p; t=2)
-        @test all(delta2 .== 0)
-
-        # -------------------------------------------------------------------------
-        # First argument LES: 0 -> A -> A oplus C -> C -> 0
-        # delta : Ext^t(A,N) -> Ext^{t+1}(C,N)
-        # Choose N=S4, A=S3 (Ext^1), C=S2 (Ext^2), t=1.
-        # -------------------------------------------------------------------------
-        A1 = S3
-        C1 = S2
-        B1, i1, p1 = direct_sum_with_split_sequence(A1, C1)
-
-        resN = DF.injective_resolution(S4, TO.ResolutionOptions(maxlen=3))
-        EA = TO.ExtInjective(A1, resN)
-        EB = TO.ExtInjective(B1, resN)
-        EC = TO.ExtInjective(C1, resN)
-
-        delta1 = DF.connecting_hom_first(EA, EB, EC, i1, p1; t=1)
-        @test all(delta1 .== 0)
+        # The two paths from 1 to 4 give one relation. All four connecting
+        # maps have one-dimensional source and target. A split extension
+        # gives zero, while the edge through vertex 2 gives an isomorphism.
+        for split in (true, false)
+            lower = extension(Q, 1, 2, split)
+            upper = extension(Q, 2, 4, split)
+            opposite = extension(Qop, 4, 2, split)
+            eopts = OPT.DerivedFunctorOptions(maxdeg=1)
+            topts = OPT.DerivedFunctorOptions(maxdeg=2)
+            first = DF.ExtLongExactSequenceFirst(lower, S4, eopts)
+            second = DF.ExtLongExactSequenceSecond(S1, upper, eopts)
+            tor1 = DF.TorLongExactSequenceFirst(S1, opposite, topts)
+            tor2 = DF.TorLongExactSequenceSecond(R4, lower, topts)
+            for seq in (first, second, tor1, tor2)
+                delta = DF.sequence_maps(seq; degree=last(DF.degree_range(seq))).delta
+                @test size(delta) == (1, 1)
+                @test iszero(delta) == split
+            end
+            @test first.delta[2] == DF.connecting_hom_first(first.EA, first.EB, first.EC, lower; t=1)
+            @test second.delta[2] == DF.connecting_hom(second.EA, second.EB, second.EC, upper.i, upper.p; t=1)
+        end
     end
 end
 

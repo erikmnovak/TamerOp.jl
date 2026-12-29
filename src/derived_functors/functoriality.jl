@@ -2,12 +2,6 @@
 
 """
 Functoriality: maps induced on Hom/Ext/Tor by morphisms in either argument.
-
-This submodule should define (move here incrementally):
-- ext_map_first, ext_map_second
-- tor_map_first, tor_map_second
-- connecting morphisms in long exact sequences
-- any internal caches used to compute these maps efficiently
 """
 module Functoriality
     import ..DerivedFunctors: provenance, _validate_native_derived_options
@@ -39,7 +33,7 @@ module Functoriality
     import ..GradedSpaces: degree_range, dim
 
     import ..ExtTorSpaces: _hom_on_projectives, _hom_on_injectives, _tensor_on_projectives,
-        _map_on_summands, _precompose_injective
+        _map_on_summands, _precompose_injective, _complex_block, _ExtModel
 
     const _FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE = Ref(true)
     const _FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE = Ref(true)
@@ -305,124 +299,6 @@ module Functoriality
         return ChainComplexes.induced_map_on_cohomology(EMPN.cohom[t+1], EMN.cohom[t+1], F)
     end
 
-    # NOTE:
-    # The Ext functoriality helper ext_map_second for the injective model is defined
-    # later in this file, after ExtSpaceInjective is defined.
-
-    # ----------------------------
-    # Connecting homomorphism for 0 -> A --i--> B --p--> C -> 0 in the second argument
-    # Uses the projective model, so Hom(P_a,-) is exact.
-    # ----------------------------
-
-    function _connecting_hom_solve_reduce(left_map::AbstractMatrix{K},
-                                          boundary_map::AbstractMatrix{K},
-                                          right_map::AbstractMatrix{K},
-                                          source_hrep::AbstractMatrix{K},
-                                          target_cohom) where {K}
-        # Lift all representatives through the surjection together, then
-        # express their coboundaries in the image of the injection.
-        Y = solve_particular(left_map, source_hrep)
-        X = solve_particular(right_map, boundary_map * Y)
-        return ChainComplexes.cohomology_coordinates(target_cohom, X)
-    end
-
-    function connecting_hom(EA::ExtSpaceProjective{K}, EB::ExtSpaceProjective{K}, EC::ExtSpaceProjective{K},
-                            i::PMorphism{K}, p::PMorphism{K}; t::Int) where {K}
-        
-        # Sanity checks (avoid BoundsError when the resolution is too short).
-        if EA.res !== EB.res || EA.res !== EC.res
-            error("connecting_hom: EA, EB, EC must share the same ProjectiveResolution.")
-        end
-        if t < 0
-            error("connecting_hom: t must be >= 0.")
-        end
-        # To compute delta^t we need resolution data through degree t+1.
-        if t + 1 > EA.tmax || t + 1 > EB.tmax || t > EC.tmax
-            error("connecting_hom: need EA and EB computed through degree t+1=$(t+1) and EC through degree t=$t. Recompute with larger maxdeg/maxlen.")
-        end
-        
-        
-        # delta : Ext^t(M,C) -> Ext^{t+1}(M,A)
-
-        # cochain degree t maps:
-        gens_t = EA.res.gens[t+1]
-        It = _map_on_summands(i, gens_t, EA.offsets[t+1], EB.offsets[t+1])   # CA^t -> CB^t
-        Pt = _map_on_summands(p, gens_t, EB.offsets[t+1], EC.offsets[t+1])   # CB^t -> CC^t
-
-        gens_tp1 = EA.res.gens[t+2]
-        Itp1 = _map_on_summands(i, gens_tp1, EA.offsets[t+2], EB.offsets[t+2])
-        Ptp1 = _map_on_summands(p, gens_tp1, EB.offsets[t+2], EC.offsets[t+2])
-
-        dBt = EB.complex.d[t+1]      # CB^t -> CB^{t+1}
-        # Basis of Ext^t(M,C) as cocycles (columns)
-        HrepC = EC.cohom[t+1].Hrep
-        return _connecting_hom_solve_reduce(Pt, dBt, Itp1, HrepC, EA.cohom[t+2])
-    end
-
-    struct ExtLongExactSequenceSecond{K}
-        tmin::Int
-        tmax::Int
-        EA::ExtSpaceProjective{K}
-        EB::ExtSpaceProjective{K}
-        EC::ExtSpaceProjective{K}
-        iH::Vector{Matrix{K}}      # Ext^t(M,A) -> Ext^t(M,B), index t+1
-        pH::Vector{Matrix{K}}      # Ext^t(M,B) -> Ext^t(M,C), index t+1
-        delta::Vector{Matrix{K}}  # Ext^t(M,C) -> Ext^{t+1}(M,A), index t+1
-    end
-
-    """
-        ExtLongExactSequenceSecond(M, A, B, C, i, p, df::DerivedFunctorOptions)
-
-    Package the long exact sequence in the second argument of Ext coming from
-    a short exact sequence 0 -> A --i--> B --p--> C -> 0:
-
-    ... -> Ext^t(M,A) -> Ext^t(M,B) -> Ext^t(M,C) -> Ext^{t+1}(M,A) -> ...
-
-    The object stores maps for t = 0..df.maxdeg, including the connecting maps delta^t.
-    Internally, a single projective resolution of M is built and shared across EA, EB, EC.
-
-    This function uses the projective-resolution model of Ext, so df.model must be :projective or :auto.
-    """
-    function ExtLongExactSequenceSecond(M::PModule{K},
-                                    A::PModule{K},
-                                    B::PModule{K},
-                                    C::PModule{K},
-                                    i::PMorphism{K},
-                                    p::PMorphism{K},
-                                    df::DerivedFunctorOptions) where {K}
-        _validate_native_derived_options(df, "ExtLongExactSequenceSecond", :projective)
-        maxdeg = df.maxdeg
-        # The connecting map lands in degree maxdeg+1, whose cycles need
-        # the resolution differential one further degree away.
-        target_degree = _required_resolution_length(maxdeg)
-        res = projective_resolution(M, ResolutionOptions(maxlen=_required_resolution_length(target_degree)))
-
-        EA = Ext(res, A; maxdeg=target_degree)
-        EB = Ext(res, B; maxdeg=target_degree)
-        EC = Ext(res, C; maxdeg=target_degree)
-
-        iH = Matrix{K}[]
-        pH = Matrix{K}[]
-        delta = Matrix{K}[]
-        for t in 0:maxdeg
-            push!(iH, ext_map_second(EA, EB, i; t=t))
-            push!(pH, ext_map_second(EB, EC, p; t=t))
-            push!(delta, connecting_hom(EA, EB, EC, i, p; t=t))
-        end
-
-        return ExtLongExactSequenceSecond{K}(0, maxdeg, EA, EB, EC, iH, pH, delta)
-    end
-
-    """
-        ExtLongExactSequenceSecond(M, ses, df::DerivedFunctorOptions)
-
-    Convenience wrapper: build the Ext long exact sequence in the second argument from
-    a checked short exact sequence object.
-    """
-    function ExtLongExactSequenceSecond(M::PModule{K}, ses::ShortExactSequence{K}, df::DerivedFunctorOptions) where {K}
-        return ExtLongExactSequenceSecond(M, ses.A, ses.B, ses.C, ses.i, ses.p, df)
-    end
-
     # Yoneda composition uses the unshifted tail convention
     # d_M F_k = F_{k-1} d_L. A closed map in the signed Hom complex
     # would instead have components (-1)^(q*k) F_k.
@@ -611,157 +487,6 @@ module Functoriality
             return solve_particular(plan_entry.plan, rhs)
         end
         return FieldLinAlg.solve_fullcolumn(Hdom.basis_matrix, rhs)
-    end
-
-
-
-    """
-        connecting_hom_first(EA, EB, EC, i, p; t) -> Matrix{K}
-
-    Connecting homomorphism for a short exact sequence in the first (contravariant) argument:
-
-        0 -> A --i--> B --p--> C -> 0.
-
-    Fix an injective resolution of N and compute Ext via the cochain complexes Hom(-, E^*).
-    The associated long exact sequence contains the connecting map
-
-        delta^t : Ext^t(A, N) -> Ext^{t+1}(C, N).
-
-    This function returns the matrix of delta^t in the chosen Ext bases.
-
-    Requirements:
-    - EA, EB, EC must be `ExtSpaceInjective` objects built from the *same*
-    `InjectiveResolution` of N.
-    - i: A -> B and p: B -> C should define a short exact sequence in the first argument.
-    """
-    function connecting_hom_first(EA::ExtSpaceInjective{K},
-                                EB::ExtSpaceInjective{K},
-                                EC::ExtSpaceInjective{K},
-                                i::PMorphism{K},
-                                p::PMorphism{K}; t::Int) where {K}
-
-        if EA.res !== EB.res || EA.res !== EC.res
-            error("connecting_hom_first: EA, EB, EC must share the same InjectiveResolution.")
-        end
-        if t < 0 || t >= EA.tmax
-            error("connecting_hom_first: t must satisfy 0 <= t <= tmax-1.")
-        end
-
-        # Cochain-level maps at the relevant degrees:
-        #   i^* : Hom(B, E^t) -> Hom(A, E^t)
-        #   p^* : Hom(C, E^{t+1}) -> Hom(B, E^{t+1})
-        @assert i.dom === EA.M && i.cod === EB.M && p.dom === EB.M && p.cod === EC.M
-        It = _precompose_injective(i, EA.res.gens[t+1], EA.offsets[t+1], EB.offsets[t+1])
-        Ptp1 = _precompose_injective(p, EA.res.gens[t+2], EB.offsets[t+2], EC.offsets[t+2])
-
-        return _connecting_hom_solve_reduce(It, EB.complex.d[t+1], Ptp1, EA.cohom[t+1].Hrep, EC.cohom[t+2])
-    end
-
-    # =============================================================================
-    # Packaged long exact sequence in the FIRST argument (symmetric to Second-argument LES)
-    # =============================================================================
-
-    """
-        ExtLongExactSequenceFirst(A, B, C, N, i, p, df::DerivedFunctorOptions)
-        ExtLongExactSequenceFirst(ses, N, df::DerivedFunctorOptions)
-
-    Package the long exact sequence in the first argument of Ext induced by a short exact sequence
-
-    0 -> A --i--> B --p--> C -> 0.
-
-    This long exact sequence is computed using the injective model of Ext (a shared injective
-    resolution of N). The bases of all terms are those coming from that shared resolution.
-
-    The stored maps cover degrees t = 0..df.maxdeg, including the connecting maps.
-    """
-    struct ExtLongExactSequenceFirst{K}
-        tmin::Int
-        tmax::Int
-        EA::ExtSpaceInjective{K}  # Ext^*(A, N)
-        EB::ExtSpaceInjective{K}  # Ext^*(B, N)
-        EC::ExtSpaceInjective{K}  # Ext^*(C, N)
-
-        # Maps on Ext in degree t are stored at index t+1.
-        # pH[t+1] : Ext^t(C,N) -> Ext^t(B,N)
-        # iH[t+1] : Ext^t(B,N) -> Ext^t(A,N)
-        # delta[t+1] : Ext^t(A,N) -> Ext^(t+1)(C,N)
-        pH::Vector{Matrix{K}}
-        iH::Vector{Matrix{K}}
-        delta::Vector{Matrix{K}}
-    end
-
-    """
-        ExtLongExactSequenceFirst(A, B, C, N, i, p, df::DerivedFunctorOptions)
-
-    Package the long exact sequence in the first argument of Ext coming from
-    a short exact sequence 0 -> A --i--> B --p--> C -> 0:
-
-    ... -> Ext^t(C,N) -> Ext^t(B,N) -> Ext^t(A,N) -> Ext^{t+1}(C,N) -> ...
-
-    The object stores maps for t = 0..df.maxdeg, including the connecting maps delta^t.
-    Internally, a single injective resolution of N is built and shared across EA, EB, EC.
-
-    This function uses the injective-resolution model of Ext, so df.model must be :injective or :auto.
-    """
-    function ExtLongExactSequenceFirst(A::PModule{K},
-                                    B::PModule{K},
-                                    C::PModule{K},
-                                    N::PModule{K},
-                                    i::PMorphism{K},
-                                    p::PMorphism{K},
-                                    df::DerivedFunctorOptions) where {K}
-        _validate_native_derived_options(df, "ExtLongExactSequenceFirst", :injective)
-        @assert i.dom === A && i.cod === B
-        @assert p.dom === B && p.cod === C
-
-        maxdeg = df.maxdeg
-
-        # Include the outgoing differential of the connecting map's target.
-        target_degree = _required_resolution_length(maxdeg)
-        resN = injective_resolution(N, ResolutionOptions(maxlen=_required_resolution_length(target_degree)))
-        EA = ExtInjective(A, resN; maxdeg=target_degree)
-        EB = ExtInjective(B, resN; maxdeg=target_degree)
-        EC = ExtInjective(C, resN; maxdeg=target_degree)
-        @assert EA.res === EB.res && EB.res === EC.res
-
-        pH    = Vector{Matrix{K}}(undef, maxdeg + 1)
-        iH    = Vector{Matrix{K}}(undef, maxdeg + 1)
-        delta = Vector{Matrix{K}}(undef, maxdeg + 1)
-
-        for t in 0:maxdeg
-            pH[t+1]    = ext_map_first(EB, EC, p; t=t)
-            iH[t+1]    = ext_map_first(EA, EB, i; t=t)
-            delta[t+1] = connecting_hom_first(EA, EB, EC, i, p; t=t)
-        end
-
-        return ExtLongExactSequenceFirst{K}(0, maxdeg, EA, EB, EC, pH, iH, delta)
-    end
-
-        # -----------------------------------------------------------------------------
-    # Convenience wrappers accepting a ShortExactSequence
-    # -----------------------------------------------------------------------------
-
-    """
-        ExtLongExactSequenceFirst(ses, N, df::DerivedFunctorOptions)
-
-    Convenience wrapper: build the Ext long exact sequence in the first argument from
-    a checked short exact sequence object.
-    """
-    function ExtLongExactSequenceFirst(ses::ShortExactSequence{K}, N::PModule{K}, df::DerivedFunctorOptions) where {K}
-        return ExtLongExactSequenceFirst(ses.A, ses.B, ses.C, N, ses.i, ses.p, df)
-    end
-
-    """
-        connecting_hom_first(EA, EB, EC, ses; t)
-
-    Convenience wrapper for the Ext connecting morphism in the first argument when the
-    short exact sequence is passed as a `ShortExactSequence` object.
-    """
-    function connecting_hom_first(EA::ExtSpaceInjective{K},
-                                EB::ExtSpaceInjective{K},
-                                EC::ExtSpaceInjective{K},
-                                ses::ShortExactSequence{K}; t::Int) where {K}
-        return connecting_hom_first(EA, EB, EC, ses.i, ses.p; t=t)
     end
 
     """
@@ -1020,142 +745,209 @@ module Functoriality
         cache::Union{Nothing,AbstractHomSystemCache}=nothing
     ) where {K} = tor_map_first(T1, T2, f; s=s, n=n, cache=cache)
 
-    # -----------------------------------------------------------------------------
-    # Connecting morphisms for Tor long exact sequences
-    # -----------------------------------------------------------------------------
-
-    """
-        _connecting_tor(TA, TB, TC, i, p; s)
-
-    Internal helper for Tor long exact sequences.
-
-    Given a short exact sequence of modules
-        0 -> A --i--> B --p--> C -> 0
-    and Tor spaces
-        TA = Tor(..., A),  TB = Tor(..., B),  TC = Tor(..., C)
-    computed with a *shared* resolution (same resolved variable and same generators),
-    compute the connecting morphism
-
-        delta_s : Tor_s(..., C) -> Tor_{s-1}(..., A)
-
-    in the chosen homology bases.
-
-    Implementation detail:
-    We use the standard chain-level construction, choosing deterministic lifts via
-    `FieldLinAlg.solve_particular`:
-    - lift a homology representative z in C_s to y in B_s,
-    - apply the boundary d_B to get d_B(y) in B_{s-1},
-    - lift d_B(y) through i_{s-1} to x in A_{s-1},
-    - project x to homology coordinates in H_{s-1}(A).
-
-    Requirements:
-    - s >= 1
-    - TA, TB, TC share the same resolved variable:
-    - for `TorSpace`:      TA.resRop.gens == TB.resRop.gens == TC.resRop.gens
-    - for `TorSpaceSecond`: TA.resL.gens  == TB.resL.gens  == TC.resL.gens
-    """
-    function _connecting_tor(TA::TorSpace{K}, TB::TorSpace{K}, TC::TorSpace{K},
-                            i::PMorphism{K}, p::PMorphism{K}; s::Int) where {K}
-        if s < 1
-            error("_connecting_tor: s must be >= 1 (got $s)")
-        end
-
-        @assert TA.resRop.gens == TB.resRop.gens == TC.resRop.gens
-
-        # Degree s and s-1 generator lists for the shared resolution of Rop.
-        gens_s   = TA.resRop.gens[s+1]  # chains in degree s
-        gens_sm1 = TA.resRop.gens[s]    # chains in degree s-1
-
-        # Chain-level maps induced by i and p.
-        # p_s   : B_s     -> C_s
-        # i_{s-1}: A_{s-1} -> B_{s-1}
-        p_s   = _map_on_summands(p, gens_s,   TB.offsets[s+1], TC.offsets[s+1])
-        i_sm1 = _map_on_summands(i, gens_sm1, TA.offsets[s],   TB.offsets[s])
-
-        # Boundary in B: d_s : B_s -> B_{s-1}
-        dB = TB.bd[s]
-
-        src = TC.homol[s+1]  # Tor_s(C)
-        tgt = TA.homol[s]    # Tor_{s-1}(A)
-
-        delta = zeros(K, tgt.dimH, src.dimH)
-
-        for j in 1:src.dimH
-            z = src.Hrep[:, j]  # cycle representative in C_s
-
-            b = solve_particular(p_s, z)
-            a = solve_particular(i_sm1, dB * b)
-
-            coords = ChainComplexes.homology_coordinates(tgt, a)
-            delta[:, j] = coords[:, 1]
-        end
-
-        return delta
+    # After applying the functor, write the short exact sequence of complexes
+    # as X -> Y -> Z. Lift all representatives in Z at once, differentiate in
+    # Y, then take the preimages in X modulo boundaries.
+    function _connecting_map(source, target, projection::AbstractMatrix{K},
+                             differential, inclusion) where {K}
+        source.dimH == 0 && return zeros(K, target.dimH, 0)
+        lifts = solve_particular(projection, ChainComplexes.basis(source))
+        cycles = solve_particular(inclusion, differential * lifts)
+        return ChainComplexes.coordinates(target, cycles)
     end
 
-    function _connecting_tor(TA::TorSpaceSecond{K}, TB::TorSpaceSecond{K}, TC::TorSpaceSecond{K},
-                            i::PMorphism{K}, p::PMorphism{K}; s::Int) where {K}
-        if s < 1
-            error("_connecting_tor: s must be >= 1 (got $s)")
-        end
-
-        @assert TA.resL.gens == TB.resL.gens == TC.resL.gens
-
-        # Degree s and s-1 generator lists for the shared resolution of L.
-        gens_s   = TA.resL.gens[s+1]  # chains in degree s
-        gens_sm1 = TA.resL.gens[s]    # chains in degree s-1
-
-        # Chain-level maps induced by i and p.
-        p_s   = _map_on_summands(p, gens_s,   TB.offsets[s+1], TC.offsets[s+1])
-        i_sm1 = _map_on_summands(i, gens_sm1, TA.offsets[s],   TB.offsets[s])
-
-        dB = TB.bd[s]
-
-        src = TC.homol[s+1]  # Tor_s(C)
-        tgt = TA.homol[s]    # Tor_{s-1}(A)
-
-        delta = zeros(K, tgt.dimH, src.dimH)
-
-        for j in 1:src.dimH
-            z = src.Hrep[:, j]
-
-            b = solve_particular(p_s, z)
-            a = solve_particular(i_sm1, dB * b)
-
-            coords = ChainComplexes.homology_coordinates(tgt, a)
-            delta[:, j] = coords[:, 1]
-        end
-
-        return delta
+    function _check_sequence_modules(A, B, C, i, p)
+        i.dom === A && i.cod === B && p.dom === B && p.cod === C ||
+            throw(ArgumentError("Expected the maps A -> B -> C of the supplied short exact sequence."))
     end
 
+    # k is the storage index of degree k-1. For an injective resolution
+    # _complex_block precomposes, reversing the arrow on the input modules.
+    _sequence_block(res, X, Y, f, k) =
+        _complex_block(res, f, res.gens[k], X.offsets[k], Y.offsets[k])
 
-    # ============================
-    # Packaged Tor long exact sequences (LES) for short exact sequences
-    # ============================
+    function _connecting_ext(X, Y, Z, inclusion, projection, t)
+        X.res === Y.res === Z.res ||
+            throw(ArgumentError("The three Ext spaces must share one resolution."))
+        t in degree_range(Z) ||
+            throw(ArgumentError("The connecting map needs source Ext in degree $t."))
+        t < length(Y.complex.d) ||
+            throw(ArgumentError("The middle complex needs the differential out of degree $t."))
+        t < X.tmax ||
+            throw(ArgumentError("The connecting map needs target Ext one degree above $t."))
+        k = t + 1
+        q = _sequence_block(Y.res, Y, Z, projection, k)
+        j = _sequence_block(Y.res, X, Y, inclusion, k+1)
+        return _connecting_map(Z.cohom[k], X.cohom[k+1], q, Y.complex.d[k], j)
+    end
+
+    """
+        connecting_hom(EA, EB, EC, i, p; t)
+
+    For a short exact sequence `A -> B -> C` in the second argument, compute
+    `Ext^t(M,C) -> Ext^(t+1)(M,A)` in the stored bases. Use a shared projective
+    resolution of `M`. Compute `EC` and `EB` through degree `t` and `EA` through
+    degree `t+1`. The middle complex retains the differential out of degree `t`.
+    """
+    function connecting_hom(EA::ExtSpaceProjective{K}, EB::ExtSpaceProjective{K}, EC::ExtSpaceProjective{K},
+                            i::PMorphism{K}, p::PMorphism{K}; t::Int) where {K}
+        _check_sequence_modules(EA.N, EB.N, EC.N, i, p)
+        return _connecting_ext(EA, EB, EC, i, p, t)
+    end
+
+    """
+        connecting_hom_first(EA, EB, EC, i, p; t)
+        connecting_hom_first(EA, EB, EC, ses; t)
+
+    For a short exact sequence `A -> B -> C` in the first argument, compute
+    `Ext^t(A,N) -> Ext^(t+1)(C,N)` in the stored bases. Use a shared injective
+    resolution of `N`. Compute `EA` and `EB` through degree `t` and `EC` through
+    degree `t+1`. Precomposition gives the sequence of complexes in reverse order.
+    """
+    function connecting_hom_first(EA::ExtSpaceInjective{K}, EB::ExtSpaceInjective{K},
+                                  EC::ExtSpaceInjective{K}, i::PMorphism{K},
+                                  p::PMorphism{K}; t::Int) where {K}
+        _check_sequence_modules(EA.M, EB.M, EC.M, i, p)
+        return _connecting_ext(EC, EB, EA, p, i, t)
+    end
+
+    function connecting_hom_first(EA::ExtSpaceInjective{K}, EB::ExtSpaceInjective{K},
+                                  EC::ExtSpaceInjective{K}, ses::ShortExactSequence{K}; t::Int) where {K}
+        return connecting_hom_first(EA, EB, EC, ses.i, ses.p; t=t)
+    end
+
+    # A connecting map uses the projection in its own degree and the
+    # inclusion in the target degree. Visit Ext downwards and Tor upwards
+    # so that one adjacent inclusion suffices and each block is built once.
+    function _long_exact_maps(res, X, Y, Z, inclusion::PMorphism{K}, projection, maxdeg) where {K}
+        n = maxdeg + 1
+        iH = Vector{Matrix{K}}(undef, n)
+        pH, delta = similar(iH), similar(iH)
+        if Y isa _ExtModel
+            HX, HY, HZ = X.cohom, Y.cohom, Z.cohom
+            induced = ChainComplexes.induced_map_on_cohomology
+            maps, shift, order = Y.complex.d, 1, n:-1:1
+            adjacent = _sequence_block(res, X, Y, inclusion, n+1)
+        else
+            HX, HY, HZ = X.homol, Y.homol, Z.homol
+            induced = ChainComplexes.induced_map_on_homology
+            maps, shift, order = Y.bd, -1, 1:n
+            adjacent = nothing
+        end
+        for k in order
+            j = _sequence_block(res, X, Y, inclusion, k)
+            q = _sequence_block(res, Y, Z, projection, k)
+            iH[k] = induced(HX[k], HY[k], j)
+            pH[k] = induced(HY[k], HZ[k], q)
+            target = k + shift
+            # Both chain and cochain differentials are indexed by the lower
+            # of their two slots. Tor in degree zero maps to the zero space.
+            delta[k] = target == 0 ? zeros(K, 0, HZ[k].dimH) :
+                _connecting_map(HZ[k], HX[target], q, maps[min(k, target)], adjacent)
+            adjacent = j
+        end
+        return iH, pH, delta
+    end
+
+    """
+        ExtLongExactSequenceSecond(M, A, B, C, i, p, df::DerivedFunctorOptions)
+        ExtLongExactSequenceSecond(M, ses, df::DerivedFunctorOptions)
+
+    For a short exact sequence `A -> B -> C`, use one projective resolution
+    of `M` to compute the maps in degrees `0:df.maxdeg` with model `:projective`
+    or `:auto`. The entry `delta[t+1]` maps `Ext^t(M,C)` to `Ext^(t+1)(M,A)`.
+    """
+    struct ExtLongExactSequenceSecond{K}
+        tmin::Int
+        tmax::Int
+        EA::ExtSpaceProjective{K}
+        EB::ExtSpaceProjective{K}
+        EC::ExtSpaceProjective{K}
+        iH::Vector{Matrix{K}}      # Ext^t(M,A) -> Ext^t(M,B), index t+1
+        pH::Vector{Matrix{K}}      # Ext^t(M,B) -> Ext^t(M,C), index t+1
+        delta::Vector{Matrix{K}}  # Ext^t(M,C) -> Ext^{t+1}(M,A), index t+1
+    end
+
+    function ExtLongExactSequenceSecond(M::PModule{K}, A::PModule{K}, B::PModule{K}, C::PModule{K},
+                                        i::PMorphism{K}, p::PMorphism{K}, df::DerivedFunctorOptions) where {K}
+        _validate_native_derived_options(df, "ExtLongExactSequenceSecond", :projective)
+        _check_sequence_modules(A, B, C, i, p)
+        # The last target needs its own outgoing differential.
+        target = _required_resolution_length(df.maxdeg)
+        res = projective_resolution(M, ResolutionOptions(maxlen=_required_resolution_length(target)))
+        EA, EB, EC = map(U -> Ext(res, U; maxdeg=target), (A, B, C))
+        maps = _long_exact_maps(res, EA, EB, EC, i, p, df.maxdeg)
+        return ExtLongExactSequenceSecond{K}(0, df.maxdeg, EA, EB, EC, maps...)
+    end
+
+    function ExtLongExactSequenceSecond(M::PModule{K}, ses::ShortExactSequence{K}, df::DerivedFunctorOptions) where {K}
+        return ExtLongExactSequenceSecond(M, ses.A, ses.B, ses.C, ses.i, ses.p, df)
+    end
+
+    """
+        ExtLongExactSequenceFirst(A, B, C, N, i, p, df::DerivedFunctorOptions)
+        ExtLongExactSequenceFirst(ses, N, df::DerivedFunctorOptions)
+
+    For a short exact sequence `A -> B -> C`, use one injective resolution of
+    `N` to compute the maps in degrees `0:df.maxdeg` with model `:injective` or
+    `:auto`. The entry `delta[t+1]` maps `Ext^t(A,N)` to `Ext^(t+1)(C,N)`.
+    """
+    struct ExtLongExactSequenceFirst{K}
+        tmin::Int
+        tmax::Int
+        EA::ExtSpaceInjective{K}  # Ext^*(A, N)
+        EB::ExtSpaceInjective{K}  # Ext^*(B, N)
+        EC::ExtSpaceInjective{K}  # Ext^*(C, N)
+
+        # Maps on Ext in degree t are stored at index t+1.
+        # pH[t+1] : Ext^t(C,N) -> Ext^t(B,N)
+        # iH[t+1] : Ext^t(B,N) -> Ext^t(A,N)
+        # delta[t+1] : Ext^t(A,N) -> Ext^(t+1)(C,N)
+        pH::Vector{Matrix{K}}
+        iH::Vector{Matrix{K}}
+        delta::Vector{Matrix{K}}
+    end
+
+    function ExtLongExactSequenceFirst(A::PModule{K}, B::PModule{K}, C::PModule{K}, N::PModule{K},
+                                       i::PMorphism{K}, p::PMorphism{K}, df::DerivedFunctorOptions) where {K}
+        _validate_native_derived_options(df, "ExtLongExactSequenceFirst", :injective)
+        _check_sequence_modules(A, B, C, i, p)
+        target = _required_resolution_length(df.maxdeg)
+        res = injective_resolution(N, ResolutionOptions(maxlen=_required_resolution_length(target)))
+        EA, EB, EC = map(U -> ExtInjective(U, res; maxdeg=target), (A, B, C))
+        # Hom(-, I) reverses the sequence, so the maps are pH, iH, delta.
+        maps = _long_exact_maps(res, EC, EB, EA, p, i, df.maxdeg)
+        return ExtLongExactSequenceFirst{K}(0, df.maxdeg, EA, EB, EC, maps...)
+    end
+
+    function ExtLongExactSequenceFirst(ses::ShortExactSequence{K}, N::PModule{K}, df::DerivedFunctorOptions) where {K}
+        return ExtLongExactSequenceFirst(ses.A, ses.B, ses.C, N, ses.i, ses.p, df)
+    end
+
+    function _tor_sequence(T, model, fixed, i, p, df)
+        _validate_native_derived_options(df, string(nameof(T)), model)
+        A, B, C = i.dom, i.cod, p.cod
+        _check_sequence_modules(A, B, C, i, p)
+        poset_equal(B.Q, A.Q) && poset_equal(B.Q, C.Q) ||
+            throw(ArgumentError("The short exact sequence must use a common poset."))
+
+        res = projective_resolution(fixed, ResolutionOptions(maxlen=_required_resolution_length(df.maxdeg)))
+        opts = DerivedFunctorOptions(maxdeg=df.maxdeg, model=model)
+        TA, TB, TC = map((A, B, C)) do U
+            model === :first ? Tor(fixed, U, opts; res) : Tor(U, fixed, opts; res)
+        end
+        maps = _long_exact_maps(res, TA, TB, TC, i, p, df.maxdeg)
+        return T(fixed, A, B, C, i, p, TA, TB, TC, maps..., df.maxdeg)
+    end
 
     """
         TorLongExactSequenceSecond(Rop, i, p, df::DerivedFunctorOptions)
+        TorLongExactSequenceSecond(Rop, ses, df::DerivedFunctorOptions)
 
-    Package the long exact sequence in the *second* argument of Tor induced by a short exact sequence
-    of P-modules
-
-        0 -> A --i--> B --p--> C -> 0
-
-    The resulting long exact sequence has the form
-
-        ... -> Tor_s(Rop, A) -> Tor_s(Rop, B) -> Tor_s(Rop, C) -> Tor_{s-1}(Rop, A) -> ...
-
-    We set `maxdeg = df.maxdeg` and force the Tor computation model to `:first` (resolve `Rop`) so that
-    a single projective resolution of `Rop` can be reused for A, B, and C.
-
-    Indexing convention:
-    - `iH[s+1]` and `pH[s+1]` store the induced maps in degrees `s = 0..maxdeg`.
-    - `delta[s]` stores the connecting map in degree `s = 1..maxdeg` (so `length(delta) == maxdeg`).
-
-    The Tor spaces are stored as `TorA`, `TorB`, and `TorC`.
+    For a short exact sequence `A -> B -> C`, resolve `Rop` once (model `:first`
+    or `:auto`). For `s in 0:df.maxdeg`, `delta[s+1]` maps `Tor_s(Rop,C)` to
+    `Tor_(s-1)(Rop,A)`. In degree zero the target is the zero space.
     """
-
     struct TorLongExactSequenceSecond{K}
         Rop::PModule{K}
         A::PModule{K}
@@ -1169,7 +961,6 @@ module Functoriality
         TorB::TorSpace{K}
         TorC::TorSpace{K}
 
-        # Induced maps on Tor, stored by degree s=1..maxdeg.
         iH::Vector{Matrix{K}}
         pH::Vector{Matrix{K}}
         delta::Vector{Matrix{K}}
@@ -1177,83 +968,23 @@ module Functoriality
         maxdeg::Int
     end
 
-    """
-        TorLongExactSequenceSecond(Rop, i, p, df::DerivedFunctorOptions)
-        TorLongExactSequenceSecond(Rop, ses, df::DerivedFunctorOptions)
-
-    Package the long exact sequence in the second argument of Tor coming from a short exact sequence
-    0 -> A --i--> B --p--> C -> 0:
-
-    ... -> Tor_s(Rop,A) -> Tor_s(Rop,B) -> Tor_s(Rop,C) -> Tor_{s-1}(Rop,A) -> ...
-
-    Maps are stored for s = 0..df.maxdeg. A single projective resolution of Rop is built and reused.
-    This is computed using the :first model of Tor (resolve Rop).
-    """
     function TorLongExactSequenceSecond(Rop::PModule{K}, i::PMorphism{K}, p::PMorphism{K},
-                                    df::DerivedFunctorOptions) where {K}
-        # For stability of the LES, we must resolve Rop (model = :first) so that all Tor spaces
-        # share the same projective resolution of Rop.
-        _validate_native_derived_options(df, "TorLongExactSequenceSecond", :first)
-        maxdeg = df.maxdeg
-
-        # Short exact sequence 0 -> A --i--> B --p--> C -> 0 in the second variable.
-        A = i.dom
-        B = i.cod
-        C = p.cod
-        @assert poset_equal(B.Q, A.Q) && poset_equal(B.Q, C.Q)
-        @assert i.cod == p.dom
-
-        # Shared resolution includes the incoming boundary at maxdeg.
-        resR = projective_resolution(Rop, ResolutionOptions(maxlen=_required_resolution_length(maxdeg)))
-
-        df_first = DerivedFunctorOptions(maxdeg=maxdeg, model=:first)
-        TA = Tor(Rop, A, df_first; res=resR)
-        TB = Tor(Rop, B, df_first; res=resR)
-        TC = Tor(Rop, C, df_first; res=resR)
-
-        # Induced maps on Tor in degrees 0..maxdeg.
-        iH = [tor_map_second(TA, TB, i; s=s) for s in 0:maxdeg]
-        pH = [tor_map_second(TB, TC, p; s=s) for s in 0:maxdeg]
-
-        # Connecting maps delta_s: Tor_s(Rop,C) -> Tor_{s-1}(Rop,A) for s = 1..maxdeg.
-        # Store a dummy zero map at index 1 (s=0) for consistent 1-based indexing.
-        delta = Vector{Matrix{K}}(undef, maxdeg + 1)
-        delta[1] = zeros(K, 0, dim(TC, 0))
-        for s in 1:maxdeg
-            delta[s + 1] = _connecting_tor(TA, TB, TC, i, p; s=s)
-        end
-
-        return TorLongExactSequenceSecond{K}(Rop, A, B, C, i, p, TA, TB, TC, iH, pH, delta, maxdeg)
+                                        df::DerivedFunctorOptions) where {K}
+        return _tor_sequence(TorLongExactSequenceSecond{K}, :first, Rop, i, p, df)
     end
-
 
     function TorLongExactSequenceSecond(Rop::PModule{K}, ses::ShortExactSequence{K}, df::DerivedFunctorOptions) where {K}
         return TorLongExactSequenceSecond(Rop, ses.i, ses.p, df)
     end
 
-
     """
         TorLongExactSequenceFirst(L, i, p, df::DerivedFunctorOptions)
+        TorLongExactSequenceFirst(L, ses, df::DerivedFunctorOptions)
 
-    Package the long exact sequence in the *first* argument of Tor induced by a short exact sequence
-    of P^op-modules
-
-        0 -> A --i--> B --p--> C -> 0
-
-    The resulting long exact sequence has the form
-
-        ... -> Tor_s(A, L) -> Tor_s(B, L) -> Tor_s(C, L) -> Tor_{s-1}(A, L) -> ...
-
-    We set `maxdeg = df.maxdeg` and force the Tor computation model to `:second` (resolve `L`) so that
-    a single projective resolution of `L` can be reused for A, B, and C.
-
-    Indexing convention:
-    - `iH[s+1]` and `pH[s+1]` store the induced maps in degrees `s = 0..maxdeg`.
-    - `delta[s]` stores the connecting map in degree `s = 1..maxdeg` (so `length(delta) == maxdeg`).
-
-    The Tor spaces are stored as `TorA`, `TorB`, and `TorC`.
+    For a short exact sequence `A -> B -> C` on the opposite poset, resolve `L`
+    once (model `:second` or `:auto`). For `s in 0:df.maxdeg`, `delta[s+1]` maps
+    `Tor_s(C,L)` to `Tor_(s-1)(A,L)`. In degree zero the target is the zero space.
     """
-
     struct TorLongExactSequenceFirst{K}
         L::PModule{K}
         A::PModule{K}
@@ -1267,7 +998,6 @@ module Functoriality
         TorB::TorSpaceSecond{K}
         TorC::TorSpaceSecond{K}
 
-        # Induced maps on Tor, stored by degree s=1..maxdeg.
         iH::Vector{Matrix{K}}
         pH::Vector{Matrix{K}}
         delta::Vector{Matrix{K}}
@@ -1275,74 +1005,21 @@ module Functoriality
         maxdeg::Int
     end
 
-    """
-        TorLongExactSequenceFirst(L, i, p, df::DerivedFunctorOptions)
-
-    Compute and package the Tor long exact sequence for a short exact sequence in the first argument:
-
-        0 -> A --i--> B --p--> C -> 0
-
-    into maps
-
-        ... -> Tor_s(A,L) -> Tor_s(B,L) -> Tor_s(C,L) -> Tor_{s-1}(A,L) -> ...
-
-    and store `iH`, `pH` for degrees 0..maxdeg, and `delta` for degrees 1..maxdeg.
-    """
     function TorLongExactSequenceFirst(L::PModule{K}, i::PMorphism{K}, p::PMorphism{K},
-                                    df::DerivedFunctorOptions) where {K}
-        # For stability of the LES, we must resolve L (model = :second) so that all Tor spaces
-        # share the same projective resolution of L.
-        _validate_native_derived_options(df, "TorLongExactSequenceFirst", :second)
-        maxdeg = df.maxdeg
-
-        # Short exact sequence 0 -> A --i--> B --p--> C -> 0 in the first variable.
-        A = i.dom
-        B = i.cod
-        C = p.cod
-        @assert poset_equal(B.Q, A.Q) && poset_equal(B.Q, C.Q)
-        @assert i.cod == p.dom
-
-        # Shared resolution includes the incoming boundary at maxdeg.
-        resL = projective_resolution(L, ResolutionOptions(maxlen=_required_resolution_length(maxdeg)))
-
-        df_second = DerivedFunctorOptions(maxdeg=maxdeg, model=:second)
-        TA = Tor(A, L, df_second; res=resL)
-        TB = Tor(B, L, df_second; res=resL)
-        TC = Tor(C, L, df_second; res=resL)
-
-        # Induced maps on Tor in degrees 0..maxdeg.
-        iH = [tor_map_first(TA, TB, i; s=s) for s in 0:maxdeg]
-        pH = [tor_map_first(TB, TC, p; s=s) for s in 0:maxdeg]
-
-        # Connecting maps delta_s: Tor_s(C,L) -> Tor_{s-1}(A,L) for s = 1..maxdeg.
-        # Store a dummy zero map at index 1 (s=0) for consistent 1-based indexing.
-        delta = Vector{Matrix{K}}(undef, maxdeg + 1)
-        delta[1] = zeros(K, 0, dim(TC, 0))
-        for s in 1:maxdeg
-            delta[s + 1] = _connecting_tor(TA, TB, TC, i, p; s=s)
-        end
-
-        return TorLongExactSequenceFirst{K}(L, A, B, C, i, p, TA, TB, TC, iH, pH, delta, maxdeg)
+                                       df::DerivedFunctorOptions) where {K}
+        return _tor_sequence(TorLongExactSequenceFirst{K}, :second, L, i, p, df)
     end
 
     function TorLongExactSequenceFirst(L::PModule{K}, ses::ShortExactSequence{K}, df::DerivedFunctorOptions) where {K}
         return TorLongExactSequenceFirst(L, ses.i, ses.p, df)
     end
 
-    @inline degree_range(les::ExtLongExactSequenceSecond) = les.tmin:les.tmax
-    @inline degree_range(les::ExtLongExactSequenceFirst) = les.tmin:les.tmax
-    @inline degree_range(les::TorLongExactSequenceSecond) = 0:les.maxdeg
-    @inline degree_range(les::TorLongExactSequenceFirst) = 0:les.maxdeg
+    const _ExtSequence = Union{ExtLongExactSequenceFirst,ExtLongExactSequenceSecond}
+    const _TorSequence = Union{TorLongExactSequenceFirst,TorLongExactSequenceSecond}
+    const _DerivedSequence = Union{_ExtSequence,_TorSequence}
 
-    @inline function _ext_les_index(les::Union{ExtLongExactSequenceSecond,ExtLongExactSequenceFirst}, degree::Int)
-        degree in degree_range(les) || error("sequence access: degree $degree is outside $(first(degree_range(les))):$(last(degree_range(les))).")
-        return degree - les.tmin + 1
-    end
-
-    @inline function _tor_les_index(les::Union{TorLongExactSequenceSecond,TorLongExactSequenceFirst}, degree::Int)
-        degree in degree_range(les) || error("sequence access: degree $degree is outside 0:$(les.maxdeg).")
-        return degree + 1
-    end
+    degree_range(les::_ExtSequence) = les.tmin:les.tmax
+    degree_range(les::_TorSequence) = 0:les.maxdeg
 
     @inline function sequence_dimensions(les::ExtLongExactSequenceSecond, degree::Int)
         return (
@@ -1352,18 +1029,6 @@ module Functoriality
             Ashift=dim(les.EA, degree + 1),
         )
     end
-    @inline sequence_dimensions(les::ExtLongExactSequenceSecond; degree::Int) = sequence_dimensions(les, degree)
-
-    @inline function sequence_maps(les::ExtLongExactSequenceSecond{K}, degree::Int) where {K}
-        idx = _ext_les_index(les, degree)
-        return (i=les.iH[idx], p=les.pH[idx], delta=les.delta[idx])
-    end
-    @inline sequence_maps(les::ExtLongExactSequenceSecond{K}; degree::Int) where {K} = sequence_maps(les, degree)
-
-    @inline function sequence_entry(les::ExtLongExactSequenceSecond{K}, degree::Int) where {K}
-        return (; degree=degree, sequence_dimensions(les, degree)..., sequence_maps(les, degree)...)
-    end
-    @inline sequence_entry(les::ExtLongExactSequenceSecond{K}; degree::Int) where {K} = sequence_entry(les, degree)
 
     @inline function sequence_dimensions(les::ExtLongExactSequenceFirst, degree::Int)
         return (
@@ -1373,20 +1038,8 @@ module Functoriality
             Cshift=dim(les.EC, degree + 1),
         )
     end
-    @inline sequence_dimensions(les::ExtLongExactSequenceFirst; degree::Int) = sequence_dimensions(les, degree)
 
-    @inline function sequence_maps(les::ExtLongExactSequenceFirst{K}, degree::Int) where {K}
-        idx = _ext_les_index(les, degree)
-        return (p=les.pH[idx], i=les.iH[idx], delta=les.delta[idx])
-    end
-    @inline sequence_maps(les::ExtLongExactSequenceFirst{K}; degree::Int) where {K} = sequence_maps(les, degree)
-
-    @inline function sequence_entry(les::ExtLongExactSequenceFirst{K}, degree::Int) where {K}
-        return (; degree=degree, sequence_dimensions(les, degree)..., sequence_maps(les, degree)...)
-    end
-    @inline sequence_entry(les::ExtLongExactSequenceFirst{K}; degree::Int) where {K} = sequence_entry(les, degree)
-
-    @inline function sequence_dimensions(les::TorLongExactSequenceSecond, degree::Int)
+    @inline function sequence_dimensions(les::_TorSequence, degree::Int)
         return (
             A=dim(les.TorA, degree),
             B=dim(les.TorB, degree),
@@ -1394,60 +1047,25 @@ module Functoriality
             Aprev=degree == 0 ? 0 : dim(les.TorA, degree - 1),
         )
     end
-    @inline sequence_dimensions(les::TorLongExactSequenceSecond; degree::Int) = sequence_dimensions(les, degree)
 
-    @inline function sequence_maps(les::TorLongExactSequenceSecond{K}, degree::Int) where {K}
-        idx = _tor_les_index(les, degree)
-        return (i=les.iH[idx], p=les.pH[idx], delta=les.delta[idx])
-    end
-    @inline sequence_maps(les::TorLongExactSequenceSecond{K}; degree::Int) where {K} = sequence_maps(les, degree)
-
-    @inline function sequence_entry(les::TorLongExactSequenceSecond{K}, degree::Int) where {K}
-        return (; degree=degree, sequence_dimensions(les, degree)..., sequence_maps(les, degree)...)
-    end
-    @inline sequence_entry(les::TorLongExactSequenceSecond{K}; degree::Int) where {K} = sequence_entry(les, degree)
-
-    @inline function sequence_dimensions(les::TorLongExactSequenceFirst, degree::Int)
-        return (
-            A=dim(les.TorA, degree),
-            B=dim(les.TorB, degree),
-            C=dim(les.TorC, degree),
-            Aprev=degree == 0 ? 0 : dim(les.TorA, degree - 1),
-        )
-    end
-    @inline sequence_dimensions(les::TorLongExactSequenceFirst; degree::Int) = sequence_dimensions(les, degree)
-
-    @inline function sequence_maps(les::TorLongExactSequenceFirst{K}, degree::Int) where {K}
-        idx = _tor_les_index(les, degree)
-        return (i=les.iH[idx], p=les.pH[idx], delta=les.delta[idx])
-    end
-    @inline sequence_maps(les::TorLongExactSequenceFirst{K}; degree::Int) where {K} = sequence_maps(les, degree)
-
-    @inline function sequence_entry(les::TorLongExactSequenceFirst{K}, degree::Int) where {K}
-        return (; degree=degree, sequence_dimensions(les, degree)..., sequence_maps(les, degree)...)
-    end
-    @inline sequence_entry(les::TorLongExactSequenceFirst{K}; degree::Int) where {K} = sequence_entry(les, degree)
-
-    """
-        derived_les_summary(seq) -> NamedTuple
-
-    Cheap-first summary of a derived long exact sequence package.
-
-    This reports the field, degree range, and endpoint dimensions without
-    materializing any additional connecting-map data beyond what the sequence
-    object already stores.
-
-    Start with this, `sequence_dimensions(seq, t)`, and `sequence_maps(seq, t)`
-    before inspecting specific connecting morphisms or individual entries.
-    """
-    @inline function _les_field(les::Union{ExtLongExactSequenceSecond,ExtLongExactSequenceFirst})
-        return getfield(les, :EA).M.field
+    function sequence_maps(les::_DerivedSequence, degree::Int)
+        degrees = degree_range(les)
+        degree in degrees || error("sequence access: degree $degree is outside $degrees.")
+        k = degree - first(degrees) + 1
+        if les isa ExtLongExactSequenceFirst
+            return (p=les.pH[k], i=les.iH[k], delta=les.delta[k])
+        end
+        return (i=les.iH[k], p=les.pH[k], delta=les.delta[k])
     end
 
-    @inline function _les_field(les::Union{TorLongExactSequenceSecond,TorLongExactSequenceFirst})
-        T = getfield(les, :TorA)
-        return T isa TorSpaceSecond ? T.Rop.field : T.resRop.M.field
-    end
+    sequence_entry(les::_DerivedSequence, degree::Int) =
+        (; degree, sequence_dimensions(les, degree)..., sequence_maps(les, degree)...)
+    sequence_dimensions(les::_DerivedSequence; degree::Int) = sequence_dimensions(les, degree)
+    sequence_maps(les::_DerivedSequence; degree::Int) = sequence_maps(les, degree)
+    sequence_entry(les::_DerivedSequence; degree::Int) = sequence_entry(les, degree)
+
+    _les_field(les::_ExtSequence) = les.EA.M.field
+    _les_field(les::_TorSequence) = les.A.field
 
     @inline function _les_summary(kind::Symbol, les)
         dr = degree_range(les)
@@ -1463,61 +1081,24 @@ module Functoriality
         )
     end
 
+    """
+        derived_les_summary(seq) -> NamedTuple
+
+    Report the field, provenance, degree range and endpoint entries of a
+    derived long exact sequence using the maps stored in `seq`.
+    """
     @inline derived_les_summary(les::ExtLongExactSequenceSecond) = _les_summary(:ext_long_exact_sequence_second, les)
     @inline derived_les_summary(les::ExtLongExactSequenceFirst) = _les_summary(:ext_long_exact_sequence_first, les)
     @inline derived_les_summary(les::TorLongExactSequenceSecond) = _les_summary(:tor_long_exact_sequence_second, les)
     @inline derived_les_summary(les::TorLongExactSequenceFirst) = _les_summary(:tor_long_exact_sequence_first, les)
 
-    function Base.show(io::IO, les::ExtLongExactSequenceSecond)
-        d = derived_les_summary(les)
-        print(io, "ExtLongExactSequenceSecond(degrees=", repr(d.degree_range), ")")
+    function Base.show(io::IO, les::_DerivedSequence)
+        print(io, nameof(typeof(les)), "(degrees=", repr(degree_range(les)), ")")
     end
 
-    function Base.show(io::IO, ::MIME"text/plain", les::ExtLongExactSequenceSecond)
+    function Base.show(io::IO, ::MIME"text/plain", les::_DerivedSequence)
         d = derived_les_summary(les)
-        print(io, "ExtLongExactSequenceSecond",
-              "\n  field: ", d.field,
-              "\n  degree_range: ", repr(d.degree_range),
-              "\n  first_entry: ", repr(d.first_entry),
-              "\n  last_entry: ", repr(d.last_entry))
-    end
-
-    function Base.show(io::IO, les::ExtLongExactSequenceFirst)
-        d = derived_les_summary(les)
-        print(io, "ExtLongExactSequenceFirst(degrees=", repr(d.degree_range), ")")
-    end
-
-    function Base.show(io::IO, ::MIME"text/plain", les::ExtLongExactSequenceFirst)
-        d = derived_les_summary(les)
-        print(io, "ExtLongExactSequenceFirst",
-              "\n  field: ", d.field,
-              "\n  degree_range: ", repr(d.degree_range),
-              "\n  first_entry: ", repr(d.first_entry),
-              "\n  last_entry: ", repr(d.last_entry))
-    end
-
-    function Base.show(io::IO, les::TorLongExactSequenceSecond)
-        d = derived_les_summary(les)
-        print(io, "TorLongExactSequenceSecond(degrees=", repr(d.degree_range), ")")
-    end
-
-    function Base.show(io::IO, ::MIME"text/plain", les::TorLongExactSequenceSecond)
-        d = derived_les_summary(les)
-        print(io, "TorLongExactSequenceSecond",
-              "\n  field: ", d.field,
-              "\n  degree_range: ", repr(d.degree_range),
-              "\n  first_entry: ", repr(d.first_entry),
-              "\n  last_entry: ", repr(d.last_entry))
-    end
-
-    function Base.show(io::IO, les::TorLongExactSequenceFirst)
-        d = derived_les_summary(les)
-        print(io, "TorLongExactSequenceFirst(degrees=", repr(d.degree_range), ")")
-    end
-
-    function Base.show(io::IO, ::MIME"text/plain", les::TorLongExactSequenceFirst)
-        d = derived_les_summary(les)
-        print(io, "TorLongExactSequenceFirst",
+        print(io, nameof(typeof(les)),
               "\n  field: ", d.field,
               "\n  degree_range: ", repr(d.degree_range),
               "\n  first_entry: ", repr(d.first_entry),

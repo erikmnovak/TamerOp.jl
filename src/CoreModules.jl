@@ -599,7 +599,7 @@ mutable struct ResolutionCache
     ext_unified::Dict{ResolutionKey4,ExtUnifiedPayload}
     tor_first::Dict{ResolutionKey3,TorFirstPayload}
     tor_second::Dict{ResolutionKey3,TorSecondPayload}
-    hom_bicomplex::Dict{ResolutionKey5,HomBicomplexPayload}
+    hom_bicomplex::Dict{_StructuralCacheKey,HomBicomplexPayload}
     ext_doublecomplex::Dict{ResolutionKey3,ExtDoubleComplexPayload}
     tor_doublecomplex::Dict{ResolutionKey5,TorDoubleComplexPayload}
     projective_promotion_type::Union{Nothing,DataType}
@@ -626,7 +626,7 @@ function ResolutionCache()
         Dict{ResolutionKey4,ExtUnifiedPayload}(),
         Dict{ResolutionKey3,TorFirstPayload}(),
         Dict{ResolutionKey3,TorSecondPayload}(),
-        Dict{ResolutionKey5,HomBicomplexPayload}(),
+        Dict{_StructuralCacheKey,HomBicomplexPayload}(),
         Dict{ResolutionKey3,ExtDoubleComplexPayload}(),
         Dict{ResolutionKey5,TorDoubleComplexPayload}(),
         nothing,

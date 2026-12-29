@@ -140,6 +140,10 @@ resolution raises `ArgumentError`.
 
 ### Spectral sequences and quotient coordinates
 
+`ExtDoubleComplex(F, dF, E, dE; cache)` now uses the supplied differentials
+even when the resolution terms are unchanged. Previously, reusing a cache
+after changing `dF` or `dE` could return the old horizontal or vertical maps.
+
 Homology, cohomology and spectral sequence terms now use the same
 subquotient coordinates. To compute an induced map, TamerOp lifts a
 representative, applies the ambient map and projects to the target.

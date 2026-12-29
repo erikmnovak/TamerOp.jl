@@ -39,8 +39,7 @@ module ExtTorSpaces
     using ...ChainComplexes
 
     import ..Utils: compose
-    import ..HomExtEngine: ext_dims_via_resolutions, build_hom_tot_complex,
-        CompCache, size_block, _block_offset, _component_inclusion_matrix_cached, _accum!
+    import ..HomExtEngine: ext_dims_via_resolutions
     import ..Resolutions: ProjectiveResolution, InjectiveResolution, _PackedActiveIndexPlan,
         _packed_active_upset_plan, _active_indices,
         _downset_plan, _coeff_matrix_downsets, _check_projective_coordinates,

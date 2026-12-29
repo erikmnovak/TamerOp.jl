@@ -26,7 +26,7 @@ module SpectralSequences
     using ...IndicatorResolutions: upset_resolution, downset_resolution
     using ...IndicatorTypes: UpsetPresentation, DownsetCopresentation
 
-    import ..HomExtEngine: build_hom_bicomplex_data, _indicator_resolution_is_complete
+    import ..HomExtEngine: _hom_bicomplex, _indicator_resolution_is_complete
     import ..Resolutions: ProjectiveResolution, projective_resolution, _complete_projective_resolution, _resolution_is_complete
     import ..ExtTorSpaces: _tensor_grid!
     import ..DerivedFunctors: page_dimensions, double_complex_summary, wrapped_spectral_sequence,
@@ -101,12 +101,13 @@ module SpectralSequences
         end
         F, dF = IndicatorResolutions.upset_resolution(M; maxlen=maxlen, threads=threads)
         E, dE = IndicatorResolutions.downset_resolution(N; maxlen=maxlen, threads=threads)
-        DC = ExtDoubleComplex(F, dF, E, dE; threads, cache)
+        # A module pair with an explicit budget already has its own cache entry.
+        DC = ExtDoubleComplex(F, dF, E, dE; threads, cache=maxlen === nothing ? cache : nothing)
         return cache_key === nothing ? DC : _cache_ext_doublecomplex_store!(cache, cache_key, DC)
     end
 
     """
-        ExtDoubleComplex(F, dF, E, dE) -> ChainComplexes.DoubleComplex{K}
+        ExtDoubleComplex(F, dF, E, dE; threads, cache=nothing) -> ChainComplexes.DoubleComplex{K}
 
     Low-level constructor of the Hom bicomplex from supplied indicator terms
     and coefficient differentials. It describes that actual bicomplex. An Ext
@@ -114,6 +115,9 @@ module SpectralSequences
     hypotheses (in particular, projective first terms and injective second
     terms suffice). Arbitrary upset/downset indicators need not be projective
     or injective. The `PModule` overload builds principal indicator resolutions.
+
+    With a shared cache, changing either differential or the order or supports
+    of the summands gives a separate result. Treat cached complexes as read-only.
     """
     function ExtDoubleComplex(F::AbstractVector{<:UpsetPresentation{K}},
                               dF::Vector{SparseMatrixCSC{K,Int}},
@@ -121,10 +125,7 @@ module SpectralSequences
                               dE::Vector{SparseMatrixCSC{K,Int}};
                               threads::Bool = (Threads.nthreads() > 1),
                               cache::Union{Nothing,ResolutionCache}=nothing) where {K}
-        dims, dv, dh = build_hom_bicomplex_data(F, dF, E, dE; threads=threads, cache=cache)
-        A = length(F) - 1
-        B = length(E) - 1
-        return ChainComplexes.DoubleComplex{K}(0, A, 0, B, dims, dv, dh)
+        return _hom_bicomplex(F, dF, E, dE; threads, cache)
     end
 
     """
@@ -184,7 +185,7 @@ module SpectralSequences
             throw(ArgumentError("maxlen truncates an unfinished resolution. Increase maxlen or omit it for a complete Ext spectral sequence; for the explicitly truncated complex use spectral_sequence(ExtDoubleComplex(...))."))
         F, dF = up
         E, dE = down
-        DC = ExtDoubleComplex(F, dF, E, dE; threads, cache)
+        DC = ExtDoubleComplex(F, dF, E, dE; threads)
         cache_key === nothing || _cache_ext_doublecomplex_store!(cache, cache_key, DC)
         return ChainComplexes.spectral_sequence(DC; output=:full, first=first)
     end

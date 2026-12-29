@@ -1067,6 +1067,96 @@ end
     end
 end
 
+@testset "Indicator Hom differentials and cache reuse" begin
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        P = diamond_poset()
+        U0, D0 = FF.principal_upset(P, 1), FF.principal_downset(P, 4)
+        U1 = FF.Upset(P, BitVector([0, 1, 1, 1]))
+        D1 = FF.Downset(P, BitVector([1, 1, 1, 0]))
+        up(us) = TamerOp.IndicatorTypes.UpsetPresentation(P, us, FF.Upset[],
+            spzeros(K, 0, length(us)), nothing)
+        down(ds) = TamerOp.IndicatorTypes.DownsetCopresentation(P, ds, FF.Downset[],
+            spzeros(K, 0, length(ds)), nothing)
+        F, E = [up([U0, U0]), up([U1])], [down([D0]), down([D1, D1])]
+        x, z = one(K), zero(K)
+        dF, dE = [sparse([x -x])], [sparse(reshape([x, -x], 2, 1))]
+
+        # U1 meets D1 at two incomparable vertices. Restriction copies the
+        # value to both vertices, once for each copy of D1. The diagonal of
+        # degree one starts with (0,1), where precomposition changes sign.
+        v00 = [x z; z x; -x z; z -x]
+        v10 = reshape([x, x, -x, -x], 4, 1)
+        h00 = [x -x]
+        h01 = [-x x z z; -x x z z; z z -x x; z z -x x]
+        expected = [vcat(v00, h00), hcat(h01, v10)]
+        for threads in (false, true)
+            dc = DF.ExtDoubleComplex(F, dF, E, dE; threads)
+            @test CC.check_bicomplex(dc).valid
+            @test dc.dims == [2 4; 1 4]
+            @test dc.dv[1,1] == v00
+            @test dc.dv[2,1] == v10
+            @test dc.dh[1,1] == h00
+            @test dc.dh[1,2] == h01
+            tot = CC.total_complex(dc)
+            @test tot.dims == [2, 5, 4]
+            @test tot.d == expected
+            @test HE.build_hom_tot_complex(F, dF, E, dE; threads) == (tot.dims, tot.d)
+            first_two = HE._hom_total(F, dF, E, dE, 1; threads)
+            @test first_two.dims == [2, 5]
+            @test first_two.d == expected[1:1]
+        end
+
+        cache = CM.ResolutionCache()
+        @test isempty(cache.hom_bicomplex)
+        original = DF.ExtDoubleComplex(F, dF, E, dE; cache)
+        @test length(cache.hom_bicomplex) == 1
+        @test DF.ExtDoubleComplex(F, dF, E, dE; cache).dh === original.dh
+        # Negation is invisible in characteristic two, so also change the support.
+        for (df, de) in (([-dF[1]], dE), (dF, [-dE[1]]),
+                         ([sparse([x z])], dE), (dF, [sparse(reshape([z, x], 2, 1))]))
+            fresh = DF.ExtDoubleComplex(F, df, E, de)
+            reused = DF.ExtDoubleComplex(F, df, E, de; cache)
+            @test reused.dh == fresh.dh
+            @test reused.dv == fresh.dv
+        end
+        # The same vectors can be used to supply a different set of input
+        # matrices. A stored zero must have the same effect as an absent entry.
+        dF[1][1,2] = z
+        @test DF.ExtDoubleComplex(F, dF, E, dE; cache).dh[1,1] == [x z]
+        dF[1][1,2] = -x
+        dE[1][1,1] = z
+        @test DF.ExtDoubleComplex(F, dF, E, dE; cache).dv[2,1] == reshape([z, z, -x, -x], 4, 1)
+        dE[1][1,1] = x
+        F[2].U0[1] = FF.principal_upset(P, 2)
+        @test DF.ExtDoubleComplex(F, dF, E, dE; cache).dims == [2 4; 1 2]
+        F[2].U0[1] = U1
+        @test DF.ExtDoubleComplex(F, dF, E, dE; cache) === original
+        @test original.dh[1,2] == h01
+        @test original.dv[2,1] == v10
+        @test_throws ArgumentError DF.ExtDoubleComplex(F, empty(dF), E, dE; cache)
+        @test_throws DimensionMismatch DF.ExtDoubleComplex(F, [spzeros(K, 2, 1)], E, dE; cache)
+        @test_throws DimensionMismatch HE.build_hom_tot_complex(F, dF, E, [spzeros(K, 1, 2)])
+        CM._clear_resolution_cache!(cache)
+        @test isempty(cache.hom_bicomplex)
+        @test DF.ExtDoubleComplex(F, dF, E, dE; cache) !== original
+
+        # Truncating both resolutions at degree one certifies only Hom.
+        # Dropping the outgoing map would incorrectly give dimension one.
+        S1 = _derived_window_interval(P, 1, 1, field)
+        S4 = _derived_window_interval(P, 4, 4, field)
+        for limit in (1, 2)
+            pair = IR.IndicatorResolutionsResult(IR.upset_resolution(S1; maxlen=limit),
+                                                  IR.downset_resolution(S4; maxlen=limit))
+            oracle = limit == 1 ? Dict(0 => 0) : Dict(t => Int(t == 2) for t in 0:4)
+            for threads in (false, true)
+                @test HE.ext_dims_via_resolutions(pair; threads) == oracle
+                @test HE.ext_dims_via_resolutions(pair...; threads) == oracle
+            end
+        end
+    end
+end
+
 @testset "Derived assembly parity + allocation guards" begin
     field = CM.QQField()
     K = CM.coeff_type(field)
@@ -1094,42 +1184,6 @@ end
         @test DC_tor_t.dims == DC_tor_s.dims
         @test DC_tor_t.dv == DC_tor_s.dv
         @test DC_tor_t.dh == DC_tor_s.dh
-    end
-
-    hom_trip_old = DF.HomExtEngine._HOM_ASSEMBLY_USE_TRIPLETS[]
-    hom_off_old = DF.HomExtEngine._HOM_ASSEMBLY_CACHE_OFFSETS[]
-    try
-        F, dF = IR.upset_resolution(M; maxlen=2)
-        E, dE = IR.downset_resolution(N; maxlen=2)
-
-        DF.HomExtEngine._HOM_ASSEMBLY_USE_TRIPLETS[] = false
-        DF.HomExtEngine._HOM_ASSEMBLY_CACHE_OFFSETS[] = false
-        dimsCt_off, dts_off = DF.HomExtEngine.build_hom_tot_complex(F, dF, E, dE; threads=false)
-        dims_off, dv_off, dh_off = DF.HomExtEngine.build_hom_bicomplex_data(F, dF, E, dE; threads=false)
-        DC_ext_off = DF.ExtDoubleComplex(M, N; maxlen=2, threads=false)
-        DC_tor_off = DF.TorDoubleComplex(Rop, N; maxlen=2, threads=false)
-
-        DF.HomExtEngine._HOM_ASSEMBLY_USE_TRIPLETS[] = true
-        DF.HomExtEngine._HOM_ASSEMBLY_CACHE_OFFSETS[] = true
-        dimsCt_on, dts_on = DF.HomExtEngine.build_hom_tot_complex(F, dF, E, dE; threads=false)
-        dims_on, dv_on, dh_on = DF.HomExtEngine.build_hom_bicomplex_data(F, dF, E, dE; threads=false)
-        DC_ext_on = DF.ExtDoubleComplex(M, N; maxlen=2, threads=false)
-        DC_tor_on = DF.TorDoubleComplex(Rop, N; maxlen=2, threads=true)
-
-        @test dimsCt_on == dimsCt_off
-        @test dts_on == dts_off
-        @test dims_on == dims_off
-        @test dv_on == dv_off
-        @test dh_on == dh_off
-        @test DC_ext_on.dims == DC_ext_off.dims
-        @test DC_ext_on.dv == DC_ext_off.dv
-        @test DC_ext_on.dh == DC_ext_off.dh
-        @test DC_tor_on.dims == DC_tor_off.dims
-        @test DC_tor_on.dv == DC_tor_off.dv
-        @test DC_tor_on.dh == DC_tor_off.dh
-    finally
-        DF.HomExtEngine._HOM_ASSEMBLY_USE_TRIPLETS[] = hom_trip_old
-        DF.HomExtEngine._HOM_ASSEMBLY_CACHE_OFFSETS[] = hom_off_old
     end
 
     # Warm + allocation budgets on fixed tiny fixtures.

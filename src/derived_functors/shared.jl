@@ -270,48 +270,6 @@ function Base.show(io::IO, ::MIME"text/plain", summary::DerivedFunctorValidation
     end
 end
 
-@inline _total_offset_aidx(a::Int, amin::Int) = a - amin + 1
-
-function _build_total_offsets_grid(
-    amin::Int, amax::Int,
-    bmin::Int, bmax::Int,
-    dims::AbstractMatrix{Int},
-)
-    tmin = amin + bmin
-    tmax = amax + bmax
-    offsets = [fill(-1, amax - amin + 1) for _ in tmin:tmax]
-    dimsCt = zeros(Int, tmax - tmin + 1)
-
-    for t in tmin:tmax
-        off = 0
-        row = offsets[t - tmin + 1]
-        alo = max(amin, t - bmax)
-        ahi = min(amax, t - bmin)
-        for a in alo:ahi
-            ai = _total_offset_aidx(a, amin)
-            b = t - a
-            bi = b - bmin + 1
-            row[ai] = off
-            off += dims[ai, bi]
-        end
-        dimsCt[t - tmin + 1] = off
-    end
-
-    return offsets, dimsCt, tmin, tmax
-end
-
-@inline function _total_offset_get(
-    offsets::Vector{Vector{Int}},
-    t::Int,
-    tmin::Int,
-    amin::Int,
-    a::Int,
-)
-    v = offsets[t - tmin + 1][_total_offset_aidx(a, amin)]
-    v >= 0 || error("_total_offset_get: invalid (t,a)=($t,$a)")
-    return v
-end
-
 """
 Utils: shared low-level utilities for the derived-functors layer.
 

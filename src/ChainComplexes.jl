@@ -9,7 +9,7 @@ using LinearAlgebra
 using SparseArrays
 import Base.Threads
 
-using ..CoreModules: _CoefficientObject, _coefficient_property, _check_field, QQ
+using ..CoreModules: _CoefficientObject, _coefficient_property, _check_field, _foreach_workchunk, QQ
 using ..Options: FiltrationSpec, ConstructionBudget, ConstructionOptions, DataFileOptions,
                  PipelineOptions, EncodingOptions, ResolutionOptions, InvariantOptions,
                  DerivedFunctorOptions, ModuleOptions, _option_describe
@@ -692,13 +692,17 @@ dimension is `dim C^t - rank(d^{t-1}) - rank(d^t)`. Compute the rank of
 each differential once. Keyword arguments pass to `FieldLinAlg.rank`,
 including the backend and the options for rational certification.
 """
-function cohomology_dims(C::CochainComplex; rank_options...)::Vector{Int}
+cohomology_dims(C::CochainComplex; rank_options...) = _cohomology_dims(C, false; rank_options...)
+
+function _cohomology_dims(C::CochainComplex, threads::Bool; rank_options...)::Vector{Int}
     ndeg = C.tmax - C.tmin + 1
     out = Vector{Int}(undef, ndeg)
     ranks = Vector{Int}(undef, max(0, ndeg - 1))
 
-    for i in eachindex(ranks)
-        ranks[i] = FieldLinAlg.rank(C.d[i]; rank_options...)
+    _foreach_workchunk(length(ranks); threads) do indices, _
+        for i in indices
+            ranks[i] = FieldLinAlg.rank(C.d[i]; rank_options...)
+        end
     end
 
     for i in 1:ndeg
@@ -2022,12 +2026,11 @@ end
 
 include("chain_complexes/spectral_pages.jl")
 
-function _total_complex_with_blocks(DC::DoubleComplex{K}) where {K}
+function _total_complex_with_blocks(DC::DoubleComplex{K}; tmax::Int=DC.amax + DC.bmax) where {K}
     amin, amax = DC.amin, DC.amax
     bmin, bmax = DC.bmin, DC.bmax
 
     tmin = amin + bmin
-    tmax = amax + bmax
     blocks = [_total_degree_blocks(DC, t) for t in tmin:tmax]
     na = amax - amin + 1
     start_tables = Vector{Vector{Int}}(undef, length(blocks))

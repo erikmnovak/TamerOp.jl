@@ -330,12 +330,14 @@ end
 
 "Undirected adjacency of the Hasse cover graph."
 function _cover_undirected_adjacency(P::AbstractPoset)
-    return _get_cover_cache(P).undir::_PackedAdjacency
+    cache = hasproperty(P, :cache) && P.cache isa PosetCache ? _get_cover_cache(P) : _build_cover_cache(P)
+    return cache.undir::_PackedAdjacency
 end
 
-"Connected components of a subset mask in the undirected Hasse cover graph."
-function _component_data(adj::_PackedAdjacency, mask::BitVector)
+"Label the components of a subset in order of their least vertices."
+function _component_labels(adj::_PackedAdjacency, mask::BitVector)
     n = length(mask)
+    length(adj.ptr) == n + 1 || throw(DimensionMismatch("Expected one mask entry per vertex."))
     comp = fill(0, n)
     reps = Int[]
     cid = 0
@@ -363,14 +365,7 @@ function _component_data(adj::_PackedAdjacency, mask::BitVector)
         end
     end
 
-    comp_masks = [falses(n) for _ in 1:cid]
-    for v in 1:n
-        c = comp[v]
-        if c != 0
-            comp_masks[c][v] = true
-        end
-    end
-    return comp, cid, comp_masks, reps
+    return comp, reps
 end
 
 @inline function _component_words(comp::Vector{Int}, ncomp::Int, n::Int)
@@ -496,7 +491,8 @@ function _build_component_decomp(adj::_PackedAdjacency,
     comp_words = Vector{Vector{Vector{UInt64}}}(undef, nsets)
     comp_n = Vector{Int}(undef, nsets)
     @inbounds for i in 1:nsets
-        cid, ncomp, _, _ = _component_data(adj, sets[i].mask)
+        cid, reps = _component_labels(adj, sets[i].mask)
+        ncomp = length(reps)
         comp_id[i] = cid
         comp_words[i] = _component_words(cid, ncomp, length(sets[i].mask))
         comp_n[i] = ncomp

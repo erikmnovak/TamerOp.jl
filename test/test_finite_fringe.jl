@@ -782,6 +782,7 @@ end
     U2 = FF.principal_upset(Q, 2)
     D2 = FF.principal_downset(Q, 2)
     @test HE.pi0_count(Q, U2, D2) == 1
+    @test_throws DimensionMismatch HE.pi0_count(P, U2, D2)
 end
 
 if field isa CM.QQField
@@ -880,14 +881,14 @@ end
         # We realize I[a,b] as the image of k[U_a] -> k[D_b] with phi = 1, where:
         #   U_a = principal upset at a  (degrees >= a)
         #   D_b = principal downset at b (degrees <= b)
-    n = 4
-    P = chain_poset(n)
-
-    function interval_module(a::Int, b::Int)
-        @assert 1 <= a <= b <= n
-        U = FF.principal_upset(P, a)
-        D = FF.principal_downset(P, b)
-        return one_by_one_fringe(P, U, D; field=field)
+        n = 4
+        P = chain_poset(n)
+        function interval_module(a::Int, b::Int)
+            @assert 1 <= a <= b <= n
+            U = FF.principal_upset(P, a)
+            D = FF.principal_downset(P, b)
+            return one_by_one_fringe(P, U, D; field)
+        end
 
         intervals = [(a, b) for a in 1:n for b in a:n]
         mods = Dict{Tuple{Int,Int}, FF.FringeModule{K}}()
@@ -907,24 +908,19 @@ end
             # Ext^1(I[a,b], I[c,d]) is 1 iff a < c <= b+1 <= d, else 0.
             expected_ext1 = (b < n && a < c && c <= b + 1 && b + 1 <= d) ? 1 : 0
 
-            @test get(ext, 0, 0) == expected_hom
+            @test ext[0] == expected_hom
             @test get(ext, 1, 0) == expected_ext1
             @test get(ext, 2, 0) == 0
         end
 
-        # Sanity-check the total complex sign convention: d_{t+1} * d_t == 0.
-        # Pick a pair where Ext^1 is expected nonzero to ensure differentials are not trivial.
-        M = interval_module(1, 2)   # I[1,2]
-        N = interval_module(2, 3)   # I[2,3]
-
-        F, dF = IR.upset_resolution(M; maxlen=5)
-        E, dE = IR.downset_resolution(N; maxlen=5)
-
-        dimsCt, dts = HE.build_hom_tot_complex(F, dF, E, dE)
-        for t in 1:(length(dts) - 1)
-            @test nnz(dts[t+1] * dts[t]) == 0
-        end
-        end
+        # Both routes around the square are nonzero. They cancel because
+        # precomposition changes sign in vertical degree one.
+        F, dF = IR.upset_resolution(interval_module(1, 1); maxlen=2)
+        E, dE = IR.downset_resolution(interval_module(3, 4); maxlen=2)
+        dims, dts = HE.build_hom_tot_complex(F, dF, E, dE)
+        @test dims == [1, 2, 1]
+        @test nnz(dts[1]) == nnz(dts[2]) == 2
+        @test iszero(dts[2] * dts[1])
     end
 
     @testset "Zero module edge case" begin
@@ -992,20 +988,20 @@ end
         Ucomp_masks_M = Vector{Vector{BitVector}}(undef, nUM)
         Ucomp_n_M     = Vector{Int}(undef, nUM)
         for i in 1:nUM
-            comp_id, ncomp, comp_masks, _ = FF._component_data(adj, M.U[i].mask)
+            comp_id, reps = FF._component_labels(adj, M.U[i].mask)
             Ucomp_id_M[i] = comp_id
-            Ucomp_masks_M[i] = comp_masks
-            Ucomp_n_M[i] = ncomp
+            Ucomp_masks_M[i] = [comp_id .== c for c in eachindex(reps)]
+            Ucomp_n_M[i] = length(reps)
         end
 
         Dcomp_id_N    = Vector{Vector{Int}}(undef, nDN)
         Dcomp_masks_N = Vector{Vector{BitVector}}(undef, nDN)
         Dcomp_n_N     = Vector{Int}(undef, nDN)
         for t in 1:nDN
-            comp_id, ncomp, comp_masks, _ = FF._component_data(adj, N.D[t].mask)
+            comp_id, reps = FF._component_labels(adj, N.D[t].mask)
             Dcomp_id_N[t] = comp_id
-            Dcomp_masks_N[t] = comp_masks
-            Dcomp_n_N[t] = ncomp
+            Dcomp_masks_N[t] = [comp_id .== c for c in eachindex(reps)]
+            Dcomp_n_N[t] = length(reps)
         end
 
         w_index = Dict{Tuple{Int,Int},Int}()
@@ -1017,7 +1013,8 @@ end
             for tN in 1:nDN
                 mask_int = M.U[iM].mask .& N.D[tN].mask
                 if any(mask_int)
-                    _, ncomp_int, _, reps_int = FF._component_data(adj, mask_int)
+                    _, reps_int = FF._component_labels(adj, mask_int)
+                    ncomp_int = length(reps_int)
                     base = W_dim
                     W_dim += ncomp_int
 

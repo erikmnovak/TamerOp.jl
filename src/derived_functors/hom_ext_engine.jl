@@ -17,794 +17,175 @@ module HomExtEngine
     # -----------------------------------------------------------------------------
 
     using SparseArrays
-    using ...CoreModules: AbstractCoeffField, ResolutionCache, ResolutionKey5,
-                          HomBicomplexPayload, _resolution_key5
+    using ...CoreModules: ResolutionCache, HomBicomplexPayload, _StructuralCacheKey, _foreach_workchunk
     using ...FieldLinAlg
-    using ...FiniteFringe: AbstractPoset, FinitePoset, Upset, Downset, cover_edges, nvertices
+    using ...FiniteFringe: AbstractPoset, Upset, Downset, nvertices, poset_equal,
+                           _cover_undirected_adjacency, _component_labels
     using ...IndicatorTypes: UpsetPresentation, DownsetCopresentation
     using ...IndicatorResolutions: UpsetResolutionResult, DownsetResolutionResult,
                                    IndicatorResolutionsResult, resolution_modules,
                                    resolution_maps, augmentation, coaugmentation
-    import ..DerivedFunctors: _build_total_offsets_grid, _total_offset_get
+    using ...ChainComplexes: DoubleComplex, _total_complex_with_blocks, _cohomology_dims
 
-    """
-        _hasse_undirected(P) -> adj
+    # Keep the ordered masks and sparse coordinates independent of caller storage.
+    # Snapshot the CSC arrays directly so a large sparse map stays sparse in the key.
+    _sparse_snapshot(d) = (size(d), copy(d.colptr), copy(rowvals(d)), copy(nonzeros(d)))
 
-    Return the undirected adjacency list of the Hasse (cover) graph of the finite poset `P`.
-
-    Vertices are numbered `1:P.n`. The result is symmetric: if `j` is in `adj[i]` then `i`
-    is in `adj[j]`.
-
-    Used internally to compute connected components of intersections `U cap D`.
-    """
-    function _hasse_undirected(P::AbstractPoset)
-        CE = cover_edges(P)
-        n = nvertices(P)
-        adj = [Int[] for _ in 1:n]
-        for (a, b) in CE
-            push!(adj[a], b)
-            push!(adj[b], a)
-        end
-        return adj
+    function _hom_bicomplex_cache_key(::Type{K}, F, dF, E, dE, through) where {K}
+        snapshot = (K, first(F).P, through,
+                    [[copy(u.mask) for u in f.U0] for f in F],
+                    [[copy(d.mask) for d in e.D0] for e in E],
+                    map(_sparse_snapshot, dF), map(_sparse_snapshot, dE))
+        return _StructuralCacheKey(hash(snapshot), snapshot)
     end
 
-    """
-        CompCache(P)
-
-    Cache for connected-component computations on intersections `U cap D`.
-
-    The Hom/Ext assembly repeatedly queries connected components of `U.mask .& D.mask`
-    across many pairs (U, D). This cache memoizes results keyed by the pair of masks.
-    """
-    mutable struct CompCache{K}
-        P::AbstractPoset
-        adj::Vector{Vector{Int}}
-        lock::ReentrantLock
-        components_of_intersection::Dict{Tuple{UInt,UInt}, Tuple{Vector{Int}, Int}}
-        component_inclusion_matrix::Dict{NTuple{4,UInt},SparseMatrixCSC{K,Int}}
-
-        function CompCache{K}(P::AbstractPoset) where {K}
-            adj = _hasse_undirected(P)
-            return new(P, adj, ReentrantLock(),
-                       Dict{Tuple{UInt,UInt}, Tuple{Vector{Int}, Int}}(),
-                       Dict{NTuple{4,UInt},SparseMatrixCSC{K,Int}}())
-        end
+    # A basis vector of Hom(k[U], k[D]) is the indicator of a component of
+    # U intersect D. Each copy of a repeated summand has its own offset.
+    struct _HomSummand
+        offset::Int
+        labels::Vector{Int}
+        representatives::Vector{Int}
     end
 
-    const _HOM_ASSEMBLY_USE_TRIPLETS = Ref(true)
-    const _HOM_ASSEMBLY_CACHE_OFFSETS = Ref(true)
-
-    @inline function _hom_bicomplex_cache_tag()::UInt8
-        tag = (_HOM_ASSEMBLY_USE_TRIPLETS[] ? 0x01 : 0x00) |
-              (_HOM_ASSEMBLY_CACHE_OFFSETS[] ? 0x02 : 0x00)
-        return UInt8(tag)
-    end
-
-    @inline function _hom_bicomplex_cache_key(F, E)
-        return _resolution_key5(F, E, length(F) - 1, length(E) - 1, Int(_hom_bicomplex_cache_tag()))
-    end
-
-    @inline function _cache_hom_bicomplex_get(cache::ResolutionCache, key::ResolutionKey5)
-        Base.lock(cache.lock)
-        payload = get(cache.hom_bicomplex, key, nothing)
-        Base.unlock(cache.lock)
-        return payload === nothing ? nothing : payload.value
-    end
-
-    @inline function _cache_hom_bicomplex_store!(cache::ResolutionCache, key::ResolutionKey5, value)
-        Base.lock(cache.lock)
-        cache.hom_bicomplex[key] = HomBicomplexPayload(value)
-        Base.unlock(cache.lock)
-        return value
-    end
-
-    mutable struct _HomTripletWorkspace{K}
-        I::Vector{Int}
-        J::Vector{Int}
-        V::Vector{K}
-        empty_sparse::Dict{Tuple{Int,Int},SparseMatrixCSC{K,Int}}
-    end
-
-    @inline _hom_triplet_workspace(::Type{K}) where {K} =
-        _HomTripletWorkspace{K}(Int[], Int[], K[], Dict{Tuple{Int,Int},SparseMatrixCSC{K,Int}}())
-
-    @inline _mask_signature(mask::BitVector)::UInt = UInt(objectid(mask))
-
-    """
-        _components_of_mask(adj, mask) -> (comp_id, ncomp)
-
-    Compute connected components of the induced subgraph on the vertex subset `mask`.
-
-    Inputs:
-    - `adj`: undirected adjacency list (1-indexed).
-    - `mask`: BitVector selecting active vertices.
-
-    Returns:
-    - `comp_id`: component label per vertex (0 for inactive vertices).
-    - `ncomp`: number of connected components among active vertices.
-    """
-    function _components_of_mask(adj::Vector{Vector{Int}}, mask::BitVector)
-        n = length(adj)
-        comp_id = fill(0, n)
-        cid = 0
-        for v in 1:n
-            if !mask[v] || comp_id[v] != 0
-                continue
+    function _hom_basis(adj, components, upsets, downsets)
+        basis = Matrix{_HomSummand}(undef, length(upsets), length(downsets))
+        offset = 0
+        for (j, D) in enumerate(downsets), (i, U) in enumerate(upsets)
+            labels, reps = get!(components, (U.mask, D.mask)) do
+                _component_labels(adj, U.mask .& D.mask)
             end
-            cid += 1
-            stack = [v]
-            comp_id[v] = cid
-            while !isempty(stack)
-                x = pop!(stack)
-                for y in adj[x]
-                    if mask[y] && comp_id[y] == 0
-                        comp_id[y] = cid
-                        push!(stack, y)
-                    end
+            basis[i,j] = _HomSummand(offset, labels, reps)
+            offset += length(reps)
+        end
+        return basis, offset
+    end
+
+    # A target component lies in one source component. Read the source label
+    # at its representative to get the unique column of the restriction.
+    function _hom_differential(source, target, d::SparseMatrixCSC{K,Int},
+                               rows, cols, sign=one(K)) where {K}
+        I, J, V = Int[], Int[], K[]
+        for j in axes(d, 2), p in nzrange(d, j)
+            c = sign * nonzeros(d)[p]
+            iszero(c) && continue
+            i = rowvals(d)[p]
+            for (s, t) in zip(source[j], target[i])
+                for (k, v) in enumerate(t.representatives)
+                    label = s.labels[v]
+                    iszero(label) && throw(ArgumentError("Target component lies outside the source intersection."))
+                    push!(I, t.offset + k)
+                    push!(J, s.offset + label)
+                    push!(V, c)
                 end
             end
         end
-        return comp_id, cid
+        return sparse(I, J, V, rows, cols)
     end
 
-    """
-        _components_of_intersection(P, U, D) -> (comp_id, ncomp)
-
-    Compute connected components of the intersection mask `U.mask .& D.mask` in the undirected
-    Hasse (cover) graph of the finite poset `P`.
-    """
-    function _components_of_intersection(P::AbstractPoset, U::Upset, D::Downset)
-        adj = _hasse_undirected(P)
-        return _components_of_mask(adj, U.mask .& D.mask)
-    end
-
-    """
-        _components_cached!(cache, U, uid, D, did) -> (comp_id, ncomp)
-
-    Return the connected components of `U cap D`, using and updating `cache`.
-
-    The cache key is a compact integer signature of the bitmasks.
-    """
-    function _components_cached!(C::CompCache, U::Upset, uid::Int, D::Downset, did::Int)
-        k = (_mask_signature(U.mask), _mask_signature(D.mask))
-        cached = lock(() -> get(C.components_of_intersection, k, nothing), C.lock)
-        cached === nothing || return cached
-        val = _components_of_intersection(C.P, U, D)
-        return lock(C.lock) do
-            get!(C.components_of_intersection, k, val)
+    function _check_indicator_maps(terms, maps, summands, P)
+        length(maps) == length(terms) - 1 ||
+            throw(ArgumentError("Expected one differential between consecutive indicator terms."))
+        all(t -> poset_equal(t.P, P), terms) ||
+            throw(ArgumentError("Indicator terms must belong to the same poset."))
+        for i in eachindex(maps)
+            shape = (length(summands(terms[i+1])), length(summands(terms[i])))
+            size(maps[i]) == shape ||
+                throw(DimensionMismatch("Indicator differential $i has size $(size(maps[i])), expected $shape."))
         end
     end
 
-    """
-        _component_inclusion_matrix_cached(C, Ubig, Dbig, uid_big, did_big,
-                                            Usmall, Dsmall, uid_small, did_small, K)
-
-    Return the component-level **restriction** map induced by containment
-        (Usmall cap Dsmall) subseteq (Ubig cap Dbig).
-
-    The result is a sparse matrix in component bases:
-        H0(Ubig cap Dbig)  to  H0(Usmall cap Dsmall)
-
-    So the matrix has size (n_small, n_big) with rows = small components,
-    cols = big components.
-    """
-    function _component_inclusion_matrix_cached(
-        C::CompCache{K},
-        Ubig::Upset, Dbig::Downset, uid_big::Int, did_big::Int,
-        Usmall::Upset, Dsmall::Downset, uid_small::Int, did_small::Int,
-        ::Type{K},
-    ) where {K}
-
-        # IMPORTANT:
-        # The (uid_big, did_big, ...) indices are only *local* enumerate indices inside each (a,b) block,
-        # so they collide across different blocks and can return the wrong cached matrix.
-        # Key instead by content signatures of the masks.
-        key = (_mask_signature(Ubig.mask), _mask_signature(Dbig.mask),
-               _mask_signature(Usmall.mask), _mask_signature(Dsmall.mask))
-
-        cached = lock(() -> get(C.component_inclusion_matrix, key, nothing), C.lock)
-        cached === nothing || return cached
-
-        comps_big, nb = _components_cached!(C, Ubig, uid_big, Dbig, did_big)
-        comps_small, ns = _components_cached!(C, Usmall, uid_small, Dsmall, did_small)
-
-        # pick a representative vertex from each small component
-        rep_small = fill(0, ns)
-        @inbounds for v in 1:length(comps_small)
-            cs = comps_small[v]
-            if cs != 0 && rep_small[cs] == 0
-                rep_small[cs] = v
+    function _assemble_hom_bicomplex(::Type{K}, F, dF, E, dE, through, threads) where {K}
+        adj = _cover_undirected_adjacency(first(F).P)
+        # For dimensions we need only the triangle a+b <= through. The quotient
+        # by higher degrees has zero spaces beyond that diagonal.
+        m, n = min(length(F), through+1), min(length(E), through+1)
+        dims = zeros(Int, m, n)
+        bases = Matrix{Matrix{_HomSummand}}(undef, m, n)
+        indices = CartesianIndices(dims)
+        _foreach_workchunk(length(indices); threads) do chunk, _
+            components = Dict{Tuple{BitVector,BitVector},Tuple{Vector{Int},Vector{Int}}}()
+            for k in chunk
+                i, j = Tuple(indices[k])
+                i+j-2 <= through || continue
+                bases[i,j], dims[i,j] = _hom_basis(adj, components, F[i].U0, E[j].D0)
             end
         end
 
-        rows = Int[]
-        cols = Int[]
-        vals = K[]
-        sizehint!(rows, ns); sizehint!(cols, ns); sizehint!(vals, ns)
-
-        @inbounds for cs in 1:ns
-            v = rep_small[cs]
-            cb = comps_big[v]   # since small subseteq big, v lies in big intersection too
-            cb != 0 || error("internal: small component representative not in big intersection")
-            push!(rows, cs)
-            push!(cols, cb)
-            push!(vals, one(K))
-        end
-
-        M = sparse(rows, cols, vals, ns, nb)
-        return lock(C.lock) do
-            get!(C.component_inclusion_matrix, key, M)
-        end
-    end
-
-    function size_block(C::CompCache, U_by_a, D_by_b, a::Int, b::Int)
-        Ulist = U_by_a[a + 1]
-        Dlist = D_by_b[b + 1]
-        tot = 0
-        for (i, U) in enumerate(Ulist), (j, D) in enumerate(Dlist)
-            _, ncomp = _components_cached!(C, U, i, D, j)
-            tot += ncomp
-        end
-        return tot
-    end
-
-    """
-        _block_offset(cache, U_by_a, D_by_b, a, b, j, i) -> Int
-
-    Return the 0-based offset of the (j, i) sub-block inside the component basis of
-
-        Hom(F_a, E^b).
-
-    The basis is ordered by pairs `(D_j, U_i)`, and within each pair by connected components
-    of `U_i cap D_j`.
-    """
-    function _block_offset(C::CompCache, U_by_a, D_by_b, a::Int, b::Int, j::Int, i::Int)
-        Ulist = U_by_a[a + 1]
-        Dlist = D_by_b[b + 1]
-
-        off = 0
-        # all blocks with downset index < j
-        for jj in 1:(j - 1)
-            for ii in 1:length(Ulist)
-                _, ncomp = _components_cached!(C, Ulist[ii], ii, Dlist[jj], jj)
-                off += ncomp
-            end
-        end
-        # within downset j, all upsets with index < i
-        for ii in 1:(i - 1)
-            _, ncomp = _components_cached!(C, Ulist[ii], ii, Dlist[j], j)
-            off += ncomp
-        end
-        return off
-    end
-
-    """
-        _accum!(S, r0, c0, B) -> S
-
-    Add the sparse block matrix `B` into the sparse matrix `S` with the top-left corner of `B`
-    placed at `(r0, c0)` (1-based indexing). Returns `S`.
-    """
-    function _accum!(S::SparseMatrixCSC{K,Int}, r0::Int, c0::Int, B::SparseMatrixCSC{K,Int}) where {K}
-        rows, cols, vals = findnz(B)
-        @inbounds for k in eachindex(vals)
-            S[r0 + rows[k] - 1, c0 + cols[k] - 1] += vals[k]
-        end
-        return S
-    end
-
-    @inline function _empty_sparse_matrix!(cache::Dict{Tuple{Int,Int},SparseMatrixCSC{K,Int}},
-                                           nrows::Int, ncols::Int) where {K}
-        return get!(cache, (nrows, ncols)) do
-            spzeros(K, nrows, ncols)
-        end
-    end
-
-    @inline function _append_shifted_scaled_triplets!(I::Vector{Int}, J::Vector{Int}, V::Vector{K},
-                                                      B::SparseMatrixCSC{K,Int},
-                                                      r0::Int, c0::Int;
-                                                      scale::K=one(K)) where {K}
-        rows, cols, vals = findnz(B)
-        @inbounds for k in eachindex(vals)
-            v = scale * vals[k]
-            iszero(v) && continue
-            push!(I, r0 + rows[k] - 1)
-            push!(J, c0 + cols[k] - 1)
-            push!(V, v)
-        end
-        return nothing
-    end
-
-    function _block_offset_table(C::CompCache, U_by_a, D_by_b, a::Int, b::Int)
-        Ulist = U_by_a[a + 1]
-        Dlist = D_by_b[b + 1]
-        offs = Matrix{Int}(undef, length(Dlist), length(Ulist))
-        off = 0
-        for j in 1:length(Dlist), i in 1:length(Ulist)
-            offs[j, i] = off
-            _, ncomp = _components_cached!(C, Ulist[i], i, Dlist[j], j)
-            off += ncomp
-        end
-        return offs
-    end
-
-    function _build_block_offset_tables(C::CompCache, U_by_a, D_by_b, A::Int, B::Int)
-        tabs = Array{Matrix{Int},2}(undef, A + 1, B + 1)
-        for a in 0:A, b in 0:B
-            tabs[a + 1, b + 1] = _block_offset_table(C, U_by_a, D_by_b, a, b)
-        end
-        return tabs
-    end
-
-    @inline function _block_offset_lookup(offset_tables, C::CompCache, U_by_a, D_by_b,
-                                          a::Int, b::Int, j::Int, i::Int)
-        offset_tables === nothing && return _block_offset(C, U_by_a, D_by_b, a, b, j, i)
-        return offset_tables[a + 1, b + 1][j, i]
-    end
-
-    @inline function _reset!(ws::_HomTripletWorkspace)
-        empty!(ws.I)
-        empty!(ws.J)
-        empty!(ws.V)
-        return ws
-    end
-
-    @inline function _finalize_sparse!(ws::_HomTripletWorkspace{K}, nrows::Int, ncols::Int) where {K}
-        return isempty(ws.V) ? _empty_sparse_matrix!(ws.empty_sparse, nrows, ncols) :
-               sparse(ws.I, ws.J, ws.V, nrows, ncols)
-    end
-
-    """
-        size_block(P, U, D) -> Int
-
-    Size of a block corresponding to `(U cap D)` in the component basis.
-    """
-    function size_block(P::AbstractPoset, U::Upset, D::Downset)
-        _, ncomp = _components_of_intersection(P, U, D)
-        return ncomp
-    end
-
-    """
-        build_hom_tot_complex(F, dF, E, dE; maxlen=10) -> (C, dC)
-
-    Assemble the total Hom complex associated to an upset resolution `(F, dF)` and a downset
-    resolution `(E, dE)`.
-
-    The output is a graded list of vector spaces `C[k]` with differentials `dC[k]`.
-    """
-    function build_hom_tot_complex(F::AbstractVector{<:UpsetPresentation{K}},
-                                dF::Vector{SparseMatrixCSC{K,Int}},
-                                E::AbstractVector{<:DownsetCopresentation{K}},
-                                dE::Vector{SparseMatrixCSC{K,Int}};
-                                threads::Bool=false) where {K}
-        A = length(F) - 1              # top degree on the F-side
-        B = length(E) - 1              # top degree on the E-side
-        P = F[1].P
-        compcache = CompCache{K}(P)
-        caches = threads && Threads.nthreads() > 1 ?
-            [CompCache{K}(P) for _ in 1:max(1, Threads.nthreads())] :
-            Vector{CompCache{K}}()
-
-        U_by_a = [f.U0 for f in F]
-        D_by_b = [e.D0 for e in E]
-
-        tmin, tmax = 0, A + B
-        T = tmax - tmin + 1
-        block_sizes = zeros(Int, A+1, B+1)
-
-        # size of Hom(F_a, E^b) in the component basis.
-        # Use the module-level helper (also used by build_hom_bicomplex_data).
-
-        # Each deterministic work chunk owns its cache and triplet workspace;
-        # ownership must not depend on a task retaining the same thread id.
-        # compute block offsets per total degree
-        if threads && Threads.nthreads() > 1
-            Threads.@threads for shard in eachindex(caches)
-                local a, b, c
-                for idx in shard:length(caches):((A + 1) * (B + 1))
-                    a = (idx - 1) % (A + 1)
-                    b = Int(div(idx - 1, (A + 1)))
-                    local c = caches[shard]
-                    block_sizes[a+1, b+1] = size_block(c, U_by_a, D_by_b, a, b)
+        dv = Matrix{SparseMatrixCSC{K,Int}}(undef, m, n)
+        dh = similar(dv)
+        _foreach_workchunk(length(indices); threads) do chunk, _
+            for k in chunk
+                i, j = Tuple(indices[k])
+                cols = dims[i,j]
+                # Columns of the basis table fix D, rows fix U. Postcomposition
+                # changes D. Precomposition changes U and carries (-1)^b.
+                if j < n && i+j-2 < through
+                    dv[i,j] = _hom_differential(eachcol(bases[i,j]), eachcol(bases[i,j+1]),
+                                                dE[j], dims[i,j+1], cols)
+                else
+                    dv[i,j] = spzeros(K, 0, cols)
                 end
-            end
-        else
-            for a in 0:A, b in 0:B
-                block_sizes[a+1, b+1] = size_block(compcache, U_by_a, D_by_b, a, b)
-            end
-        end
-
-        offs_by_ta, dimsCt, _, _ = _build_total_offsets_grid(0, A, 0, B, block_sizes)
-        offset_tables = _HOM_ASSEMBLY_CACHE_OFFSETS[] ?
-            _build_block_offset_tables(compcache, U_by_a, D_by_b, A, B) : nothing
-
-        # prepare differentials d^t : C^t to C^{t+1}
-        dts = Vector{SparseMatrixCSC{K,Int}}(undef, T-1)
-        trip_ws = _HOM_ASSEMBLY_USE_TRIPLETS[] ?
-            [_hom_triplet_workspace(K) for _ in 1:max(1, Threads.nthreads())] :
-            _HomTripletWorkspace{K}[]
-
-        # fill post- and pre-composition contributions
-        if threads && Threads.nthreads() > 1
-            Threads.@threads for shard in eachindex(caches)
-                local c, idx, use_triplets, ws, M, alo, ahi, b, U, D, src0, dst0, coeff, Bmat, r0, c0, sign, Unexts
-                for t in (tmin + shard - 1):length(caches):(tmax - 1)
-                    local c = caches[shard]
-                    idx = t - tmin + 1
-                    use_triplets = _HOM_ASSEMBLY_USE_TRIPLETS[]
-                    local ws = use_triplets ? _reset!(trip_ws[shard]) : nothing
-                    M = use_triplets ? nothing : spzeros(K, dimsCt[idx+1], dimsCt[idx])
-
-                    alo = max(0, t - B)
-                    ahi = min(A, t)
-                    for a in alo:ahi
-                        b = t - a
-                        U = U_by_a[a+1]
-                        D = D_by_b[b+1]
-                        src0 = _total_offset_get(offs_by_ta, t, tmin, 0, a)
-
-                        # post: Hom(F_a,E^b) -> Hom(F_a,E^{b+1}) via rho (if b < B)
-                        if b < B
-                            dst0 = _total_offset_get(offs_by_ta, t + 1, tmin, 0, a)
-                            for (rowD1, D1j) in enumerate(D_by_b[b+2]), (colD0, D0j) in enumerate(D)
-                                coeff = dE[b+1][rowD1, colD0]
-                                if coeff != zero(K)
-                                    for (i, Uai) in enumerate(U)
-                                        Bmat = _component_inclusion_matrix_cached(c,
-                                            Uai, D0j, i, colD0,
-                                            Uai, D1j, i, rowD1, K)
-
-                                        if nnz(Bmat) > 0
-                                            r0 = dst0 + _block_offset_lookup(offset_tables, c, U_by_a, D_by_b, a, b+1, rowD1, i) + 1
-                                            c0 = src0 + _block_offset_lookup(offset_tables, c, U_by_a, D_by_b, a, b,   colD0, i) + 1
-                                            if use_triplets
-                                                _append_shifted_scaled_triplets!(ws.I, ws.J, ws.V, Bmat, r0, c0; scale=coeff)
-                                            else
-                                                _accum!(M, r0, c0, coeff * Bmat)
-                                            end
-                                        end
-                                    end
-                                end
-                            end
-                        end
-
-                        # pre: Hom(F_a,E^b) -> Hom(F_{a-1},E^b) via delta (if a < A) with sign (-1)^b
-                        if a < A
-                            sign = isodd(b) ? -one(K) : one(K)     # (-1)^b
-                            dst0 = _total_offset_get(offs_by_ta, t + 1, tmin, 0, a + 1)
-
-                            Unexts = U_by_a[a+2]  # U_{a+1}
-                            for (rowUnext, Unext) in enumerate(Unexts), (colUcur, Ucur) in enumerate(U)
-                                coeff = dF[a+1][rowUnext, colUcur]  # delta_a : U_{a+1} -> U_a
-                                if coeff != zero(K)
-                                    for (j, Dbj) in enumerate(D)
-                                        # restriction: (Ucur cap Dbj) -> (Unext cap Dbj)
-                                        Bmat = _component_inclusion_matrix_cached(c,
-                                            Ucur,  Dbj, colUcur,  j,
-                                            Unext, Dbj, rowUnext, j, K)
-
-                                        if nnz(Bmat) > 0
-                                            r0 = dst0 + _block_offset_lookup(offset_tables, c, U_by_a, D_by_b, a+1, b, j, rowUnext) + 1
-                                            c0 = src0 + _block_offset_lookup(offset_tables, c, U_by_a, D_by_b, a,   b, j, colUcur)  + 1
-                                            if use_triplets
-                                                _append_shifted_scaled_triplets!(ws.I, ws.J, ws.V, Bmat, r0, c0; scale=(sign * coeff))
-                                            else
-                                                _accum!(M, r0, c0, (sign * coeff) * Bmat)
-                                            end
-                                        end
-                                    end
-                                end
-                            end
-                        end
-                    end
-                    dts[idx] = use_triplets ? _finalize_sparse!(ws, dimsCt[idx+1], dimsCt[idx]) : M
-                end
-            end
-        else
-            ws = _HOM_ASSEMBLY_USE_TRIPLETS[] ? trip_ws[1] : nothing
-            for t in tmin:(tmax - 1)
-                idx = t - tmin + 1
-                use_triplets = _HOM_ASSEMBLY_USE_TRIPLETS[]
-                use_triplets && _reset!(ws)
-                M = use_triplets ? nothing : spzeros(K, dimsCt[idx+1], dimsCt[idx])
-                alo = max(0, t - B)
-                ahi = min(A, t)
-                for a in alo:ahi
-                    b = t - a
-                    U = U_by_a[a+1]; D = D_by_b[b+1]
-                    src0 = _total_offset_get(offs_by_ta, t, tmin, 0, a)
-
-                    # post: Hom(F_a,E^b) \to Hom(F_a,E^{b+1}) via rho (if b < B)
-                    if b < B
-                        dst0 = _total_offset_get(offs_by_ta, t + 1, tmin, 0, a)
-                        for (rowD1, D1j) in enumerate(D_by_b[b+2]), (colD0, D0j) in enumerate(D)
-                            coeff = dE[b+1][rowD1, colD0]
-                            if coeff != zero(K)
-                                for (i, Uai) in enumerate(U)
-                                    Bmat = _component_inclusion_matrix_cached(compcache,
-                                        Uai, D0j, i, colD0,
-                                        Uai, D1j, i, rowD1, K)
-
-                                    if nnz(Bmat) > 0
-                                        r0 = dst0 + _block_offset_lookup(offset_tables, compcache, U_by_a, D_by_b, a, b+1, rowD1, i) + 1
-                                        c0 = src0 + _block_offset_lookup(offset_tables, compcache, U_by_a, D_by_b, a, b,   colD0, i) + 1
-                                        if use_triplets
-                                            _append_shifted_scaled_triplets!(ws.I, ws.J, ws.V, Bmat, r0, c0; scale=coeff)
-                                        else
-                                            _accum!(M, r0, c0, coeff * Bmat)
-                                        end
-                                    end
-                                end
-                            end
-                        end
-                    end
-
-                    # pre: Hom(F_a,E^b) \to Hom(F_{a-1},E^b) via delta (if a >= 1) with sign -(-1)^a
-                    if a < A
-                        sign = isodd(b) ? -one(K) : one(K)     # (-1)^b
-                        dst0 = _total_offset_get(offs_by_ta, t + 1, tmin, 0, a + 1)
-
-                        Unexts = U_by_a[a+2]  # U_{a+1}
-                        for (rowUnext, Unext) in enumerate(Unexts), (colUcur, Ucur) in enumerate(U)
-                            coeff = dF[a+1][rowUnext, colUcur]  # delta_a : U_{a+1} -> U_a
-                            if coeff != zero(K)
-                                for (j, Dbj) in enumerate(D)
-                                    # restriction: (Ucur cap Dbj) -> (Unext cap Dbj)
-                                    Bmat = _component_inclusion_matrix_cached(compcache,
-                                        Ucur,  Dbj, colUcur,  j,
-                                        Unext, Dbj, rowUnext, j, K)
-
-                                    if nnz(Bmat) > 0
-                                        r0 = dst0 + _block_offset_lookup(offset_tables, compcache, U_by_a, D_by_b, a+1, b, j, rowUnext) + 1
-                                        c0 = src0 + _block_offset_lookup(offset_tables, compcache, U_by_a, D_by_b, a,   b, j, colUcur)  + 1
-                                        if use_triplets
-                                            _append_shifted_scaled_triplets!(ws.I, ws.J, ws.V, Bmat, r0, c0; scale=(sign * coeff))
-                                        else
-                                            _accum!(M, r0, c0, (sign * coeff) * Bmat)
-                                        end
-                                    end
-                                end
-                            end
-                        end
-                    end
-                end
-                dts[idx] = use_triplets ? _finalize_sparse!(ws, dimsCt[idx+1], dimsCt[idx]) : M
-            end
-        end
-
-        return dimsCt, dts
-    end
-
-    """
-        build_hom_bicomplex_data(F, dF, E, dE) -> (dims, dv, dh)
-
-        Return the bicomplex data used internally by `build_hom_tot_complex`.
-
-    Build the Hom bicomplex C^{a,b} = Hom(F_a, E^b) from an upset resolution (F, dF)
-    and a downset resolution (E, dE).
-
-    Conventions match `build_hom_tot_complex`:
-    - Vertical differential dv is postcomposition with dE.
-    - Horizontal differential dh is signed precomposition with dF, using the sign (-1)^b,
-    so that the total differential on Tot is dv + dh and squares to zero.
-
-    Returns:
-    - dims[a+1, b+1] = dim Hom(F_a, E^b)
-    - dv[a+1, b+1] : C^{a,b} -> C^{a,b+1}
-    - dh[a+1, b+1] : C^{a,b} -> C^{a+1,b}
-    """
-    function build_hom_bicomplex_data(F::AbstractVector{<:UpsetPresentation{K}},
-                                    dF::Vector{SparseMatrixCSC{K,Int}},
-                                    E::AbstractVector{<:DownsetCopresentation{K}},
-                                    dE::Vector{SparseMatrixCSC{K,Int}};
-                                    threads::Bool=false,
-                                    cache::Union{Nothing,ResolutionCache}=nothing) where {K}
-        cache_key = cache === nothing ? nothing : _hom_bicomplex_cache_key(F, E)
-        if cache_key !== nothing
-            cached = _cache_hom_bicomplex_get(cache, cache_key)
-            cached === nothing || return cached
-        end
-        A = length(F) - 1
-        B = length(E) - 1
-        if length(dF) != A || length(dE) != B
-            error("build_hom_bicomplex_data: inconsistent differential lengths.")
-        end
-
-        P = F[1].P
-        compcache = CompCache{K}(P)
-        caches = threads && Threads.nthreads() > 1 ?
-            [CompCache{K}(P) for _ in 1:max(1, Threads.nthreads())] :
-            Vector{CompCache{K}}()
-        U_by_a = [f.U0 for f in F]
-        D_by_b = [e.D0 for e in E]
-
-        # Work chunks own their mutable caches/scratch across each parallel
-        # phase; task migration cannot make two chunks share a workspace.
-        # Block dimensions.
-        dims = zeros(Int, A+1, B+1)
-        if threads && Threads.nthreads() > 1
-            Threads.@threads for shard in eachindex(caches)
-                local a, b, c
-                for idx in shard:length(caches):((A + 1) * (B + 1))
-                    a = (idx - 1) % (A + 1)
-                    b = Int(div(idx - 1, (A + 1)))
-                    local c = caches[shard]
-                    dims[a+1, b+1] = size_block(c, U_by_a, D_by_b, a, b)
-                end
-            end
-        else
-            for a in 0:A, b in 0:B
-                dims[a+1, b+1] = size_block(compcache, U_by_a, D_by_b, a, b)
-            end
-        end
-
-        offset_tables = _HOM_ASSEMBLY_CACHE_OFFSETS[] ?
-            _build_block_offset_tables(compcache, U_by_a, D_by_b, A, B) : nothing
-
-        dv = Array{SparseMatrixCSC{K,Int},2}(undef, A+1, B+1)
-        dh = Array{SparseMatrixCSC{K,Int},2}(undef, A+1, B+1)
-        empty_cache = Dict{Tuple{Int,Int},SparseMatrixCSC{K,Int}}()
-        for a in 0:A, b in 0:B
-            srcdim = dims[a+1, b+1]
-            dv[a+1, b+1] = _empty_sparse_matrix!(empty_cache, (b < B) ? dims[a+1, b+2] : 0, srcdim)
-            dh[a+1, b+1] = _empty_sparse_matrix!(empty_cache, (a < A) ? dims[a+2, b+1] : 0, srcdim)
-        end
-
-        trip_ws = _HOM_ASSEMBLY_USE_TRIPLETS[] ?
-            [_hom_triplet_workspace(K) for _ in 1:max(1, Threads.nthreads())] :
-            _HomTripletWorkspace{K}[]
-
-        # Vertical differential: postcomposition with dE[b+1] : E^b -> E^{b+1}.
-        if threads && Threads.nthreads() > 1
-            Threads.@threads for shard in eachindex(caches)
-                local a, b, c, U, D0, D1, use_triplets, ws, M, coeff, Bmat, r0, c0
-                for idx in shard:length(caches):((A + 1) * B)
-                    a = (idx - 1) % (A + 1)
-                    b = Int(div(idx - 1, (A + 1)))
-                    local c = caches[shard]
-                    U = U_by_a[a+1]
-                    D0 = D_by_b[b+1]
-                    D1 = D_by_b[b+2]
-                    use_triplets = _HOM_ASSEMBLY_USE_TRIPLETS[]
-                    local ws = use_triplets ? _reset!(trip_ws[shard]) : nothing
-                    M = use_triplets ? nothing : spzeros(K, dims[a+1, b+2], dims[a+1, b+1])
-                    for rowD1 in 1:length(D1), colD0 in 1:length(D0)
-                        coeff = dE[b+1][rowD1, colD0]
-                        if iszero(coeff)
-                            continue
-                        end
-                        for i in 1:length(U)
-                            Bmat = _component_inclusion_matrix_cached(
-                                c,
-                                U[i], D0[colD0], i, colD0,
-                                U[i], D1[rowD1], i, rowD1,
-                                K
-                            )
-                            r0 = _block_offset_lookup(offset_tables, c, U_by_a, D_by_b, a, b+1, rowD1, i) + 1
-                            c0 = _block_offset_lookup(offset_tables, c, U_by_a, D_by_b, a, b,   colD0, i) + 1
-                            if use_triplets
-                                _append_shifted_scaled_triplets!(ws.I, ws.J, ws.V, Bmat, r0, c0; scale=coeff)
-                            else
-                                _accum!(M, r0, c0, coeff * Bmat)
-                            end
-                        end
-                    end
-                    dv[a+1, b+1] = use_triplets ? _finalize_sparse!(ws, dims[a+1, b+2], dims[a+1, b+1]) : M
-                end
-            end
-        else
-            ws = _HOM_ASSEMBLY_USE_TRIPLETS[] ? trip_ws[1] : nothing
-            for a in 0:A
-                U = U_by_a[a+1]
-                for b in 0:(B-1)
-                    D0 = D_by_b[b+1]
-                    D1 = D_by_b[b+2]
-                    use_triplets = _HOM_ASSEMBLY_USE_TRIPLETS[]
-                    use_triplets && _reset!(ws)
-                    M = use_triplets ? nothing : spzeros(K, dims[a+1, b+2], dims[a+1, b+1])
-                    for rowD1 in 1:length(D1), colD0 in 1:length(D0)
-                        coeff = dE[b+1][rowD1, colD0]
-                        if iszero(coeff)
-                            continue
-                        end
-                        for i in 1:length(U)
-                            Bmat = _component_inclusion_matrix_cached(
-                                compcache,
-                                U[i], D0[colD0], i, colD0,
-                                U[i], D1[rowD1], i, rowD1,
-                                K
-                            )
-                            r0 = _block_offset_lookup(offset_tables, compcache, U_by_a, D_by_b, a, b+1, rowD1, i) + 1
-                            c0 = _block_offset_lookup(offset_tables, compcache, U_by_a, D_by_b, a, b,   colD0, i) + 1
-                            if use_triplets
-                                _append_shifted_scaled_triplets!(ws.I, ws.J, ws.V, Bmat, r0, c0; scale=coeff)
-                            else
-                                _accum!(M, r0, c0, coeff * Bmat)
-                            end
-                        end
-                    end
-                    dv[a+1, b+1] = use_triplets ? _finalize_sparse!(ws, dims[a+1, b+2], dims[a+1, b+1]) : M
+                if i < m && i+j-2 < through
+                    sign = isodd(j-1) ? -one(K) : one(K)
+                    dh[i,j] = _hom_differential(eachrow(bases[i,j]), eachrow(bases[i+1,j]),
+                                                dF[i], dims[i+1,j], cols, sign)
+                else
+                    dh[i,j] = spzeros(K, 0, cols)
                 end
             end
         end
+        return DoubleComplex{K}(0, m-1, 0, n-1, dims, dv, dh)
+    end
 
-        # Horizontal differential: signed precomposition with dF[a+1] : F_{a+1} -> F_a.
-        if threads && Threads.nthreads() > 1
-            Threads.@threads for shard in eachindex(caches)
-                local a, b, c, sign, D0, Ucur, Unext, use_triplets, ws, M, coeff, Bmat, r0, c0
-                for idx in shard:length(caches):((A) * (B + 1))
-                    a = (idx - 1) % A
-                    b = Int(div(idx - 1, A))
-                    local c = caches[shard]
-                    sign = isodd(b) ? -one(K) : one(K)
-                    D0 = D_by_b[b+1]
-                    Ucur = U_by_a[a+1]
-                    Unext = U_by_a[a+2]
-                    use_triplets = _HOM_ASSEMBLY_USE_TRIPLETS[]
-                    local ws = use_triplets ? _reset!(trip_ws[shard]) : nothing
-                    M = use_triplets ? nothing : spzeros(K, dims[a+2, b+1], dims[a+1, b+1])
-                    for rowUnext in 1:length(Unext), colUcur in 1:length(Ucur)
-                        coeff = dF[a+1][rowUnext, colUcur]
-                        if iszero(coeff)
-                            continue
-                        end
-                        for j in 1:length(D0)
-                            Bmat = _component_inclusion_matrix_cached(
-                                c,
-                                Ucur[colUcur], D0[j], colUcur, j,
-                                Unext[rowUnext], D0[j], rowUnext, j,
-                                K
-                            )
-                            r0 = _block_offset_lookup(offset_tables, c, U_by_a, D_by_b, a+1, b, j, rowUnext) + 1
-                            c0 = _block_offset_lookup(offset_tables, c, U_by_a, D_by_b, a,   b, j, colUcur) + 1
-                            if use_triplets
-                                _append_shifted_scaled_triplets!(ws.I, ws.J, ws.V, Bmat, r0, c0; scale=(sign * coeff))
-                            else
-                                _accum!(M, r0, c0, (sign * coeff) * Bmat)
-                            end
-                        end
-                    end
-                    dh[a+1, b+1] = use_triplets ? _finalize_sparse!(ws, dims[a+2, b+1], dims[a+1, b+1]) : M
-                end
-            end
-        else
-            ws = _HOM_ASSEMBLY_USE_TRIPLETS[] ? trip_ws[1] : nothing
-            for b in 0:B
-                sign = isodd(b) ? -one(K) : one(K)
-                D0 = D_by_b[b+1]
-                for a in 0:(A-1)
-                    Ucur = U_by_a[a+1]
-                    Unext = U_by_a[a+2]
-                    use_triplets = _HOM_ASSEMBLY_USE_TRIPLETS[]
-                    use_triplets && _reset!(ws)
-                    M = use_triplets ? nothing : spzeros(K, dims[a+2, b+1], dims[a+1, b+1])
-                    for rowUnext in 1:length(Unext), colUcur in 1:length(Ucur)
-                        coeff = dF[a+1][rowUnext, colUcur]
-                        if iszero(coeff)
-                            continue
-                        end
-                        for j in 1:length(D0)
-                            Bmat = _component_inclusion_matrix_cached(
-                                compcache,
-                                Ucur[colUcur], D0[j], colUcur, j,
-                                Unext[rowUnext], D0[j], rowUnext, j,
-                                K
-                            )
-                            r0 = _block_offset_lookup(offset_tables, compcache, U_by_a, D_by_b, a+1, b, j, rowUnext) + 1
-                            c0 = _block_offset_lookup(offset_tables, compcache, U_by_a, D_by_b, a,   b, j, colUcur) + 1
-                            if use_triplets
-                                _append_shifted_scaled_triplets!(ws.I, ws.J, ws.V, Bmat, r0, c0; scale=(sign * coeff))
-                            else
-                                _accum!(M, r0, c0, (sign * coeff) * Bmat)
-                            end
-                        end
-                    end
-                    dh[a+1, b+1] = use_triplets ? _finalize_sparse!(ws, dims[a+2, b+1], dims[a+1, b+1]) : M
-                end
-            end
+    function _hom_bicomplex(F::AbstractVector{<:UpsetPresentation{K}}, dF::Vector{SparseMatrixCSC{K,Int}},
+                            E::AbstractVector{<:DownsetCopresentation{K}}, dE::Vector{SparseMatrixCSC{K,Int}};
+                            threads::Bool, cache::Union{Nothing,ResolutionCache}=nothing,
+                            through::Int=length(F)+length(E)-2) where {K}
+        (isempty(F) || isempty(E)) && throw(ArgumentError("Both resolutions need a degree zero term."))
+        P = first(F).P
+        _check_indicator_maps(F, dF, f -> f.U0, P)
+        _check_indicator_maps(E, dE, e -> e.D0, P)
+        cache === nothing && return _assemble_hom_bicomplex(K, F, dF, E, dE, through, threads)
+        key = _hom_bicomplex_cache_key(K, F, dF, E, dE, through)
+        hit = lock(cache.lock) do
+            get(cache.hom_bicomplex, key, nothing)
         end
+        hit === nothing || return hit.value
+        dc = _assemble_hom_bicomplex(K, F, dF, E, dE, through, threads)
+        return lock(cache.lock) do
+            get!(cache.hom_bicomplex, key, HomBicomplexPayload(dc)).value
+        end
+    end
 
-        data = (dims, dv, dh)
-        return cache_key === nothing ? data : _cache_hom_bicomplex_store!(cache, cache_key, data)
+    """
+        build_hom_bicomplex_data(F, dF, E, dE; threads=false, cache=nothing)
+
+    Return the dimensions and the vertical and horizontal differentials of
+    `Hom(F_a, E^b)`. Postcomposition with `dE` acts vertically. Precomposition
+    with `dF` carries the sign `(-1)^b`, so the total differential is their sum.
+
+    The cache distinguishes changes to either differential and to the ordered
+    indicator supports. Treat cached results as read-only.
+    """
+    function build_hom_bicomplex_data(F, dF, E, dE; threads::Bool=false, cache=nothing)
+        dc = _hom_bicomplex(F, dF, E, dE; threads, cache)
+        return dc.dims, dc.dv, dc.dh
+    end
+
+    function _hom_total(F, dF, E, dE, through; threads)
+        dc = _hom_bicomplex(F, dF, E, dE; threads, through)
+        return first(_total_complex_with_blocks(dc; tmax=through))
+    end
+
+    """
+        build_hom_tot_complex(F, dF, E, dE; threads=false) -> (dims, differentials)
+
+    Totalize the entire supplied Hom bicomplex. Within each total degree the
+    summands occur in increasing order of the upset resolution degree.
+    """
+    function build_hom_tot_complex(F, dF, E, dE; threads::Bool=false)
+        total = _hom_total(F, dF, E, dE, length(F)+length(E)-2; threads)
+        return total.dims, total.d
     end
 
     # Terminal exactness for genuine indicator resolutions. Raw one-term
@@ -890,32 +271,21 @@ module HomExtEngine
 
     function _ext_dims_on_certified_range(F, dF, E, dE, tmax::Int; threads::Bool=false)
         tmax < 0 && return Dict{Int,Int}()
-        dimsCt, dts = build_hom_tot_complex(F, dF, E, dE; threads=threads)
-        # Include the outgoing differential at the last *reported* degree.
-        ranks = zeros(Int, min(length(dts), tmax + 1))
-        if threads && Threads.nthreads() > 1
-            Threads.@threads for i in eachindex(ranks)
-                ranks[i] = FieldLinAlg.rank(dts[i])
-            end
-        else
-            for i in eachindex(ranks)
-                ranks[i] = FieldLinAlg.rank(dts[i])
-            end
-        end
-        return Dict(t => dimsCt[t + 1] - (t < length(ranks) ? ranks[t + 1] : 0) -
-                    (t > 0 ? ranks[t] : 0) for t in 0:tmax)
+        # The last reported group still needs its outgoing differential.
+        through = min(tmax + 1, length(F) + length(E) - 2)
+        total = _hom_total(F, dF, E, dE, through; threads)
+        dims = _cohomology_dims(total, threads)
+        return Dict(t => dims[t+1] for t in 0:tmax)
     end
 
     """
         pi0_count(P, U, D) -> Int
 
-    Return the number of connected components of `U cap D` in the undirected Hasse (cover) graph
-    of the finite poset `P`.
+    Count connected components of the intersection in the undirected Hasse graph.
     """
     function pi0_count(P::AbstractPoset, U::Upset, D::Downset)
-        C = CompCache{Int}(P)
-        _, ncomp = _components_cached!(C, U, 0, D, 0)
-        return ncomp
+        _, reps = _component_labels(_cover_undirected_adjacency(P), U.mask .& D.mask)
+        return length(reps)
     end
 
 end # module HomExtEngine

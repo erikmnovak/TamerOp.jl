@@ -688,14 +688,14 @@ end
             yield()
             actual = DF.multiply(A, p, x, q, y)
             expected = p + q == 0 ? (a * b) .* u : p + q == 1 ? K[a * b] : K[]
-            table = DF.Algebras._ensure_mult_cache!(A, p, q)
+            table = DF.multiplication_matrix(A, p, q)
             valid = DF.check_ext_algebra(A).valid
             count = DF.algebra_summary(A).cached_products
             (p, q, actual, expected, table, valid, count)
         end for j in 1:12]
         for (p, q, actual, expected, table, valid, count) in fetch.(ext_tasks)
             @test actual == expected
-            @test table === DF.Algebras._ensure_mult_cache!(A, p, q)
+            @test table === DF.multiplication_matrix(A, p, q)
             @test valid
             @test 1 <= count <= 4
         end
@@ -731,7 +731,7 @@ end
         for (actual, expected) in fetch.(matrix_tasks)
             @test actual == expected
         end
-        @test DF.algebra_summary(B).cached_products == 1
+        @test DF.algebra_summary(B).cached_products == 0
 
         # Resolving S2 on the opposite chain against S1+S2 gives C0=C1=K,
         # C2=0 and zero differential. Supply K[epsilon]/(epsilon^2), deg(epsilon)=1.
@@ -873,6 +873,11 @@ end
         @test DF.element_coordinates(one(A)) == unit_coords
         @test DF.element_coordinates(DF.unit(A)) == unit_coords
         for (p, q) in ((0, 0), (0, 1), (1, 0), (1, 1))
+            x, y = DF.element(A, p, K[1]), DF.element(A, q, K[1])
+            @test DF.element_coordinates(DF.multiply(A, x, y)) == (p + q < 2 ? K[1] : K[])
+        end
+        @test DF.algebra_summary(A).cached_homology_products == 0
+        for (p, q) in ((0, 0), (0, 1), (1, 0), (1, 1))
             expected = p + q < 2 ? ones(K, 1, 1) : zeros(K, 0, 1)
             @test DF.multiplication_matrix(A, p, q) == expected
         end
@@ -966,6 +971,11 @@ end
         @test cycle_bad_map * kron(u, z) == h
         cycle_bad = DF.TorAlgebra(T; mu_chain=Dict((0, 1) => cycle_bad_map))
         @test_throws ArgumentError DF.multiplication_matrix(cycle_bad, 0, 1)
+        # Even 0 * 0 must reject a map that does not descend on other inputs.
+        for (bad, q) in ((bad_diagonal, 0), (bad_generated, 0), (right_bad, 0), (cycle_bad, 1))
+            @test_throws ArgumentError DF.multiply(bad, DF.element(bad, 0, K[0]), DF.element(bad, q, K[0]))
+            @test DF.algebra_summary(bad).cached_homology_products == 0
+        end
 
         # Requesting only H0 still requires the incoming C1 boundary. This is
         # the originally reported counterexample with its guard degree intact.
@@ -1015,7 +1025,9 @@ end
             @test DF.element_coordinates(DF.multiply(A, one(A), x)) == DF.element_coordinates(x)
             @test DF.element_coordinates(DF.multiply(A, x, one(A))) == DF.element_coordinates(x)
             F = argument == :first ? DF.tor_map_first(T, T, g; s=0) : DF.tor_map_second(T, T, g; s=0)
+            @test DF.algebra_summary(A).cached_homology_products == 0
             M = DF.multiplication_matrix(A, 0, 0)
+            @test DF.element_coordinates(DF.multiply(A, x, y)) == DF.coordinates(T, 0, vec(X*Y))
             @test F*M == M*kron(F, F)
             @test F*e == e
             @test F*DF.element_coordinates(x) == DF.coordinates(T, 0, vec(G*X*Ginv))
@@ -1561,6 +1573,16 @@ end
         action2 = [DF.ext_action_on_tor(A, T, x; s=2) for x in xs]
         @test count(F -> !iszero(F), action1) == 2
         @test count(F -> !iszero(F), action2) == 2
+        opts = OPT.DerivedFunctorOptions(model=:second, maxdeg=2)
+        for (j, x) in enumerate(xs)
+            expected = [zeros(K, 0, 1), action1[j], action2[j]]
+            @test DF.ext_action_on_tor(A, T, x; opts) == expected
+            @test DF.ext_action_on_tor(A, T, x, opts) == expected
+            @test DF.ext_action_on_tor(A, T, x; opts=OPT.DerivedFunctorOptions(maxdeg=0)) == expected[1:1]
+        end
+        @test_throws ArgumentError DF.ext_action_on_tor(A, T, one(A); s=1, opts)
+        @test_throws ArgumentError DF.ext_action_on_tor(A, T, one(A);
+            opts=OPT.DerivedFunctorOptions(maxdeg=1, model=:first))
         nonzero_products = 0
         for (i, x) in enumerate(xs), (j, y) in enumerate(xs)
             xy = x * y
@@ -1608,6 +1630,8 @@ end
         @test_throws ArgumentError DF.ext_action_on_tor(A, T, one(A), TO.DerivedFunctorOptions(maxdeg=-1))
         @test_throws ArgumentError DF.ext_action_on_tor(A, T, one(A), TO.DerivedFunctorOptions(maxdeg=3))
         batched_unit = DF.ext_action_on_tor(A, T, one(A), TO.DerivedFunctorOptions(maxdeg=2))
+        @test DF.ext_action_on_tor(A, T, one(A); opts) == batched_unit
+        @test_throws ArgumentError DF.ext_action_on_tor(A, T, one(A); opts=OPT.DerivedFunctorOptions(maxdeg=3))
         @test all(batched_unit[s+1] == CM.eye(field, DF.dim(T, s)) for s in 0:2)
         invalid_degree = DF.ExtElement{K}(A, -1, K[])
         @test_throws ArgumentError DF.ext_action_on_tor(A, T, invalid_degree; s=0)

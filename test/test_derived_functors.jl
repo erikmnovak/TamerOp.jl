@@ -2417,7 +2417,7 @@ end
 
         # Via the chain 1 -> 2 -> 4
         E24 = DF.Ext(S2, S4, TO.DerivedFunctorOptions(maxdeg=1))
-        E12 = DF.Ext(S1, S2, TO.DerivedFunctorOptions(maxdeg=2))  # needs tmax >= 2 because p+q = 2
+        E12 = DF.Ext(S1, S2, TO.DerivedFunctorOptions(maxdeg=2))
         @test DF.dim(E24, 1) == 1
         @test DF.dim(E12, 1) == 1
 
@@ -2436,6 +2436,21 @@ end
         # square: the two oriented length-two extension products sum to zero.
         # In odd characteristic this distinguishes the relation from equality.
         @test coords_2 == -coords_3
+
+        # The class only needs degree one. The lift uses P_2, while
+        # certification of the product uses P_3 in the target resolution.
+        short = DF.Ext(E14.res, S2; maxdeg=1)
+        minimal = DF.Ext(S1, S2, TO.DerivedFunctorOptions(maxdeg=1))
+        for right in (short, minimal)
+            @test last(DF.yoneda_product(E24, 1, beta, right, 1, alpha; ELN=E14)) == coords_2
+            @test last(DF.yoneda_product(E24, 1, hcat(beta), right, 1, hcat(alpha); ELN=E14)) ==
+                  reshape(coords_2, 1, 1, 1)
+        end
+        @test last(DF.yoneda_product(E24, 1, beta, short, 1, alpha)) == coords_2
+        @test_throws ErrorException DF.yoneda_product(E24, 1, beta, minimal, 1, alpha)
+        @test_throws ErrorException DF.yoneda_product(E24, 1, beta, short, 1, alpha;
+            ELN=DF.Ext(E14.res, S4; maxdeg=1))
+        @test_throws ErrorException DF.yoneda_product(E24, 1, beta, short, typemax(Int), alpha; ELN=E14)
     end
 end
 
@@ -2497,7 +2512,7 @@ end
         #   {} -> {1} -> {1,2} -> {1,2,3}
         E23 = DF.Ext(S12, S123, TO.DerivedFunctorOptions(maxdeg=3))
         E12 = DF.Ext(S1,  S12, TO.DerivedFunctorOptions(maxdeg=3))
-        E01 = DF.Ext(S0,  S1,   TO.DerivedFunctorOptions(maxdeg=3))
+        E01 = DF.Ext(E03.res, S1; maxdeg=1)
 
         @test DF.dim(E23, 1) == 1
         @test DF.dim(E12, 1) == 1
@@ -2512,6 +2527,15 @@ end
         # Left bracketing: (e23 * e12) * e01
         _, x = TO.DerivedFunctors.yoneda_product(E23, 1, [c(1)], E12, 1, [c(1)]; ELN=E13)  # x in Ext^2(S1,S123)
         _, left = TO.DerivedFunctors.yoneda_product(E13, 2, x, E01, 1, [c(1)]; ELN=E03)
+
+        # A degree-one class suffices, but the length-two lift needs a
+        # valid third differential even when the target is supplied.
+        short = DF.Ext(S0, S1, TO.DerivedFunctorOptions(maxdeg=1))
+        @test_throws ArgumentError DF.yoneda_product(E13, 2, x, short, 1, [c(1)]; ELN=E03)
+        bad = deepcopy(E03.res)
+        bad.d_mat[3] = spzeros(K, 0, 0)
+        malformed = DF.Ext(bad, S1; maxdeg=1)
+        @test_throws ArgumentError DF.yoneda_product(E13, 2, x, malformed, 1, [c(1)]; ELN=E03)
 
         # Right bracketing: e23 * (e12 * e01)
         _, y = TO.DerivedFunctors.yoneda_product(E12, 1, [c(1)], E01, 1, [c(1)]; ELN=E02)  # y in Ext^2(S0,S12)
@@ -2547,6 +2571,42 @@ end
         @test !(xy == yx)
         @test DF.multiply(A, 0, x, 0, x) == zeros(K, 4)
         @test one(A).coords == encode(CM.eye(field, 2))
+        @test DF.element_coordinates(DF.element(A, 0, x) * DF.element(A, 0, y)) == xy
+        @test isempty(DF.cached_product_degrees(A))
+        table = DF.multiplication_matrix(A, 0, 0)
+        @test table * kron(x, y) == xy
+        @test table * kron(y, x) == yx
+        @test DF.multiply(A, 0, x, 0, y) == xy
+        @test DF.multiplication_matrix(A, 0, 0) === table
+    end
+end
+
+@testset "Ext product tables are requested explicitly" begin
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        P = chain_poset(1)
+        stalk(n) = MD.PModule{K}(P, [n], Dict{Tuple{Int,Int},Matrix{K}}())
+        M = stalk(3)
+        A = DF.ExtAlgebra(M)
+        T = DF.Tor(stalk(1), M, OPT.DerivedFunctorOptions(model=:second); res=A.E.res)
+        u = one(A)
+        # End(K^3) has nine coordinates. A single product should not
+        # require all 729 structure constants, even with repeated calls.
+        @test DF.dim(A, 0) == 9
+        @test (u * u).coords == u.coords
+        @test DF.multiply(A, 0, view(u.coords, :), 0, u.coords) == u.coords
+        @test DF.multiply(A, 1, K[], 0, u.coords) == K[]
+        @test_throws ErrorException DF.multiply(A, 1, K[1], 0, u.coords)
+        @test_throws ArgumentError DF.multiply(A, typemax(Int), K[], 1, K[])
+        @test_throws ArgumentError DF.multiplication_matrix(A, 1, typemax(Int))
+        @test DF.ext_action_on_tor(A, T, u) == [CM.eye(field, DF.dim(T, s)) for s in DF.degree_range(T)]
+        @test isempty(DF.cached_product_degrees(A))
+
+        @test DF.precompute!(A) === A
+        @test DF.cached_product_degrees(A) == [(p,q) for p in 0:3 for q in 0:(3-p)]
+        @test size(DF.multiplication_matrix(A, 0, 0)) == (9, 81)
+        @test size(DF.multiplication_matrix(A, 1, 0)) == (0, 0)
+        @test (u * u).coords == u.coords
     end
 end
 
@@ -2594,18 +2654,15 @@ end
             # This is the classical unshifted comparison convention, dF=Fd.
             # No Koszul sign is inserted in this Yoneda composition model.
             @test EMN.res.d_mat[1] * lift[2] == lift[1] * ELM.res.d_mat[2]
-            product = DF.Algebras._compose_into_module_cocycle(
-                EMN, 1, ELM, 1, lift[2], b, ELN)
+            product = DF.Algebras._yoneda_cocycle(EMN, 1, b, ELM, 1, a, ELN, nothing)
             @test DF.coordinates(ELN, 2, product) == expected
             # A pure boundary in either factor must induce the zero class.
-            boundary_product = DF.Algebras._compose_into_module_cocycle(
-                EMN, 1, ELM, 1, lift[2], bb[:, 1], ELN)
+            boundary_product = DF.Algebras._yoneda_cocycle(
+                EMN, 1, bb[:, 1], ELM, 1, a, ELN, nothing)
             @test DF.coordinates(ELN, 2, boundary_product) == zeros(K, 1)
         end
-        boundary_lift = DF.Functoriality._lift_cocycle_to_chainmap_coeff(
-            ELM.res, EMN.res, ELM, 1, ba[:, 1]; upto=1)
-        boundary_product = DF.Algebras._compose_into_module_cocycle(
-            EMN, 1, ELM, 1, boundary_lift[2], beta, ELN)
+        boundary_product = DF.Algebras._yoneda_cocycle(
+            EMN, 1, beta, ELM, 1, ba[:, 1], ELN, nothing)
         @test DF.coordinates(ELN, 2, boundary_product) == zeros(K, 1)
 
         # Naturality under actual inclusions/projections, not just identity or
@@ -3195,19 +3252,19 @@ end
             @test (x * oneA).coords == x.coords
         end
 
-        # Cache behavior: after one multiplication in (p,q), the multiplication matrix should exist,
-        # and repeated multiplication should not grow the cache.
+        # Only a table request should populate the cache.
         if E.tmax >= 2 && DF.dim(A, 1) > 0
             d1 = DF.dim(A, 1)
             x = DF.element(A, 1, [c(i) for i in 1:d1])
             y = DF.element(A, 1, [c(d1 - i + 1) for i in 1:d1])
 
             prod1 = x * y
-            @test haskey(A.mult_cache, (1, 1))
-            nkeys = length(A.mult_cache)
-
+            @test isempty(DF.cached_product_degrees(A))
+            table = DF.multiplication_matrix(A, 1, 1)
+            @test DF.cached_product_degrees(A) == [(1, 1)]
             prod2 = x * y
-            @test length(A.mult_cache) == nkeys
+            @test DF.multiplication_matrix(A, 1, 1) === table
+            @test table * kron(x.coords, y.coords) == prod1.coords
 
             # Cached multiplication must match a direct call to the mathematical core (Yoneda product)
             # in the same Ext space and bases.
@@ -3917,6 +3974,8 @@ end
         @test MD.check_morphism(hom_basis[1]).valid
         ext_class = DF.element(ext_algebra, 0, ones(K, 1))
         @test DF.element_coordinates(ext_class * ext_class) == ones(K, 1)
+        @test isempty(DF.cached_product_degrees(ext_algebra))
+        @test DF.multiplication_matrix(ext_algebra, 0, 0) == ones(K, 1, 1)
         @test DF.cached_product_degrees(ext_algebra) == [(0, 0)]
         @test DF.multiplication_matrix(tor_algebra, 0, 0) == ones(K, 1, 1)
         @test calls[] == 1
@@ -4266,6 +4325,12 @@ end
                 @test cocycles[:,j,i] == z
                 @test DF.coordinates(E,p+q,cocycles[:,j,i]) == scalar
                 @test DF.multiply(alg,p,B[:,j],q,A[:,i]) == scalar
+            end
+            @test !((p,q) in DF.cached_product_degrees(alg))
+            mu = DF.multiplication_matrix(alg,p,q)
+            for i in axes(A,2), j in axes(B,2)
+                @test mu * kron(B[:,j],A[:,i]) == table[:,j,i]
+                @test DF.multiply(alg,p,B[:,j],q,A[:,i]) == table[:,j,i]
             end
             _, emptytable = DF.yoneda_product(E,p,zeros(K,dp,0),E,q,A;ELN=E)
             @test size(emptytable) == (DF.dim(E,p+q),0,dq+1)

@@ -1252,7 +1252,7 @@ end
     @test idx !== nothing
     dplan = plan_cached.degrees[idx]
     upto_cached = maximum(dplan.adeg; init=0)
-    coeffs_cached = TO.ModuleComplexes._lift_projective_chainmap_coeff_cached(
+    coeffs_cached = TO.ModuleComplexes._projective_lift(
         f2, HT.T.resR, HT.T.resR; upto=upto_cached, cache=hcache
     )
     block1 = DF.ExtTorSpaces._tensor_on_projectives(
@@ -1274,8 +1274,12 @@ end
         cache=hcache,
     )
     @test block1 === block2
+    DF.clear_hom_system_cache!(hcache)
+    @test isempty(hcache.derived)
+    @test TO.derived_tensor_map_first(f2, HT.T, HT.T; cache=hcache) !== F2map_cached1
+    @test TO.derived_tensor_map_second(gC2, HT.T, HT.T; cache=hcache) !== G2map_cached1
 
-    coeffs_scalar = TO.ModuleComplexes._lift_projective_chainmap_coeff_uncached(
+    coeffs_scalar = TO.ModuleComplexes._projective_lift(
         f2, HT.T.resR, HT.T.resR; upto=upto_cached
     )
     for a in 0:upto_cached

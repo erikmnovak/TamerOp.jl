@@ -82,7 +82,11 @@ end
 # Hom(M, I_u) = M(u)*. For I_u -> I_v with v <= u the same
 # coefficient now acts by M(v <= u)^T, from the u block to the v block.
 function _hom_on_injectives(M, dom, cod, source, target, C)
-    return copy(transpose(_hom_on_projectives(M, dom, cod, source, target, C)))
+    return _dual_stalk_matrix(M, _hom_blocks(dom, cod, C), source, target)
+end
+
+function _dual_stalk_matrix(M, blocks, source, target)
+    return copy(transpose(_projective_matrix(M, blocks, target, source)))
 end
 
 function _tensor_on_projectives(R::PModule{K}, dom, cod, source, target, C::AbstractMatrix{K};
@@ -131,31 +135,50 @@ function _map_on_summands(f::PMorphism{K}, gens, source, target; scale::K=one(K)
     return sparse(I, J, V, target[end], source[end])
 end
 
-# Tensor a right projective resolution with consecutive terms of a left
-# cochain complex. Row ia is homological degree a = na - ia. Each differential
-# is prepared once, then evaluated on all terms in cochain degree order.
-function _tensor_differentials!(dv, dh, res::ProjectiveResolution{K}, terms, diffs;
-                                threads::Bool) where {K}
-    na, nb = length(res.gens), length(terms)
-    offsets = [_block_offsets_for_gens(M, res.gens[a+1]) for a in na-1:-1:0, M in terms]
-    _foreach_workchunk(na; threads) do indices, _
-        for ia in indices
-            a = na - ia
-            gens = res.gens[a+1]
-            # With horizontal d_R tensor id, the vertical differential
-            # must be (-1)^a id tensor d_L for the squares to anticommute.
-            sign = isodd(a) ? -one(K) : one(K)
-            for ib in 1:nb-1
-                dv[ia, ib] = _map_on_summands(diffs[ib], gens,
-                    offsets[ia, ib], offsets[ia, ib+1]; scale=sign)
+# Resolution degree q indexes the first axis here. The caller chooses its
+# order: q increases for Hom and decreases for tensor. Precomposition on
+# the complex reverses its terms and takes the transpose on each stalk.
+_resolution_block(::ProjectiveResolution, M, blocks, source, target) =
+    _projective_matrix(M, blocks, source, target)
+_resolution_block(::InjectiveResolution, M, blocks, source, target) =
+    _dual_stalk_matrix(M, blocks, source, target)
+
+_complex_block(::ProjectiveResolution, f::PMorphism{K}, gens, source, target; scale=one(K)) where {K} =
+    _map_on_summands(f, gens, source, target; scale)
+_complex_block(::InjectiveResolution, f::PMorphism{K}, gens, source, target; scale=one(K)) where {K} =
+    _precompose_injective(f, gens, target, source; scale)
+
+function _precompose_injective(f::PMorphism{K}, gens, dom, cod; scale=one(K)) where {K}
+    return copy(transpose(_map_on_summands(f, gens, dom, cod; scale)))
+end
+
+# Prepare each resolution map once, then evaluate it on every complex term.
+# The sign belongs to the complex differential in all three constructions.
+function _resolution_grid!(prepare, dres, dterms, res, degrees, terms::AbstractVector{<:PModule{K}},
+                           diffs; threads::Bool) where {K}
+    offsets = [_block_offsets_for_gens(M, res.gens[q+1]) for q in degrees, M in terms]
+    _foreach_workchunk(length(degrees); threads) do indices, _
+        for i in indices
+            q = degrees[i]
+            sign = isodd(q) ? -one(K) : one(K)
+            for j in eachindex(diffs)
+                dterms[i,j] = _complex_block(res, diffs[j], res.gens[q+1],
+                    offsets[i,j], offsets[i,j+1]; scale=sign)
             end
-            a == 0 && continue
-            blocks = _tensor_blocks(gens, res.gens[a], res.d_mat[a])
-            for ib in 1:nb
-                dh[ia, ib] = _projective_matrix(terms[ib], blocks,
-                    offsets[ia, ib], offsets[ia+1, ib])
+            i == length(degrees) && continue
+            blocks = prepare(q)
+            for j in eachindex(terms)
+                dres[i,j] = _resolution_block(res, terms[j], blocks, offsets[i,j], offsets[i+1,j])
             end
         end
+    end
+    return offsets
+end
+
+function _tensor_differentials!(dv, dh, res::ProjectiveResolution, terms, diffs; threads::Bool)
+    degrees = length(res.gens)-1:-1:0
+    offsets = _resolution_grid!(dh, dv, res, degrees, terms, diffs; threads) do q
+        _tensor_blocks(res.gens[q+1], res.gens[q], res.d_mat[q])
     end
     return last.(offsets)
 end

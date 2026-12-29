@@ -2257,37 +2257,34 @@ end
 # Complex-level homological algebra
 # -----------------------------------------------------------------------------
 
-"""
-    rhom(C, N; kwargs...)
-    rhom(enc::EncodedComplexResult, N; kwargs...)
-
-Compute `RHom(C, N)` where `C` is a module cochain complex and `N` is a module.
-
-Source/target convention
-- `C` is the first argument in the derived Hom bifunctor,
-- `N` is the coefficient module in the second argument.
-
-Workflow policy
-- `cache=:auto` is the canonical one-shot path,
-- `cache=sc::SessionCache` reuses the Hom-system cache across repeated RHom and
-  HyperExt queries,
-- prefer `hom_dimension(...)`, `hom(...)`, or `ext(...)` first when you only
-  need a cheaper summary or a single Ext space rather than the full RHom
-  complex.
-
-Return contract
-- returns the algebraic RHom object directly, not a workflow result wrapper.
-"""
-function rhom(C::ModuleComplexes.ModuleCochainComplex{K}, N::Modules.PModule{K};
-              cache=:auto,
-              kwargs...) where {K}
-    cache_hom, session_cache = _resolve_workflow_specialized_cache(cache, DerivedFunctors.HomSystemCache)
-    cache2 = _hom_cache_from_session(cache_hom, session_cache, K)
-    return ModuleComplexes.RHom(C, N; cache=cache2, kwargs...)
+function _rhom_cache(cache, ::Type{K}) where {K}
+    hom, session = _resolve_workflow_specialized_cache(cache, DerivedFunctors.HomSystemCache)
+    return _hom_cache_from_session(hom, session, K)
 end
 
-rhom(enc::EncodedComplexResult, N::Modules.PModule{K}; cache=:auto, kwargs...) where {K} =
-    rhom(_materialize_complex(encoding_complex(enc)), N; cache=cache, kwargs...)
+"""
+    rhom(C, N; maxlen=3, resN=nothing, cache=:auto)
+    rhom(M, C; maxlen=3, resM=nothing, cache=:auto)
+
+Return the total cochain complex of derived Hom. With a complex `C` in
+the first argument, resolve the target `N` by injectives. In the second
+order, resolve the source `M` by projectives. The complex can also be an
+`EncodedComplexResult`.
+
+A session passed as `cache=sc` shares the Hom-system cache with
+[`hyperext`](@ref). Use that function to obtain certified cohomology when
+the resolution may extend beyond `maxlen`.
+"""
+rhom(C::ModuleCochainComplex{K}, N::Union{PModule{K},FringeModule{K}};
+     cache=:auto, kwargs...) where {K} =
+    ModuleComplexes.RHom(C, N; cache=_rhom_cache(cache, K), kwargs...)
+rhom(M::Union{PModule{K},FringeModule{K}}, C::ModuleCochainComplex{K};
+     cache=:auto, kwargs...) where {K} =
+    ModuleComplexes.RHom(M, C; cache=_rhom_cache(cache, K), kwargs...)
+rhom(enc::EncodedComplexResult, N::Union{PModule,FringeModule}; kwargs...) =
+    rhom(_materialize_complex(encoding_complex(enc)), N; kwargs...)
+rhom(M::Union{PModule,FringeModule}, enc::EncodedComplexResult; kwargs...) =
+    rhom(M, _materialize_complex(encoding_complex(enc)); kwargs...)
 
 """
     derived_tensor(Rop, C; kwargs...)
@@ -2309,50 +2306,29 @@ derived_tensor(Rop::EncodingResult, enc::EncodedComplexResult; kwargs...) =
 
 
 """
-    hyperext(C, N; maxlen=3, kwargs...)
-    hyperext(enc::EncodedComplexResult, N; maxlen=3, kwargs...)
+    hyperext(C, N; maxlen=3, resN=nothing, cache=:auto)
+    hyperext(M, C; maxlen=3, resM=nothing, cache=:auto)
 
-Compute `HyperExt^t(C, N)` for a module cochain complex `C` and a module `N`.
+Return the algebraic HyperExt object directly. A term of `C` in degree
+`p` and a resolution term in degree `q` contribute to degree `q-p`
+when `C` is first and `q+p` when it is second. An ingested
+`EncodedComplexResult` places chains of dimension `k` in degree `p=-k`.
 
-An ingested `EncodedComplexResult` uses `C^{-k}=C_k`. HyperExt retains this
-cohomological grading; its degree labels are derived-functor degrees, not the
-nonnegative `degree=k` homology selector of data ingestion.
-
-Source/target convention
-- `C` is the first derived argument,
-- `N` is the coefficient module in the second argument.
-
-Workflow policy
-- `cache=:auto` is the canonical one-shot path,
-- `cache=sc::SessionCache` reuses the same Hom-system cache as `rhom(...)`,
-- `maxlen` is the injective-resolution budget, not an output-degree cutoff,
-- `describe(result).degree_range` reports the certified degrees; increase `maxlen` to extend an
-  unfinished resolution. For a complex supported through degree `p`, a budget
-  `L` certifies hyper-Ext through degree `L-p-1` before termination.
-
-Cheap-first workflow
-- prefer `ext(...)` when you want ordinary Ext for encoded modules,
-- use `hyperext(...)` when the first argument is already a cochain complex.
-
-Return contract
-- returns the algebraic HyperExt object directly, not an `InvariantResult` or
-  `ResolutionResult`.
+For an unfinished resolution the first `maxlen` total degrees are certified.
+The first degree is `-C.tmax` for `hyperext(C, N)` and `C.tmin` for
+`hyperext(M, C)`. A complete resolution certifies the entire complex.
+Use `cache=sc` to share a session with [`rhom`](@ref).
 """
-function hyperext(C::ModuleComplexes.ModuleCochainComplex{K}, N::Modules.PModule{K};
-                  maxlen::Int=3,
-                  cache=:auto,
-                  resN=nothing,
-                  threads::Bool=(Threads.nthreads() > 1)) where {K}
-    cache_hom, session_cache = _resolve_workflow_specialized_cache(cache, DerivedFunctors.HomSystemCache)
-    cache2 = _hom_cache_from_session(cache_hom, session_cache, K)
-    return ModuleComplexes.hyperExt(C, N; maxlen=maxlen, cache=cache2, resN=resN, threads=threads)
-end
-
-hyperext(enc::EncodedComplexResult, N::Modules.PModule{K};
-         maxlen::Int=3,
-         cache=:auto,
-         kwargs...) where {K} =
-    hyperext(_materialize_complex(encoding_complex(enc)), N; maxlen=maxlen, cache=cache, kwargs...)
+hyperext(C::ModuleCochainComplex{K}, N::Union{PModule{K},FringeModule{K}};
+         cache=:auto, kwargs...) where {K} =
+    ModuleComplexes.hyperExt(C, N; cache=_rhom_cache(cache, K), kwargs...)
+hyperext(M::Union{PModule{K},FringeModule{K}}, C::ModuleCochainComplex{K};
+         cache=:auto, kwargs...) where {K} =
+    ModuleComplexes.hyperExt(M, C; cache=_rhom_cache(cache, K), kwargs...)
+hyperext(enc::EncodedComplexResult, N::Union{PModule,FringeModule}; kwargs...) =
+    hyperext(_materialize_complex(encoding_complex(enc)), N; kwargs...)
+hyperext(M::Union{PModule,FringeModule}, enc::EncodedComplexResult; kwargs...) =
+    hyperext(M, _materialize_complex(encoding_complex(enc)); kwargs...)
 
 """
     hypertor(Rop, C; maxlen=3, kwargs...)

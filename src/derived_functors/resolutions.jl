@@ -1729,10 +1729,10 @@ module Resolutions
     end
 
     # A map of Ext groups needs only the last coefficient matrix. The public
-    # chain map also collects the morphisms in all the preceding degrees.
+    # chain map collects the morphisms, while RHom needs every coefficient matrix.
     function _lift_injective_coefficients(g::PMorphism{K}, dom::InjectiveResolution{K},
                                           cod::InjectiveResolution{K}, upto::Int;
-                                          check::Bool=true, phis=nothing) where {K}
+                                          check::Bool=true, phis=nothing, coeffs=nothing) where {K}
         if check
             @assert g.dom === dom.N && g.cod === cod.N
             @assert 0 <= upto <= min(length(dom.d_mor), length(cod.d_mor))
@@ -1740,6 +1740,10 @@ module Resolutions
         if _identity_lift(dom, cod, g)
             if phis !== nothing
                 append!(phis, (id_morphism(dom.Emods[i]) for i in 1:upto+1))
+            end
+            if coeffs !== nothing
+                append!(coeffs, (spdiagm(0 => ones(K, length(dom.gens[i]))) for i in 1:upto+1))
+                return last(coeffs)
             end
             return spdiagm(0 => ones(K, length(dom.gens[upto+1])))
         end
@@ -1752,6 +1756,7 @@ module Resolutions
             source = _downset_plan(dom.Emods[i], dom.gens[i])
             target = dom === cod ? source : _downset_plan(cod.Emods[i], cod.gens[i])
             C = _solve_downset_postcompose_coeff(f, rhs, source, target)
+            coeffs === nothing || push!(coeffs, C)
             if check || phis !== nothing || i <= upto
                 previous = _summand_morphism(dom.Emods[i], cod.Emods[i], source, target, C)
                 if check

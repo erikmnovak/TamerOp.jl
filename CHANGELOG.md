@@ -101,6 +101,19 @@ coordinates. Editing a comparison matrix returned by either
 `comparison_isomorphism` or `comparison_isomorphisms` now leaves the
 stored change of basis intact.
 
+### Derived Hom
+
+Use `rhom(M, C)` and `hyperext(M, C)` to resolve the module `M` by
+projectives when the complex `C` is the second argument. With the complex
+first, `rhom(C, N)` and `hyperext(C, N)` resolve `N` by injectives.
+A term of `C` in degree `p` and a resolution term in degree `q` contribute
+to degree `q+p` in the first calculation and `q-p` in the second.
+
+RHom cochains and induced maps now use the stalks at the generators of
+the resolution in summand order. Recompute saved coordinates before
+combining them with new results. Use `source_module` and `target_module`
+to inspect the arguments of either model.
+
 ### Derived pushforwards
 
 `derived_pushforward_left` and `derived_pushforward_right` accept a supplied

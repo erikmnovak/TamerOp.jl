@@ -42,7 +42,7 @@ module Functoriality
     import ..GradedSpaces: degree_range, dim
 
     import ..ExtTorSpaces: _cochain_vector_from_morphism, split_cochain, _morphism_to_vector,
-        _hom_on_projectives, _hom_on_injectives, _tensor_on_projectives, _map_on_summands
+        _hom_on_projectives, _hom_on_injectives, _tensor_on_projectives, _map_on_summands, _precompose_injective
 
     # Support-pattern batched solves and Hom workspaces are kept behind explicit
     # internal gates. They are enabled by default only for problem sizes large
@@ -1080,12 +1080,6 @@ module Functoriality
         end
 
         return F
-    end
-
-    # Precomposition acts on each functional by the transpose of f at
-    # the corresponding vertex. Offsets follow f, before dualization.
-    function _precompose_injective(f, gens, dom, cod)
-        return copy(transpose(_map_on_summands(f, gens, dom, cod)))
     end
 
     # f : M -> Mp induces Ext^t(Mp,N) -> Ext^t(M,N).

@@ -393,24 +393,69 @@ module Resolutions
         @view plan.data[plan.ptr[u]:plan.ptr[u+1]-1]
     @inline _active_indices(lists, u) = lists[u]
 
-    # A hand-built term must use the indicated downsets in generator order.
-    # Equal stalk dimensions alone do not identify the coordinates of a row.
-    function _downset_plan(E::PModule, gens::Vector{Int})
-        plan = _packed_active_downset_plan(E.Q, gens)
+    # Across a cover the active summands of the smaller stalk form a
+    # subsequence of the larger one. Upsets include it, downsets project onto it.
+    function _summand_plan(E::PModule, gens::Vector{Int}, upset::Bool)
+        length(E.dims) == nvertices(E.Q) ||
+            throw(DimensionMismatch("expected one stalk dimension per vertex"))
+        plan = _cached_packed_active_index_plan(E.Q, gens, upset)
         for u in eachindex(E.dims)
             E.dims[u] == length(_active_indices(plan, u)) ||
-                throw(DimensionMismatch("injective generators disagree with the stalk at $u"))
+                throw(DimensionMismatch("generators disagree with the stalk at $u"))
         end
         for (u, v) in cover_edges(E.Q)
             A = E.edge_maps[u, v]
-            src = _active_indices(plan, u)
-            dst = _active_indices(plan, v)
+            small = _active_indices(plan, upset ? u : v)
+            large = _active_indices(plan, upset ? v : u)
+            inclusion = upset ? A : transpose(A)
             entries = A isa SparseMatrixCSC ? nonzeros(A) : A
-            count(!iszero, entries) == length(dst) &&
-                all(i -> isone(A[i, searchsortedfirst(src, dst[i])]), eachindex(dst)) ||
-                throw(ArgumentError("expected the downset projection in generator order on $u -> $v"))
+            size(inclusion) == (length(large), length(small)) &&
+                count(!iszero, entries) == length(small) &&
+                all(i -> isone(inclusion[searchsortedfirst(large, small[i]), i]), eachindex(small)) ||
+                throw(ArgumentError("expected the principal summands in generator order on $u -> $v"))
         end
         return plan
+    end
+
+    _downset_plan(E, gens) = _summand_plan(E, gens, false)
+
+    # The coefficient at (i,j) gives a map P_dom[j] -> P_cod[i]. It is
+    # visible at every vertex above dom[j]. A forbidden pair may never be
+    # active together, so its coefficient must be checked separately.
+    function _check_projective_coordinates(res::ProjectiveResolution, n::Int)
+        P = res.M.Q
+        length(res.Pmods) >= n+1 && length(res.gens) >= n+1 &&
+            length(res.d_mor) >= n && length(res.d_mat) >= n ||
+            throw(ArgumentError("incomplete projective resolution data through degree $n"))
+        plans = map(1:n+1) do i
+            term = res.Pmods[i]
+            poset_equal(term.Q, P) ||
+                throw(ArgumentError("projective term in degree $(i-1) has a different poset"))
+            _summand_plan(term, res.gens[i], true)
+        end
+        for a in 1:n
+            d, C = res.d_mor[a], res.d_mat[a]
+            dom, cod = res.gens[a+1], res.gens[a]
+            d.dom == res.Pmods[a+1] && d.cod == res.Pmods[a] ||
+                throw(ArgumentError("d_$a has the wrong endpoints"))
+            size(C) == (length(cod), length(dom)) ||
+                throw(ArgumentError("coefficient matrix $a has the wrong dimensions"))
+            for j in eachindex(dom), k in nzrange(C, j)
+                iszero(nonzeros(C)[k]) && continue
+                i = rowvals(C)[k]
+                leq(P, cod[i], dom[j]) ||
+                    throw(ArgumentError("coefficient ($i, $j) of d_$a violates the summand order"))
+            end
+            length(d.comps) == nvertices(P) ||
+                throw(ArgumentError("d_$a must have one component per vertex"))
+            for u in eachindex(d.comps)
+                rows = _active_indices(plans[a], u)
+                cols = _active_indices(plans[a+1], u)
+                C[rows, cols] == d.comps[u] ||
+                    throw(ArgumentError("coefficient matrix $a disagrees with d_$a at vertex $u"))
+            end
+        end
+        return nothing
     end
 
     struct _BaseVertexGroupsKey
@@ -1415,8 +1460,9 @@ module Resolutions
     Validate the structural resolution data of a `ProjectiveResolution`.
 
     This check is intended for hand-built or externally cross-checked resolution
-    objects. It verifies degree alignment, generator bookkeeping, differential
-    shapes, and the chain relation `d_a * d_(a+1) = 0`. When `check_cover=true`,
+    objects. It checks the principal summands in generator order and compares
+    each coefficient matrix with the differential at every vertex. It also
+    verifies degree alignment and `d_a * d_(a+1) = 0`. When `check_cover=true`,
     the report also records whether the built-in minimality diagnostics certify
     the cover stage, but a nonminimal resolution is not treated as invalid.
     """
@@ -1444,12 +1490,11 @@ module Resolutions
         end
 
         if isempty(issues)
-            for a in eachindex(res.d_mor)
-                d = res.d_mor[a]
-                d.dom == res.Pmods[a + 1] || push!(issues, "d_$a domain must equal P_$a.")
-                d.cod == res.Pmods[a] || push!(issues, "d_$a codomain must equal P_$(a - 1).")
-                size(res.d_mat[a]) == (length(res.gens[a]), length(res.gens[a + 1])) ||
-                    push!(issues, "coefficient matrix $a has size $(size(res.d_mat[a])) but expected ($(length(res.gens[a])), $(length(res.gens[a + 1]))).")
+            try
+                _check_projective_coordinates(res, length(res.d_mor))
+            catch err
+                err isa Union{ArgumentError,DimensionMismatch} || rethrow()
+                push!(issues, sprint(showerror, err))
             end
         end
         if isempty(issues)

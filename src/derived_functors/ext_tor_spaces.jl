@@ -43,7 +43,7 @@ module ExtTorSpaces
         CompCache, size_block, _block_offset, _component_inclusion_matrix_cached, _accum!
     import ..Resolutions: ProjectiveResolution, InjectiveResolution, _PackedActiveIndexPlan,
         _active_upset_indices, _packed_active_upset_plan, _active_indices,
-        _downset_plan, _coeff_matrix_downsets,
+        _downset_plan, _coeff_matrix_downsets, _check_projective_coordinates,
         projective_resolution, injective_resolution
     import ..DerivedFunctors: source_module, target_module, nonzero_degrees, degree_dimensions,
                               total_dimension, hom_summary, ext_summary, tor_summary,
@@ -633,14 +633,22 @@ module ExtTorSpaces
     The resolution must include degree `maxdeg+1` to determine the outgoing
     differential in the last requested cohomology group. By default, compute
     all degrees strictly below the last supplied resolution term. A resolution
-    containing only degree zero is insufficient, even for Ext^0.
+    containing only degree zero is insufficient, even for Ext^0. Each
+    coefficient matrix in the requested prefix must agree with the
+    differential in the recorded summand order at every vertex.
     """
     function Ext(res::ProjectiveResolution{K}, N::PModule{K,MatT,QT};
                  maxdeg::Int=length(res.Pmods) - 2,
                  threads::Bool=(Threads.nthreads() > 1)) where {K,MatT<:AbstractMatrix{K},QT}
         maxlen = _check_resolution_length(maxdeg, length(res.Pmods) - 1)
+        _check_projective_coordinates(res, maxlen)
+        return _ext_from_resolution(res, N, maxlen; threads)
+    end
+
+    function _ext_from_resolution(res::ProjectiveResolution{K}, N::PModule{K}, maxlen::Int;
+                                  threads::Bool) where {K}
         C, offs = _projective_ext_cochain_complex(res, N; maxlen=maxlen, threads=threads)
-        cohom = ChainComplexes.cohomology_data(C; degrees=0:maxdeg)
+        cohom = ChainComplexes.cohomology_data(C; degrees=0:(maxlen-1))
         return ExtSpaceProjective(res, N, C, offs, cohom)
     end
 
@@ -651,8 +659,9 @@ module ExtTorSpaces
         threads::Bool=(Threads.nthreads() > 1),
     ) where {K}
         local_cache = ResolutionCache()
-        res = projective_resolution(M, ResolutionOptions(maxlen=_required_resolution_length(maxdeg)); threads=threads, cache=local_cache)
-        return Ext(res, N; maxdeg=maxdeg, threads=threads)
+        maxlen = _required_resolution_length(maxdeg)
+        res = projective_resolution(M, ResolutionOptions(; maxlen); threads, cache=local_cache)
+        return _ext_from_resolution(res, N, maxlen; threads)
     end
 
     # Internal helper: the traditional projective-resolution model of Ext.
@@ -667,8 +676,9 @@ module ExtTorSpaces
             cached = _cache_ext_projective_get(cache, key, ExtSpaceProjective{K})
             cached === nothing || return cached
         end
-        res = projective_resolution(M, ResolutionOptions(maxlen=_required_resolution_length(maxdeg)); threads=threads, cache=cache)
-        E = Ext(res, N; maxdeg=maxdeg, threads=threads)
+        maxlen = _required_resolution_length(maxdeg)
+        res = projective_resolution(M, ResolutionOptions(; maxlen); threads, cache)
+        E = _ext_from_resolution(res, N, maxlen; threads)
         return cache === nothing ? E : _cache_ext_projective_store!(cache, _resolution_key3(M, N, maxdeg), E)
     end
 
@@ -1136,14 +1146,13 @@ module ExtTorSpaces
     function Base.getindex(F::_ExtComparisonFamily{K,QT}, i::Int) where {K,QT}
         @boundscheck 1 <= i <= length(F) || throw(BoundsError(F, i))
         t = F.E.tmin + i - 1
-        return F.projective_to_injective ? _comparison_P2I(F.E, t) : _comparison_I2P(F.E, t)
+        return copy(F.projective_to_injective ? _comparison_P2I(F.E, t) : _comparison_I2P(F.E, t))
     end
 
     function Base.iterate(F::_ExtComparisonFamily{K,QT}, state::Int=1) where {K,QT}
         state > length(F) && return nothing
         _ensure_ext_comparison!(F.E)
-        mats = F.projective_to_injective ? F.E.comparison.P2I : F.E.comparison.I2P
-        return ((mats[state]::Matrix{K}), state + 1)
+        return (F[state], state + 1)
     end
 
 
@@ -1208,13 +1217,22 @@ module ExtTorSpaces
     # Accessors for the two realizations
     projective_model(E::ExtSpace{K}) where {K} = _ensure_ext_projective!(E)
     injective_model(E::ExtSpace{K}) where {K}  = _ensure_ext_injective!(E)
+
+    """
+        comparison_isomorphisms(E::ExtSpace)
+
+    Return the projective to injective and inverse changes of basis.
+    Index either family at `t+1` for degree `t`. Indexing and iteration
+    return copies, so editing a matrix leaves the coordinates of `E` intact.
+    """
     comparison_isomorphisms(E::ExtSpace{K,QT}) where {K,QT} =
         (_ExtComparisonFamily{K,QT}(E, true), _ExtComparisonFamily{K,QT}(E, false))
 
     """
         comparison_isomorphism(E, t; from=:projective, to=:injective)
 
-    Return the explicit basis-transport matrix in degree t.
+    Return a copy of the change of basis in degree `t`. Editing the result
+    leaves the comparison used by `representative` and `coordinates` intact.
 
     Allowed model symbols: :projective, :injective, :canonical.
     """
@@ -1239,9 +1257,9 @@ module ExtTorSpaces
         end
 
         if from === :projective && to === :injective
-            return _comparison_P2I(E, t)
+            return copy(_comparison_P2I(E, t))
         elseif from === :injective && to === :projective
-            return _comparison_I2P(E, t)
+            return copy(_comparison_I2P(E, t))
         else
             error("comparison_isomorphism: from=$(from), to=$(to) not supported")
         end
@@ -1454,6 +1472,8 @@ module ExtTorSpaces
     It must include terms through degree `df.maxdeg+1`, providing the incoming
     boundary in the last requested homology group. `df.maxdeg` always controls
     the returned degree range, including when a longer resolution is supplied.
+    The supplied coefficients are checked against the stalk maps through
+    degree `df.maxdeg+1`.
     """
     function Tor(Rop::PModule{K}, L::PModule{K}, df::DerivedFunctorOptions;
                  res=nothing,
@@ -1482,6 +1502,7 @@ module ExtTorSpaces
             res = projective_resolution(resolved, ResolutionOptions(maxlen=maxlen); threads, cache)
         else
             @assert _same_pmodule(res.M, resolved)
+            _check_projective_coordinates(res, maxlen)
         end
         T = _tor_from_resolution(result_type, res, fixed, df.maxdeg; threads)
         cache_key === nothing && return T

@@ -52,6 +52,93 @@ function _derived_window_chain(field)
             R1=interval(Pop, 1, 1), R2=interval(Pop, 2, 2), Rfull=interval(Pop, 2, 1))
 end
 
+@testset "Projective coefficients agree with every stalk of the differential" begin
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        (; S1, P1, Rfull) = _derived_window_chain(field)
+        R = DF.projective_resolution(S1, OPT.ResolutionOptions(maxlen=1))
+        @test DF.check_projective_resolution(R; check_cover=true).valid
+        @test DF.dim(DF.Ext(R, P1), 0) == DF.dim(DF.Hom(S1, P1)) == 0
+        # Replacing the inclusion P_2 -> P_1 by zero in the coefficient
+        # matrix alone would turn the zero Hom space into a line.
+        bad = DF.ProjectiveResolution(S1, R.Pmods, R.gens, R.d_mor, [spzeros(K, 1, 1)], R.aug)
+        report = DF.check_projective_resolution(bad; check_cover=true)
+        @test !report.valid
+        @test any(s -> occursin("coefficient", s), report.issues)
+        @test_throws ArgumentError DF.check_projective_resolution(bad; throw=true)
+        @test_throws ArgumentError DF.Ext(bad, P1)
+        for (model, a, b) in ((:first, S1, Rfull), (:second, Rfull, S1))
+            opts = OPT.DerivedFunctorOptions(; maxdeg=0, model)
+            @test DF.dim(DF.Tor(a, b, opts; res=R), 0) == 0
+            @test_throws ArgumentError DF.Tor(a, b, opts; res=bad)
+        end
+
+        # Agreement at the base of P_2 does not excuse a different map at 3.
+        Q = chain_poset(3)
+        M = _derived_window_interval(Q, 1, 1, field)
+        T = DF.projective_resolution(M, OPT.ResolutionOptions(maxlen=1))
+        d = only(T.d_mor)
+        parts = copy(d.comps)
+        parts[3] = zero(parts[3])
+        inconsistent = MD.PMorphism(d.dom, d.cod, parts)
+        wrong = DF.ProjectiveResolution(M, T.Pmods, T.gens, [inconsistent], T.d_mat, T.aug)
+        @test !DF.check_projective_resolution(wrong).valid
+
+        # The inclusion at 1 -> 2 selects the second row in generator order.
+        U = MD.PModule{K}(S1.Q, [1, 2], Dict((1, 2) => reshape(K[0, 1], 2, 1)))
+        term(gens) = DF.ProjectiveResolution(U, [U], [gens], MD.PMorphism{K}[],
+                                              SparseMatrixCSC{K,Int}[], MD.id_morphism(U))
+        @test DF.check_projective_resolution(term([2, 1])).valid
+        @test !DF.check_projective_resolution(term([1, 2])).valid
+
+        # Incomparable generators on an antichain never share a stalk.
+        A = FF.FinitePoset(Bool[1 0; 0 1])
+        V = MD.PModule{K}(A, [1, 1], Dict{Tuple{Int,Int},Matrix{K}}())
+        Z = MD.zero_pmodule(A; field)
+        C = sparse(K[1 1; 0 1])
+        split = DF.ProjectiveResolution(Z, [V, V], [[1, 2], [1, 2]],
+                                        [MD.id_morphism(V)], [C], MD.zero_morphism(V, Z))
+        @test !DF.check_projective_resolution(split).valid
+        C[1, 2] = zero(K) # An explicitly stored zero is legal.
+        @test DF.check_projective_resolution(split).valid
+
+        # A supplied resolution may extend beyond the requested degrees.
+        long = DF.projective_resolution(S1, OPT.ResolutionOptions(maxlen=2))
+        long.d_mat[2] = spzeros(K, 1, 1)
+        @test !DF.check_projective_resolution(long).valid
+        @test DF.dim(DF.Ext(long, P1; maxdeg=0), 0) == 0
+        opts = OPT.DerivedFunctorOptions(maxdeg=0, model=:second)
+        @test DF.dim(DF.Tor(Rfull, S1, opts; res=long), 0) == 0
+    end
+end
+
+@testset "Ext comparison matrices can be edited independently" begin
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        (; S1, S2) = _derived_window_chain(field)
+        E = DF.Ext(S1, S2, OPT.DerivedFunctorOptions(maxdeg=1, model=:unified))
+        forward, backward = DF.comparison_isomorphisms(E)
+        x = ones(K, 1)
+        y = DF.representative(E, 1, x; model=:injective)
+        for (family, from, to) in ((forward, :projective, :injective),
+                                   (backward, :injective, :projective))
+            expected = copy(family[2])
+            @test !iszero(expected)
+            fill!(DF.comparison_isomorphism(E, 1; from, to), zero(K))
+            @test family[2] == expected
+            fill!(family[2], zero(K))
+            @test DF.comparison_isomorphism(E, 1; from, to) == expected
+        end
+        @test !E.comparison.complete
+        for family in (forward, backward)
+            fill!(collect(family)[2], zero(K))
+        end
+        @test forward[2] * backward[2] == ones(K, 1, 1)
+        @test DF.representative(E, 1, x; model=:injective) == y
+        @test DF.coordinates(E, 1, y; model=:injective) == x
+    end
+end
+
 @testset "Ext dimensions defer quotient data without losing maps and products" begin
     with_fields(FIELDS_FULL) do field
         P = diamond_poset()

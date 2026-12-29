@@ -272,26 +272,6 @@ end
             actual = DF.precompose_matrix_cached(H, H, g; cache=cache)
             @test H.basis_matrix * actual == kron(transpose(swap), identity) * H.basis_matrix
 
-            A, B = copy(identity), copy(swap)
-            first_plan = F._cached_particular_solve_plan(A, A, nothing)
-            key_a = F._SupportSolvePlanKey(UInt(objectid(A)), UInt(0), 2, 2)
-            key_b = F._SupportSolvePlanKey(UInt(objectid(B)), UInt(0), 2, 2)
-            F._SUPPORT_SOLVE_PLAN_CACHE[key_b] = F._SUPPORT_SOLVE_PLAN_CACHE[key_a]
-            second_plan = F._cached_particular_solve_plan(B, B, nothing)
-            rhs = reshape(K[1,0], 2, 1)
-            @test FL.solve_particular(first_plan, rhs) == rhs
-            @test FL.solve_particular(second_plan, rhs) == reshape(K[0,1], 2, 1)
-            @test F._cached_particular_solve_plan(B, B, nothing) === second_plan
-            # A support-hash collision must compare the actual selected columns.
-            wide = K[1 0 1; 0 1 1]
-            left, right = [1,2], [2,3]
-            F._cached_particular_solve_plan(wide[:,left], wide, left)
-            key_left = F._SupportSolvePlanKey(UInt(objectid(wide)), F._support_hash(left), 2, 2)
-            key_right = F._SupportSolvePlanKey(UInt(objectid(wide)), F._support_hash(right), 2, 2)
-            F._SUPPORT_SOLVE_PLAN_CACHE[key_right] = F._SUPPORT_SOLVE_PLAN_CACHE[key_left]
-            right_plan = F._cached_particular_solve_plan(wide[:,right], wide, right)
-            @test FL.solve_particular(right_plan, rhs) == reshape(K[-1,1], 2, 1)
-
             bases, offsets = [1,1], [0,2,4]
             ca, cb = sparse(identity), sparse(swap)
             tensor(coeff; gens=bases) = DF.ExtTorSpaces._tensor_on_projectives(
@@ -320,13 +300,11 @@ end
             pre_gc = DF.precompose_matrix_cached(H, H, g; cache=cache)
             post_gc = DF.postcompose_matrix_cached(H, H, g; cache=cache)
             tensor_gc = tensor(cb)
-            support_gc = F._cached_particular_solve_plan(B, B, nothing)
-            GC.@preserve M H g cb B bases offsets begin
+            GC.@preserve M H g cb bases offsets begin
                 GC.gc(true)
                 @test DF.precompose_matrix_cached(H, H, g; cache=cache) === pre_gc
                 @test DF.postcompose_matrix_cached(H, H, g; cache=cache) === post_gc
                 @test tensor(cb) === tensor_gc
-                @test F._cached_particular_solve_plan(B, B, nothing) === support_gc
             end
             module_entry = DF._identity_cache_entry((M,), nothing, nothing)
             other_poset = chain_poset(1)
@@ -497,14 +475,13 @@ end
             @test reps * actual[j] == kron(CM.eye(field, 2), transpose(values[j])) * reps
         end
 
-        # The joint degree-zero/one lift must also work when its resolutions
-        # are the same object. For S1^2 on 1<2, lifting the original augmentation
-        # gives identity coefficient matrices and a nonzero d1 square.
+        # A cocycle given by the augmentation exercises the ordinary solve
+        # even when the module identity has a shortcut.
         res = DF.projective_resolution(M, TO.ResolutionOptions(maxlen=1))
         active = [[findall(v -> FF.leq(P, v, u), res.gens[k]) for u in 1:2] for k in 1:2]
-        alpha_parts = [Vector{K}(res.aug.comps[u][:, findfirst(==(i), active[1][u])])
-                       for (i, u) in enumerate(res.gens[1])]
-        F0, F1 = DF.Functoriality._solve_projective_q0_q1_joint_coeff(res, res, alpha_parts, active)
+        model = DF.Ext(res, M; maxdeg=0)
+        alpha = DF.ExtTorSpaces._cochain_vector_from_morphism(model, 0, res.aug)
+        F0, F1 = DF.Functoriality._lift_cocycle_to_chainmap_coeff(res, res, model, 0, alpha; upto=1)
         @test Matrix(F0) == CM.eye(field, 2)
         @test Matrix(F1) == CM.eye(field, 2)
         for u in 1:2
@@ -512,6 +489,70 @@ end
         end
         @test !iszero(res.d_mat[1])
         @test res.d_mat[1] * F1 == F0 * res.d_mat[1]
+    end
+end
+
+@testset "Projective lifts of maps and cocycles share the same equations" begin
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        P = chain_poset(2)
+        # Resolve two copies of S1 with an extra contractible pair P1 -> P1.
+        # The two copies of P2 in degree one are separated by the extra P1.
+        M = _chain_module(P, [2,0], zeros(K,0,2), field)
+        P0 = _chain_module(P, [3,3], CM.eye(field,3), field)
+        P1 = _chain_module(P, [1,3], reshape(K[0,1,0],3,1), field)
+        Z = MD.zero_pmodule(P; field)
+        A = K[1 1 0; 0 0 1]
+        D = K[1 1 0; 0 -1 0; 0 0 1]
+        aug = MD.PMorphism(P0, M, [A, zeros(K,0,3)])
+        d = MD.PMorphism(P1, P0, [D[:,2:2], D])
+        R = DF.ProjectiveResolution{K}(M, [P0,P1,Z], [[1,1,1],[2,1,2],Int[]],
+            [d, MD.zero_morphism(Z,P1)], [sparse(D),spzeros(K,3,0)], aug)
+        @test DF.check_projective_resolution(R; throw=true).valid
+        W = K[1 1; 1 0]
+        f = endo_at_vertex(M, 1, W)
+        E = DF.Ext(R, M; maxdeg=0)
+        alpha = vec(W * A)
+        lift = DF.Functoriality._lift_cocycle_to_chainmap_coeff
+        F = DF.Functoriality.lift_chainmap(R,R,f; maxlen=2)
+        @test all(issparse, F)
+        @test F == lift(R,R,E,0,alpha; upto=2)
+        @test F == lift(R,R,E,0,reshape(alpha,:,1); upto=2)
+        @test size(F[3]) == (0,0)
+        identity_lift = DF.Functoriality.lift_chainmap(R,R,MD.id_morphism(M); maxlen=2)
+        @test identity_lift[1] == identity_lift[2] == CM.eye(field,3)
+        @test lift(R,R,E,0,vec(A); upto=1)[1] != identity_lift[1]
+        @test A * F[1] == W * A
+        @test D * F[2] == F[1] * D
+        @test iszero(F[1][2,:])
+        @test iszero(F[2][[1,3],2])
+        # A different solution of the augmentation equation also extends.
+        H = sparse([2], [1], K[1], 3, 3)
+        G0, G1 = F[1] + D*H, F[2] + H*D
+        @test G0 != F[1] && A * G0 == W * A
+        @test D * G1 == G0 * D
+        bad = DF.ProjectiveResolution{K}(M, R.Pmods, R.gens, R.d_mor,
+            [spzeros(K,3,3), spzeros(K,3,0)], aug)
+        @test_throws ErrorException DF.Functoriality.lift_chainmap(R,bad,f; maxlen=1)
+        @test_throws ArgumentError lift(R,R,E,0,hcat(alpha,alpha); upto=1)
+        @test_throws DimensionMismatch lift(R,R,E,0,alpha[2:end]; upto=1)
+        # Changing only one of two equal columns violates alpha*d = 0.
+        broken = copy(alpha)
+        broken[1] += one(K)
+        @test_throws FL.InconsistentSystem lift(R,R,E,0,broken; upto=1)
+
+        # In positive degree, read every basis image in the original order.
+        N = _chain_module(P, [2,2], CM.eye(field,2), field)
+        T = DF.projective_resolution(N, OPT.ResolutionOptions(maxlen=1))
+        EN = DF.Ext(R, N; maxdeg=1)
+        beta = K[1,0, 1,1, 0,1]
+        B0, B1 = lift(R,T,EN,1,beta; upto=1)
+        @test T.aug.comps[2] * B0 == reshape(beta,2,3)
+        @test T.d_mat[1] * B1 == B0 * R.d_mat[2]
+        # With no target summands in degree one, a nonzero right hand
+        # side must still be detected, even in just one column.
+        @test isempty(T.gens[2])
+        @test_throws FL.InconsistentSystem lift(R,T,EN,0,alpha; upto=1)
     end
 end
 

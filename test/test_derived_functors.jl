@@ -2636,7 +2636,7 @@ end
     end
 end
 
-@testset "DerivedFunctors support-plan and Hom-workspace parity" begin
+@testset "DerivedFunctors Hom workspace parity" begin
     field = CM.QQField()
     K = CM.coeff_type(field)
     Q = chain_poset(4)
@@ -2665,18 +2665,12 @@ end
     EB = TO.ExtInjective(B1, resN)
     EC = TO.ExtInjective(C1, resN)
 
-    old_support = DF.Functoriality._FUNCTORIALITY_USE_SUPPORT_SOLVE_PLANS[]
     old_hom_solve_cache = DF.Functoriality._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[]
     old_hom_basis_plan = DF.Functoriality._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[]
-    old_proj_lift_cache = DF.Resolutions._RESOLUTIONS_USE_PROJECTIVE_LIFT_STRUCTURE_CACHE[]
     try
-        DF.Functoriality._FUNCTORIALITY_USE_SUPPORT_SOLVE_PLANS[] = false
         DF.Functoriality._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] = false
         DF.Functoriality._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[] = false
-        DF.Resolutions._RESOLUTIONS_USE_PROJECTIVE_LIFT_STRUCTURE_CACHE[] = false
-        lift_off = DF.Functoriality._lift_pmodule_map_to_projective_resolution_chainmap_coeff(
-            resS1, resS1, IR.id_morphism(S1); upto=2
-        )
+        lift_off = DF.Functoriality.lift_chainmap(resS1, resS1, IR.id_morphism(S1); maxlen=2)
         delta_off = DF.connecting_hom(EMA, EMB, EMC, i, p; t=2)
         delta_first_off = DF.connecting_hom_first(EA, EB, EC, i1, p1; t=1)
         ext_first_off = DF.ext_map_first(EA, EB, i1; t=1)
@@ -2684,13 +2678,9 @@ end
         les_first_off = DF.ExtLongExactSequenceFirst(A1, B1, C1, S4, i1, p1,
                                                      TO.DerivedFunctorOptions(maxdeg=1, model=:injective))
 
-        DF.Functoriality._FUNCTORIALITY_USE_SUPPORT_SOLVE_PLANS[] = true
         DF.Functoriality._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] = true
         DF.Functoriality._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[] = true
-        DF.Resolutions._RESOLUTIONS_USE_PROJECTIVE_LIFT_STRUCTURE_CACHE[] = true
-        lift_on = DF.Functoriality._lift_pmodule_map_to_projective_resolution_chainmap_coeff(
-            resS1, resS1, IR.id_morphism(S1); upto=2
-        )
+        lift_on = DF.Functoriality.lift_chainmap(resS1, resS1, IR.id_morphism(S1); maxlen=2)
         delta_on = DF.connecting_hom(EMA, EMB, EMC, i, p; t=2)
         delta_first_on = DF.connecting_hom_first(EA, EB, EC, i1, p1; t=1)
         ext_first_on = DF.ext_map_first(EA, EB, i1; t=1)
@@ -2708,10 +2698,8 @@ end
         @test les_first_on.iH == les_first_off.iH
         @test les_first_on.delta == les_first_off.delta
     finally
-        DF.Functoriality._FUNCTORIALITY_USE_SUPPORT_SOLVE_PLANS[] = old_support
         DF.Functoriality._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] = old_hom_solve_cache
         DF.Functoriality._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[] = old_hom_basis_plan
-        DF.Resolutions._RESOLUTIONS_USE_PROJECTIVE_LIFT_STRUCTURE_CACHE[] = old_proj_lift_cache
     end
 end
 
@@ -3530,7 +3518,7 @@ end
     basesP0 = resP.gens[1]
     Eb = resE.Emods[1]
     offs0t = DF.ExtTorSpaces._block_offsets_for_gens(Eb, basesP0)
-    active_lists = DF.Resolutions._active_upset_indices(P, basesP0)
+    active_lists = [findall(v -> FF.leq(P, v, u), basesP0) for u in 1:FF.nvertices(P)]
     active_plan = DF.Resolutions._packed_active_upset_plan(P, basesP0)
 
     H = DF.Hom(M, Eb)

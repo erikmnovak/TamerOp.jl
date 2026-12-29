@@ -42,7 +42,7 @@ module ExtTorSpaces
     import ..HomExtEngine: ext_dims_via_resolutions, build_hom_tot_complex,
         CompCache, size_block, _block_offset, _component_inclusion_matrix_cached, _accum!
     import ..Resolutions: ProjectiveResolution, InjectiveResolution, _PackedActiveIndexPlan,
-        _active_upset_indices, _packed_active_upset_plan, _active_indices,
+        _packed_active_upset_plan, _active_indices,
         _downset_plan, _coeff_matrix_downsets, _check_projective_coordinates,
         projective_resolution, injective_resolution
     import ..DerivedFunctors: source_module, target_module, nonzero_degrees, degree_dimensions,
@@ -687,17 +687,6 @@ module ExtTorSpaces
         degree - first_degree < length(data) || throw(ArgumentError(
             "degree $degree is outside the computed range $first_degree:$(first_degree + length(data) - 1); increase maxdeg"))
         return data[degree - first_degree + 1].dimH
-    end
-
-    # Split a cochain vector into a list of fiber-vectors, one per projective summand generator.
-    function split_cochain(E::ExtSpaceProjective, t::Int, v::AbstractVector{K}) where {K}
-        offs = E.offsets[t+1]
-        gens = E.res.gens[t+1]
-        parts = Vector{Vector{K}}(undef, length(gens))
-        for i in 1:length(gens)
-            parts[i] = Vector{K}(v[(offs[i]+1):offs[i+1]])
-        end
-        return gens, parts
     end
 
     # Internal: encode a morphism P_t -> N as a cochain vector in C^t = Hom(P_t, N)

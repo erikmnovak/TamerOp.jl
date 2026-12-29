@@ -45,7 +45,7 @@ using ..DerivedFunctors.Resolutions: _resolution_is_complete, _lift_injective_co
 using ..DerivedFunctors.ExtTorSpaces:
     _tensor_on_projectives, _tensor_differentials!, _block_offsets_for_gens,
     _resolution_grid!, _resolution_block, _complex_block, _hom_blocks
-using ..DerivedFunctors.Functoriality: _lift_pmodule_map_to_projective_resolution_chainmap_coeff
+using ..DerivedFunctors.Functoriality: lift_chainmap
 
 import ..AbelianCategories: connecting_map
 
@@ -290,14 +290,7 @@ end
 function _projective_lift(f::PMorphism{K}, dom::ProjectiveResolution{K}, cod::ProjectiveResolution{K};
                           upto::Int, cache=nothing, check::Bool=true) where {K}
     return _derived_cached(cache, (f, dom, cod, upto, check)) do
-        coeffs = _lift_pmodule_map_to_projective_resolution_chainmap_coeff(dom, cod, f; upto)
-        if check
-            for i in 1:upto
-                cod.d_mat[i] * coeffs[i+1] == coeffs[i] * dom.d_mat[i] ||
-                    error("projective lift does not commute with the differential in degree $i")
-            end
-        end
-        coeffs
+        lift_chainmap(dom, cod, f; maxlen=upto, check)
     end::Vector{SparseMatrixCSC{K,Int}}
 end
 
@@ -2802,8 +2795,8 @@ This produces a cochain map:
 
     Tot( Rop  otimes^L C ) -> Tot( Rop' otimes^L C )
 
-Strict functoriality at the chain level uses the deterministic lift
-provided by `_lift_pmodule_map_to_projective_resolution_chainmap_coeff`.
+This construction uses the deterministic choice in `lift_chainmap`.
+The induced map on hyper-Tor in certified degrees is independent of this choice.
 """
 function derived_tensor_map_first(
     f::PMorphism{K},

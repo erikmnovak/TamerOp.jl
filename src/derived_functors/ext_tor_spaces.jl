@@ -1219,11 +1219,13 @@ module ExtTorSpaces
     injective_model(E::ExtSpace{K}) where {K}  = _ensure_ext_injective!(E)
 
     """
-        comparison_isomorphisms(E::ExtSpace)
+        forward, backward = comparison_isomorphisms(E::ExtSpace)
 
-    Return the projective to injective and inverse changes of basis.
-    Index either family at `t+1` for degree `t`. Indexing and iteration
-    return copies, so editing a matrix leaves the coordinates of `E` intact.
+    In degree `t`, `forward[t+1]` takes projective coordinates to injective
+    coordinates and `backward[t+1]` is its inverse. Indexing computes the
+    comparison only for the requested degree. Iterating over either family
+    computes all degrees. Both operations return copies of the cached
+    matrices, so editing a result leaves the coordinates of `E` intact.
     """
     comparison_isomorphisms(E::ExtSpace{K,QT}) where {K,QT} =
         (_ExtComparisonFamily{K,QT}(E, true), _ExtComparisonFamily{K,QT}(E, false))

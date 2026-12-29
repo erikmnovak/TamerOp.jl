@@ -3805,7 +3805,16 @@ end
             @test E.Eproj !== nothing && E.Einj !== nothing
             @test size(p2i) == size(i2p) == (1, 1)
             @test i2p * p2i == ones(K, 1, 1)
-            @test forward[2] === p2i
+            # Reuse the computed matrices internally. Each caller owns its copy.
+            for (family, slots, first_copy) in ((forward, comparison.P2I, p2i),
+                                                (backward, comparison.I2P, i2p))
+                cached = slots[2]
+                next_copy = family[2]
+                @test slots[2] === cached
+                @test cached == first_copy == next_copy
+                @test first_copy !== cached && next_copy !== cached
+                @test first_copy !== next_copy
+            end
             @test comparison.P2I[1] === nothing
             @test comparison.I2P[1] === nothing
         end

@@ -38,12 +38,12 @@ module ExtTorSpaces
 
     using ...ChainComplexes
 
-    import ..DerivedFunctors: _build_total_offsets_grid, _total_offset_get
     import ..Utils: compose
     import ..HomExtEngine: ext_dims_via_resolutions, build_hom_tot_complex,
         CompCache, size_block, _block_offset, _component_inclusion_matrix_cached, _accum!
     import ..Resolutions: ProjectiveResolution, InjectiveResolution, _PackedActiveIndexPlan,
-        _active_upset_indices, _packed_active_upset_plan,
+        _active_upset_indices, _packed_active_upset_plan, _active_indices,
+        _downset_plan, _coeff_matrix_downsets,
         projective_resolution, injective_resolution
     import ..DerivedFunctors: source_module, target_module, nonzero_degrees, degree_dimensions,
                               total_dimension, hom_summary, ext_summary, tor_summary,
@@ -728,7 +728,7 @@ module ExtTorSpaces
 
         # Injective resolution data (of N) and the Hom(M, I^t) cochain complex.
         res::InjectiveResolution{K}
-        homs::Vector{HomSpace{K}}
+        offsets::Vector{Vector{Int}}
         complex::ChainComplexes.CochainComplex{K}
         cohom::Vector{ChainComplexes.CohomologyData{K}}
 
@@ -740,14 +740,14 @@ module ExtTorSpaces
     function ExtSpaceInjective(
         M::PModule{K},
         res::InjectiveResolution{K},
-        homs::Vector{HomSpace{K}},
+        offsets::Vector{Vector{Int}},
         complex::ChainComplexes.CochainComplex{K},
         cohom::Vector{ChainComplexes.CohomologyData{K}}
     ) where {K}
         N = getfield(res, :N)
         tmin = getfield(complex, :tmin)
         tmax = tmin + length(cohom) - 1
-        return ExtSpaceInjective{K}(M, N, res, homs, complex, cohom, tmin, tmax)
+        return ExtSpaceInjective{K}(M, N, res, offsets, complex, cohom, tmin, tmax)
     end
 
 
@@ -781,12 +781,6 @@ module ExtTorSpaces
     coordinates(E::_ExtModel, t::Int, z::AbstractVector) =
         vec(ChainComplexes.cohomology_coordinates(E.cohom[t+1], z))
 
-    mutable struct _PostcomposeWorkspace{K}
-        rhs::Matrix{K}
-    end
-
-    @inline _PostcomposeWorkspace(::Type{K}) where {K} = _PostcomposeWorkspace{K}(zeros(K, 0, 0))
-
     @inline function _empty_sparse_matrix!(cache::Dict{Tuple{Int,Int},SparseMatrixCSC{K,Int}},
                                            nrows::Int,
                                            ncols::Int) where {K}
@@ -795,82 +789,26 @@ module ExtTorSpaces
         end
     end
 
-    @inline function _postcompose_rhs_buffer!(
-        ws::Union{Nothing,_PostcomposeWorkspace{K}},
-        nrows::Int,
-        ncols::Int,
-    ) where {K}
-        if ws === nothing
-            return zeros(K, nrows, ncols)
-        end
-        rhs = ws.rhs
-        if size(rhs, 1) != nrows || size(rhs, 2) != ncols
-            rhs = zeros(K, nrows, ncols)
-            ws.rhs = rhs
-        else
-            fill!(rhs, zero(K))
-        end
-        return rhs
-    end
-
-    function _postcompose_matrix(
-        Hdom::HomSpace{K},
-        Hcod::HomSpace{K},
-        g::PMorphism{K};
-        workspace::Union{Nothing,_PostcomposeWorkspace{K}}=nothing,
-    ) where {K}
-        @assert Hdom.dom === Hcod.dom
-        @assert Hcod.cod === g.dom
-        @assert Hdom.cod === g.cod
-
-        ncols = dim(Hcod)
-        nrows = dim(Hdom)
-        if ncols == 0 || nrows == 0
-            return zeros(K, nrows, ncols)
-        end
-
-        rhs = _postcompose_rhs_buffer!(workspace, size(Hdom.basis_matrix, 1), ncols)
-        M = Hdom.dom
-        @inbounds for i in 1:nvertices(M.Q)
-            mi = M.dims[i]
-            src_dim = Hcod.cod.dims[i]
-            dst_dim = Hdom.cod.dims[i]
-            if mi == 0 || src_dim == 0 || dst_dim == 0
-                continue
-            end
-            src_rng = (Hcod.offsets[i] + 1):Hcod.offsets[i + 1]
-            dst_rng = (Hdom.offsets[i] + 1):Hdom.offsets[i + 1]
-            src_view = reshape(@view(Hcod.basis_matrix[src_rng, :]), src_dim, mi * ncols)
-            dst_view = reshape(@view(rhs[dst_rng, :]), dst_dim, mi * ncols)
-            FieldLinAlg._matmul!(dst_view, g.comps[i], src_view)
-        end
-        return FieldLinAlg.solve_fullcolumn(Hdom.basis_matrix, rhs)
-    end
-
     """
         ExtInjective(M, N, df::DerivedFunctorOptions)
 
     Compute Ext^t(M,N) for 0 <= t <= df.maxdeg using an injective resolution of N.
-    Returns an ExtSpaceInjective.
+    The resulting `ExtSpaceInjective` uses one functional on `M(v)` per
+    principal injective summand ending at `v`, in resolution order.
     """
     function ExtInjective(M::PModule{K}, N::PModule{K}, df::DerivedFunctorOptions;
                           cache::Union{Nothing,ResolutionCache}=nothing) where {K}
         _validate_native_derived_options(df, "ExtInjective", :injective)
-        if cache === nothing
-            threads = Threads.nthreads() > 1
-            local_cache = ResolutionCache()
-            resN = injective_resolution(N, ResolutionOptions(maxlen=_required_resolution_length(df.maxdeg)); threads=threads, cache=local_cache)
-            return ExtInjective(M, resN; maxdeg=df.maxdeg, threads=threads)
-        end
         if cache !== nothing
             key = _resolution_key3(M, N, df.maxdeg)
             cached = _cache_ext_injective_get(cache, key, ExtSpaceInjective{K})
             cached === nothing || return cached
         end
         threads = Threads.nthreads() > 1
-        resN = injective_resolution(N, ResolutionOptions(maxlen=_required_resolution_length(df.maxdeg)); threads=threads, cache=cache)
-        E = ExtInjective(M, resN; maxdeg=df.maxdeg, threads=threads)
-        return cache === nothing ? E : _cache_ext_injective_store!(cache, _resolution_key3(M, N, df.maxdeg), E)
+        opts = ResolutionOptions(maxlen=_required_resolution_length(df.maxdeg))
+        resN = injective_resolution(N, opts; threads, cache)
+        E = ExtInjective(M, resN; maxdeg=df.maxdeg, threads)
+        return cache === nothing ? E : _cache_ext_injective_store!(cache, key, E)
     end
 
     """
@@ -879,54 +817,25 @@ module ExtTorSpaces
     Compute Ext in degrees `0:maxdeg` from an injective resolution of the target.
     Supply terms through degree `maxdeg+1`; the last term determines the kernel
     in degree `maxdeg` and is not itself reported as a computed Ext group.
+    Each term must use the active summands in the order of `resN.gens`.
+    A cocycle concatenates the corresponding functionals on the stalks of M.
     """
     function ExtInjective(M::PModule{K}, resN::InjectiveResolution{K};
                           maxdeg::Int=length(resN.Emods) - 2,
                           threads::Bool=(Threads.nthreads() > 1)) where {K}
-        # Build the cochain complex C^b = Hom(M, E^b), where
-        #   0 -> N -> E^0 -> E^1 -> ... -> E^L
-        # is the chosen injective resolution of N.
-        #
-        # IMPORTANT:
-        # - We represent each Hom space using an explicit basis (HomSpace), and we
-        #   represent cochains as coordinate vectors in that basis.
-        # - The cochain differential is induced by postcomposition with the
-        #   resolution differential d^b : E^b -> E^{b+1}.
-
         L = _check_resolution_length(maxdeg, length(resN.Emods) - 1)
-
-        homs = Vector{HomSpace{K}}(undef, L + 1)
-        dims = Vector{Int}(undef, L + 1)
-
-        for b in 0:L
-            Hb = Hom(M, resN.Emods[b + 1])
-            homs[b + 1] = Hb
-            dims[b + 1] = dim(Hb)
+        @assert M.Q === resN.N.Q
+        gens = resN.gens
+        plans = [_downset_plan(resN.Emods[i], gens[i]) for i in 1:L+1]
+        dims, offsets, maps = _evaluate_resolution(gens, M, L; threads) do i, offsets
+            d = resN.d_mor[i]
+            @assert d.dom === resN.Emods[i] && d.cod === resN.Emods[i+1]
+            C = _coeff_matrix_downsets(plans[i], plans[i+1], gens[i+1], d)
+            _hom_on_injectives(M, gens[i], gens[i+1], offsets[i], offsets[i+1], C)
         end
-
-        # Build differentials dC[b+1] : C^b -> C^{b+1} for b = 0..L-1.
-        dC = Vector{SparseMatrixCSC{K, Int}}(undef, L)
-        _foreach_workchunk(L; threads=threads) do indices, _slot
-            _injective_hom_differentials!(dC, homs, resN.d_mor, dims, indices)
-        end
-
-        C = ChainComplexes.CochainComplex(0, L, dims, dC)
-        cohom = ChainComplexes.cohomology_data(C; degrees=0:maxdeg)
-
-        return ExtSpaceInjective(M, resN, homs, C, cohom)
-    end
-
-    function _injective_hom_differentials!(dC::Vector{SparseMatrixCSC{K,Int}}, homs, differentials, dims, indices) where {K}
-        workspace = _PostcomposeWorkspace(K)
-        empty_cache = Dict{Tuple{Int,Int},SparseMatrixCSC{K,Int}}()
-        for i in indices
-            if dims[i] == 0 || dims[i + 1] == 0
-                dC[i] = _empty_sparse_matrix!(empty_cache, dims[i + 1], dims[i])
-            else
-                dC[i] = sparse(_postcompose_matrix(homs[i + 1], homs[i], differentials[i]; workspace=workspace))
-            end
-        end
-        return nothing
+        complex = ChainComplexes.CochainComplex(0, L, dims, maps)
+        cohom = ChainComplexes.cohomology_data(complex; degrees=0:maxdeg)
+        return ExtSpaceInjective(M, resN, offsets, complex, cohom)
     end
 
     # =============================================================================
@@ -942,66 +851,28 @@ module ExtTorSpaces
     #
     # We then solve for basis transport on cohomology degree-by-degree.
 
-    # Compute the same block offsets used by `ChainComplexes.total_complex`:
-    # For each total degree t, the blocks are ordered by increasing a, where b = t-a.
-    #
-    # NOTE:
-    # We qualify DoubleComplex as ChainComplexes.DoubleComplex because ChainComplexes does not
-    # export it, and DerivedFunctors should not rely on export lists for internal types.
-    function _total_offsets(DC::ChainComplexes.DoubleComplex{K}) where {K}
-        offsets, _, tmin, tmax = _build_total_offsets_grid(DC.amin, DC.amax, DC.bmin, DC.bmax, DC.dims)
-        return offsets, tmin, tmax
-    end
-
-
-    function _precompose_to_projective_cochains_matrix(
-        Hcod::HomSpace{K},
-        aug::PMorphism{K},
-        bases::Vector{Int},
-        active::_PackedActiveIndexPlan,
-        offs::Vector{Int},
-        target::PModule{K},
-    ) where {K}
-        ncols = dim(Hcod)
-        out = zeros(K, offs[end], ncols)
-        basis_matrix = getfield(Hcod, :basis_matrix)
-        offsets = getfield(Hcod, :offsets)
-
-        @inbounds for u in 1:(length(active.base_ptr) - 1)
-            gstart = active.base_ptr[u]
-            gstop = active.base_ptr[u + 1] - 1
-            if gstart > gstop
-                continue
-            end
-            eu = target.dims[u]
-            mu = Hcod.dom.dims[u]
-            if eu == 0 || mu == 0
-                continue
-            end
-
-            src_rng = (offsets[u] + 1):offsets[u + 1]
-            src_view = reshape(@view(basis_matrix[src_rng, :]), eu, mu * ncols)
-            aug_u = aug.comps[u]
-
-            for gidx in gstart:gstop
-                i = active.base_data[gidx]
-                pos = active.base_pos[i]
-                dst = @view(out[(offs[i] + 1):offs[i + 1], :])
-                for k in 1:mu
-                    coeff = aug_u[k, pos]
-                    iszero(coeff) && continue
-                    src_col = k
-                    for j in 1:ncols
-                        @simd for r in 1:eu
-                            dst[r, j] += coeff * src_view[r, src_col]
-                        end
-                        src_col += mu
-                    end
+    # Hom(M, I^t) -> Hom(P_0, I^t). For a summand ending at v, pair
+    # its functional with each generator of P_0 active at v, using the
+    # augmentation at v. Within each projective block the resulting rows
+    # occur in injective summand order.
+    function _precompose_to_projective_cochains_matrix(aug::PMorphism{K}, active::_PackedActiveIndexPlan,
+                                                       offs, gens, source) where {K}
+        rows, cols, vals = Int[], Int[], K[]
+        nextrow = copy(offs)
+        for (j, v) in enumerate(gens)
+            A = aug.comps[v]
+            for (pos, i) in enumerate(_active_indices(active, v))
+                nextrow[i] += 1
+                for k in axes(A, 1)
+                    x = A[k, pos]
+                    iszero(x) && continue
+                    push!(rows, nextrow[i])
+                    push!(cols, source[j] + k)
+                    push!(vals, x)
                 end
             end
         end
-
-        return out
+        return sparse(rows, cols, vals, offs[end], source[end])
     end
 
     """
@@ -1093,10 +964,8 @@ module ExtTorSpaces
 
         DC = ChainComplexes.DoubleComplex{K}(0, amax, 0, bmax, dims_blocks, dv, dh)
         Tot = ChainComplexes.total_complex(DC)
-        tot_offsets, tot_tmin, _ = _total_offsets(DC)
-        basesP0 = resP.gens[1]
-        activeP0 = _packed_active_upset_plan(Q, basesP0)
-        return (maxdeg, resP, resE, DC, Tot, dims_blocks, offs_blocks, tot_offsets, tot_tmin, basesP0, activeP0)
+        active = _packed_active_upset_plan(Q, resP.gens[1])
+        return (; maxdeg, Tot, offs_blocks, active)
     end
 
     # The two models must describe inverse changes of Ext coordinates.
@@ -1109,132 +978,46 @@ module ExtTorSpaces
         return nothing
     end
 
-    function _comparison_projective_injective_degree(
-        Eproj::ExtSpaceProjective{K},
-        Einj::ExtSpaceInjective{K},
-        t::Int;
-        check::Bool=true,
-    ) where {K}
-        maxdeg, resP, resE, DC, Tot, dims_blocks, offs_blocks, tot_offsets, tot_tmin, basesP0, activeP0 =
-            _build_ext_comparison_context(Eproj, Einj, t)
-
-        t <= maxdeg || error("_comparison_projective_injective_degree: degree t=$(t) exceeds maxdeg=$(maxdeg)")
-        cohomT = ChainComplexes.cohomology_data(Tot, t)
-
-        tot_dim = Tot.dims[t - Tot.tmin + 1]
-        dom_dim_proj = Eproj.complex.dims[t - Eproj.complex.tmin + 1]
-        Fproj = zeros(K, tot_dim, dom_dim_proj)
-        off_t0 = _total_offset_get(tot_offsets, t, tot_tmin, DC.amin, t)
-        block_dim = dims_blocks[t + 1, 1]
-        block_map = _map_on_summands(resE.iota0, resP.gens[t + 1], Eproj.offsets[t + 1], offs_blocks[t + 1, 1])
-        Fproj[(off_t0 + 1):(off_t0 + block_dim), :] = block_map
-
-        dom_dim_inj = Einj.complex.dims[t - Einj.complex.tmin + 1]
-        Finj = zeros(K, tot_dim, dom_dim_inj)
-        off_0t = _total_offset_get(tot_offsets, t, tot_tmin, DC.amin, 0)
-        Eb = resE.Emods[t + 1]
-        offs0t = offs_blocks[1, t + 1]
-        block_dim_0t = dims_blocks[1, t + 1]
-        block_inj = _precompose_to_projective_cochains_matrix(
-            Einj.homs[t + 1],
-            resP.aug,
-            basesP0,
-            activeP0,
-            offs0t,
-            Eb,
-        )
-        Finj[(off_0t + 1):(off_0t + block_dim_0t), :] = block_inj
-
-        mp = ChainComplexes.induced_map_on_cohomology(Eproj.cohom[t + 1], cohomT, Fproj)
-        mi = ChainComplexes.induced_map_on_cohomology(Einj.cohom[t + 1], cohomT, Finj)
-
+    # Both lazy and full comparisons use the same two maps into the
+    # total complex. Increasing projective degree puts (0,t) first and
+    # (t,0) last. These coincide when t = 0.
+    function _comparison_degree(P::ExtSpaceProjective{K}, E::ExtSpaceInjective{K},
+                                ctx, cohomT, t, check) where {K}
+        i = t + 1
+        n = ctx.Tot.dims[i]
+        proj = _map_on_summands(E.res.iota0, P.res.gens[i], P.offsets[i], ctx.offs_blocks[i, 1])
+        inj = _precompose_to_projective_cochains_matrix(P.res.aug, ctx.active, ctx.offs_blocks[1, i],
+                                                       E.res.gens[i], E.offsets[i])
+        Fproj = vcat(spzeros(K, n - size(proj, 1), size(proj, 2)), proj)
+        Finj = vcat(inj, spzeros(K, n - size(inj, 1), size(inj, 2)))
+        mp = ChainComplexes.induced_map_on_cohomology(P.cohom[i], cohomT, Fproj)
+        mi = ChainComplexes.induced_map_on_cohomology(E.cohom[i], cohomT, Finj)
         P2I = FieldLinAlg.solve_fullcolumn(mi, mp)
         I2P = FieldLinAlg.solve_fullcolumn(mp, mi)
-
         if check
-            dp = dim(Eproj, t)
-            di = dim(Einj, t)
-            if dp != di
-                error("comparison: dim mismatch at t=$(t): projective=$(dp), injective=$(di)")
-            end
+            dp, di = dim(P, t), dim(E, t)
+            dp == di || error("comparison: dim mismatch at t=$(t): projective=$(dp), injective=$(di)")
             _check_ext_comparison_inverses(P2I, I2P, t)
         end
-
         return P2I, I2P
     end
 
-    function _comparison_projective_injective(
-        Eproj::ExtSpaceProjective{K},
-        Einj::ExtSpaceInjective{K};
-        maxdeg::Int=min(Eproj.tmax, Einj.tmax),
-        check::Bool=true
-    ) where {K}
-        maxdeg, resP, resE, DC, Tot, dims_blocks, offs_blocks, tot_offsets, tot_tmin, basesP0, activeP0 =
-            _build_ext_comparison_context(Eproj, Einj, maxdeg)
+    function _comparison_projective_injective_degree(P::ExtSpaceProjective, E::ExtSpaceInjective,
+                                                     t::Int; check::Bool=true)
+        ctx = _build_ext_comparison_context(P, E, t)
+        t <= ctx.maxdeg || error("comparison degree $t exceeds maximum $(ctx.maxdeg)")
+        return _comparison_degree(P, E, ctx, ChainComplexes.cohomology_data(ctx.Tot, t), t, check)
+    end
 
-        cohomT = Vector{ChainComplexes.CohomologyData{K}}(undef, maxdeg + 1)
-        if Threads.nthreads() > 1 && maxdeg >= 1
-            Threads.@threads for i in 1:(maxdeg + 1)
-                cohomT[i] = ChainComplexes.cohomology_data(Tot, i - 1)
-            end
-        else
-            for i in 1:(maxdeg + 1)
-                cohomT[i] = ChainComplexes.cohomology_data(Tot, i - 1)
-            end
+    function _comparison_projective_injective(P::ExtSpaceProjective{K}, E::ExtSpaceInjective{K};
+                                              maxdeg::Int=min(P.tmax, E.tmax), check::Bool=true) where {K}
+        ctx = _build_ext_comparison_context(P, E, maxdeg)
+        cohomT = ChainComplexes.cohomology_data(ctx.Tot; degrees=0:ctx.maxdeg)
+        P2I = Vector{Union{Nothing,Matrix{K}}}(undef, length(cohomT))
+        I2P = similar(P2I)
+        for i in eachindex(cohomT)
+            P2I[i], I2P[i] = _comparison_degree(P, E, ctx, cohomT[i], i-1, check)
         end
-
-        P2I = Union{Nothing,Matrix{K}}[nothing for _ in 0:maxdeg]
-        I2P = Union{Nothing,Matrix{K}}[nothing for _ in 0:maxdeg]
-
-        for t in 0:maxdeg
-            # ---- cochain map: Hom(P_t, N) -> Tot in degree t via N -> E^0
-            tot_dim = Tot.dims[t - Tot.tmin + 1]
-            dom_dim_proj = Eproj.complex.dims[t - Eproj.complex.tmin + 1]
-
-            Fproj = zeros(K, tot_dim, dom_dim_proj)
-            off_t0 = _total_offset_get(tot_offsets, t, tot_tmin, DC.amin, t)
-            block_dim = dims_blocks[t+1, 1]  # (a=t, b=0)
-            # Postcompose with iota0: N -> E^0, block-diagonal over generators of P_t.
-            block_map = _map_on_summands(resE.iota0, resP.gens[t+1], Eproj.offsets[t+1], offs_blocks[t+1, 1])
-            Fproj[(off_t0 + 1):(off_t0 + block_dim), :] = block_map
-
-            # ---- cochain map: Hom(M, E^t) -> Tot in degree t via precompose with aug: P0 -> M
-            dom_dim_inj = Einj.complex.dims[t - Einj.complex.tmin + 1]
-            Finj = zeros(K, tot_dim, dom_dim_inj)
-            off_0t = _total_offset_get(tot_offsets, t, tot_tmin, DC.amin, 0)
-            Eb = resE.Emods[t+1]
-            offs0t = offs_blocks[1, t+1]     # (a=0, b=t)
-            block_dim_0t = dims_blocks[1, t+1]
-            block_inj = _precompose_to_projective_cochains_matrix(
-                Einj.homs[t+1],
-                resP.aug,
-                basesP0,
-                activeP0,
-                offs0t,
-                Eb,
-            )
-            Finj[(off_0t + 1):(off_0t + block_dim_0t), :] = block_inj
-
-            # induced maps on cohomology
-            mp = ChainComplexes.induced_map_on_cohomology(Eproj.cohom[t+1], cohomT[t+1], Fproj)
-            mi = ChainComplexes.induced_map_on_cohomology(Einj.cohom[t+1],  cohomT[t+1], Finj)
-
-            # Solve for explicit basis transport:
-            #   mi * (proj->inj) = mp
-            # so proj->inj = FieldLinAlg.solve_fullcolumn(mi, mp)
-            P2I[t+1] = FieldLinAlg.solve_fullcolumn(mi, mp)
-            I2P[t+1] = FieldLinAlg.solve_fullcolumn(mp, mi)
-
-            if check
-                dp = dim(Eproj, t)
-                di = dim(Einj, t)
-                if dp != di
-                    error("comparison: dim mismatch at t=$(t): projective=$(dp), injective=$(di)")
-                end
-                _check_ext_comparison_inverses(P2I[t + 1], I2P[t + 1], t)
-            end
-        end
-
         return P2I, I2P
     end
 

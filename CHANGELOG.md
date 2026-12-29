@@ -114,6 +114,22 @@ the resolution in summand order. Recompute saved coordinates before
 combining them with new results. Use `source_module` and `target_module`
 to inspect the arguments of either model.
 
+### Cochain maps and derived tensor products
+
+`CochainMap` now checks the equation entering the first stored degree.
+Omitted components are zero. For example, on the complex `K -> K` with
+identity differential, the identity in degree one alone does not define
+a cochain map.
+
+`derived_tensor_map_first` now checks the resulting map when truncations
+differ. Projection onto a shorter complex can work even when extending by
+zero in the reverse direction fails. Both hyper-Tor map operations assemble
+only the requested total degree.
+
+For a complex on `P`, the right module must use the opposite order with the
+same vertex labels. Derived tensor, hyper-Tor and the Tor double complex
+now reject incompatible orders.
+
 ### Derived pushforwards
 
 `derived_pushforward_left` and `derived_pushforward_right` accept a supplied

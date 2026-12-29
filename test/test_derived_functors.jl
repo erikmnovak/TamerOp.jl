@@ -1087,9 +1087,10 @@ end
         @test DC_ext_t.dh == DC_ext_s.dh
     end
 
-    DC_tor_s = DF.TorDoubleComplex(M, N; maxlen=2, threads=false)
+    Rop = MD.pointwise_dual(M)
+    DC_tor_s = DF.TorDoubleComplex(Rop, N; maxlen=2, threads=false)
     if Threads.nthreads() > 1
-        DC_tor_t = DF.TorDoubleComplex(M, N; maxlen=2, threads=true)
+        DC_tor_t = DF.TorDoubleComplex(Rop, N; maxlen=2, threads=true)
         @test DC_tor_t.dims == DC_tor_s.dims
         @test DC_tor_t.dv == DC_tor_s.dv
         @test DC_tor_t.dh == DC_tor_s.dh
@@ -1106,14 +1107,14 @@ end
         dimsCt_off, dts_off = DF.HomExtEngine.build_hom_tot_complex(F, dF, E, dE; threads=false)
         dims_off, dv_off, dh_off = DF.HomExtEngine.build_hom_bicomplex_data(F, dF, E, dE; threads=false)
         DC_ext_off = DF.ExtDoubleComplex(M, N; maxlen=2, threads=false)
-        DC_tor_off = DF.TorDoubleComplex(M, N; maxlen=2, threads=false)
+        DC_tor_off = DF.TorDoubleComplex(Rop, N; maxlen=2, threads=false)
 
         DF.HomExtEngine._HOM_ASSEMBLY_USE_TRIPLETS[] = true
         DF.HomExtEngine._HOM_ASSEMBLY_CACHE_OFFSETS[] = true
         dimsCt_on, dts_on = DF.HomExtEngine.build_hom_tot_complex(F, dF, E, dE; threads=false)
         dims_on, dv_on, dh_on = DF.HomExtEngine.build_hom_bicomplex_data(F, dF, E, dE; threads=false)
         DC_ext_on = DF.ExtDoubleComplex(M, N; maxlen=2, threads=false)
-        DC_tor_on = DF.TorDoubleComplex(M, N; maxlen=2, threads=true)
+        DC_tor_on = DF.TorDoubleComplex(Rop, N; maxlen=2, threads=true)
 
         @test dimsCt_on == dimsCt_off
         @test dts_on == dts_off
@@ -1136,8 +1137,8 @@ end
     alloc_extdc = @allocated DF.ExtDoubleComplex(M, N; maxlen=2, threads=false)
     @test alloc_extdc < 60_000_000
 
-    DF.TorDoubleComplex(M, N; maxlen=2, threads=false)
-    alloc_tordc = @allocated DF.TorDoubleComplex(M, N; maxlen=2, threads=false)
+    DF.TorDoubleComplex(Rop, N; maxlen=2, threads=false)
+    alloc_tordc = @allocated DF.TorDoubleComplex(Rop, N; maxlen=2, threads=false)
     @test alloc_tordc < 60_000_000
 
     Hm = one_by_one_fringe(P, FF.principal_upset(P, 2), FF.principal_downset(P, 3); scalar=one(K), field=field)
@@ -1157,8 +1158,8 @@ end
     DC_ext_cache_2 = DF.ExtDoubleComplex(M, N; maxlen=2, threads=false, cache=cache)
     @test DC_ext_cache_2 === DC_ext_cache_1
 
-    DC_tor_cache_1 = DF.TorDoubleComplex(M, N; maxlen=2, threads=false, cache=cache)
-    DC_tor_cache_2 = DF.TorDoubleComplex(M, N; maxlen=2, threads=false, cache=cache)
+    DC_tor_cache_1 = DF.TorDoubleComplex(Rop, N; maxlen=2, threads=false, cache=cache)
+    DC_tor_cache_2 = DF.TorDoubleComplex(Rop, N; maxlen=2, threads=false, cache=cache)
     @test DC_tor_cache_2 === DC_tor_cache_1
 end
 

@@ -152,11 +152,14 @@ function _precompose_injective(f::PMorphism{K}, gens, dom, cod; scale=one(K)) wh
     return copy(transpose(_map_on_summands(f, gens, dom, cod; scale)))
 end
 
+_resolution_offsets(res, degrees, terms) =
+    [_block_offsets_for_gens(M, res.gens[q+1]) for q in degrees, M in terms]
+
 # Prepare each resolution map once, then evaluate it on every complex term.
 # The sign belongs to the complex differential in all three constructions.
 function _resolution_grid!(prepare, dres, dterms, res, degrees, terms::AbstractVector{<:PModule{K}},
                            diffs; threads::Bool) where {K}
-    offsets = [_block_offsets_for_gens(M, res.gens[q+1]) for q in degrees, M in terms]
+    offsets = _resolution_offsets(res, degrees, terms)
     _foreach_workchunk(length(degrees); threads) do indices, _
         for i in indices
             q = degrees[i]
@@ -175,10 +178,9 @@ function _resolution_grid!(prepare, dres, dterms, res, degrees, terms::AbstractV
     return offsets
 end
 
-function _tensor_differentials!(dv, dh, res::ProjectiveResolution, terms, diffs; threads::Bool)
+function _tensor_grid!(dv, dh, res::ProjectiveResolution, terms, diffs; threads::Bool)
     degrees = length(res.gens)-1:-1:0
-    offsets = _resolution_grid!(dh, dv, res, degrees, terms, diffs; threads) do q
+    return _resolution_grid!(dh, dv, res, degrees, terms, diffs; threads) do q
         _tensor_blocks(res.gens[q+1], res.gens[q], res.d_mat[q])
     end
-    return last.(offsets)
 end

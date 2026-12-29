@@ -19,6 +19,7 @@ module SpectralSequences
                           _resolution_key3, _resolution_key5
     using ...Options: ResolutionOptions
     using ...Modules: PModule
+    using ...FiniteFringe: _check_opposite_poset
     using ...ChainComplexes
     import ...ChainComplexes: spectral_sequence_summary, convergence_page
     import ...IndicatorResolutions
@@ -27,7 +28,7 @@ module SpectralSequences
 
     import ..HomExtEngine: build_hom_bicomplex_data, _indicator_resolution_is_complete
     import ..Resolutions: ProjectiveResolution, projective_resolution, _complete_projective_resolution, _resolution_is_complete
-    import ..ExtTorSpaces: _tensor_differentials!
+    import ..ExtTorSpaces: _tensor_grid!
     import ..DerivedFunctors: page_dimensions, double_complex_summary, wrapped_spectral_sequence,
                                check_ext_spectral_sequence, check_tor_spectral_sequence,
                                _derived_validation_report, _throw_invalid_derived_functor
@@ -257,6 +258,7 @@ module SpectralSequences
     end
 
     function _tor_resolutions(Rop, L, lenR, lenL; threads::Bool, cache)
+        _check_opposite_poset(L.Q, Rop.Q)
         Rop.field == L.field || throw(ArgumentError("Tor bicomplexes require the same coefficient field."))
         resR = lenR === nothing ? _complete_projective_resolution(Rop; threads=threads, cache=cache) :
             projective_resolution(Rop, ResolutionOptions(maxlen=lenR); threads=threads, cache=cache)
@@ -273,8 +275,8 @@ module SpectralSequences
         # Regard the left resolution in cochain degrees -lenL through 0.
         terms = @view resL.Pmods[end:-1:1]
         diffs = @view resL.d_mor[end:-1:1]
-        dims = _tensor_differentials!(dv, dh, resR, terms, diffs; threads)
-        return ChainComplexes.DoubleComplex{K}(1-na, 0, 1-nb, 0, dims, dv, dh)
+        offsets = _tensor_grid!(dv, dh, resR, terms, diffs; threads)
+        return ChainComplexes.DoubleComplex{K}(1-na, 0, 1-nb, 0, last.(offsets), dv, dh)
     end
 
     """

@@ -968,8 +968,12 @@ function _map_at(f::CochainMap{K}, t::Int) where {K}
     return f.maps[t - f.tmin + 1]
 end
 
+# Both f^t and f^(t+1) enter the equation, including the step into
+# the first stored component from an implicit zero map.
+_cochain_equation_degrees(tmin, tmax) = (tmin-1):tmax
+
 function is_cochain_map(f::CochainMap{K})::Bool where {K}
-    for t in f.tmin:f.tmax
+    for t in _cochain_equation_degrees(f.tmin, f.tmax)
         # Compare as sparse, do not densify:
         lhs = _diff_at(f.D, t) * _map_at(f, t)
         rhs = _map_at(f, t + 1) * _diff_at(f.C, t)
@@ -985,6 +989,8 @@ Construct a cochain map C -> D.
 
 If tmin/tmax are omitted, they default to min/max of the degree ranges of C and D.
 The vector `maps` must have length tmax - tmin + 1 and contain maps C^t -> D^t.
+Components outside this interval are zero. With `check=true`, the cochain
+equation is checked from degree `tmin-1` through `tmax`, including both ends.
 """
 function CochainMap(C::CochainComplex{K},
                     D::CochainComplex{K},
@@ -1781,6 +1787,21 @@ and aggregate block sizes of a bicomplex.
 @inline bicomplex_summary(DC::DoubleComplex) = describe(DC)
 
 
+# The differential and maps on Tot use the same order on each diagonal.
+# A nonzero summand contributes (a, b, first coordinate, dimension).
+function _total_degree_blocks(DC::DoubleComplex, t::Int)
+    blocks = NTuple{4,Int}[]
+    offset = 1
+    for a in max(DC.amin, t-DC.bmax):min(DC.amax, t-DC.bmin)
+        b = t - a
+        dim = DC.dims[a-DC.amin+1, b-DC.bmin+1]
+        iszero(dim) && continue
+        push!(blocks, (a, b, offset, dim))
+        offset += dim
+    end
+    return blocks
+end
+
 """
     total_complex(DC) -> CochainComplex{K}
 
@@ -1939,28 +1960,6 @@ _ss_p(first::Symbol, a::Int, b::Int) = (first == :vertical ? a : b)
 _ss_indices(first, i, j) = (_ss_p(first, i, j), i + j - 1)
 _ss_dr_step(first, r) = first === :vertical ? (r, 1-r) : (1-r, r)
 
-function _ss_blocks(DC::DoubleComplex{K}) where {K}
-    tmin = DC.amin + DC.bmin
-    tmax = DC.amax + DC.bmax
-    blocks = Vector{Vector{NTuple{4,Int}}}(undef, tmax - tmin + 1)
-    for t in tmin:tmax
-        off = 1
-        info = NTuple{4,Int}[]
-        for a in DC.amin:DC.amax
-            b = t - a
-            if DC.bmin <= b <= DC.bmax
-                dim = DC.dims[a - DC.amin + 1, b - DC.bmin + 1]
-                if dim > 0
-                    push!(info, (a, b, off, dim))
-                end
-                off += dim
-            end
-        end
-        blocks[t - tmin + 1] = info
-    end
-    return blocks
-end
-
 @inline function _ss_blocks_dim(blocks_t::Vector{NTuple{4,Int}})
     isempty(blocks_t) && return 0
     blk = blocks_t[end]
@@ -2029,7 +2028,7 @@ function _total_complex_with_blocks(DC::DoubleComplex{K}) where {K}
 
     tmin = amin + bmin
     tmax = amax + bmax
-    blocks = _ss_blocks(DC)
+    blocks = [_total_degree_blocks(DC, t) for t in tmin:tmax]
     na = amax - amin + 1
     start_tables = Vector{Vector{Int}}(undef, length(blocks))
     for tidx in eachindex(blocks)

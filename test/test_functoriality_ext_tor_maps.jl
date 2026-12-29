@@ -1288,33 +1288,16 @@ end
     @test G2map_cached1 === G2map_cached2
     @test TO.tor_map_second(g2, T, T; n=1, cache=hcache) == G2t
 
-    plan_cached = TO.ModuleComplexes._tensor_map_first_plan(HT.T, HT.T, hcache)
-    idx = findfirst(d -> !isempty(d.adeg), plan_cached.degrees)
-    @test idx !== nothing
-    dplan = plan_cached.degrees[idx]
-    upto_cached = maximum(dplan.adeg; init=0)
+    # Use the same summand coordinates for the requested degree and full map.
+    upto_cached = 1
     coeffs_cached = TO.ModuleComplexes._projective_lift(
-        f2, HT.T.resR, HT.T.resR; upto=upto_cached, cache=hcache
-    )
-    block1 = DF.ExtTorSpaces._tensor_on_projectives(
-        dplan.terms[1],
-        dplan.dom_gens[1],
-        dplan.cod_gens[1],
-        dplan.dom_offsets[1],
-        dplan.cod_offsets[1],
-        coeffs_cached[dplan.adeg[1] + 1];
-        cache=hcache,
-    )
-    block2 = DF.ExtTorSpaces._tensor_on_projectives(
-        dplan.terms[1],
-        dplan.dom_gens[1],
-        dplan.cod_gens[1],
-        dplan.dom_offsets[1],
-        dplan.cod_offsets[1],
-        coeffs_cached[dplan.adeg[1] + 1];
-        cache=hcache,
-    )
-    @test block1 === block2
+        f2, HT.T.resR, HT.T.resR; upto=upto_cached, cache=hcache)
+    gens = HT.T.resR.gens[2]
+    offsets = HT.T.offsets[end-1,1]
+    tensor_block() = DF.ExtTorSpaces._tensor_on_projectives(
+        L, gens, gens, offsets, offsets, coeffs_cached[2]; cache=hcache)
+    @test tensor_block() === tensor_block()
+    @test tensor_block() == CC.component(F2map_cached1, -1)
     DF.clear_hom_system_cache!(hcache)
     @test isempty(hcache.derived)
     @test TO.derived_tensor_map_first(f2, HT.T, HT.T; cache=hcache) !== F2map_cached1
@@ -1354,6 +1337,69 @@ end
     @test G3 * F2h == F2h * G3
 end
 
+
+@testset "Total tensor maps on repeated summands and individual degrees" begin
+    P = chain_poset(2)
+    Q = FF.opposite_poset(P)
+    R = _chain_module(Q, [0,2], zeros(K,0,2), field)
+    S = _chain_module(Q, [0,1], zeros(K,0,1), field)
+    X = _chain_module(P, [2,1], zeros(K,1,2), field)
+    Y = _chain_module(P, [1,2], zeros(K,2,1), field)
+    C = TO.ModuleCochainComplex([X,X], [MD.zero_morphism(X,X)])
+    D = TO.ModuleCochainComplex([Y,Y], [MD.zero_morphism(Y,Y)])
+    A = K[1 -1]
+    B = reshape(K[1,1],2,1)
+    f = MD.PMorphism(R, S, [zeros(K,0,0),A])
+    g = MD.PMorphism(X, Y, sparse.([A,B]))
+    h = TO.ModuleCochainMap(C, D, [g,g])
+    H = TO.hyperTor(R, C; maxlen=1)
+    Hf = TO.hyperTor(S, C; maxlen=1)
+    Hg = TO.hyperTor(R, D; maxlen=1)
+    F = TO.derived_tensor_map_first(f, H.T, Hf.T; threads=false)
+    G = TO.derived_tensor_map_second(h, H.T, Hg.T; threads=false)
+    @test CC.is_cochain_map(F) && CC.is_cochain_map(G)
+    @test all(issparse, F.maps) && all(issparse, G.maps)
+    @test TO.derived_tensor_map_first(f, H.T, Hf.T; threads=true).maps == F.maps
+    @test TO.derived_tensor_map_second(h, H.T, Hg.T; threads=true).maps == G.maps
+
+    # S2 resolves by P1 -> P2. In total degree zero, (-1,1) precedes
+    # (0,0), so the two copies of the first stalk precede the second.
+    I2 = CM.eye(field,2)
+    @test CC.component(F,0) == [kron(A,I2) zeros(K,2,2); zeros(K,1,4) A]
+    @test CC.component(G,0) == [kron(I2,A) zeros(K,2,2); zeros(K,4,4) kron(I2,B)]
+    for n in -1:1
+        @test TO.hyperTor_map_first(f, H, Hf; n) ==
+            CC.induced_map_on_cohomology(F, H.cohom, Hf.cohom, -n)
+        @test TO.hyperTor_map_second(h, H, Hg; n) ==
+            CC.induced_map_on_cohomology(G, H.cohom, Hg.cohom, -n)
+    end
+    # In degree t=1 only q=0 can occur. Do not build the other lift or
+    # evaluate the tensor blocks in other degrees.
+    cache = DF.HomSystemCache(K)
+    @test TO.hyperTor_map_first(f, H, Hf; n=-1, cache) == A
+    @test length(cache.tensor) == 1
+    @test !any(v -> v isa CC.CochainMap, values(cache.derived))
+    @test TO.hyperTor_map_first(f, H, Hf; n=1, cache) == kron(A,I2)
+    @test length(cache.tensor) == 2
+
+    # A leading target block with no matching source still takes up rows.
+    short = TO.ModuleCochainComplex([X], MD.PMorphism{K}[])
+    Hshort = TO.hyperTor(R, short; maxlen=1)
+    inc = TO.ModuleCochainMap(short, D, [g])
+    J = TO.derived_tensor_map_second(inc, Hshort.T, Hg.T)
+    @test CC.component(J,0) == vcat(zeros(K,2,2), kron(I2,B))
+    @test TO.hyperTor_map_second(inc, Hshort, Hg; n=0) == CC.component(J,0)
+
+    # Changing the augmentation by a swap leaves all generator labels
+    # intact, but the identity on coefficients no longer lifts the identity.
+    res = H.T.resR
+    aug = MD.PMorphism(res.Pmods[1], R,
+        [res.aug.comps[1], K[0 1; 1 0] * res.aug.comps[2]])
+    other = DF.ProjectiveResolution{K}(R, res.Pmods, res.gens, res.d_mor, res.d_mat, aug)
+    @test DF.check_projective_resolution(other; throw=true).valid
+    alt = TO.DerivedTensorComplex(R, C, other, H.T.DC, H.T.tot)
+    @test_throws ErrorException TO.derived_tensor_map_second(TO.ModuleComplexes.idmap(C), H.T, alt)
+end
 
 @testset "Tor by hand on chain of length 2" begin
     P = chain_poset(2)

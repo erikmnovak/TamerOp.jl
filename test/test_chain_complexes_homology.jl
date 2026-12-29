@@ -1351,6 +1351,80 @@ end
     @test_throws AssertionError TO.ModuleCochainComplex(terms, TO.PMorphism[]; tmin=-1, check=false)
 end
 
+@testset "Cochain map boundaries with implicit zero components" begin
+    I = eye_mat(1)
+    X = CC.CochainComplex(-1, 0, [1,1], [sparse(I)])
+    # d F^(-1) = F^0 d compares zero with the identity in either truncation.
+    for t in (-1, 0)
+        @test_throws ErrorException CC.CochainMap(X, X, [I]; tmin=t, tmax=t)
+        f = CC.CochainMap(X, X, [I]; tmin=t, tmax=t, check=false)
+        @test !CC.is_cochain_map(f)
+        @test CC.is_cochain_map(CC.CochainMap(X, X, [zero(I)]; tmin=t, tmax=t))
+    end
+    @test CC.is_cochain_map(CC.CochainMap(X, X, [I, I]))
+end
+
+@testset "Tensor maps at truncations of the complex and resolution" begin
+    M = one_vertex_module(1)
+    id = MD.id_morphism(M)
+    C = MCM.ModuleCochainComplex([M,M], [id])
+    short = MCM.DerivedTensorComplex(M, C; maxlen=0, maxdeg=0)
+    full = MCM.DerivedTensorComplex(M, C; maxlen=0)
+    # Projection onto degree zero commutes with d. Inclusion by zero does not.
+    @test_throws ErrorException MCM.derived_tensor_map_first(id, short, full)
+    @test !CC.is_cochain_map(MCM.derived_tensor_map_first(id, short, full; check=false))
+    projection = MCM.derived_tensor_map_first(id, full, short)
+    @test CC.is_cochain_map(projection)
+    @test CC.component(projection, 0) == eye_mat(1)
+    @test size(CC.component(projection, 1)) == (0,1)
+    # With zero differential, inclusion by zero is also a map.
+    Z = MCM.ModuleCochainComplex([M,M], [MD.zero_morphism(M,M)])
+    A = MCM.DerivedTensorComplex(M, Z; maxlen=0, maxdeg=0)
+    B = MCM.DerivedTensorComplex(M, Z; maxlen=0)
+    @test CC.is_cochain_map(MCM.derived_tensor_map_first(id, A, B))
+    @test_throws ErrorException MCM.derived_tensor_map_second(MCM.idmap(C), short, full)
+
+    # For resolution truncations the omitted differential is incoming.
+    P = chain_poset(2)
+    L = MD.PModule(P, [1,1], Dict((1,2)=>eye_mat(1)))
+    R = MD.PModule(FF.opposite_poset(P), [0,1], Dict((2,1)=>zmat(0,1)))
+    D = MCM.ModuleCochainComplex([L], MD.PMorphism{Kc}[])
+    first = MCM.DerivedTensorComplex(R, D; maxlen=0)
+    both = MCM.DerivedTensorComplex(R, D; maxlen=1)
+    f = MD.id_morphism(R)
+    @test_throws ErrorException MCM.derived_tensor_map_first(f, both, first)
+    @test !CC.is_cochain_map(MCM.derived_tensor_map_first(f, both, first; check=false))
+    inclusion = MCM.derived_tensor_map_first(f, first, both)
+    @test CC.is_cochain_map(inclusion)
+    @test CC.component(inclusion, 0) == eye_mat(1)
+    @test size(CC.component(inclusion,-1)) == (1,0)
+end
+
+@testset "Tensor modules on opposite posets" begin
+    P = chain_poset(2)
+    L = MD.PModule(P, [1,1], Dict((1,2)=>eye_mat(1)))
+    C = MCM.ModuleCochainComplex([L], MD.PMorphism{Kc}[])
+    @test_throws ArgumentError MCM.DerivedTensorComplex(L, C; maxlen=0)
+    @test_throws ArgumentError MCM.hyperTor(L, C; maxlen=1, check=true)
+    @test_throws ArgumentError DF.TorDoubleComplex(L, L; maxlen=0)
+    @test_throws ArgumentError DF.TorSpectralSequence(L, L)
+    for Q in (FF.opposite_poset(P), FF.FinitePoset(permutedims(FF.leq_matrix(P))))
+        R = MD.PModule(Q, [1,1], Dict((2,1)=>eye_mat(1)))
+        H = MCM.hyperTor(R, C; maxlen=1, check=true)
+        @test MCM.dim(H, 0) == DF.dim(DF.Tor(R, L; opts=OPT.DerivedFunctorOptions(maxdeg=0)), 0) == 1
+        T = H.T
+        @test MCM.check_derived_tensor_complex(T).valid
+        @test MCM.check_derived_tensor_complex(MCM.DerivedTensorComplex(R, C, T.resR, T.DC, T.tot)).valid
+        bad_offsets = copy(T.offsets)
+        bad_offsets[end,1] = [0,0]
+        wrong_block = MCM.DerivedTensorComplex(R, C, T.resR, bad_offsets, T.DC, T.tot)
+        @test !MCM.check_derived_tensor_complex(wrong_block).valid
+        wrong = MCM.DerivedTensorComplex(L, C, T.resR, T.DC, T.tot)
+        @test !MCM.check_derived_tensor_complex(wrong).valid
+        @test_throws ArgumentError MCM.check_derived_tensor_complex(wrong; throw=true)
+    end
+end
+
 @testset "ModuleCochainMap chain map validation" begin
     M = one_vertex_module(1)
     id = MD.id_morphism(M)

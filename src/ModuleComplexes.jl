@@ -31,7 +31,7 @@ import ..ChainComplexes:
     induced_map_on_cohomology, _map_at, describe,
     source, target, component, differential
 using ..ChainComplexes:
-    CochainComplex, DoubleComplex, CochainMap,
+    CochainComplex, DoubleComplex, CochainMap, _total_degree_blocks, _cochain_equation_degrees,
     total_complex, cohomology_data, spectral_sequence,
     cohomology_coordinates, cohomology_representative
 
@@ -41,9 +41,10 @@ using ..DerivedFunctors:
 import ..DerivedFunctors:
     source_module, target_module, nonzero_degrees, degree_dimensions, total_dimension
 
-using ..DerivedFunctors.Resolutions: _resolution_is_complete, _lift_injective_coefficients, _coeff_matrix_downsets
+using ..DerivedFunctors.Resolutions: _resolution_is_complete, _same_projective_resolution_model,
+    _lift_injective_coefficients, _coeff_matrix_downsets
 using ..DerivedFunctors.ExtTorSpaces:
-    _tensor_on_projectives, _tensor_differentials!, _block_offsets_for_gens,
+    _tensor_on_projectives, _tensor_grid!, _resolution_offsets, _block_offsets_for_gens,
     _resolution_grid!, _resolution_block, _complex_block, _hom_blocks
 using ..DerivedFunctors.Functoriality: lift_chainmap
 
@@ -164,112 +165,6 @@ function Base.show(io::IO, ::MIME"text/plain", summary::ModuleComplexValidationS
         end
     end
 end
-
-struct _TensorMapFirstDegreePlan{K}
-    row_off::Vector{Int}
-    col_off::Vector{Int}
-    adeg::Vector{Int}
-    terms::Vector{PModule{K}}
-    dom_gens::Vector{Vector{Int}}
-    cod_gens::Vector{Vector{Int}}
-    dom_offsets::Vector{Vector{Int}}
-    cod_offsets::Vector{Vector{Int}}
-end
-
-struct _TensorMapSecondDegreePlan{K}
-    block_pdeg::Vector{Int}
-    block_u::Vector{Int}
-    block_row0::Vector{Int}
-    block_col0::Vector{Int}
-    col_owner::Vector{Int}
-    col_local::Vector{Int}
-end
-
-struct _TensorMapPlan{P}
-    tmin::Int
-    tmax::Int
-    dims_src::Vector{Int}
-    dims_tgt::Vector{Int}
-    degrees::Vector{P}
-end
-
-@inline function _tensor_map_second_col_nnz(block::AbstractMatrix, j::Int)
-    if issparse(block)
-        return length(nzrange(block, j))
-    end
-    c = 0
-    @inbounds for i in axes(block, 1)
-        iszero(block[i, j]) || (c += 1)
-    end
-    return c
-end
-
-@inline function _fill_tensor_map_second_col!(
-    rowval::Vector{Int},
-    nzval::Vector{K},
-    pos::Int,
-    block::AbstractMatrix{K},
-    j::Int,
-    row0::Int,
-) where {K}
-    if issparse(block)
-        @inbounds for ptr in nzrange(block, j)
-            rowval[pos] = row0 + rowvals(block)[ptr]
-            nzval[pos] = nonzeros(block)[ptr]
-            pos += 1
-        end
-        return pos
-    end
-    @inbounds for i in axes(block, 1)
-        v = block[i, j]
-        iszero(v) && continue
-        rowval[pos] = row0 + i
-        nzval[pos] = v
-        pos += 1
-    end
-    return pos
-end
-
-function _assemble_tensor_map_second_degree(
-    g,
-    dplan::_TensorMapSecondDegreePlan{K},
-    dim_tgt::Int,
-    dim_src::Int,
-) where {K}
-    blocks = Vector{AbstractMatrix{K}}(undef, length(dplan.block_u))
-    isempty(blocks) && return spzeros(K, dim_tgt, dim_src)
-    @inbounds for b in eachindex(blocks)
-        blocks[b] = _map(g, dplan.block_pdeg[b]).comps[dplan.block_u[b]]
-    end
-    colptr = Vector{Int}(undef, dim_src + 1)
-    colptr[1] = 1
-    nnz_total = 0
-    @inbounds for j in 1:dim_src
-        owner = dplan.col_owner[j]
-        if owner != 0
-            nnz_total += _tensor_map_second_col_nnz(blocks[owner], dplan.col_local[j])
-        end
-        colptr[j + 1] = nnz_total + 1
-    end
-
-    rowval = Vector{Int}(undef, nnz_total)
-    nzval = Vector{K}(undef, nnz_total)
-    pos = 1
-    @inbounds for j in 1:dim_src
-        owner = dplan.col_owner[j]
-        owner == 0 && continue
-        pos = _fill_tensor_map_second_col!(
-            rowval,
-            nzval,
-            pos,
-            blocks[owner],
-            dplan.col_local[j],
-            dplan.block_row0[owner],
-        )
-    end
-    return SparseMatrixCSC{K,Int}(dim_tgt, dim_src, colptr, rowval, nzval)
-end
-
 
 # Cache by the actual inputs. Holding the owners in the key prevents a new
 # object from reusing an old identity. Do the algebra outside the cache lock.
@@ -676,7 +571,7 @@ function ModuleCochainMap(
         # Chain-map equation must also hold at boundary degrees:
         # we check t in [tmin-1, tmax].
         Q = poset(C)
-        for t in (tmin - 1):tmax
+        for t in _cochain_equation_degrees(tmin, tmax)
             dD = _diff(D, t)
             dC = _diff(C, t)
 
@@ -1367,8 +1262,8 @@ _rhom_module(H::FF.FringeModule, cache) =
 # Both Hom models use resolution degree q in increasing order. In the
 # injective model the complex is contravariant, so reverse its terms and
 # exchange the axes to retain bidegrees (-p,q). Projectives use (q,p).
-_rhom_degrees(::_InjectiveRHom, a, b) = (-a, b)
-_rhom_degrees(::_ProjectiveRHom, a, b) = (b, a)
+_summand_degrees(::_InjectiveRHom, a, b) = (-a, b)
+_summand_degrees(::_ProjectiveRHom, a, b) = (b, a)
 
 function _rhom_grid(C, res::InjectiveResolution, dv, dh; threads)
     gens = res.gens
@@ -1462,62 +1357,49 @@ RHom(C::ModuleCochainComplex, N::Union{PModule,FF.FringeModule}; kwargs...) =
 RHom(M::Union{PModule,FF.FringeModule}, C::ModuleCochainComplex; kwargs...) =
     RHomComplex(M, C; kwargs...).tot
 
-@inline function _cc_dim_at(C::CochainComplex, t::Int)
-    if t < C.tmin || t > C.tmax
-        return 0
-    end
-    return C.dims[t - C.tmin + 1]
-end
-
-function _tot_block_offsets(DC::DoubleComplex, t::Int)
-    d = Dict{Tuple{Int,Int},Int}()
-    off = 1
-    for a in DC.amin:DC.amax
-        b = t - a
-        if DC.bmin <= b <= DC.bmax
-            ai = a - DC.amin + 1
-            bi = b - DC.bmin + 1
-            d[(a,b)] = off
-            off += DC.dims[ai,bi]
+# Each map preserves bidegrees. Intersect the two diagonals in increasing
+# order of a. At fixed t, equality of a implies equality of b = t-a.
+function _total_map_degree(block, src::_CoefficientObject{K}, tgt::_CoefficientObject{K}, t::Int) where {K}
+    rows = _total_degree_blocks(tgt.DC, t)
+    I, J, V = Int[], Int[], K[]
+    j = 1
+    for (a, b, col, _) in _total_degree_blocks(src.DC, t)
+        while j <= length(rows) && rows[j][1] < a
+            j += 1
         end
+        j > length(rows) && break
+        rows[j][1] == a || continue
+        u = src.offsets[a-src.DC.amin+1, b-src.DC.bmin+1]
+        v = tgt.offsets[a-tgt.DC.amin+1, b-tgt.DC.bmin+1]
+        p, q = _summand_degrees(src, a, b)
+        F = block(p, q+1, u, v)
+        _append_scaled_triplets!(I, J, V, F, rows[j][3]-1, col-1)
     end
-    return d
+    return sparse(I, J, V, ChainComplexes._dim_at(tgt.tot, t), ChainComplexes._dim_at(src.tot, t))
 end
 
-# On a fixed total degree the map preserves bidegrees. Intersect the
-# diagonals because a cochain map can have different endpoints of support.
-function _rhom_total_map(block, src::RHomComplex{K}, tgt::RHomComplex{K}; check, threads) where {K}
+function _total_map(block, src::_CoefficientObject{K}, tgt::_CoefficientObject{K}; check, threads) where {K}
     tmin = min(src.tot.tmin, tgt.tot.tmin)
     tmax = max(src.tot.tmax, tgt.tot.tmax)
     maps = Vector{SparseMatrixCSC{K,Int}}(undef, tmax-tmin+1)
     _foreach_workchunk(length(maps); threads) do indices, _
         for i in indices
-            t = tmin+i-1
-            rows = _tot_block_offsets(tgt.DC, t)
-            I, J, V = Int[], Int[], K[]
-            for ((a,b), col) in _tot_block_offsets(src.DC, t)
-                row = get(rows, (a,b), 0)
-                row == 0 && continue
-                u = src.offsets[a-src.DC.amin+1, b-src.DC.bmin+1]
-                v = tgt.offsets[a-tgt.DC.amin+1, b-tgt.DC.bmin+1]
-                (iszero(last(u)) || iszero(last(v))) && continue
-                p, q = _rhom_degrees(src, a, b)
-                F = block(p, q+1, u, v)
-                _append_scaled_triplets!(I, J, V, F, row-1, col-1)
-            end
-            maps[i] = sparse(I, J, V, _cc_dim_at(tgt.tot, t), _cc_dim_at(src.tot, t))
+            maps[i] = _total_map_degree(block, src, tgt, tmin+i-1)
         end
     end
+    # A lift only checks the shared resolution prefix. Different truncations
+    # can still break a cochain equation at either edge of the total complex.
     return CochainMap(src.tot, tgt.tot, maps; tmin, tmax, check)
 end
+
+_complex_map_block(f, res) =
+    (p, i, u, v) -> _complex_block(res, _map(f, p), res.gens[i], u, v)
 
 function _rhom_complex_map(f, src, tgt; check::Bool=true,
                            cache::Union{Nothing,HomSystemCache}=nothing, threads::Bool=Threads.nthreads()>1)
     src.res === tgt.res || throw(ArgumentError("use a shared resolution for a map of complexes"))
     return _derived_cached(cache, (f, src, tgt, check)) do
-        _rhom_total_map(src, tgt; check, threads) do p, i, u, v
-            _complex_block(src.res, _map(f, p), src.res.gens[i], u, v)
-        end
+        _total_map(_complex_map_block(f, src.res), src, tgt; check, threads)
     end
 end
 
@@ -1542,7 +1424,7 @@ function _rhom_module_map(g, src, tgt, dom, cod; check::Bool=true,
     map = g.dom === X && g.cod === Y ? g : PMorphism(X, Y, g.comps)
     coeffs = _rhom_lift(map, dom, cod, check, cache)
     blocks = [_hom_blocks(dom.gens[i], cod.gens[i], coeffs[i]) for i in eachindex(coeffs)]
-    return _rhom_total_map(src, tgt; check, threads) do p, i, u, v
+    return _total_map(src, tgt; check, threads) do p, i, u, v
         _resolution_block(src.res, _term(src.C,p), blocks[i], u, v)
     end
 end
@@ -1829,16 +1711,33 @@ function hyperExt_map_second(
     return induced_map_on_cohomology(Ht_src, Ht_tgt, _map_at(Rmap, t))
 end
 
+"""
+    DerivedTensorComplex(Rop, C; maxlen=3, maxdeg=C.tmax, check=false, threads=true)
 
+Tensor a projective resolution of the right module `Rop` with the cochain
+complex `C`. If `C` is on a poset `P`, `Rop` must use the opposite order
+with the same vertex labels. The term in resolution degree `q` paired
+with `C^p` contributes to total degree `p-q`.
 
-# ------------------------------------------------------------
-
+`maxlen` bounds the resolution and `maxdeg` selects the last term of `C`.
+Use [`hyperTor`](@ref) for the degrees certified by the resolution.
+"""
 struct DerivedTensorComplex{K} <: _CoefficientObject{K}
     Rop::PModule{K}
     C::ModuleCochainComplex{K}
-    resR
+    resR::ProjectiveResolution{K}
+    offsets::Matrix{Vector{Int}}
     DC::DoubleComplex{K}
     tot::CochainComplex{K}
+end
+
+_summand_degrees(::DerivedTensorComplex, a, b) = (b, -a)
+
+# A supplied bicomplex has dimensions but no coordinates for its summands.
+function DerivedTensorComplex(Rop, C, resR, DC, tot)
+    terms = @view C.terms[1:min(length(C.terms), size(DC.dims, 2))]
+    offsets = _resolution_offsets(resR, length(resR.d_mor):-1:0, terms)
+    return DerivedTensorComplex(Rop, C, resR, offsets, DC, tot)
 end
 
 """
@@ -1906,6 +1805,7 @@ function DerivedTensorComplex(
 ) where {K}
     maxlen >= 0 || throw(ArgumentError("maxlen must be nonnegative."))
     C.tmin <= maxdeg <= C.tmax || throw(ArgumentError("maxdeg must lie in the source complex degree range."))
+    FF._check_opposite_poset(poset(C), Rop.Q)
     resR = projective_resolution(Rop, ResolutionOptions(maxlen=maxlen, minimal=true, check=check); threads=threads)
 
     # Bidegrees (-a,p) give total degree p-a. This layout includes the
@@ -1915,115 +1815,9 @@ function DerivedTensorComplex(
     dh = similar(dv)
     terms = @view C.terms[1:nb]
     diffs = @view C.diffs[1:nb-1]
-    dims = _tensor_differentials!(dv, dh, resR, terms, diffs; threads)
-    DC = _bounded_bicomplex(1-na, C.tmin, dims, dv, dh)
-    tot = total_complex(DC)
-
-    return DerivedTensorComplex{K}(Rop, C, resR, DC, tot)
-end
-
-function _build_tensor_map_first_plan(Tdom::DerivedTensorComplex{K},
-                                      Tcod::DerivedTensorComplex{K}) where {K}
-    tmin = min(Tdom.tot.tmin, Tcod.tot.tmin)
-    tmax = max(Tdom.tot.tmax, Tcod.tot.tmax)
-    degrees = Vector{_TensorMapFirstDegreePlan{K}}(undef, tmax - tmin + 1)
-    dims_src = Vector{Int}(undef, length(degrees))
-    dims_tgt = Vector{Int}(undef, length(degrees))
-    for idx in eachindex(degrees)
-        t = tmin + idx - 1
-        dims_src[idx] = _cc_dim_at(Tdom.tot, t)
-        dims_tgt[idx] = _cc_dim_at(Tcod.tot, t)
-        off_dom = _tot_block_offsets(Tdom.DC, t)
-        off_cod = _tot_block_offsets(Tcod.DC, t)
-        row_off = Int[]; col_off = Int[]; adeg = Int[]
-        terms = PModule{K}[]
-        dom_gens = Vector{Vector{Int}}()
-        cod_gens = Vector{Vector{Int}}()
-        dom_offsets = Vector{Vector{Int}}()
-        cod_offsets = Vector{Vector{Int}}()
-        for (key, src_off) in off_dom
-            haskey(off_cod, key) || continue
-            tgt_off = off_cod[key]
-            A, p = key
-            a = -A
-            (a < 0 || a > (length(Tdom.resR.Pmods) - 1) || a > (length(Tcod.resR.Pmods) - 1)) && continue
-            Mp = _term(Tdom.C, p)
-            gens_dom = Tdom.resR.gens[a + 1]
-            gens_cod = Tcod.resR.gens[a + 1]
-            push!(row_off, tgt_off - 1)
-            push!(col_off, src_off - 1)
-            push!(adeg, a)
-            push!(terms, Mp)
-            push!(dom_gens, gens_dom)
-            push!(cod_gens, gens_cod)
-            push!(dom_offsets, _block_offsets_for_gens(Mp, gens_dom))
-            push!(cod_offsets, _block_offsets_for_gens(Mp, gens_cod))
-        end
-        degrees[idx] = _TensorMapFirstDegreePlan{K}(row_off, col_off, adeg, terms, dom_gens, cod_gens, dom_offsets, cod_offsets)
-    end
-    return _TensorMapPlan{_TensorMapFirstDegreePlan{K}}(tmin, tmax, dims_src, dims_tgt, degrees)
-end
-
-function _tensor_map_first_plan(src::DerivedTensorComplex{K}, tgt::DerivedTensorComplex{K}, cache) where {K}
-    return _derived_cached(cache, (_build_tensor_map_first_plan, src, tgt)) do
-        _build_tensor_map_first_plan(src, tgt)
-    end::_TensorMapPlan{_TensorMapFirstDegreePlan{K}}
-end
-
-function _build_tensor_map_second_plan(Tsrc::DerivedTensorComplex{K},
-                                       Ttgt::DerivedTensorComplex{K}) where {K}
-    tmin = min(Tsrc.tot.tmin, Ttgt.tot.tmin)
-    tmax = max(Tsrc.tot.tmax, Ttgt.tot.tmax)
-    degrees = Vector{_TensorMapSecondDegreePlan{K}}(undef, tmax - tmin + 1)
-    dims_src = Vector{Int}(undef, length(degrees))
-    dims_tgt = Vector{Int}(undef, length(degrees))
-    for idx in eachindex(degrees)
-        t = tmin + idx - 1
-        dims_src[idx] = _cc_dim_at(Tsrc.tot, t)
-        dims_tgt[idx] = _cc_dim_at(Ttgt.tot, t)
-        off_src = _tot_block_offsets(Tsrc.DC, t)
-        off_tgt = _tot_block_offsets(Ttgt.DC, t)
-        block_pdeg = Int[]
-        block_u = Int[]
-        block_row0 = Int[]
-        block_col0 = Int[]
-        col_owner = zeros(Int, dims_src[idx])
-        col_local = zeros(Int, dims_src[idx])
-        block_id = 0
-        for (key, src_off) in off_src
-            haskey(off_tgt, key) || continue
-            tgt_off = off_tgt[key]
-            A, p = key
-            a = -A
-            (a < 0 || a > (length(Tsrc.resR.Pmods) - 1)) && continue
-            Mp = _term(Tsrc.C, p)
-            Mp1 = _term(Ttgt.C, p)
-            gs = Tsrc.resR.gens[a + 1]
-            offs_src = _block_offsets_for_gens(Mp, gs)
-            offs_tgt = _block_offsets_for_gens(Mp1, gs)
-            @inbounds for (i, u) in enumerate(gs)
-                block_id += 1
-                src_dim = Mp.dims[u]
-                col0 = src_off - 1 + offs_src[i]
-                push!(block_pdeg, p)
-                push!(block_u, u)
-                push!(block_row0, tgt_off - 1 + offs_tgt[i])
-                push!(block_col0, col0)
-                for loc in 1:src_dim
-                    col_owner[col0 + loc] = block_id
-                    col_local[col0 + loc] = loc
-                end
-            end
-        end
-        degrees[idx] = _TensorMapSecondDegreePlan{K}(block_pdeg, block_u, block_row0, block_col0, col_owner, col_local)
-    end
-    return _TensorMapPlan{_TensorMapSecondDegreePlan{K}}(tmin, tmax, dims_src, dims_tgt, degrees)
-end
-
-function _tensor_map_second_plan(src::DerivedTensorComplex{K}, tgt::DerivedTensorComplex{K}, cache) where {K}
-    return _derived_cached(cache, (_build_tensor_map_second_plan, src, tgt)) do
-        _build_tensor_map_second_plan(src, tgt)
-    end::_TensorMapPlan{_TensorMapSecondDegreePlan{K}}
+    offsets = _tensor_grid!(dv, dh, resR, terms, diffs; threads)
+    DC = _bounded_bicomplex(1-na, C.tmin, last.(offsets), dv, dh)
+    return DerivedTensorComplex(Rop, C, resR, offsets, DC, total_complex(DC))
 end
 
 """
@@ -2342,7 +2136,7 @@ function check_module_complex_map(f::ModuleCochainMap{K}; throw::Bool=false) whe
     # undefined. Preserve the structural report instead of evaluating them.
     chain_map = isempty(issues)
     if chain_map
-        for t in (f.tmin - 1):f.tmax
+        for t in _cochain_equation_degrees(f.tmin, f.tmax)
             dD = _diff(f.D, t)
             dC = _diff(f.C, t)
             ft = _map(f, t)
@@ -2523,6 +2317,38 @@ function check_module_triangle(T::ModuleDistinguishedTriangle{K}; throw::Bool=fa
                                   issues=issues)
 end
 
+# Validate the summand coordinates independently of the assembly of Tot.
+# Check both axes before indexing any matrix supplied by a caller.
+function _check_total_layout!(issues, X, gens, a, b)
+    D = X.DC
+    shape = (length(a), length(b))
+    if (D.amin:D.amax, D.bmin:D.bmax) != (a,b) || size(D.dims) != shape
+        push!(issues, "bidegrees or dimensions do not match the complex and resolution")
+        return false
+    end
+    tmin, tmax, dims = _double_complex_total_dims(D)
+    (X.tot.tmin, X.tot.tmax, X.tot.dims) == (tmin, tmax, dims) ||
+        push!(issues, "total degrees or dimensions disagree with the bicomplex")
+    if size(X.offsets) != shape
+        push!(issues, "the summand offsets do not match the bicomplex shape")
+        return false
+    end
+    for (i,x) in enumerate(a), (j,y) in enumerate(b)
+        p, q = _summand_degrees(X, x, y)
+        M = _term(X.C, p)
+        if !all(u -> u in eachindex(M.dims), gens[q+1])
+            push!(issues, "a generator in degree $q is outside the poset")
+            return false
+        end
+        expected = _block_offsets_for_gens(M, gens[q+1])
+        if X.offsets[i,j] != expected || D.dims[i,j] != last(expected)
+            push!(issues, "block ($x, $y) disagrees with the active summand coordinates")
+            return false
+        end
+    end
+    return true
+end
+
 """
     check_rhom_complex(R; throw=false) -> NamedTuple
 
@@ -2532,26 +2358,7 @@ degrees and dimensions of the total complex for either RHom model.
 function check_rhom_complex(R::RHomComplex; throw::Bool=false)
     issues = String[]
     a, b = _rhom_axes(R.C, R.res)
-    shape = (length(a), length(b))
-    (R.DC.amin:R.DC.amax, R.DC.bmin:R.DC.bmax) == (a,b) ||
-        push!(issues, "bidegrees do not match the complex and resolution")
-    block_dims_match = size(R.offsets) == size(R.DC.dims) == shape
-    if block_dims_match
-        for (i,x) in enumerate(a), (j,y) in enumerate(b)
-            p, q = _rhom_degrees(R, x, y)
-            expected = _block_offsets_for_gens(_term(R.C,p), R.res.gens[q+1])
-            if R.offsets[i,j] != expected || R.DC.dims[i,j] != last(expected)
-                block_dims_match = false
-                break
-            end
-        end
-    end
-    block_dims_match || push!(issues, "Hom blocks disagree with the active summand coordinates")
-    if size(R.DC.dims) == shape && (R.DC.amin:R.DC.amax, R.DC.bmin:R.DC.bmax) == (a,b)
-        tmin, tmax, dims = _double_complex_total_dims(R.DC)
-        (R.tot.tmin, R.tot.tmax, R.tot.dims) == (tmin, tmax, dims) ||
-            push!(issues, "total degrees or dimensions disagree with the bicomplex")
-    end
+    block_dims_match = _check_total_layout!(issues, R, R.res.gens, a, b)
     valid = isempty(issues)
     throw && !valid && _throw_invalid_module_complex(:check_rhom_complex, issues)
     return _module_complex_report(:rhom_complex, valid;
@@ -2566,21 +2373,19 @@ end
 
 Validate a hand-built [`DerivedTensorComplex`](@ref).
 
-The report checks bicomplex shape compatibility with the projective resolution
-and source complex, plus total-complex degree and dimension consistency.
+Check the opposite order, the summand coordinates and the degrees and
+dimensions of the bicomplex and its total complex.
 """
-function check_derived_tensor_complex(T::DerivedTensorComplex{K}; throw::Bool=false) where {K}
+function check_derived_tensor_complex(T::DerivedTensorComplex; throw::Bool=false)
     issues = String[]
-    expected_a = -(length(T.resR.gens) - 1):0
-    T.DC.amin:T.DC.amax == expected_a || push!(issues, "bicomplex a-range $(T.DC.amin:T.DC.amax) does not match projective-resolution length $(expected_a).")
-    T.DC.bmin == T.C.tmin || push!(issues, "bicomplex bmin $(T.DC.bmin) must equal the source complex tmin $(T.C.tmin).")
-    T.DC.bmax <= T.C.tmax || push!(issues, "bicomplex bmax $(T.DC.bmax) exceeds the source complex tmax $(T.C.tmax).")
-    size(T.DC.dims, 1) == length(T.resR.gens) || push!(issues, "bicomplex first axis has size $(size(T.DC.dims, 1)), expected $(length(T.resR.gens)).")
-    size(T.DC.dims, 2) == (T.DC.bmax - T.DC.bmin + 1) || push!(issues, "bicomplex second axis has inconsistent size $(size(T.DC.dims, 2)).")
-    tmin, tmax, dims = _double_complex_total_dims(T.DC)
-    T.tot.tmin == tmin || push!(issues, "total complex tmin $(T.tot.tmin) does not match bicomplex total degree minimum $tmin.")
-    T.tot.tmax == tmax || push!(issues, "total complex tmax $(T.tot.tmax) does not match bicomplex total degree maximum $tmax.")
-    T.tot.dims == dims || push!(issues, "total complex dimensions do not match the bicomplex totals.")
+    FF.poset_equal_opposite(poset(T.C), T.Rop.Q) ||
+        push!(issues, "the right module must be on the opposite poset.")
+    _pmodule_equal(T.resR.M, T.Rop) || push!(issues, "the resolution must resolve the right module.")
+    if T.C.tmin <= T.DC.bmax <= T.C.tmax
+        _check_total_layout!(issues, T, T.resR.gens, (1-length(T.resR.gens)):0, T.C.tmin:T.DC.bmax)
+    else
+        push!(issues, "the last complex degree must lie in the source complex.")
+    end
     valid = isempty(issues)
     throw && !valid && _throw_invalid_module_complex(:check_derived_tensor_complex, issues)
     return _module_complex_report(:derived_tensor_complex, valid;
@@ -2783,171 +2588,61 @@ ChainComplexes.coordinates(H::HyperTorSpace{K}, n::Int, cycle::AbstractVector{K}
 # Chain-level maps for derived tensor (covariant in both vars)
 # ============================================================
 
+# The lift is shared across all complex terms. Only resolution degrees q
+# with q = p-t can occur in a requested total degree t.
+function _tensor_lift_block(f, src, tgt; upto, check, cache)
+    f.dom === src.Rop && f.cod === tgt.Rop ||
+        error("derived_tensor_map_first: the morphism must connect the two right modules")
+    src.C === tgt.C || error("derived_tensor_map_first: the complex must be fixed")
+    A, B = src.resR, tgt.resR
+    coeffs = _projective_lift(f, A, B; upto, check, cache)
+    return (p, i, u, v) -> _tensor_on_projectives(
+        _term(src.C, p), A.gens[i], B.gens[i], u, v, coeffs[i]; cache)
+end
+
+function _tensor_complex_block(g, src, tgt)
+    g.C === src.C && g.D === tgt.C ||
+        error("derived_tensor_map_second: the map must connect the two complexes")
+    src.Rop === tgt.Rop || error("derived_tensor_map_second: the right module must be fixed")
+    _same_projective_resolution_model(src.resR, tgt.resR) ||
+        error("derived_tensor_map_second: the resolutions must use the same coordinates")
+    return _complex_map_block(g, src.resR)
+end
+
 """
-    derived_tensor_map_first(f, Tdom, Tcod; check=true)
+    derived_tensor_map_first(f, src, tgt; check=true, cache=nothing, threads=true)
 
-Chain-level map on total derived tensor complexes induced by a morphism
-in the *first* argument (right module variable):
+Lift a morphism of right modules to a map between the total tensor complexes
+with the same module complex. The induced map on certified hyper-Tor groups
+is independent of the lift.
 
-    f : Rop -> Rop'
-
-This produces a cochain map:
-
-    Tot( Rop  otimes^L C ) -> Tot( Rop' otimes^L C )
-
-This construction uses the deterministic choice in `lift_chainmap`.
-The induced map on hyper-Tor in certified degrees is independent of this choice.
+For different truncations, use the common bidegrees and zero elsewhere.
+With `check=true`, reject the map if it fails to commute with a differential,
+including at the ends of the stored complexes.
 """
-function derived_tensor_map_first(
-    f::PMorphism{K},
-    Tdom::DerivedTensorComplex{K},
-    Tcod::DerivedTensorComplex{K};
-    check::Bool = true,
-    cache=nothing,
-    threads::Bool = (Threads.nthreads() > 1),
-) where {K}
-    f.dom === Tdom.Rop || error("derived_tensor_map_first: f.dom must equal Tdom.Rop")
-    f.cod === Tcod.Rop || error("derived_tensor_map_first: f.cod must equal Tcod.Rop")
-    Tdom.C === Tcod.C || error("derived_tensor_map_first: complexes must be identical objects for strict functoriality")
-
-    # Lift module map to a chain map between projective resolutions (coeff matrices per degree).
-    upto = min(length(Tdom.resR.Pmods), length(Tcod.resR.Pmods)) - 1
-    return _derived_cached(cache, (f, Tdom, Tcod, check)) do
-        coeffs = _projective_lift(f, Tdom.resR, Tcod.resR; upto, check, cache)
-        tmin = min(Tdom.tot.tmin, Tcod.tot.tmin)
-        tmax = max(Tdom.tot.tmax, Tcod.tot.tmax)
-        plan = _tensor_map_first_plan(Tdom, Tcod, cache)
-        maps = _assemble_derived_tensor_map_first_maps(coeffs, plan; cache=cache, threads=threads)
-        # The lifted coefficient relation already certifies this is a chain map.
-        return CochainMap(Tdom.tot, Tcod.tot, maps; tmin, tmax, check=false)
+function derived_tensor_map_first(f::PMorphism{K}, src::DerivedTensorComplex{K},
+                                  tgt::DerivedTensorComplex{K}; check::Bool=true,
+                                  cache=nothing, threads::Bool=Threads.nthreads()>1) where {K}
+    return _derived_cached(cache, (f, src, tgt, check)) do
+        upto = min(-src.DC.amin, -tgt.DC.amin)
+        block = _tensor_lift_block(f, src, tgt; upto, check, cache)
+        _total_map(block, src, tgt; check, threads)
     end::CochainMap{K}
 end
 
-@inline function _derived_tensor_map_first_upto(
-    Tdom::DerivedTensorComplex,
-    t::Int,
-)
-    off_dom = _tot_block_offsets(Tdom.DC, t)
-    isempty(off_dom) && return -1
-    upto = -1
-    for (key, _) in off_dom
-        A, _ = key
-        a = -A
-        a > upto && (upto = a)
-    end
-    return upto
-end
-
-function _assemble_tensor_map_first_degree(coeffs, plan::_TensorMapPlan{_TensorMapFirstDegreePlan{K}},
-                                           idx, upto, cache) where {K}
-    dplan = plan.degrees[idx]
-    I, J, V = Int[], Int[], K[]
-    for k in eachindex(dplan.adeg)
-        a = dplan.adeg[k]
-        a > upto && continue
-        block = _tensor_on_projectives(dplan.terms[k], dplan.dom_gens[k], dplan.cod_gens[k],
-            dplan.dom_offsets[k], dplan.cod_offsets[k], coeffs[a+1]; cache)
-        _append_scaled_triplets!(I, J, V, block, dplan.row_off[k], dplan.col_off[k])
-    end
-    return sparse(I, J, V, plan.dims_tgt[idx], plan.dims_src[idx])
-end
-
-function _assemble_derived_tensor_map_first_maps(
-    coeffs::Vector{<:AbstractMatrix{K}},
-    plan::_TensorMapPlan{_TensorMapFirstDegreePlan{K}};
-    cache=nothing,
-    threads::Bool=(Threads.nthreads() > 1),
-) where {K}
-    maps = Vector{SparseMatrixCSC{K,Int}}(undef, length(plan.degrees))
-    _foreach_workchunk(length(maps); threads) do indices, _
-        for idx in indices
-            maps[idx] = _assemble_tensor_map_first_degree(coeffs, plan, idx, length(coeffs)-1, cache)
-        end
-    end
-    return maps
-end
-
-function _derived_tensor_map_first_degree(
-    f::PMorphism{K},
-    Tdom::DerivedTensorComplex{K},
-    Tcod::DerivedTensorComplex{K},
-    t::Int;
-    check::Bool = true,
-    cache=nothing,
-) where {K}
-    f.dom === Tdom.Rop || error("_derived_tensor_map_first_degree: f.dom must equal Tdom.Rop")
-    f.cod === Tcod.Rop || error("_derived_tensor_map_first_degree: f.cod must equal Tcod.Rop")
-    Tdom.C === Tcod.C || error("_derived_tensor_map_first_degree: complexes must be identical objects for strict functoriality")
-
-    plan = _tensor_map_first_plan(Tdom, Tcod, cache)
-    if t < plan.tmin || t > plan.tmax
-        return spzeros(K, 0, 0)
-    end
-    idx = t - plan.tmin + 1
-    dim_dom = plan.dims_src[idx]
-    dim_cod = plan.dims_tgt[idx]
-    if dim_dom == 0 || dim_cod == 0
-        return spzeros(K, dim_cod, dim_dom)
-    end
-
-    dplan = plan.degrees[idx]
-    isempty(dplan.adeg) && return spzeros(K, dim_cod, dim_dom)
-
-    upto = min(
-        maximum(dplan.adeg; init=-1),
-        length(Tdom.resR.Pmods) - 1,
-        length(Tcod.resR.Pmods) - 1,
-    )
-    coeffs_use = _projective_lift(f, Tdom.resR, Tcod.resR; upto, check, cache)
-    return _assemble_tensor_map_first_degree(coeffs_use, plan, idx, upto, cache)
-end
-
-
 """
-    derived_tensor_map_second(g, Tsrc, Ttgt; check=true)
+    derived_tensor_map_second(g, src, tgt; check=true, cache=nothing, threads=true)
 
-Chain-level map on total derived tensor complexes induced by a cochain map
-in the *second* argument (complex variable):
-
-    g : C -> C'
-
-with fixed right module Rop.
-
-Produces:
-
-    Tot(Rop otimes^L C) -> Tot(Rop otimes^L C')
-
-Strict chain-level functoriality requires that Tsrc and Ttgt use the same
-projective resolution object (or at least same gens ordering). Here we
-require identical gens lists for safety.
+Tensor a cochain map `g` with a fixed right module. Both resolutions must
+use the same summands, differentials and augmentation in the same coordinates.
 """
-function derived_tensor_map_second(
-    g::ModuleCochainMap{K},
-    Tsrc::DerivedTensorComplex{K},
-    Ttgt::DerivedTensorComplex{K};
-    check::Bool = true,
-    cache=nothing,
-    threads::Bool = (Threads.nthreads() > 1),
-) where {K}
-    g.C === Tsrc.C || error("derived_tensor_map_second: g.C must equal Tsrc.C")
-    g.D === Ttgt.C || error("derived_tensor_map_second: g.D must equal Ttgt.C")
-    Tsrc.Rop === Ttgt.Rop || error("derived_tensor_map_second: right modules must match")
-    Tsrc.resR.gens == Ttgt.resR.gens || error("derived_tensor_map_second: resolutions must have identical gens ordering")
-    return _derived_cached(cache, (g, Tsrc, Ttgt, check)) do
-        tmin = min(Tsrc.tot.tmin, Ttgt.tot.tmin)
-        tmax = max(Tsrc.tot.tmax, Ttgt.tot.tmax)
-        maps = Vector{SparseMatrixCSC{K,Int}}(undef, tmax - tmin + 1)
-        plan = _tensor_map_second_plan(Tsrc, Ttgt, cache)
-
-        _foreach_workchunk(length(maps); threads) do indices, _
-            for idx in indices
-                maps[idx] = _assemble_tensor_map_second_degree(g, plan.degrees[idx], plan.dims_tgt[idx], plan.dims_src[idx])
-            end
-        end
-        return CochainMap(Tsrc.tot, Ttgt.tot, maps; tmin, tmax, check)
+function derived_tensor_map_second(g::ModuleCochainMap{K}, src::DerivedTensorComplex{K},
+                                   tgt::DerivedTensorComplex{K}; check::Bool=true,
+                                   cache=nothing, threads::Bool=Threads.nthreads()>1) where {K}
+    return _derived_cached(cache, (g, src, tgt, check)) do
+        _total_map(_tensor_complex_block(g, src, tgt), src, tgt; check, threads)
     end::CochainMap{K}
 end
-
 
 # ============================================================
 # Induced maps on hyperTor_n (mathematician-friendly API)
@@ -2974,7 +2669,10 @@ function hyperTor_map_first(
 ) where {K}
     Ht_dom, Ht_cod = _hyper_degree_data(Hdom, n), _hyper_degree_data(Hcod, n)
     (Ht_dom === nothing || Ht_cod === nothing) && return zeros(K, dim(Hcod, n), dim(Hdom, n))
-    Ft = _derived_tensor_map_first_degree(f, Hdom.T, Hcod.T, -n; check=check, cache=cache)
+    src, tgt = Hdom.T, Hcod.T
+    upto = min(-src.DC.amin, -tgt.DC.amin, src.C.tmax + n)
+    block = _tensor_lift_block(f, src, tgt; upto, check, cache)
+    Ft = _total_map_degree(block, src, tgt, -n)
     return induced_map_on_cohomology(Ht_dom, Ht_cod, Ft)
 end
 
@@ -2999,8 +2697,17 @@ function hyperTor_map_second(
 ) where {K}
     Ht_src, Ht_tgt = _hyper_degree_data(Hsrc, n), _hyper_degree_data(Htgt, n)
     (Ht_src === nothing || Ht_tgt === nothing) && return zeros(K, dim(Htgt, n), dim(Hsrc, n))
-    Tmap = derived_tensor_map_second(g, Hsrc.T, Htgt.T; check=check)
-    return induced_map_on_cohomology(Ht_src, Ht_tgt, _map_at(Tmap, -n))
+    block = _tensor_complex_block(g, Hsrc.T, Htgt.T)
+    # Check the input on the complex and on the poset. Naturality makes
+    # each component commute with the differential of the resolution.
+    if check
+        check_module_complex_map(g; throw=true)
+        for f in g.comps
+            check_morphism(f; throw=true)
+        end
+    end
+    Ft = _total_map_degree(block, Hsrc.T, Htgt.T, -n)
+    return induced_map_on_cohomology(Ht_src, Ht_tgt, Ft)
 end
 
 

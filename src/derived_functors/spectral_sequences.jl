@@ -19,15 +19,16 @@ module SpectralSequences
                           _resolution_key3, _resolution_key5
     using ...Options: ResolutionOptions
     using ...Modules: PModule
+    using ...FiniteFringe: _check_opposite_poset
     using ...ChainComplexes
     import ...ChainComplexes: spectral_sequence_summary, convergence_page
     import ...IndicatorResolutions
     using ...IndicatorResolutions: upset_resolution, downset_resolution
     using ...IndicatorTypes: UpsetPresentation, DownsetCopresentation
 
-    import ..HomExtEngine: build_hom_bicomplex_data, _indicator_resolution_is_complete
+    import ..HomExtEngine: _hom_bicomplex, _indicator_resolution_is_complete
     import ..Resolutions: ProjectiveResolution, projective_resolution, _complete_projective_resolution, _resolution_is_complete
-    import ..ExtTorSpaces: _tensor_differentials!
+    import ..ExtTorSpaces: _tensor_grid!
     import ..DerivedFunctors: page_dimensions, double_complex_summary, wrapped_spectral_sequence,
                                check_ext_spectral_sequence, check_tor_spectral_sequence,
                                _derived_validation_report, _throw_invalid_derived_functor
@@ -100,12 +101,13 @@ module SpectralSequences
         end
         F, dF = IndicatorResolutions.upset_resolution(M; maxlen=maxlen, threads=threads)
         E, dE = IndicatorResolutions.downset_resolution(N; maxlen=maxlen, threads=threads)
-        DC = ExtDoubleComplex(F, dF, E, dE; threads, cache)
+        # A module pair with an explicit budget already has its own cache entry.
+        DC = ExtDoubleComplex(F, dF, E, dE; threads, cache=maxlen === nothing ? cache : nothing)
         return cache_key === nothing ? DC : _cache_ext_doublecomplex_store!(cache, cache_key, DC)
     end
 
     """
-        ExtDoubleComplex(F, dF, E, dE) -> ChainComplexes.DoubleComplex{K}
+        ExtDoubleComplex(F, dF, E, dE; threads, cache=nothing) -> ChainComplexes.DoubleComplex{K}
 
     Low-level constructor of the Hom bicomplex from supplied indicator terms
     and coefficient differentials. It describes that actual bicomplex. An Ext
@@ -113,6 +115,9 @@ module SpectralSequences
     hypotheses (in particular, projective first terms and injective second
     terms suffice). Arbitrary upset/downset indicators need not be projective
     or injective. The `PModule` overload builds principal indicator resolutions.
+
+    With a shared cache, changing either differential or the order or supports
+    of the summands gives a separate result. Treat cached complexes as read-only.
     """
     function ExtDoubleComplex(F::AbstractVector{<:UpsetPresentation{K}},
                               dF::Vector{SparseMatrixCSC{K,Int}},
@@ -120,10 +125,7 @@ module SpectralSequences
                               dE::Vector{SparseMatrixCSC{K,Int}};
                               threads::Bool = (Threads.nthreads() > 1),
                               cache::Union{Nothing,ResolutionCache}=nothing) where {K}
-        dims, dv, dh = build_hom_bicomplex_data(F, dF, E, dE; threads=threads, cache=cache)
-        A = length(F) - 1
-        B = length(E) - 1
-        return ChainComplexes.DoubleComplex{K}(0, A, 0, B, dims, dv, dh)
+        return _hom_bicomplex(F, dF, E, dE; threads, cache)
     end
 
     """
@@ -183,7 +185,7 @@ module SpectralSequences
             throw(ArgumentError("maxlen truncates an unfinished resolution. Increase maxlen or omit it for a complete Ext spectral sequence; for the explicitly truncated complex use spectral_sequence(ExtDoubleComplex(...))."))
         F, dF = up
         E, dE = down
-        DC = ExtDoubleComplex(F, dF, E, dE; threads, cache)
+        DC = ExtDoubleComplex(F, dF, E, dE; threads)
         cache_key === nothing || _cache_ext_doublecomplex_store!(cache, cache_key, DC)
         return ChainComplexes.spectral_sequence(DC; output=:full, first=first)
     end
@@ -257,6 +259,7 @@ module SpectralSequences
     end
 
     function _tor_resolutions(Rop, L, lenR, lenL; threads::Bool, cache)
+        _check_opposite_poset(L.Q, Rop.Q)
         Rop.field == L.field || throw(ArgumentError("Tor bicomplexes require the same coefficient field."))
         resR = lenR === nothing ? _complete_projective_resolution(Rop; threads=threads, cache=cache) :
             projective_resolution(Rop, ResolutionOptions(maxlen=lenR); threads=threads, cache=cache)
@@ -273,8 +276,8 @@ module SpectralSequences
         # Regard the left resolution in cochain degrees -lenL through 0.
         terms = @view resL.Pmods[end:-1:1]
         diffs = @view resL.d_mor[end:-1:1]
-        dims = _tensor_differentials!(dv, dh, resR, terms, diffs; threads)
-        return ChainComplexes.DoubleComplex{K}(1-na, 0, 1-nb, 0, dims, dv, dh)
+        offsets = _tensor_grid!(dv, dh, resR, terms, diffs; threads)
+        return ChainComplexes.DoubleComplex{K}(1-na, 0, 1-nb, 0, last.(offsets), dv, dh)
     end
 
     """

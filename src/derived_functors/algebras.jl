@@ -29,7 +29,7 @@ module Algebras
         TorSpace, TorSpaceSecond,
         _cochain_vector_from_morphism, _Ext_projective,
         _hom_blocks, _tensor_blocks, _hom_on_projectives, _projective_matrix, _apply_blocks
-    import ..Functoriality: _lift_cocycle_to_chainmap_coeff
+    import ..Functoriality: _lift_cocycle_to_chainmap_coeff, _projective_comparison
 
     # Graded-space interface (shared function objects).
     import ..GradedSpaces: degree_range, dim, basis, representative, coordinates, cycles, boundaries
@@ -198,14 +198,7 @@ module Algebras
         if !same_model
             # Ext is contravariant in the resolved module: lift id_L from the
             # requested target resolution to resL, then precompose the cocycle.
-            # Encode the augmentation as id_L in degree zero. The cocycle
-            # lift also supports equal indexed posets stored as distinct
-            # objects, whereas a public PMorphism requires poset identity.
-            identity_model = Ext(ELN_use.res, ELN_use.res.M; maxdeg=0)
-            identity_cocycle = _cochain_vector_from_morphism(
-                identity_model, 0, ELN_use.res.aug)
-            comparison = _lift_cocycle_to_chainmap_coeff(
-                ELN_use.res, resL, identity_model, 0, identity_cocycle; upto=p+q)
+            comparison = _projective_comparison(ELN_use.res, resL, p+q)
             transfer = _hom_on_projectives(
                 N, ELN_use.res.gens[p+q+1], resL.gens[p+q+1],
                 ELN_use.offsets[p+q+1], source_model.offsets[p+q+1],

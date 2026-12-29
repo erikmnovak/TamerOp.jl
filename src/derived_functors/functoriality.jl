@@ -2,12 +2,6 @@
 
 """
 Functoriality: maps induced on Hom/Ext/Tor by morphisms in either argument.
-
-This submodule should define (move here incrementally):
-- ext_map_first, ext_map_second
-- tor_map_first, tor_map_second
-- connecting morphisms in long exact sequences
-- any internal caches used to compute these maps efficiently
 """
 module Functoriality
     import ..DerivedFunctors: provenance, _validate_native_derived_options
@@ -18,7 +12,6 @@ module Functoriality
     using ...CoreModules: AbstractHomSystemCache
     using ...Options: ResolutionOptions, DerivedFunctorOptions
     using ...FieldLinAlg
-    import ...FieldLinAlg: SparseRow
 
     using ...Modules: PModule, PMorphism, id_morphism
     import ...FiniteFringe: nvertices, poset_equal
@@ -26,32 +19,24 @@ module Functoriality
     import ...ChainComplexes: sequence_dimensions, sequence_maps, sequence_entry
     using ...AbelianCategories: ShortExactSequence
 
-    import ..Utils: compose
-    using ...FieldLinAlg: ParticularSolvePlan, particular_solve_plan, solve_particular, InconsistentSystem
+    using ...FieldLinAlg: ParticularSolvePlan, particular_solve_plan, solve_particular
     import ..ExtTorSpaces: ExtSpaceProjective, ExtSpaceInjective, ExtSpace,
         TorSpace, TorSpaceSecond, Ext, Tor, ExtInjective, HomSpace,
         _comparison_P2I, _comparison_I2P, _required_resolution_length,
         projective_model, injective_model, _block_offsets_for_gens
     import ..Resolutions: ProjectiveResolution, InjectiveResolution,
         projective_resolution, injective_resolution,
-        _lift_injective_coefficients, _base_vertex_groups, _active_upset_indices_cached,
+        _lift_injective_coefficients, _lift_projective_coefficients,
         _same_projective_resolution_model, _identity_lift
     import ..DerivedFunctors: derived_les_summary
-    import ..DerivedFunctors: _identity_cache_entry, _identity_cache_matches
 
     import ..GradedSpaces: degree_range, dim
 
-    import ..ExtTorSpaces: _cochain_vector_from_morphism, split_cochain, _morphism_to_vector,
-        _hom_on_projectives, _hom_on_injectives, _tensor_on_projectives, _map_on_summands
+    import ..ExtTorSpaces: _hom_on_projectives, _hom_on_injectives, _tensor_on_projectives,
+        _map_on_summands, _precompose_injective, _complex_block, _ExtModel
 
-    # Support-pattern batched solves and Hom workspaces are kept behind explicit
-    # internal gates. They are enabled by default only for problem sizes large
-    # enough to amortize plan construction / scratch setup.
-    const _FUNCTORIALITY_USE_SUPPORT_SOLVE_PLANS = Ref(true)
-    const _FUNCTORIALITY_SUPPORT_PLAN_MIN_EST_WORK = Ref(256)
     const _FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE = Ref(true)
     const _FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE = Ref(true)
-    const _FUNCTORIALITY_USE_PROJECTIVE_Q0_JOINT_FALLBACK = Ref(true)
 
 
     mutable struct _PrecomposeWorkspace{K}
@@ -181,273 +166,11 @@ module Functoriality
         end::_HomSolvePlanEntry{K}
     end
 
-    struct _SupportSolvePlanKey
-        matrix_id::UInt
-        support_hash::UInt
-        nrows::Int
-        ncols::Int
-    end
-
-    const _SUPPORT_SOLVE_PLAN_CACHE = Dict{_SupportSolvePlanKey,Any}()
-    const _SUPPORT_SOLVE_PLAN_LOCK = ReentrantLock()
-
-    @inline function _support_hash(cols::AbstractVector{<:Integer})
-        h = hash(length(cols), UInt(0x9172b7a9))
-        @inbounds for c in cols
-            h = hash(Int(c), h)
-        end
-        return h
-    end
-
-    @inline _support_solve_est_work(nrows::Int, ncols::Int, nrhs::Int) =
-        max(1, nrows) * max(1, ncols) * max(1, nrhs)
-
-    @inline function _use_support_solve_plan(nrows::Int, ncols::Int, nrhs::Int)
-        _FUNCTORIALITY_USE_SUPPORT_SOLVE_PLANS[] || return false
-        return _support_solve_est_work(nrows, ncols, nrhs) >= _FUNCTORIALITY_SUPPORT_PLAN_MIN_EST_WORK[]
-    end
-
-    @inline function _cached_particular_solve_plan(A::AbstractMatrix{K},
-                                                   source::AbstractMatrix,
-                                                   support::Union{Nothing,AbstractVector{<:Integer}}) where {K}
-        support_hash = support === nothing ? UInt(0) : _support_hash(support)
-        key = _SupportSolvePlanKey(UInt(objectid(source)), support_hash, size(A, 1), size(A, 2))
-        owners = (source,)
-        valid = entry -> _identity_cache_matches(entry, owners) &&
-            entry.value isa ParticularSolvePlan{K} && entry.contract == support
-        entry = _cached_functor_entry(valid, _SUPPORT_SOLVE_PLAN_CACHE, _SUPPORT_SOLVE_PLAN_LOCK, key) do
-            contract = support === nothing ? nothing : collect(Int, support)
-            _identity_cache_entry(owners, contract, particular_solve_plan(A))
-        end
-        return entry.value::ParticularSolvePlan{K}
-    end
-
-
-    @inline function _dense_from_sparse_rows_local(::Type{K},
-                                                   rows::Vector{SparseRow{K}},
-                                                   ncols::Int) where {K}
-        A = zeros(K, length(rows), ncols)
-        @inbounds for i in eachindex(rows)
-            row = rows[i]
-            for t in eachindex(row.idx)
-                A[i, row.idx[t]] = row.val[t]
-            end
-        end
-        return A
-    end
-
-    @inline function _projective_var_index(active::Vector{Vector{Int}},
-                                           base_vertices::Vector{Int},
-                                           nrows::Int;
-                                           start::Int = 0)
-        var_idx = zeros(Int, nrows, length(base_vertices))
-        nunk = start
-        @inbounds for col in eachindex(base_vertices)
-            act = active[base_vertices[col]]
-            for row in act
-                nunk += 1
-                var_idx[row, col] = nunk
-            end
-        end
-        return var_idx, nunk
-    end
-
-    @inline function _active_local_positions(active::Vector{Vector{Int}},
-                                             base_vertices::Vector{Int})
-        pos = zeros(Int, length(base_vertices))
-        @inbounds for i in eachindex(base_vertices)
-            act = active[base_vertices[i]]
-            for p in eachindex(act)
-                if act[p] == i
-                    pos[i] = p
-                    break
-                end
-            end
-            pos[i] == 0 && error("_active_local_positions: missing generator $i in active list")
-        end
-        return pos
-    end
-
-    function _solve_projective_q0_q1_joint_coeff(resL::ProjectiveResolution{K},
-                                                 resM::ProjectiveResolution{K},
-                                                 alpha_parts::Vector{Vector{K}},
-                                                 active_M::Vector{Vector{Vector{Int}}}) where {K}
-        length(active_M) >= 2 || error("_solve_projective_q0_q1_joint_coeff: expected active data for degrees 0 and 1")
-
-        dom_gens_0 = resL.gens[1]
-        dom_gens_1 = resL.gens[2]
-        cod_bases_0 = resM.gens[1]
-        cod_bases_1 = resM.gens[2]
-
-        m0 = length(cod_bases_0)
-        n0 = length(dom_gens_0)
-        m1 = length(cod_bases_1)
-        n1 = length(dom_gens_1)
-
-        var0, nunk0 = _projective_var_index(active_M[1], dom_gens_0, m0)
-        var1, nunk = _projective_var_index(active_M[2], dom_gens_1, m1; start=nunk0)
-
-        rows = Vector{SparseRow{K}}()
-        rhs = K[]
-        sizehint!(rows, sum(length(alpha_parts[i]) for i in eachindex(alpha_parts)) + max(1, m0 * n1))
-        sizehint!(rhs, length(rows))
-
-        @inbounds for col in 1:n0
-            u = dom_gens_0[col]
-            act = active_M[1][u]
-            A_u = Matrix(resM.aug.comps[u])
-            rhs_col = alpha_parts[col]
-            for rpos in 1:length(rhs_col)
-                idx = Int[]
-                vals = K[]
-                sizehint!(idx, length(act))
-                sizehint!(vals, length(act))
-                for (apos, row) in enumerate(act)
-                    a = A_u[rpos, apos]
-                    iszero(a) && continue
-                    push!(idx, var0[row, col])
-                    push!(vals, a)
-                end
-                push!(rows, SparseRow{K}(idx, vals))
-                push!(rhs, rhs_col[rpos])
-            end
-        end
-
-        D1M = Matrix(resM.d_mat[1])
-        D1L = Matrix(resL.d_mat[1])
-        @inbounds for col in 1:n1
-            u = dom_gens_1[col]
-            allowed = active_M[2][u]
-            src_idx = Int[]
-            src_val = K[]
-            for p in 1:n0
-                d = D1L[p, col]
-                iszero(d) && continue
-                push!(src_idx, p)
-                push!(src_val, d)
-            end
-            for r in 1:m0
-                idx = Int[]
-                vals = K[]
-                sizehint!(idx, length(allowed) + length(src_idx))
-                sizehint!(vals, length(allowed) + length(src_idx))
-                for row in allowed
-                    a = D1M[r, row]
-                    iszero(a) && continue
-                    push!(idx, var1[row, col])
-                    push!(vals, a)
-                end
-                for t in eachindex(src_idx)
-                    vidx = var0[r, src_idx[t]]
-                    vidx == 0 && continue
-                    push!(idx, vidx)
-                    push!(vals, -src_val[t])
-                end
-                isempty(idx) && continue
-                push!(rows, SparseRow{K}(idx, vals))
-                push!(rhs, zero(K))
-            end
-        end
-
-        A = _dense_from_sparse_rows_local(K, rows, nunk)
-        plan = particular_solve_plan(A)
-        X = solve_particular(plan, rhs)
-
-        I0 = Int[]
-        J0 = Int[]
-        V0 = K[]
-        @inbounds for col in 1:n0, row in active_M[1][dom_gens_0[col]]
-            c = X[var0[row, col]]
-            iszero(c) || (push!(I0, row); push!(J0, col); push!(V0, c))
-        end
-
-        I1 = Int[]
-        J1 = Int[]
-        V1 = K[]
-        @inbounds for col in 1:n1, row in active_M[2][dom_gens_1[col]]
-            c = X[var1[row, col]]
-            iszero(c) || (push!(I1, row); push!(J1, col); push!(V1, c))
-        end
-
-        F0 = sparse(I0, J0, V0, m0, n0)
-        F1 = sparse(I1, J1, V1, m1, n1)
-        return F0, F1
-    end
-
-    function _projective_chain_step_coeff(resL::ProjectiveResolution{K},
-                                          resM::ProjectiveResolution{K},
-                                          Fprev::SparseMatrixCSC{K, Int},
-                                          active_M::Vector{Vector{Vector{Int}}},
-                                          k::Int) where {K}
-        DkM = Matrix(resM.d_mat[k])
-        DkL = Matrix(resL.d_mat[k])
-        RHS = Fprev * DkL
-
-        cod_bases_k = resM.gens[k + 1]
-        dom_bases_k = resL.gens[k + 1]
-
-        mk = length(cod_bases_k)
-        nk = length(dom_bases_k)
-
-        Ik = Int[]
-        Jk = Int[]
-        Vk = K[]
-
-        groupsk = _base_vertex_groups(resM.M.Q, dom_bases_k)
-        @inbounds for u in 1:length(groupsk)
-            cols = groupsk[u]
-            isempty(cols) && continue
-            allowed = active_M[k + 1][u]
-
-            if isempty(allowed)
-                @inbounds for col in cols
-                    any(!iszero, @view RHS[:, col]) &&
-                        throw(InconsistentSystem("inconsistent constraints at (k=$k, dom_summand=$col)"))
-                end
-                continue
-            end
-
-            A = @view DkM[:, allowed]
-            nrhs = length(cols)
-            if _use_support_solve_plan(size(A, 1), size(A, 2), nrhs)
-                plan = _cached_particular_solve_plan(A, resM.d_mat[k], allowed)
-                X = solve_particular(plan, Matrix(@view RHS[:, cols]))
-                @inbounds for (jj, col) in enumerate(cols), (pos, j) in enumerate(allowed)
-                    c = X[pos, jj]
-                    iszero(c) || (push!(Ik, j); push!(Jk, col); push!(Vk, c))
-                end
-            else
-                @inbounds for col in cols
-                    x = solve_particular(A, reshape(@view(RHS[:, col]), :, 1))
-                    for (pos, j) in enumerate(allowed)
-                        c = x[pos, 1]
-                        iszero(c) || (push!(Ik, j); push!(Jk, col); push!(Vk, c))
-                    end
-                end
-            end
-        end
-
-        return sparse(Ik, Jk, Vk, mk, nk)
-    end
-
-    function _cached_functor_entry(build, valid, store, cache_lock, key)
-        cached = lock(() -> get(store, key, nothing), cache_lock)
-        cached !== nothing && valid(cached) && return cached
-        entry = build()
-        return lock(cache_lock) do
-            cached = get(store, key, nothing)
-            cached !== nothing && valid(cached) && return cached
-            store[key] = entry
-            return entry
-        end
-    end
-
     # Clearing detaches idle pools. Active calls retain their own pool and
     # return leases there, so they cannot publish old scratch into a new pool.
     function _clear_functoriality_caches!()
         for (store, cache_lock) in ((_HOM_SOLVE_WORKSPACE_CACHE, _HOM_SOLVE_WORKSPACE_LOCK),
-                                    (_HOM_BASIS_SOLVE_PLAN_CACHE, _HOM_BASIS_SOLVE_PLAN_LOCK),
-                                    (_SUPPORT_SOLVE_PLAN_CACHE, _SUPPORT_SOLVE_PLAN_LOCK))
+                                    (_HOM_BASIS_SOLVE_PLAN_CACHE, _HOM_BASIS_SOLVE_PLAN_LOCK))
             lock(() -> empty!(store), cache_lock)
         end
         return nothing
@@ -466,8 +189,7 @@ module Functoriality
         else
             # Hom is contravariant in the resolution: compare target to
             # source projectives, then apply the covariant module map.
-            coefficients = _lift_pmodule_map_to_projective_resolution_chainmap_coeff(
-                E2.res, E1.res, id_morphism(E1.M); upto=t)
+            coefficients = _projective_comparison(E2.res, E1.res, t)
             target_gens, source_gens = E2.res.gens[t+1], E1.res.gens[t+1]
             middle_offsets = _block_offsets_for_gens(E1.N, target_gens)
             comparison = _hom_on_projectives(
@@ -481,188 +203,47 @@ module Functoriality
     # Functoriality: Ext via projective resolutions
     # -------------------------------------------------------------------------------------
 
-    # Internal: lift a module morphism f : M -> Mp to a chain map between the chosen
-    # projective resolutions resM -> resMp. The output is a vector F where
-    #
-    #   F[k+1] is the coefficient matrix of the chain map component P_k(M) -> P_k(Mp)
-    #
-    # written in the indicator-summand bases of resM and resMp.
-    #
-    # This uses the same deterministic lifting routine used for Yoneda products (q = 0).
-    function _lift_pmodule_map_to_projective_resolution_chainmap_coeff(
-        resM::ProjectiveResolution{K},
-        resMp::ProjectiveResolution{K},
-        f::PMorphism{K};
-        upto::Int
-    ) where {K}
-        @assert f.dom === resM.M
-        @assert f.cod === resMp.M
-        @assert upto >= 0
-        @assert upto <= (length(resM.Pmods) - 1)
-        @assert upto <= (length(resMp.Pmods) - 1)
-        if _identity_lift(resM, resMp, f)
-            return _identity_chainmap_coeffs(resM, upto)
+    # The caller has identified the two modules, possibly on distinct but
+    # equally indexed posets. Their comparison starts with the augmentation.
+    function _projective_comparison(dom::ProjectiveResolution, cod::ProjectiveResolution, upto::Int)
+        return _lift_projective_coefficients(dom, cod, 0, upto) do u, cols, positions
+            dom.aug.comps[u][:, positions[cols]]
         end
-
-        # View f as a degree-0 cocycle in Hom(P_0(M), Mp) by composing with the
-        # augmentation P_0(M) -> M. For q = 0 we can read the cochain blocks
-        # directly from that morphism without materializing the full Ext model.
-        alpha_mor = compose(f, resM.aug)
-        dom_gens_0 = resM.gens[1]
-        active_dom_0 = _active_upset_indices_cached(resM.M.Q, dom_gens_0)
-        local_pos = _active_local_positions(active_dom_0, dom_gens_0)
-        alpha_parts = Vector{Vector{K}}(undef, length(dom_gens_0))
-        @inbounds for i in eachindex(dom_gens_0)
-            u = dom_gens_0[i]
-            if resMp.M.dims[u] == 0
-                alpha_parts[i] = K[]
-            else
-                alpha_parts[i] = copy(@view alpha_mor.comps[u][:, local_pos[i]])
-            end
-        end
-
-        return _lift_q0_parts_to_chainmap_coeff(resM, resMp, alpha_parts; upto=upto)
-    end
-
-    function _lift_q0_parts_to_chainmap_coeff(resL::ProjectiveResolution{K},
-                                              resM::ProjectiveResolution{K},
-                                              alpha_parts::Vector{Vector{K}};
-                                              upto::Int = 0) where {K}
-        if upto < 0
-            error("_lift_q0_parts_to_chainmap_coeff: keyword `upto` must be >= 0.")
-        end
-
-        active_M = Vector{Vector{Vector{Int}}}(undef, upto + 1)
-        for k in 0:upto
-            cod_bases_k = resM.gens[k + 1]
-            active_M[k + 1] = _active_upset_indices_cached(resM.M.Q, cod_bases_k)
-        end
-
-        F = Vector{SparseMatrixCSC{K, Int}}(undef, upto + 1)
-
-        dom_gens_0 = resL.gens[1]
-        cod_bases_0 = resM.gens[1]
-        m0 = length(cod_bases_0)
-        n0 = length(dom_gens_0)
-
-        I0 = Int[]
-        J0 = Int[]
-        V0 = K[]
-
-        groups0 = _base_vertex_groups(resM.M.Q, dom_gens_0)
-        @inbounds for u in 1:length(groups0)
-            cols = groups0[u]
-            isempty(cols) && continue
-            act = active_M[1][u]
-            isempty(act) && continue
-
-            A_u = Matrix(resM.aug.comps[u])
-            nrhs = length(cols)
-            if _use_support_solve_plan(size(A_u, 1), size(A_u, 2), nrhs)
-                rhslen = isempty(cols) ? 0 : length(alpha_parts[cols[1]])
-                B = zeros(K, rhslen, nrhs)
-                @inbounds for (jj, col) in enumerate(cols)
-                    rhs = alpha_parts[col]
-                    isempty(rhs) || copyto!(@view(B[:, jj]), rhs)
-                end
-                plan = _cached_particular_solve_plan(A_u, resM.aug.comps[u], nothing)
-                X = solve_particular(plan, B)
-                @inbounds for (jj, col) in enumerate(cols), (pos, j) in enumerate(act)
-                    c = X[pos, jj]
-                    iszero(c) || (push!(I0, j); push!(J0, col); push!(V0, c))
-                end
-            else
-                @inbounds for col in cols
-                    rhs = alpha_parts[col]
-                    isempty(rhs) && continue
-                    x = solve_particular(A_u, reshape(rhs, :, 1))
-                    for (pos, j) in enumerate(act)
-                        c = x[pos, 1]
-                        iszero(c) || (push!(I0, j); push!(J0, col); push!(V0, c))
-                    end
-                end
-            end
-        end
-
-        F[1] = sparse(I0, J0, V0, m0, n0)
-
-        kstart = 1
-        if upto >= 1
-            if _FUNCTORIALITY_USE_PROJECTIVE_Q0_JOINT_FALLBACK[]
-                try
-                    F[2] = _projective_chain_step_coeff(resL, resM, F[1], active_M, 1)
-                catch err
-                    if err isa InconsistentSystem
-                        F[1], F[2] = _solve_projective_q0_q1_joint_coeff(resL, resM, alpha_parts, active_M)
-                    else
-                        rethrow()
-                    end
-                end
-            else
-                F[2] = _projective_chain_step_coeff(resL, resM, F[1], active_M, 1)
-            end
-            kstart = 2
-        end
-
-        for k in kstart:upto
-            F[k + 1] = _projective_chain_step_coeff(resL, resM, F[k], active_M, k)
-        end
-
-        return F
-    end
-
-    @inline function _identity_chainmap_coeffs(res::ProjectiveResolution{K}, maxlen::Int) where {K}
-        H = Vector{SparseMatrixCSC{K, Int}}(undef, maxlen + 1)
-        @inbounds for k in 0:maxlen
-            n = length(res.gens[k + 1])
-            if n == 0
-                H[k + 1] = spzeros(K, 0, 0)
-            else
-                idx = collect(1:n)
-                vals = fill(one(K), n)
-                H[k + 1] = sparse(idx, idx, vals, n, n)
-            end
-        end
-        return H
     end
 
     """
         lift_chainmap(res_dom, res_cod, f; maxlen, check=true)
 
-    Lift a P-module morphism `f : res_dom.M -> res_cod.M` to a chain map between the
-    chosen projective resolutions `res_dom` and `res_cod`.
+    Lift a module morphism `f` to the chosen projective resolutions through
+    degree `maxlen`. Both resolutions must contain terms through this degree.
 
-    This returns a vector `H` of length `maxlen+1` where `H[k+1]` is the coefficient
-    matrix of the lifted map on degree `k`:
+    The sparse matrix `F[k+1]` has one column per source summand and one
+    row per target summand in degree `k`. Restrict it to the summands active
+    at a vertex to recover the map there. With `check=true`, verify that
+    the coefficient matrices commute with the differentials.
 
-        H[k+1] : res_dom.Pmods[k+1] -> res_cod.Pmods[k+1]
-
-    in the indicator-summand bases used by the projective resolutions.
-
-    Notes
-    -----
-    - Restrict each sparse coefficient matrix to the active summands at a
-      vertex to obtain the component of the morphism at that vertex.
-    - If you want the lift only up to the resolution length, you should pass
-    `maxlen <= min(length(res_dom.Pmods), length(res_cod.Pmods)) - 1`.
+    The identity on a single resolution lifts to the identity. In general
+    the initial cocycle is `f` composed with the source augmentation. Its
+    lift need not be unique.
     """
-    function lift_chainmap(res_dom::ProjectiveResolution{K},
-                        res_cod::ProjectiveResolution{K},
-                        f::PMorphism{K};
-                        maxlen::Int,
-                        check::Bool=true) where {K}
-
-        if check
-            @assert f.dom === res_dom.M "lift_chainmap: f.dom must equal res_dom.M"
-            @assert f.cod === res_cod.M "lift_chainmap: f.cod must equal res_cod.M"
+    function lift_chainmap(dom::ProjectiveResolution{K}, cod::ProjectiveResolution{K},
+                           f::PMorphism{K}; maxlen::Int, check::Bool=true) where {K}
+        @assert f.dom === dom.M && f.cod === cod.M
+        @assert 0 <= maxlen <= min(length(dom.d_mor), length(cod.d_mor))
+        if _identity_lift(dom, cod, f)
+            return [spdiagm(0 => ones(K, length(dom.gens[i]))) for i in 1:maxlen+1]
         end
-
-        # Internal routine expects `upto` = highest homological degree to lift.
-        return _lift_pmodule_map_to_projective_resolution_chainmap_coeff(
-            res_dom, res_cod, f; upto=maxlen
-        )
+        F = _lift_projective_coefficients(dom, cod, 0, maxlen) do u, cols, positions
+            FieldLinAlg._matmul(f.comps[u], dom.aug.comps[u][:, positions[cols]])
+        end
+        if check
+            for k in 1:maxlen
+                cod.d_mat[k] * F[k+1] == F[k] * dom.d_mat[k] ||
+                    error("projective lift does not commute with the differential in degree $k")
+            end
+        end
+        return F
     end
-
 
     """
         ext_map_first(EMN::ExtSpaceProjective{K}, EMPN::ExtSpaceProjective{K}, f::PMorphism{K}; t::Int)
@@ -698,9 +279,7 @@ module Functoriality
         @assert t <= EMPN.tmax
 
         # Lift f to a chain map between the chosen projective resolutions up to degree t.
-        coeffs = _lift_pmodule_map_to_projective_resolution_chainmap_coeff(
-            EMN.res, EMPN.res, f; upto=t
-        )
+        coeffs = lift_chainmap(EMN.res, EMPN.res, f; maxlen=t, check=false)
         coeff_t = coeffs[t+1]  # P_t(M) -> P_t(Mp)
 
         # The induced cochain map at degree t is precomposition:
@@ -720,372 +299,21 @@ module Functoriality
         return ChainComplexes.induced_map_on_cohomology(EMPN.cohom[t+1], EMN.cohom[t+1], F)
     end
 
-    # NOTE:
-    # The Ext functoriality helper ext_map_second for the injective model is defined
-    # later in this file, after ExtSpaceInjective is defined.
-
-    # ----------------------------
-    # Connecting homomorphism for 0 -> A --i--> B --p--> C -> 0 in the second argument
-    # Uses the projective model, so Hom(P_a,-) is exact.
-    # ----------------------------
-
-    function _connecting_hom_solve_reduce(left_map::AbstractMatrix{K},
-                                          boundary_map::AbstractMatrix{K},
-                                          right_map::AbstractMatrix{K},
-                                          source_hrep::AbstractMatrix{K},
-                                          target_cohom) where {K}
-        out = Matrix{K}(undef, target_cohom.dimH, size(source_hrep, 2))
-        @inline function _assign_coords!(dest::AbstractVector{K}, v)
-            if v isa AbstractMatrix
-                dest .= @view(v[:, 1])
-            else
-                dest .= v
-            end
-            return dest
+    # Yoneda composition uses the unshifted tail convention
+    # d_M F_k = F_{k-1} d_L. A closed map in the signed Hom complex
+    # would instead have components (-1)^(q*k) F_k.
+    function _lift_cocycle_to_chainmap_coeff(dom::ProjectiveResolution{K},
+                                             cod::ProjectiveResolution{K},
+                                             E::ExtSpaceProjective{K}, q::Int,
+                                             alpha::AbstractVecOrMat{K}; upto::Int=0) where {K}
+        size(alpha, 2) == 1 || throw(ArgumentError("expected one cocycle column"))
+        0 <= q <= E.tmax || throw(ArgumentError("cocycle degree outside the Ext model"))
+        offsets = E.offsets[q+1]
+        length(alpha) == last(offsets) || throw(DimensionMismatch("wrong cocycle length"))
+        return _lift_projective_coefficients(dom, cod, q, upto) do _, cols, _
+            # Summands at the same vertex need not be consecutive.
+            stack(i -> view(alpha, offsets[i]+1:offsets[i+1]), cols)
         end
-        if _use_support_solve_plan(size(left_map, 1), size(left_map, 2), size(source_hrep, 2)) ||
-           _use_support_solve_plan(size(right_map, 1), size(right_map, 2), size(source_hrep, 2))
-            left_plan = particular_solve_plan(left_map)
-            right_plan = particular_solve_plan(right_map)
-            Y = solve_particular(left_plan, source_hrep)
-            DY = boundary_map * Y
-            X = solve_particular(right_plan, DY)
-            @inbounds for j in 1:size(X, 2)
-                _assign_coords!(@view(out[:, j]), ChainComplexes.cohomology_coordinates(target_cohom, @view(X[:, j])))
-            end
-            return out
-        end
-
-        @inbounds for j in 1:size(source_hrep, 2)
-            y = solve_particular(left_map, view(source_hrep, :, j))
-            dy = boundary_map * y
-            x = solve_particular(right_map, dy)
-            _assign_coords!(@view(out[:, j]), ChainComplexes.cohomology_coordinates(target_cohom, x))
-        end
-        return out
-    end
-
-    function connecting_hom(EA::ExtSpaceProjective{K}, EB::ExtSpaceProjective{K}, EC::ExtSpaceProjective{K},
-                            i::PMorphism{K}, p::PMorphism{K}; t::Int) where {K}
-        
-        # Sanity checks (avoid BoundsError when the resolution is too short).
-        if EA.res !== EB.res || EA.res !== EC.res
-            error("connecting_hom: EA, EB, EC must share the same ProjectiveResolution.")
-        end
-        if t < 0
-            error("connecting_hom: t must be >= 0.")
-        end
-        # To compute delta^t we need resolution data through degree t+1.
-        if t + 1 > EA.tmax || t + 1 > EB.tmax || t > EC.tmax
-            error("connecting_hom: need EA and EB computed through degree t+1=$(t+1) and EC through degree t=$t. Recompute with larger maxdeg/maxlen.")
-        end
-        
-        
-        # delta : Ext^t(M,C) -> Ext^{t+1}(M,A)
-
-        # cochain degree t maps:
-        gens_t = EA.res.gens[t+1]
-        It = _map_on_summands(i, gens_t, EA.offsets[t+1], EB.offsets[t+1])   # CA^t -> CB^t
-        Pt = _map_on_summands(p, gens_t, EB.offsets[t+1], EC.offsets[t+1])   # CB^t -> CC^t
-
-        gens_tp1 = EA.res.gens[t+2]
-        Itp1 = _map_on_summands(i, gens_tp1, EA.offsets[t+2], EB.offsets[t+2])
-        Ptp1 = _map_on_summands(p, gens_tp1, EB.offsets[t+2], EC.offsets[t+2])
-
-        dBt = EB.complex.d[t+1]      # CB^t -> CB^{t+1}
-        # Basis of Ext^t(M,C) as cocycles (columns)
-        HrepC = EC.cohom[t+1].Hrep
-        return _connecting_hom_solve_reduce(Pt, dBt, Itp1, HrepC, EA.cohom[t+2])
-    end
-
-    struct ExtLongExactSequenceSecond{K}
-        tmin::Int
-        tmax::Int
-        EA::ExtSpaceProjective{K}
-        EB::ExtSpaceProjective{K}
-        EC::ExtSpaceProjective{K}
-        iH::Vector{Matrix{K}}      # Ext^t(M,A) -> Ext^t(M,B), index t+1
-        pH::Vector{Matrix{K}}      # Ext^t(M,B) -> Ext^t(M,C), index t+1
-        delta::Vector{Matrix{K}}  # Ext^t(M,C) -> Ext^{t+1}(M,A), index t+1
-    end
-
-    """
-        ExtLongExactSequenceSecond(M, A, B, C, i, p, df::DerivedFunctorOptions)
-
-    Package the long exact sequence in the second argument of Ext coming from
-    a short exact sequence 0 -> A --i--> B --p--> C -> 0:
-
-    ... -> Ext^t(M,A) -> Ext^t(M,B) -> Ext^t(M,C) -> Ext^{t+1}(M,A) -> ...
-
-    The object stores maps for t = 0..df.maxdeg, including the connecting maps delta^t.
-    Internally, a single projective resolution of M is built and shared across EA, EB, EC.
-
-    This function uses the projective-resolution model of Ext, so df.model must be :projective or :auto.
-    """
-    function ExtLongExactSequenceSecond(M::PModule{K},
-                                    A::PModule{K},
-                                    B::PModule{K},
-                                    C::PModule{K},
-                                    i::PMorphism{K},
-                                    p::PMorphism{K},
-                                    df::DerivedFunctorOptions) where {K}
-        _validate_native_derived_options(df, "ExtLongExactSequenceSecond", :projective)
-        maxdeg = df.maxdeg
-        # The connecting map lands in degree maxdeg+1, whose cycles need
-        # the resolution differential one further degree away.
-        target_degree = _required_resolution_length(maxdeg)
-        res = projective_resolution(M, ResolutionOptions(maxlen=_required_resolution_length(target_degree)))
-
-        EA = Ext(res, A; maxdeg=target_degree)
-        EB = Ext(res, B; maxdeg=target_degree)
-        EC = Ext(res, C; maxdeg=target_degree)
-
-        iH = Matrix{K}[]
-        pH = Matrix{K}[]
-        delta = Matrix{K}[]
-        for t in 0:maxdeg
-            push!(iH, ext_map_second(EA, EB, i; t=t))
-            push!(pH, ext_map_second(EB, EC, p; t=t))
-            push!(delta, connecting_hom(EA, EB, EC, i, p; t=t))
-        end
-
-        return ExtLongExactSequenceSecond{K}(0, maxdeg, EA, EB, EC, iH, pH, delta)
-    end
-
-    """
-        ExtLongExactSequenceSecond(M, ses, df::DerivedFunctorOptions)
-
-    Convenience wrapper: build the Ext long exact sequence in the second argument from
-    a checked short exact sequence object.
-    """
-    function ExtLongExactSequenceSecond(M::PModule{K}, ses::ShortExactSequence{K}, df::DerivedFunctorOptions) where {K}
-        return ExtLongExactSequenceSecond(M, ses.A, ses.B, ses.C, ses.i, ses.p, df)
-    end
-
-    # -----------------------------------------------------------------------------
-    # Internal: lift a cocycle in Hom(P_q(L), M) to a degree-q chain map P(L) -> P(M)
-    # (enough components to compose with a degree-p cocycle from Ext^p(M,N)).
-    # -----------------------------------------------------------------------------
-
-    # ---------------------------------------------------------------------
-    # Convenience overload: allow a single cocycle to be passed as a vector.
-    #
-    # Internally, the lifting routine is implemented for matrices because it
-    # can lift multiple cocycles simultaneously (each column is one RHS).
-    # Many user-facing helpers (and `representative`) naturally produce a
-    # single cocycle as a vector, so we interpret that as a 1-column matrix.
-    # ---------------------------------------------------------------------
-    function _lift_cocycle_to_chainmap_coeff(resL::ProjectiveResolution{K},
-                                            resM::ProjectiveResolution{K},
-                                            E_LM::ExtSpaceProjective{K},
-                                            q::Int,
-                                            alpha_cocycle::AbstractVector{K};
-                                            upto::Int) where {K}
-        # Treat the cochain vector as a single column.
-        alpha_mat = reshape(alpha_cocycle, :, 1)
-        return _lift_cocycle_to_chainmap_coeff(resL, resM, E_LM, q, alpha_mat; upto=upto)
-    end
-
-    """
-        _lift_cocycle_to_chainmap_coeff(resL, resM, E_LM, q, alpha_cocycle; upto)
-
-    Given:
-    - `resL`: a projective resolution of L,
-    - `resM`: a projective resolution of M,
-    - a cocycle `alpha_cocycle` in C^q = Hom(P_q(L), M),
-
-    construct (non-canonically, but deterministically) coefficient matrices describing
-    a degree-q chain map
-        F : P(L) -> P(M),
-    i.e. maps
-        F_k : P_{q+k}(L) -> P_k(M)
-    for k = 0,1,...,upto
-
-    Return value:
-    - a vector `F` where `F[k+1]` is the coefficient matrix of F_k.
-
-    This is the standard "comparison map" construction used to implement the Yoneda
-    product via projective resolutions.
-
-    Convention: these maps commute with the differentials on the unshifted
-    resolution tails, `d_M * F_k = F_{k-1} * d_L`. Yoneda composition uses this
-    convention directly, without a Koszul factor. To regard the lift as a closed
-    homogeneous degree-q map in the signed Hom complex, multiply component k
-    by `(-1)^(q*k)`; the two conventions must not be mixed within one product.
-    """
-    function _lift_cocycle_to_chainmap_coeff(resL::ProjectiveResolution{K},
-                                            resM::ProjectiveResolution{K},
-                                            E_LM::ExtSpaceProjective{K},
-                                            q::Int,
-                                            alpha_cocycle::AbstractMatrix{K};
-                                            upto::Int = 0) where {K}
-
-        # Return a chain map F lifting the cocycle alpha:
-        #
-        #   alpha : P_q(L) -> M
-        #
-        # The lift is a chain map between projective resolutions:
-        #
-        #   F_k : P_{q+k}(L) -> P_k(M)
-        #
-        # represented by coefficient matrices in the chosen direct-sum bases.
-        #
-        # Performance note:
-        # Historically this routine built dense coefficient matrices via zeros(K, ...)
-        # and then filled only the entries allowed by the poset constraints. In most
-        # poset-resolution situations, these chain maps are sparse, so dense zeros are
-        # a large avoidable cost. We now build SparseMatrixCSC directly from (row,col,val)
-        # triples. Downstream code uses AbstractMatrix{K}, so sparsity is compatible.
-
-        if upto < 0
-            error("_lift_cocycle_to_chainmap_coeff: keyword `upto` must be >= 0.")
-        end
-
-        # Precompute which summands in each P_k(M) are eligible to receive maps from a base u.
-        active_M = Vector{Vector{Vector{Int}}}(undef, upto + 1)
-        for k in 0:upto
-            cod_bases_k = resM.gens[k+1]  # indices in the direct sum decomposition of P_k(M)
-            active_M[k+1] = _active_upset_indices_cached(resM.M.Q, cod_bases_k)
-        end
-
-        # Coefficients of F_k, stored as SparseMatrixCSC{K}.
-        # Convention: F[k+1] is the coefficient matrix for F_k.
-        F = Vector{SparseMatrixCSC{K, Int}}(undef, upto + 1)
-
-        # Step k = 0: solve for F_0 column-by-column via augmented constraints from alpha.
-        dom_gens_q  = resL.gens[q+1]      # summands in P_q(L)
-        cod_bases_0 = resM.gens[1]        # summands in P_0(M)
-
-        m0 = length(cod_bases_0)
-        n0 = length(dom_gens_q)
-
-        I0 = Int[]   # row indices
-        J0 = Int[]   # col indices
-        V0 = K[]    # values
-
-        # alpha_cocycle is stored in the cochain basis of E_LM at degree q:
-        # it is a concatenation of blocks in M(u), one block for each generator u in P_q(L).
-        # Split it into one RHS vector per generator of P_q(L).
-        if size(alpha_cocycle, 2) != 1
-            throw(ArgumentError("_lift_cocycle_to_chainmap_coeff currently expects a single cocycle column (got $(size(alpha_cocycle,2)))."))
-        end
-        _, alpha_parts = split_cochain(E_LM, q, Vector{K}(alpha_cocycle[:, 1]))
-
-        groups0 = _base_vertex_groups(resM.M.Q, dom_gens_q)
-        @inbounds for u in 1:length(groups0)
-            cols = groups0[u]
-            isempty(cols) && continue
-            act = active_M[1][u]
-            isempty(act) && continue
-
-            A_u = Matrix(resM.aug.comps[u])
-            nrhs = length(cols)
-            if _use_support_solve_plan(size(A_u, 1), size(A_u, 2), nrhs)
-                rhslen = length(alpha_parts[cols[1]])
-                B = zeros(K, rhslen, nrhs)
-                @inbounds for (jj, col) in enumerate(cols)
-                    rhs = alpha_parts[col]
-                    isempty(rhs) || copyto!(@view(B[:, jj]), rhs)
-                end
-                plan = _cached_particular_solve_plan(A_u, resM.aug.comps[u], nothing)
-                X = solve_particular(plan, B)
-                @inbounds for (jj, col) in enumerate(cols), (pos, j) in enumerate(act)
-                    c = X[pos, jj]
-                    if !iszero(c)
-                        push!(I0, j)
-                        push!(J0, col)
-                        push!(V0, c)
-                    end
-                end
-            else
-                @inbounds for col in cols
-                    rhs = alpha_parts[col]
-                    isempty(rhs) && continue
-                    x = solve_particular(A_u, reshape(rhs, :, 1))
-                    for (pos, j) in enumerate(act)
-                        c = x[pos, 1]
-                        if !iszero(c)
-                            push!(I0, j)
-                            push!(J0, col)
-                            push!(V0, c)
-                        end
-                    end
-                end
-            end
-        end
-
-        F[1] = sparse(I0, J0, V0, m0, n0)
-
-        # Steps k >= 1: solve the chain-map equations
-        #   d_k^M * F_k = F_{k-1} * d_{q+k}^L
-        for k in 1:upto
-            DkM  = Matrix(resM.d_mat[k])          # P_k(M) -> P_{k-1}(M)
-            DqkL = Matrix(resL.d_mat[q + k])      # P_{q+k}(L) -> P_{q+k-1}(L)
-
-            RHS = FieldLinAlg._matmul(F[k], DqkL)                     # matrix in Hom(P_{q+k}(L), P_{k-1}(M))
-
-            cod_bases_k  = resM.gens[k+1]         # summands in P_k(M) (these are the columns of DkM)
-            dom_bases_qk = resL.gens[q+k+1]       # summands in P_{q+k}(L)
-
-            mk = length(cod_bases_k)
-            nk = length(dom_bases_qk)
-
-            Ik = Int[]
-            Jk = Int[]
-            Vk = K[]
-
-            groupsk = _base_vertex_groups(resM.M.Q, dom_bases_qk)
-            @inbounds for u in 1:length(groupsk)
-                cols = groupsk[u]
-                isempty(cols) && continue
-                allowed = active_M[k+1][u]
-
-                if isempty(allowed)
-                    @inbounds for col in cols
-                        any(!iszero, @view RHS[:, col]) &&
-                            error("_lift_cocycle_to_chainmap_coeff: inconsistent constraints at (k=$k, dom_summand=$col).")
-                    end
-                    continue
-                end
-
-                A = @view DkM[:, allowed]
-                nrhs = length(cols)
-                if _use_support_solve_plan(size(A, 1), size(A, 2), nrhs)
-                    plan = _cached_particular_solve_plan(A, resM.d_mat[k], allowed)
-                    X = solve_particular(plan, Matrix(@view RHS[:, cols]))
-                    @inbounds for (jj, col) in enumerate(cols), (pos, j) in enumerate(allowed)
-                        c = X[pos, jj]
-                        if !iszero(c)
-                            push!(Ik, j)
-                            push!(Jk, col)
-                            push!(Vk, c)
-                        end
-                    end
-                else
-                    @inbounds for col in cols
-                        x = solve_particular(A, reshape(@view(RHS[:, col]), :, 1))
-                        for (pos, j) in enumerate(allowed)
-                            c = x[pos, 1]
-                            if !iszero(c)
-                                push!(Ik, j)
-                                push!(Jk, col)
-                                push!(Vk, c)
-                            end
-                        end
-                    end
-                end
-            end
-
-            F[k+1] = sparse(Ik, Jk, Vk, mk, nk)
-        end
-
-        return F
-    end
-
-    # Precomposition acts on each functional by the transpose of f at
-    # the corresponding vertex. Offsets follow f, before dualization.
-    function _precompose_injective(f, gens, dom, cod)
-        return copy(transpose(_map_on_summands(f, gens, dom, cod)))
     end
 
     # f : M -> Mp induces Ext^t(Mp,N) -> Ext^t(M,N).
@@ -1261,157 +489,6 @@ module Functoriality
         return FieldLinAlg.solve_fullcolumn(Hdom.basis_matrix, rhs)
     end
 
-
-
-    """
-        connecting_hom_first(EA, EB, EC, i, p; t) -> Matrix{K}
-
-    Connecting homomorphism for a short exact sequence in the first (contravariant) argument:
-
-        0 -> A --i--> B --p--> C -> 0.
-
-    Fix an injective resolution of N and compute Ext via the cochain complexes Hom(-, E^*).
-    The associated long exact sequence contains the connecting map
-
-        delta^t : Ext^t(A, N) -> Ext^{t+1}(C, N).
-
-    This function returns the matrix of delta^t in the chosen Ext bases.
-
-    Requirements:
-    - EA, EB, EC must be `ExtSpaceInjective` objects built from the *same*
-    `InjectiveResolution` of N.
-    - i: A -> B and p: B -> C should define a short exact sequence in the first argument.
-    """
-    function connecting_hom_first(EA::ExtSpaceInjective{K},
-                                EB::ExtSpaceInjective{K},
-                                EC::ExtSpaceInjective{K},
-                                i::PMorphism{K},
-                                p::PMorphism{K}; t::Int) where {K}
-
-        if EA.res !== EB.res || EA.res !== EC.res
-            error("connecting_hom_first: EA, EB, EC must share the same InjectiveResolution.")
-        end
-        if t < 0 || t >= EA.tmax
-            error("connecting_hom_first: t must satisfy 0 <= t <= tmax-1.")
-        end
-
-        # Cochain-level maps at the relevant degrees:
-        #   i^* : Hom(B, E^t) -> Hom(A, E^t)
-        #   p^* : Hom(C, E^{t+1}) -> Hom(B, E^{t+1})
-        @assert i.dom === EA.M && i.cod === EB.M && p.dom === EB.M && p.cod === EC.M
-        It = _precompose_injective(i, EA.res.gens[t+1], EA.offsets[t+1], EB.offsets[t+1])
-        Ptp1 = _precompose_injective(p, EA.res.gens[t+2], EB.offsets[t+2], EC.offsets[t+2])
-
-        return _connecting_hom_solve_reduce(It, EB.complex.d[t+1], Ptp1, EA.cohom[t+1].Hrep, EC.cohom[t+2])
-    end
-
-    # =============================================================================
-    # Packaged long exact sequence in the FIRST argument (symmetric to Second-argument LES)
-    # =============================================================================
-
-    """
-        ExtLongExactSequenceFirst(A, B, C, N, i, p, df::DerivedFunctorOptions)
-        ExtLongExactSequenceFirst(ses, N, df::DerivedFunctorOptions)
-
-    Package the long exact sequence in the first argument of Ext induced by a short exact sequence
-
-    0 -> A --i--> B --p--> C -> 0.
-
-    This long exact sequence is computed using the injective model of Ext (a shared injective
-    resolution of N). The bases of all terms are those coming from that shared resolution.
-
-    The stored maps cover degrees t = 0..df.maxdeg, including the connecting maps.
-    """
-    struct ExtLongExactSequenceFirst{K}
-        tmin::Int
-        tmax::Int
-        EA::ExtSpaceInjective{K}  # Ext^*(A, N)
-        EB::ExtSpaceInjective{K}  # Ext^*(B, N)
-        EC::ExtSpaceInjective{K}  # Ext^*(C, N)
-
-        # Maps on Ext in degree t are stored at index t+1.
-        # pH[t+1] : Ext^t(C,N) -> Ext^t(B,N)
-        # iH[t+1] : Ext^t(B,N) -> Ext^t(A,N)
-        # delta[t+1] : Ext^t(A,N) -> Ext^(t+1)(C,N)
-        pH::Vector{Matrix{K}}
-        iH::Vector{Matrix{K}}
-        delta::Vector{Matrix{K}}
-    end
-
-    """
-        ExtLongExactSequenceFirst(A, B, C, N, i, p, df::DerivedFunctorOptions)
-
-    Package the long exact sequence in the first argument of Ext coming from
-    a short exact sequence 0 -> A --i--> B --p--> C -> 0:
-
-    ... -> Ext^t(C,N) -> Ext^t(B,N) -> Ext^t(A,N) -> Ext^{t+1}(C,N) -> ...
-
-    The object stores maps for t = 0..df.maxdeg, including the connecting maps delta^t.
-    Internally, a single injective resolution of N is built and shared across EA, EB, EC.
-
-    This function uses the injective-resolution model of Ext, so df.model must be :injective or :auto.
-    """
-    function ExtLongExactSequenceFirst(A::PModule{K},
-                                    B::PModule{K},
-                                    C::PModule{K},
-                                    N::PModule{K},
-                                    i::PMorphism{K},
-                                    p::PMorphism{K},
-                                    df::DerivedFunctorOptions) where {K}
-        _validate_native_derived_options(df, "ExtLongExactSequenceFirst", :injective)
-        @assert i.dom === A && i.cod === B
-        @assert p.dom === B && p.cod === C
-
-        maxdeg = df.maxdeg
-
-        # Include the outgoing differential of the connecting map's target.
-        target_degree = _required_resolution_length(maxdeg)
-        resN = injective_resolution(N, ResolutionOptions(maxlen=_required_resolution_length(target_degree)))
-        EA = ExtInjective(A, resN; maxdeg=target_degree)
-        EB = ExtInjective(B, resN; maxdeg=target_degree)
-        EC = ExtInjective(C, resN; maxdeg=target_degree)
-        @assert EA.res === EB.res && EB.res === EC.res
-
-        pH    = Vector{Matrix{K}}(undef, maxdeg + 1)
-        iH    = Vector{Matrix{K}}(undef, maxdeg + 1)
-        delta = Vector{Matrix{K}}(undef, maxdeg + 1)
-
-        for t in 0:maxdeg
-            pH[t+1]    = ext_map_first(EB, EC, p; t=t)
-            iH[t+1]    = ext_map_first(EA, EB, i; t=t)
-            delta[t+1] = connecting_hom_first(EA, EB, EC, i, p; t=t)
-        end
-
-        return ExtLongExactSequenceFirst{K}(0, maxdeg, EA, EB, EC, pH, iH, delta)
-    end
-
-        # -----------------------------------------------------------------------------
-    # Convenience wrappers accepting a ShortExactSequence
-    # -----------------------------------------------------------------------------
-
-    """
-        ExtLongExactSequenceFirst(ses, N, df::DerivedFunctorOptions)
-
-    Convenience wrapper: build the Ext long exact sequence in the first argument from
-    a checked short exact sequence object.
-    """
-    function ExtLongExactSequenceFirst(ses::ShortExactSequence{K}, N::PModule{K}, df::DerivedFunctorOptions) where {K}
-        return ExtLongExactSequenceFirst(ses.A, ses.B, ses.C, N, ses.i, ses.p, df)
-    end
-
-    """
-        connecting_hom_first(EA, EB, EC, ses; t)
-
-    Convenience wrapper for the Ext connecting morphism in the first argument when the
-    short exact sequence is passed as a `ShortExactSequence` object.
-    """
-    function connecting_hom_first(EA::ExtSpaceInjective{K},
-                                EB::ExtSpaceInjective{K},
-                                EC::ExtSpaceInjective{K},
-                                ses::ShortExactSequence{K}; t::Int) where {K}
-        return connecting_hom_first(EA, EB, EC, ses.i, ses.p; t=t)
-    end
-
     """
         ext_map_first(EMN, EMPN, f; t, backend=:projective)
 
@@ -1512,8 +589,7 @@ module Functoriality
         if _same_projective_resolution_model(source, target)
             return _map_on_summands(f, source_gens, source_offsets, target_offsets)
         end
-        coefficients = _lift_pmodule_map_to_projective_resolution_chainmap_coeff(
-            source, target, id_morphism(source.M); upto=s)
+        coefficients = _projective_comparison(source, target, s)
         middle_offsets = _block_offsets_for_gens(f.cod, source_gens)
         variable_map = _map_on_summands(f, source_gens, source_offsets, middle_offsets)
         comparison = _tensor_on_projectives(
@@ -1573,7 +649,7 @@ module Functoriality
         @assert poset_equal(g.cod.Q, T2.resL.M.Q)
 
         # Lift g to a chain map between the chosen projective resolutions.
-        coeffs = _lift_pmodule_map_to_projective_resolution_chainmap_coeff(T1.resL, T2.resL, g; upto=s)
+        coeffs = lift_chainmap(T1.resL, T2.resL, g; maxlen=s, check=false)
         coeff = coeffs[s + 1]  # rows=cod gens, cols=dom gens
 
         dom_bases = T1.resL.gens[s + 1]
@@ -1650,7 +726,7 @@ module Functoriality
         s === nothing && (s = n)
         s === nothing && error("tor_map_first: provide s or n")
         # Lift f to a chain map between the two resolutions (must be compatible).
-        coeffs = _lift_pmodule_map_to_projective_resolution_chainmap_coeff(T1.resRop, T2.resRop, f; upto=s)
+        coeffs = lift_chainmap(T1.resRop, T2.resRop, f; maxlen=s, check=false)
         coeff = coeffs[s+1]
 
         dom_bases = T1.resRop.gens[s + 1]
@@ -1669,142 +745,209 @@ module Functoriality
         cache::Union{Nothing,AbstractHomSystemCache}=nothing
     ) where {K} = tor_map_first(T1, T2, f; s=s, n=n, cache=cache)
 
-    # -----------------------------------------------------------------------------
-    # Connecting morphisms for Tor long exact sequences
-    # -----------------------------------------------------------------------------
-
-    """
-        _connecting_tor(TA, TB, TC, i, p; s)
-
-    Internal helper for Tor long exact sequences.
-
-    Given a short exact sequence of modules
-        0 -> A --i--> B --p--> C -> 0
-    and Tor spaces
-        TA = Tor(..., A),  TB = Tor(..., B),  TC = Tor(..., C)
-    computed with a *shared* resolution (same resolved variable and same generators),
-    compute the connecting morphism
-
-        delta_s : Tor_s(..., C) -> Tor_{s-1}(..., A)
-
-    in the chosen homology bases.
-
-    Implementation detail:
-    We use the standard chain-level construction, choosing deterministic lifts via
-    `FieldLinAlg.solve_particular`:
-    - lift a homology representative z in C_s to y in B_s,
-    - apply the boundary d_B to get d_B(y) in B_{s-1},
-    - lift d_B(y) through i_{s-1} to x in A_{s-1},
-    - project x to homology coordinates in H_{s-1}(A).
-
-    Requirements:
-    - s >= 1
-    - TA, TB, TC share the same resolved variable:
-    - for `TorSpace`:      TA.resRop.gens == TB.resRop.gens == TC.resRop.gens
-    - for `TorSpaceSecond`: TA.resL.gens  == TB.resL.gens  == TC.resL.gens
-    """
-    function _connecting_tor(TA::TorSpace{K}, TB::TorSpace{K}, TC::TorSpace{K},
-                            i::PMorphism{K}, p::PMorphism{K}; s::Int) where {K}
-        if s < 1
-            error("_connecting_tor: s must be >= 1 (got $s)")
-        end
-
-        @assert TA.resRop.gens == TB.resRop.gens == TC.resRop.gens
-
-        # Degree s and s-1 generator lists for the shared resolution of Rop.
-        gens_s   = TA.resRop.gens[s+1]  # chains in degree s
-        gens_sm1 = TA.resRop.gens[s]    # chains in degree s-1
-
-        # Chain-level maps induced by i and p.
-        # p_s   : B_s     -> C_s
-        # i_{s-1}: A_{s-1} -> B_{s-1}
-        p_s   = _map_on_summands(p, gens_s,   TB.offsets[s+1], TC.offsets[s+1])
-        i_sm1 = _map_on_summands(i, gens_sm1, TA.offsets[s],   TB.offsets[s])
-
-        # Boundary in B: d_s : B_s -> B_{s-1}
-        dB = TB.bd[s]
-
-        src = TC.homol[s+1]  # Tor_s(C)
-        tgt = TA.homol[s]    # Tor_{s-1}(A)
-
-        delta = zeros(K, tgt.dimH, src.dimH)
-
-        for j in 1:src.dimH
-            z = src.Hrep[:, j]  # cycle representative in C_s
-
-            b = solve_particular(p_s, z)
-            a = solve_particular(i_sm1, dB * b)
-
-            coords = ChainComplexes.homology_coordinates(tgt, a)
-            delta[:, j] = coords[:, 1]
-        end
-
-        return delta
+    # After applying the functor, write the short exact sequence of complexes
+    # as X -> Y -> Z. Lift all representatives in Z at once, differentiate in
+    # Y, then take the preimages in X modulo boundaries.
+    function _connecting_map(source, target, projection::AbstractMatrix{K},
+                             differential, inclusion) where {K}
+        source.dimH == 0 && return zeros(K, target.dimH, 0)
+        lifts = solve_particular(projection, ChainComplexes.basis(source))
+        cycles = solve_particular(inclusion, differential * lifts)
+        return ChainComplexes.coordinates(target, cycles)
     end
 
-    function _connecting_tor(TA::TorSpaceSecond{K}, TB::TorSpaceSecond{K}, TC::TorSpaceSecond{K},
-                            i::PMorphism{K}, p::PMorphism{K}; s::Int) where {K}
-        if s < 1
-            error("_connecting_tor: s must be >= 1 (got $s)")
-        end
-
-        @assert TA.resL.gens == TB.resL.gens == TC.resL.gens
-
-        # Degree s and s-1 generator lists for the shared resolution of L.
-        gens_s   = TA.resL.gens[s+1]  # chains in degree s
-        gens_sm1 = TA.resL.gens[s]    # chains in degree s-1
-
-        # Chain-level maps induced by i and p.
-        p_s   = _map_on_summands(p, gens_s,   TB.offsets[s+1], TC.offsets[s+1])
-        i_sm1 = _map_on_summands(i, gens_sm1, TA.offsets[s],   TB.offsets[s])
-
-        dB = TB.bd[s]
-
-        src = TC.homol[s+1]  # Tor_s(C)
-        tgt = TA.homol[s]    # Tor_{s-1}(A)
-
-        delta = zeros(K, tgt.dimH, src.dimH)
-
-        for j in 1:src.dimH
-            z = src.Hrep[:, j]
-
-            b = solve_particular(p_s, z)
-            a = solve_particular(i_sm1, dB * b)
-
-            coords = ChainComplexes.homology_coordinates(tgt, a)
-            delta[:, j] = coords[:, 1]
-        end
-
-        return delta
+    function _check_sequence_modules(A, B, C, i, p)
+        i.dom === A && i.cod === B && p.dom === B && p.cod === C ||
+            throw(ArgumentError("Expected the maps A -> B -> C of the supplied short exact sequence."))
     end
 
+    # k is the storage index of degree k-1. For an injective resolution
+    # _complex_block precomposes, reversing the arrow on the input modules.
+    _sequence_block(res, X, Y, f, k) =
+        _complex_block(res, f, res.gens[k], X.offsets[k], Y.offsets[k])
 
-    # ============================
-    # Packaged Tor long exact sequences (LES) for short exact sequences
-    # ============================
+    function _connecting_ext(X, Y, Z, inclusion, projection, t)
+        X.res === Y.res === Z.res ||
+            throw(ArgumentError("The three Ext spaces must share one resolution."))
+        t in degree_range(Z) ||
+            throw(ArgumentError("The connecting map needs source Ext in degree $t."))
+        t < length(Y.complex.d) ||
+            throw(ArgumentError("The middle complex needs the differential out of degree $t."))
+        t < X.tmax ||
+            throw(ArgumentError("The connecting map needs target Ext one degree above $t."))
+        k = t + 1
+        q = _sequence_block(Y.res, Y, Z, projection, k)
+        j = _sequence_block(Y.res, X, Y, inclusion, k+1)
+        return _connecting_map(Z.cohom[k], X.cohom[k+1], q, Y.complex.d[k], j)
+    end
+
+    """
+        connecting_hom(EA, EB, EC, i, p; t)
+
+    For a short exact sequence `A -> B -> C` in the second argument, compute
+    `Ext^t(M,C) -> Ext^(t+1)(M,A)` in the stored bases. Use a shared projective
+    resolution of `M`. Compute `EC` and `EB` through degree `t` and `EA` through
+    degree `t+1`. The middle complex retains the differential out of degree `t`.
+    """
+    function connecting_hom(EA::ExtSpaceProjective{K}, EB::ExtSpaceProjective{K}, EC::ExtSpaceProjective{K},
+                            i::PMorphism{K}, p::PMorphism{K}; t::Int) where {K}
+        _check_sequence_modules(EA.N, EB.N, EC.N, i, p)
+        return _connecting_ext(EA, EB, EC, i, p, t)
+    end
+
+    """
+        connecting_hom_first(EA, EB, EC, i, p; t)
+        connecting_hom_first(EA, EB, EC, ses; t)
+
+    For a short exact sequence `A -> B -> C` in the first argument, compute
+    `Ext^t(A,N) -> Ext^(t+1)(C,N)` in the stored bases. Use a shared injective
+    resolution of `N`. Compute `EA` and `EB` through degree `t` and `EC` through
+    degree `t+1`. Precomposition gives the sequence of complexes in reverse order.
+    """
+    function connecting_hom_first(EA::ExtSpaceInjective{K}, EB::ExtSpaceInjective{K},
+                                  EC::ExtSpaceInjective{K}, i::PMorphism{K},
+                                  p::PMorphism{K}; t::Int) where {K}
+        _check_sequence_modules(EA.M, EB.M, EC.M, i, p)
+        return _connecting_ext(EC, EB, EA, p, i, t)
+    end
+
+    function connecting_hom_first(EA::ExtSpaceInjective{K}, EB::ExtSpaceInjective{K},
+                                  EC::ExtSpaceInjective{K}, ses::ShortExactSequence{K}; t::Int) where {K}
+        return connecting_hom_first(EA, EB, EC, ses.i, ses.p; t=t)
+    end
+
+    # A connecting map uses the projection in its own degree and the
+    # inclusion in the target degree. Visit Ext downwards and Tor upwards
+    # so that one adjacent inclusion suffices and each block is built once.
+    function _long_exact_maps(res, X, Y, Z, inclusion::PMorphism{K}, projection, maxdeg) where {K}
+        n = maxdeg + 1
+        iH = Vector{Matrix{K}}(undef, n)
+        pH, delta = similar(iH), similar(iH)
+        if Y isa _ExtModel
+            HX, HY, HZ = X.cohom, Y.cohom, Z.cohom
+            induced = ChainComplexes.induced_map_on_cohomology
+            maps, shift, order = Y.complex.d, 1, n:-1:1
+            adjacent = _sequence_block(res, X, Y, inclusion, n+1)
+        else
+            HX, HY, HZ = X.homol, Y.homol, Z.homol
+            induced = ChainComplexes.induced_map_on_homology
+            maps, shift, order = Y.bd, -1, 1:n
+            adjacent = nothing
+        end
+        for k in order
+            j = _sequence_block(res, X, Y, inclusion, k)
+            q = _sequence_block(res, Y, Z, projection, k)
+            iH[k] = induced(HX[k], HY[k], j)
+            pH[k] = induced(HY[k], HZ[k], q)
+            target = k + shift
+            # Both chain and cochain differentials are indexed by the lower
+            # of their two slots. Tor in degree zero maps to the zero space.
+            delta[k] = target == 0 ? zeros(K, 0, HZ[k].dimH) :
+                _connecting_map(HZ[k], HX[target], q, maps[min(k, target)], adjacent)
+            adjacent = j
+        end
+        return iH, pH, delta
+    end
+
+    """
+        ExtLongExactSequenceSecond(M, A, B, C, i, p, df::DerivedFunctorOptions)
+        ExtLongExactSequenceSecond(M, ses, df::DerivedFunctorOptions)
+
+    For a short exact sequence `A -> B -> C`, use one projective resolution
+    of `M` to compute the maps in degrees `0:df.maxdeg` with model `:projective`
+    or `:auto`. The entry `delta[t+1]` maps `Ext^t(M,C)` to `Ext^(t+1)(M,A)`.
+    """
+    struct ExtLongExactSequenceSecond{K}
+        tmin::Int
+        tmax::Int
+        EA::ExtSpaceProjective{K}
+        EB::ExtSpaceProjective{K}
+        EC::ExtSpaceProjective{K}
+        iH::Vector{Matrix{K}}      # Ext^t(M,A) -> Ext^t(M,B), index t+1
+        pH::Vector{Matrix{K}}      # Ext^t(M,B) -> Ext^t(M,C), index t+1
+        delta::Vector{Matrix{K}}  # Ext^t(M,C) -> Ext^{t+1}(M,A), index t+1
+    end
+
+    function ExtLongExactSequenceSecond(M::PModule{K}, A::PModule{K}, B::PModule{K}, C::PModule{K},
+                                        i::PMorphism{K}, p::PMorphism{K}, df::DerivedFunctorOptions) where {K}
+        _validate_native_derived_options(df, "ExtLongExactSequenceSecond", :projective)
+        _check_sequence_modules(A, B, C, i, p)
+        # The last target needs its own outgoing differential.
+        target = _required_resolution_length(df.maxdeg)
+        res = projective_resolution(M, ResolutionOptions(maxlen=_required_resolution_length(target)))
+        EA, EB, EC = map(U -> Ext(res, U; maxdeg=target), (A, B, C))
+        maps = _long_exact_maps(res, EA, EB, EC, i, p, df.maxdeg)
+        return ExtLongExactSequenceSecond{K}(0, df.maxdeg, EA, EB, EC, maps...)
+    end
+
+    function ExtLongExactSequenceSecond(M::PModule{K}, ses::ShortExactSequence{K}, df::DerivedFunctorOptions) where {K}
+        return ExtLongExactSequenceSecond(M, ses.A, ses.B, ses.C, ses.i, ses.p, df)
+    end
+
+    """
+        ExtLongExactSequenceFirst(A, B, C, N, i, p, df::DerivedFunctorOptions)
+        ExtLongExactSequenceFirst(ses, N, df::DerivedFunctorOptions)
+
+    For a short exact sequence `A -> B -> C`, use one injective resolution of
+    `N` to compute the maps in degrees `0:df.maxdeg` with model `:injective` or
+    `:auto`. The entry `delta[t+1]` maps `Ext^t(A,N)` to `Ext^(t+1)(C,N)`.
+    """
+    struct ExtLongExactSequenceFirst{K}
+        tmin::Int
+        tmax::Int
+        EA::ExtSpaceInjective{K}  # Ext^*(A, N)
+        EB::ExtSpaceInjective{K}  # Ext^*(B, N)
+        EC::ExtSpaceInjective{K}  # Ext^*(C, N)
+
+        # Maps on Ext in degree t are stored at index t+1.
+        # pH[t+1] : Ext^t(C,N) -> Ext^t(B,N)
+        # iH[t+1] : Ext^t(B,N) -> Ext^t(A,N)
+        # delta[t+1] : Ext^t(A,N) -> Ext^(t+1)(C,N)
+        pH::Vector{Matrix{K}}
+        iH::Vector{Matrix{K}}
+        delta::Vector{Matrix{K}}
+    end
+
+    function ExtLongExactSequenceFirst(A::PModule{K}, B::PModule{K}, C::PModule{K}, N::PModule{K},
+                                       i::PMorphism{K}, p::PMorphism{K}, df::DerivedFunctorOptions) where {K}
+        _validate_native_derived_options(df, "ExtLongExactSequenceFirst", :injective)
+        _check_sequence_modules(A, B, C, i, p)
+        target = _required_resolution_length(df.maxdeg)
+        res = injective_resolution(N, ResolutionOptions(maxlen=_required_resolution_length(target)))
+        EA, EB, EC = map(U -> ExtInjective(U, res; maxdeg=target), (A, B, C))
+        # Hom(-, I) reverses the sequence, so the maps are pH, iH, delta.
+        maps = _long_exact_maps(res, EC, EB, EA, p, i, df.maxdeg)
+        return ExtLongExactSequenceFirst{K}(0, df.maxdeg, EA, EB, EC, maps...)
+    end
+
+    function ExtLongExactSequenceFirst(ses::ShortExactSequence{K}, N::PModule{K}, df::DerivedFunctorOptions) where {K}
+        return ExtLongExactSequenceFirst(ses.A, ses.B, ses.C, N, ses.i, ses.p, df)
+    end
+
+    function _tor_sequence(T, model, fixed, i, p, df)
+        _validate_native_derived_options(df, string(nameof(T)), model)
+        A, B, C = i.dom, i.cod, p.cod
+        _check_sequence_modules(A, B, C, i, p)
+        poset_equal(B.Q, A.Q) && poset_equal(B.Q, C.Q) ||
+            throw(ArgumentError("The short exact sequence must use a common poset."))
+
+        res = projective_resolution(fixed, ResolutionOptions(maxlen=_required_resolution_length(df.maxdeg)))
+        opts = DerivedFunctorOptions(maxdeg=df.maxdeg, model=model)
+        TA, TB, TC = map((A, B, C)) do U
+            model === :first ? Tor(fixed, U, opts; res) : Tor(U, fixed, opts; res)
+        end
+        maps = _long_exact_maps(res, TA, TB, TC, i, p, df.maxdeg)
+        return T(fixed, A, B, C, i, p, TA, TB, TC, maps..., df.maxdeg)
+    end
 
     """
         TorLongExactSequenceSecond(Rop, i, p, df::DerivedFunctorOptions)
+        TorLongExactSequenceSecond(Rop, ses, df::DerivedFunctorOptions)
 
-    Package the long exact sequence in the *second* argument of Tor induced by a short exact sequence
-    of P-modules
-
-        0 -> A --i--> B --p--> C -> 0
-
-    The resulting long exact sequence has the form
-
-        ... -> Tor_s(Rop, A) -> Tor_s(Rop, B) -> Tor_s(Rop, C) -> Tor_{s-1}(Rop, A) -> ...
-
-    We set `maxdeg = df.maxdeg` and force the Tor computation model to `:first` (resolve `Rop`) so that
-    a single projective resolution of `Rop` can be reused for A, B, and C.
-
-    Indexing convention:
-    - `iH[s+1]` and `pH[s+1]` store the induced maps in degrees `s = 0..maxdeg`.
-    - `delta[s]` stores the connecting map in degree `s = 1..maxdeg` (so `length(delta) == maxdeg`).
-
-    The Tor spaces are stored as `TorA`, `TorB`, and `TorC`.
+    For a short exact sequence `A -> B -> C`, resolve `Rop` once (model `:first`
+    or `:auto`). For `s in 0:df.maxdeg`, `delta[s+1]` maps `Tor_s(Rop,C)` to
+    `Tor_(s-1)(Rop,A)`. In degree zero the target is the zero space.
     """
-
     struct TorLongExactSequenceSecond{K}
         Rop::PModule{K}
         A::PModule{K}
@@ -1818,7 +961,6 @@ module Functoriality
         TorB::TorSpace{K}
         TorC::TorSpace{K}
 
-        # Induced maps on Tor, stored by degree s=1..maxdeg.
         iH::Vector{Matrix{K}}
         pH::Vector{Matrix{K}}
         delta::Vector{Matrix{K}}
@@ -1826,83 +968,23 @@ module Functoriality
         maxdeg::Int
     end
 
-    """
-        TorLongExactSequenceSecond(Rop, i, p, df::DerivedFunctorOptions)
-        TorLongExactSequenceSecond(Rop, ses, df::DerivedFunctorOptions)
-
-    Package the long exact sequence in the second argument of Tor coming from a short exact sequence
-    0 -> A --i--> B --p--> C -> 0:
-
-    ... -> Tor_s(Rop,A) -> Tor_s(Rop,B) -> Tor_s(Rop,C) -> Tor_{s-1}(Rop,A) -> ...
-
-    Maps are stored for s = 0..df.maxdeg. A single projective resolution of Rop is built and reused.
-    This is computed using the :first model of Tor (resolve Rop).
-    """
     function TorLongExactSequenceSecond(Rop::PModule{K}, i::PMorphism{K}, p::PMorphism{K},
-                                    df::DerivedFunctorOptions) where {K}
-        # For stability of the LES, we must resolve Rop (model = :first) so that all Tor spaces
-        # share the same projective resolution of Rop.
-        _validate_native_derived_options(df, "TorLongExactSequenceSecond", :first)
-        maxdeg = df.maxdeg
-
-        # Short exact sequence 0 -> A --i--> B --p--> C -> 0 in the second variable.
-        A = i.dom
-        B = i.cod
-        C = p.cod
-        @assert poset_equal(B.Q, A.Q) && poset_equal(B.Q, C.Q)
-        @assert i.cod == p.dom
-
-        # Shared resolution includes the incoming boundary at maxdeg.
-        resR = projective_resolution(Rop, ResolutionOptions(maxlen=_required_resolution_length(maxdeg)))
-
-        df_first = DerivedFunctorOptions(maxdeg=maxdeg, model=:first)
-        TA = Tor(Rop, A, df_first; res=resR)
-        TB = Tor(Rop, B, df_first; res=resR)
-        TC = Tor(Rop, C, df_first; res=resR)
-
-        # Induced maps on Tor in degrees 0..maxdeg.
-        iH = [tor_map_second(TA, TB, i; s=s) for s in 0:maxdeg]
-        pH = [tor_map_second(TB, TC, p; s=s) for s in 0:maxdeg]
-
-        # Connecting maps delta_s: Tor_s(Rop,C) -> Tor_{s-1}(Rop,A) for s = 1..maxdeg.
-        # Store a dummy zero map at index 1 (s=0) for consistent 1-based indexing.
-        delta = Vector{Matrix{K}}(undef, maxdeg + 1)
-        delta[1] = zeros(K, 0, dim(TC, 0))
-        for s in 1:maxdeg
-            delta[s + 1] = _connecting_tor(TA, TB, TC, i, p; s=s)
-        end
-
-        return TorLongExactSequenceSecond{K}(Rop, A, B, C, i, p, TA, TB, TC, iH, pH, delta, maxdeg)
+                                        df::DerivedFunctorOptions) where {K}
+        return _tor_sequence(TorLongExactSequenceSecond{K}, :first, Rop, i, p, df)
     end
-
 
     function TorLongExactSequenceSecond(Rop::PModule{K}, ses::ShortExactSequence{K}, df::DerivedFunctorOptions) where {K}
         return TorLongExactSequenceSecond(Rop, ses.i, ses.p, df)
     end
 
-
     """
         TorLongExactSequenceFirst(L, i, p, df::DerivedFunctorOptions)
+        TorLongExactSequenceFirst(L, ses, df::DerivedFunctorOptions)
 
-    Package the long exact sequence in the *first* argument of Tor induced by a short exact sequence
-    of P^op-modules
-
-        0 -> A --i--> B --p--> C -> 0
-
-    The resulting long exact sequence has the form
-
-        ... -> Tor_s(A, L) -> Tor_s(B, L) -> Tor_s(C, L) -> Tor_{s-1}(A, L) -> ...
-
-    We set `maxdeg = df.maxdeg` and force the Tor computation model to `:second` (resolve `L`) so that
-    a single projective resolution of `L` can be reused for A, B, and C.
-
-    Indexing convention:
-    - `iH[s+1]` and `pH[s+1]` store the induced maps in degrees `s = 0..maxdeg`.
-    - `delta[s]` stores the connecting map in degree `s = 1..maxdeg` (so `length(delta) == maxdeg`).
-
-    The Tor spaces are stored as `TorA`, `TorB`, and `TorC`.
+    For a short exact sequence `A -> B -> C` on the opposite poset, resolve `L`
+    once (model `:second` or `:auto`). For `s in 0:df.maxdeg`, `delta[s+1]` maps
+    `Tor_s(C,L)` to `Tor_(s-1)(A,L)`. In degree zero the target is the zero space.
     """
-
     struct TorLongExactSequenceFirst{K}
         L::PModule{K}
         A::PModule{K}
@@ -1916,7 +998,6 @@ module Functoriality
         TorB::TorSpaceSecond{K}
         TorC::TorSpaceSecond{K}
 
-        # Induced maps on Tor, stored by degree s=1..maxdeg.
         iH::Vector{Matrix{K}}
         pH::Vector{Matrix{K}}
         delta::Vector{Matrix{K}}
@@ -1924,74 +1005,21 @@ module Functoriality
         maxdeg::Int
     end
 
-    """
-        TorLongExactSequenceFirst(L, i, p, df::DerivedFunctorOptions)
-
-    Compute and package the Tor long exact sequence for a short exact sequence in the first argument:
-
-        0 -> A --i--> B --p--> C -> 0
-
-    into maps
-
-        ... -> Tor_s(A,L) -> Tor_s(B,L) -> Tor_s(C,L) -> Tor_{s-1}(A,L) -> ...
-
-    and store `iH`, `pH` for degrees 0..maxdeg, and `delta` for degrees 1..maxdeg.
-    """
     function TorLongExactSequenceFirst(L::PModule{K}, i::PMorphism{K}, p::PMorphism{K},
-                                    df::DerivedFunctorOptions) where {K}
-        # For stability of the LES, we must resolve L (model = :second) so that all Tor spaces
-        # share the same projective resolution of L.
-        _validate_native_derived_options(df, "TorLongExactSequenceFirst", :second)
-        maxdeg = df.maxdeg
-
-        # Short exact sequence 0 -> A --i--> B --p--> C -> 0 in the first variable.
-        A = i.dom
-        B = i.cod
-        C = p.cod
-        @assert poset_equal(B.Q, A.Q) && poset_equal(B.Q, C.Q)
-        @assert i.cod == p.dom
-
-        # Shared resolution includes the incoming boundary at maxdeg.
-        resL = projective_resolution(L, ResolutionOptions(maxlen=_required_resolution_length(maxdeg)))
-
-        df_second = DerivedFunctorOptions(maxdeg=maxdeg, model=:second)
-        TA = Tor(A, L, df_second; res=resL)
-        TB = Tor(B, L, df_second; res=resL)
-        TC = Tor(C, L, df_second; res=resL)
-
-        # Induced maps on Tor in degrees 0..maxdeg.
-        iH = [tor_map_first(TA, TB, i; s=s) for s in 0:maxdeg]
-        pH = [tor_map_first(TB, TC, p; s=s) for s in 0:maxdeg]
-
-        # Connecting maps delta_s: Tor_s(C,L) -> Tor_{s-1}(A,L) for s = 1..maxdeg.
-        # Store a dummy zero map at index 1 (s=0) for consistent 1-based indexing.
-        delta = Vector{Matrix{K}}(undef, maxdeg + 1)
-        delta[1] = zeros(K, 0, dim(TC, 0))
-        for s in 1:maxdeg
-            delta[s + 1] = _connecting_tor(TA, TB, TC, i, p; s=s)
-        end
-
-        return TorLongExactSequenceFirst{K}(L, A, B, C, i, p, TA, TB, TC, iH, pH, delta, maxdeg)
+                                       df::DerivedFunctorOptions) where {K}
+        return _tor_sequence(TorLongExactSequenceFirst{K}, :second, L, i, p, df)
     end
 
     function TorLongExactSequenceFirst(L::PModule{K}, ses::ShortExactSequence{K}, df::DerivedFunctorOptions) where {K}
         return TorLongExactSequenceFirst(L, ses.i, ses.p, df)
     end
 
-    @inline degree_range(les::ExtLongExactSequenceSecond) = les.tmin:les.tmax
-    @inline degree_range(les::ExtLongExactSequenceFirst) = les.tmin:les.tmax
-    @inline degree_range(les::TorLongExactSequenceSecond) = 0:les.maxdeg
-    @inline degree_range(les::TorLongExactSequenceFirst) = 0:les.maxdeg
+    const _ExtSequence = Union{ExtLongExactSequenceFirst,ExtLongExactSequenceSecond}
+    const _TorSequence = Union{TorLongExactSequenceFirst,TorLongExactSequenceSecond}
+    const _DerivedSequence = Union{_ExtSequence,_TorSequence}
 
-    @inline function _ext_les_index(les::Union{ExtLongExactSequenceSecond,ExtLongExactSequenceFirst}, degree::Int)
-        degree in degree_range(les) || error("sequence access: degree $degree is outside $(first(degree_range(les))):$(last(degree_range(les))).")
-        return degree - les.tmin + 1
-    end
-
-    @inline function _tor_les_index(les::Union{TorLongExactSequenceSecond,TorLongExactSequenceFirst}, degree::Int)
-        degree in degree_range(les) || error("sequence access: degree $degree is outside 0:$(les.maxdeg).")
-        return degree + 1
-    end
+    degree_range(les::_ExtSequence) = les.tmin:les.tmax
+    degree_range(les::_TorSequence) = 0:les.maxdeg
 
     @inline function sequence_dimensions(les::ExtLongExactSequenceSecond, degree::Int)
         return (
@@ -2001,18 +1029,6 @@ module Functoriality
             Ashift=dim(les.EA, degree + 1),
         )
     end
-    @inline sequence_dimensions(les::ExtLongExactSequenceSecond; degree::Int) = sequence_dimensions(les, degree)
-
-    @inline function sequence_maps(les::ExtLongExactSequenceSecond{K}, degree::Int) where {K}
-        idx = _ext_les_index(les, degree)
-        return (i=les.iH[idx], p=les.pH[idx], delta=les.delta[idx])
-    end
-    @inline sequence_maps(les::ExtLongExactSequenceSecond{K}; degree::Int) where {K} = sequence_maps(les, degree)
-
-    @inline function sequence_entry(les::ExtLongExactSequenceSecond{K}, degree::Int) where {K}
-        return (; degree=degree, sequence_dimensions(les, degree)..., sequence_maps(les, degree)...)
-    end
-    @inline sequence_entry(les::ExtLongExactSequenceSecond{K}; degree::Int) where {K} = sequence_entry(les, degree)
 
     @inline function sequence_dimensions(les::ExtLongExactSequenceFirst, degree::Int)
         return (
@@ -2022,20 +1038,8 @@ module Functoriality
             Cshift=dim(les.EC, degree + 1),
         )
     end
-    @inline sequence_dimensions(les::ExtLongExactSequenceFirst; degree::Int) = sequence_dimensions(les, degree)
 
-    @inline function sequence_maps(les::ExtLongExactSequenceFirst{K}, degree::Int) where {K}
-        idx = _ext_les_index(les, degree)
-        return (p=les.pH[idx], i=les.iH[idx], delta=les.delta[idx])
-    end
-    @inline sequence_maps(les::ExtLongExactSequenceFirst{K}; degree::Int) where {K} = sequence_maps(les, degree)
-
-    @inline function sequence_entry(les::ExtLongExactSequenceFirst{K}, degree::Int) where {K}
-        return (; degree=degree, sequence_dimensions(les, degree)..., sequence_maps(les, degree)...)
-    end
-    @inline sequence_entry(les::ExtLongExactSequenceFirst{K}; degree::Int) where {K} = sequence_entry(les, degree)
-
-    @inline function sequence_dimensions(les::TorLongExactSequenceSecond, degree::Int)
+    @inline function sequence_dimensions(les::_TorSequence, degree::Int)
         return (
             A=dim(les.TorA, degree),
             B=dim(les.TorB, degree),
@@ -2043,60 +1047,25 @@ module Functoriality
             Aprev=degree == 0 ? 0 : dim(les.TorA, degree - 1),
         )
     end
-    @inline sequence_dimensions(les::TorLongExactSequenceSecond; degree::Int) = sequence_dimensions(les, degree)
 
-    @inline function sequence_maps(les::TorLongExactSequenceSecond{K}, degree::Int) where {K}
-        idx = _tor_les_index(les, degree)
-        return (i=les.iH[idx], p=les.pH[idx], delta=les.delta[idx])
-    end
-    @inline sequence_maps(les::TorLongExactSequenceSecond{K}; degree::Int) where {K} = sequence_maps(les, degree)
-
-    @inline function sequence_entry(les::TorLongExactSequenceSecond{K}, degree::Int) where {K}
-        return (; degree=degree, sequence_dimensions(les, degree)..., sequence_maps(les, degree)...)
-    end
-    @inline sequence_entry(les::TorLongExactSequenceSecond{K}; degree::Int) where {K} = sequence_entry(les, degree)
-
-    @inline function sequence_dimensions(les::TorLongExactSequenceFirst, degree::Int)
-        return (
-            A=dim(les.TorA, degree),
-            B=dim(les.TorB, degree),
-            C=dim(les.TorC, degree),
-            Aprev=degree == 0 ? 0 : dim(les.TorA, degree - 1),
-        )
-    end
-    @inline sequence_dimensions(les::TorLongExactSequenceFirst; degree::Int) = sequence_dimensions(les, degree)
-
-    @inline function sequence_maps(les::TorLongExactSequenceFirst{K}, degree::Int) where {K}
-        idx = _tor_les_index(les, degree)
-        return (i=les.iH[idx], p=les.pH[idx], delta=les.delta[idx])
-    end
-    @inline sequence_maps(les::TorLongExactSequenceFirst{K}; degree::Int) where {K} = sequence_maps(les, degree)
-
-    @inline function sequence_entry(les::TorLongExactSequenceFirst{K}, degree::Int) where {K}
-        return (; degree=degree, sequence_dimensions(les, degree)..., sequence_maps(les, degree)...)
-    end
-    @inline sequence_entry(les::TorLongExactSequenceFirst{K}; degree::Int) where {K} = sequence_entry(les, degree)
-
-    """
-        derived_les_summary(seq) -> NamedTuple
-
-    Cheap-first summary of a derived long exact sequence package.
-
-    This reports the field, degree range, and endpoint dimensions without
-    materializing any additional connecting-map data beyond what the sequence
-    object already stores.
-
-    Start with this, `sequence_dimensions(seq, t)`, and `sequence_maps(seq, t)`
-    before inspecting specific connecting morphisms or individual entries.
-    """
-    @inline function _les_field(les::Union{ExtLongExactSequenceSecond,ExtLongExactSequenceFirst})
-        return getfield(les, :EA).M.field
+    function sequence_maps(les::_DerivedSequence, degree::Int)
+        degrees = degree_range(les)
+        degree in degrees || error("sequence access: degree $degree is outside $degrees.")
+        k = degree - first(degrees) + 1
+        if les isa ExtLongExactSequenceFirst
+            return (p=les.pH[k], i=les.iH[k], delta=les.delta[k])
+        end
+        return (i=les.iH[k], p=les.pH[k], delta=les.delta[k])
     end
 
-    @inline function _les_field(les::Union{TorLongExactSequenceSecond,TorLongExactSequenceFirst})
-        T = getfield(les, :TorA)
-        return T isa TorSpaceSecond ? T.Rop.field : T.resRop.M.field
-    end
+    sequence_entry(les::_DerivedSequence, degree::Int) =
+        (; degree, sequence_dimensions(les, degree)..., sequence_maps(les, degree)...)
+    sequence_dimensions(les::_DerivedSequence; degree::Int) = sequence_dimensions(les, degree)
+    sequence_maps(les::_DerivedSequence; degree::Int) = sequence_maps(les, degree)
+    sequence_entry(les::_DerivedSequence; degree::Int) = sequence_entry(les, degree)
+
+    _les_field(les::_ExtSequence) = les.EA.M.field
+    _les_field(les::_TorSequence) = les.A.field
 
     @inline function _les_summary(kind::Symbol, les)
         dr = degree_range(les)
@@ -2112,61 +1081,24 @@ module Functoriality
         )
     end
 
+    """
+        derived_les_summary(seq) -> NamedTuple
+
+    Report the field, provenance, degree range and endpoint entries of a
+    derived long exact sequence using the maps stored in `seq`.
+    """
     @inline derived_les_summary(les::ExtLongExactSequenceSecond) = _les_summary(:ext_long_exact_sequence_second, les)
     @inline derived_les_summary(les::ExtLongExactSequenceFirst) = _les_summary(:ext_long_exact_sequence_first, les)
     @inline derived_les_summary(les::TorLongExactSequenceSecond) = _les_summary(:tor_long_exact_sequence_second, les)
     @inline derived_les_summary(les::TorLongExactSequenceFirst) = _les_summary(:tor_long_exact_sequence_first, les)
 
-    function Base.show(io::IO, les::ExtLongExactSequenceSecond)
-        d = derived_les_summary(les)
-        print(io, "ExtLongExactSequenceSecond(degrees=", repr(d.degree_range), ")")
+    function Base.show(io::IO, les::_DerivedSequence)
+        print(io, nameof(typeof(les)), "(degrees=", repr(degree_range(les)), ")")
     end
 
-    function Base.show(io::IO, ::MIME"text/plain", les::ExtLongExactSequenceSecond)
+    function Base.show(io::IO, ::MIME"text/plain", les::_DerivedSequence)
         d = derived_les_summary(les)
-        print(io, "ExtLongExactSequenceSecond",
-              "\n  field: ", d.field,
-              "\n  degree_range: ", repr(d.degree_range),
-              "\n  first_entry: ", repr(d.first_entry),
-              "\n  last_entry: ", repr(d.last_entry))
-    end
-
-    function Base.show(io::IO, les::ExtLongExactSequenceFirst)
-        d = derived_les_summary(les)
-        print(io, "ExtLongExactSequenceFirst(degrees=", repr(d.degree_range), ")")
-    end
-
-    function Base.show(io::IO, ::MIME"text/plain", les::ExtLongExactSequenceFirst)
-        d = derived_les_summary(les)
-        print(io, "ExtLongExactSequenceFirst",
-              "\n  field: ", d.field,
-              "\n  degree_range: ", repr(d.degree_range),
-              "\n  first_entry: ", repr(d.first_entry),
-              "\n  last_entry: ", repr(d.last_entry))
-    end
-
-    function Base.show(io::IO, les::TorLongExactSequenceSecond)
-        d = derived_les_summary(les)
-        print(io, "TorLongExactSequenceSecond(degrees=", repr(d.degree_range), ")")
-    end
-
-    function Base.show(io::IO, ::MIME"text/plain", les::TorLongExactSequenceSecond)
-        d = derived_les_summary(les)
-        print(io, "TorLongExactSequenceSecond",
-              "\n  field: ", d.field,
-              "\n  degree_range: ", repr(d.degree_range),
-              "\n  first_entry: ", repr(d.first_entry),
-              "\n  last_entry: ", repr(d.last_entry))
-    end
-
-    function Base.show(io::IO, les::TorLongExactSequenceFirst)
-        d = derived_les_summary(les)
-        print(io, "TorLongExactSequenceFirst(degrees=", repr(d.degree_range), ")")
-    end
-
-    function Base.show(io::IO, ::MIME"text/plain", les::TorLongExactSequenceFirst)
-        d = derived_les_summary(les)
-        print(io, "TorLongExactSequenceFirst",
+        print(io, nameof(typeof(les)),
               "\n  field: ", d.field,
               "\n  degree_range: ", repr(d.degree_range),
               "\n  first_entry: ", repr(d.first_entry),
@@ -2176,6 +1108,5 @@ module Functoriality
 import ...CoreModules: _register_runtime_cache!
 _register_runtime_cache!(:hom_solve_workspaces, _HOM_SOLVE_WORKSPACE_CACHE; retention=:until_reset, cache_lock=_HOM_SOLVE_WORKSPACE_LOCK)
 _register_runtime_cache!(:hom_basis_solve_plans, _HOM_BASIS_SOLVE_PLAN_CACHE; retention=:until_reset, cache_lock=_HOM_BASIS_SOLVE_PLAN_LOCK)
-_register_runtime_cache!(:support_solve_plans, _SUPPORT_SOLVE_PLAN_CACHE; retention=:until_reset, cache_lock=_SUPPORT_SOLVE_PLAN_LOCK)
 
 end

@@ -449,6 +449,128 @@ end
     @test C_from_fringe.terms[1].edge_maps == C_from_pmodule.terms[1].edge_maps
 end
 
+@testset "RHom stalk coordinates agree with explicit Hom maps in both orders" begin
+    P = chain_poset(2)
+    module_with_arrow(D) = MD.PModule{Kc}(P, [size(D,2), size(D,1)], Dict((1,2) => D))
+    # Both resolutions have two copies of the same summand in each degree.
+    M = module_with_arrow(zmat(0,2))
+    N = module_with_arrow(zmat(2,0))
+    D = Kc[1 1; 0 0]
+    A, B = module_with_arrow(D), module_with_arrow(eye_mat(3))
+    W = Kc[1 1; 0 1; 1 2]
+    f = MD.PMorphism(A, B, [W*D, W])
+    C = MCM.ModuleCochainComplex([A, B], [f]; tmin=-1)
+    Ires = DF.injective_resolution(N, TO.ResolutionOptions(maxlen=1))
+    Pres = DF.projective_resolution(M, TO.ResolutionOptions(maxlen=1))
+    R = MCM.RHomComplex(C, N; maxlen=1, resN=Ires, threads=false)
+    S = MCM.RHomComplex(M, C; maxlen=1, resM=Pres, threads=true)
+    @test MCM.source_module(S) === M && MCM.target_module(S) === C
+    @test CC.describe(S).provenance.model == :projective_rhom
+    @test R.tot.tmin == 0 && S.tot.tmin == -1
+    for model in (R,S)
+        @test MCM.check_rhom_complex(model; throw=true).valid
+        @test CC.check_bicomplex(model.DC; throw=true).valid
+    end
+    # Recover coordinates independently from the basis of the naturality
+    # equations. Columns record images of generators, rows record functionals.
+    evaluate(H, v, dual) = hcat([vec(dual ? transpose(h.comps[v]) : h.comps[v])
+                                for h in DF.basis(H)]...)
+    U = [DF.Hom(X,Y) for X in (B,A), Y in Ires.Emods]
+    V = [DF.Hom(X,Y) for X in Pres.Pmods, Y in (A,B)]
+    J = [evaluate(U[i,j], 3-j, true) for i in 1:2, j in 1:2]
+    L = [evaluate(V[i,j], i, false) for i in 1:2, j in 1:2]
+    for T in (J..., L...)
+        @test size(T,1) == size(T,2) == TamerOp.FieldLinAlg.rank(T)
+    end
+    for i in 1:2
+        sign = i == 1 ? c(1) : c(-1)
+        @test R.DC.dv[i,1]*J[i,1] == J[i,2]*DF._postcompose_matrix(U[i,2], U[i,1], only(Ires.d_mor))
+        @test R.DC.dh[1,i]*J[1,i] == sign*J[2,i]*DF._precompose_matrix(U[2,i], U[1,i], f)
+        @test S.DC.dh[1,i]*L[1,i] == L[2,i]*DF._precompose_matrix(V[2,i], V[1,i], only(Pres.d_mor))
+        @test S.DC.dv[i,1]*L[i,1] == sign*L[i,2]*DF._postcompose_matrix(V[i,2], V[i,1], f)
+    end
+    @test CC.cohomology_dims(R.tot) == [0,2,2]
+    @test CC.cohomology_dims(S.tot) == [2,2,0]
+    # Compare the injective calculation with the dual of derived tensor.
+    T = MCM.DerivedTensorComplex(MD.pointwise_dual(N), C; maxlen=1)
+    @test T.tot.dims == reverse(R.tot.dims)
+    @test all(R.tot.d[i] == transpose(T.tot.d[3-i]) for i in 1:2)
+    @test S.tot.d == MCM.RHom(M,C; maxlen=1, threads=false).d
+    @test_throws ArgumentError MCM.RHomComplex(M, C; maxlen=0, resM=Pres)
+    @test_throws ArgumentError MCM.RHomComplex(N, C; maxlen=1, resM=Pres)
+    @test_throws ArgumentError MCM.RHomComplex(M, C; maxlen=-1)
+    # The stalk differential and its coefficient matrix must agree.
+    bad = DF.projective_resolution(M, TO.ResolutionOptions(maxlen=1))
+    fill!(nonzeros(only(bad.d_mat)), c(0))
+    @test_throws ArgumentError MCM.RHomComplex(M, C; maxlen=1, resM=bad)
+
+    # The coefficient of I3 -> I2 is read at 2. Changing just the
+    # component at 1 preserves the augmentation equation but breaks naturality.
+    S3 = IR.pmodule_from_fringe(interval_module(chain_poset(3),3,3))
+    badI = DF.injective_resolution(S3, TO.ResolutionOptions(maxlen=1))
+    d = only(badI.d_mor)
+    badI.d_mor[1] = MD.PMorphism(d.dom, d.cod, [zmat(1,1),eye_mat(1),zmat(0,1)])
+    C3 = MCM.ModuleCochainComplex([S3], MD.PMorphism[])
+    @test_throws ErrorException MCM.RHomComplex(C3, S3; maxlen=1, resN=badI)
+end
+
+@testset "RHom maps in positive Ext degree with repeated summands" begin
+    P = chain_poset(2)
+    simple_copies(a,b) = MD.PModule{Kc}(P, [a,b], Dict((1,2) => zmat(b,a)))
+    M2, M3 = simple_copies(2,0), simple_copies(3,0)
+    N2, N3 = simple_copies(0,2), simple_copies(0,3)
+    W = Kc[1 1; 0 1; 1 2]
+    f = MD.PMorphism(M2,M3,[W,zmat(0,0)])
+    g = MD.PMorphism(N2,N3,[zmat(0,0),W])
+    concentrate(X) = MCM.ModuleCochainComplex([X], MD.PMorphism[]; tmin=-2)
+    A2, A3 = concentrate(M2), concentrate(M3)
+    B2, B3 = concentrate(N2), concentrate(N3)
+    F = MCM.ModuleCochainMap(A2,A3,[f])
+    G = MCM.ModuleCochainMap(B2,B3,[g])
+
+    # Ext^1(S_1, S_2) has dimension one. Repeating the simples gives
+    # matrices with one column per projective or one row per injective.
+    hc = DF.HomSystemCache{Kc}()
+    ext(X,Y) = MCM.hyperExt(X,Y; maxlen=1, cache=hc)
+    p22, p32, p23 = ext(M2,B2), ext(M3,B2), ext(M2,B3)
+    i22, i32, i23 = ext(A2,N2), ext(A3,N2), ext(A2,N3)
+    E = eye_mat(2)
+    @test MCM.hyperExt_map_first(f,p22,p32; t=-1,cache=hc) == kron(transpose(W),E)
+    @test MCM.hyperExt_map_second(G,p22,p23; t=-1,cache=hc) == kron(E,W)
+    @test MCM.hyperExt_map_first(F,i22,i32; t=3,cache=hc) == kron(E,transpose(W))
+    @test MCM.hyperExt_map_second(g,i22,i23; t=3,cache=hc) == kron(W,E)
+    @test MCM.rhom_map_second(G,M2; maxlen=1,threads=false).maps ==
+          MCM.rhom_map_second(G,p22.R,p23.R; threads=true).maps
+    @test_throws ArgumentError MCM.rhom_map_first(f,p22.R,p32.R)
+    @test_throws ArgumentError MCM.rhom_map_second(G,p23.R,p22.R)
+    @test isempty(hc.hom)
+    @test ext(M2,B2) === p22
+    @test ext(A2,N2) === i22
+    copyres = DF.projective_resolution(simple_copies(2,0), TO.ResolutionOptions(maxlen=1))
+    copy22 = MCM.RHomComplex(M2,B2; maxlen=1,resM=copyres)
+    @test MCM.rhom_map_first(f,p32.R,copy22).maps == MCM.rhom_map_first(f,p32.R,p22.R).maps
+    for (H,t) in ((p22,-1), (i22,3))
+        x = Kc[1,0,1,2]
+        @test MCM.coordinates(H,t,MCM.representative(H,t,x)) == x
+    end
+    DF.clear_hom_system_cache!(hc)
+    @test isempty(hc.derived)
+    results = fetch.([Threads.@spawn ext(M2,B2) for _ in 1:4])
+    @test all(H -> H === first(results), results)
+    @test first(results).R.res !== p22.R.res
+    truncated = MCM.hyperExt(M2,B2; maxlen=0)
+    @test isempty(MCM.degree_range(truncated))
+    @test_throws ArgumentError MCM.dim(truncated,-2)
+
+    sc = CM.SessionCache()
+    enc = TO.Results.EncodedComplexResult(P,B2,nothing)
+    total = TO.rhom(M2,B2; maxlen=1,cache=sc)
+    @test TO.hyperext(M2,B2; maxlen=1,cache=sc).R.tot === total
+    @test TO.rhom(M2,enc; maxlen=1,cache=sc).d == total.d
+    @test MCM.dim(TO.hyperext(M2,enc; maxlen=1,cache=sc),-1) == 4
+    @test MCM.dim(TO.hyperext(interval_module(P,1,1),B2; maxlen=1),-1) == 2
+end
+
 @testset "Module complexes / hyperExt / hyperTor" begin
     same_blocks(A, B) = size(A) == size(B) && all(a == b for (a, b) in zip(A, B))
 
@@ -467,6 +589,7 @@ end
     maxdeg = 2
     E = DF.Ext(M, N, TO.DerivedFunctorOptions(maxdeg=maxdeg, model=:injective))
     H = TO.hyperExt(C0, Nf; maxlen=maxdeg)
+    Hp = TO.hyperExt(M, TO.ModuleCochainComplex([N], TO.PMorphism[]); maxlen=maxdeg)
     # 0 -> P_3 -> P_1 -> I[1,2] -> 0 and Hom(P_i,N)=N(i)
     # give Hom=0, Ext^1=k, and no higher Ext, over every field.
     @test [DF.dim(E, t) for t in 0:maxdeg] == [0, 1, 0]
@@ -493,7 +616,7 @@ end
 
 
     for t in 0:maxdeg
-        @test DF.dim(E,t) == MCM.dim(H,t)
+        @test DF.dim(E,t) == MCM.dim(H,t) == MCM.dim(Hp,t)
     end
 
     if Threads.nthreads() > 1
@@ -546,10 +669,11 @@ end
     R1 = TO.RHomComplex(C1,N; maxlen=maxdeg, resN=resN)
     R2 = TO.RHomComplex(C2,N; maxlen=maxdeg, resN=resN)
 
-    # Smoke test: RHomComplex must carry the Hom-space blocks used to
-    # build the double complex, and they should be properly typed.
-    @test R0.homs isa Array{DF.HomSpace{Kc},2}
-    @test size(R0.homs, 2) == maxdeg + 1
+    # Every summand contributes one dual stalk, in the resolution's order.
+    @test size(R0.offsets) == (1, maxdeg + 1)
+    for j in eachindex(resN.gens)
+        @test R0.offsets[1, j] == cumsum([0; M.dims[resN.gens[j]]])
+    end
 
     # Cache parity for Hom-system reuse in RHom builders.
     hcache = DF.HomSystemCache{Kc}()
@@ -558,7 +682,7 @@ end
     @test R0_cached1.tot.dims == R0.tot.dims
     @test same_blocks(R0_cached1.tot.d, R0.tot.d)
     @test same_blocks(R0_cached2.tot.d, R0.tot.d)
-    @test R0_cached1.homs[1, 1] === R0_cached2.homs[1, 1]
+    @test R0_cached1 === R0_cached2
 
     Hc1 = DF.hom_with_cache(M, resN.Emods[1]; cache=hcache)
     Hc2 = DF.hom_with_cache(M, resN.Emods[1]; cache=hcache)
@@ -579,9 +703,6 @@ end
         rf_cached_thread = TO.rhom_map_first(fmap, N; maxlen=maxdeg, resN=resN, cache=hcache, threads=true)
         @test same_blocks(rf_cached_thread.maps, rf_cached.maps)
     end
-
-    # induced maps on Tot are just precomposition matrices degreewise, so compare by multiplication
-    F = DF._precompose_matrix(DF.Hom(M,resN.Emods[1]), DF.Hom(M,resN.Emods[1]), fM) # sanity call
 
     # We test cone-level functoriality indirectly: induced cohomology maps compose.
     hf = TO.induced_map_on_cohomology_modules(fmap,0)
@@ -653,7 +774,7 @@ end
     # FringeModule wrappers for RHom/RHomComplex and rhom_map_first/second.
     R0_fr = TO.RHomComplex(C0, Nf; maxlen=maxdeg)
     R0_fr2 = TO.RHomComplex(C0, Nf; maxlen=maxdeg)
-    @test R0_fr.N.dims == R0_fr2.N.dims
+    @test MCM.target_module(R0_fr).dims == MCM.target_module(R0_fr2).dims
 
     Rtot_fr = TO.RHom(C0, Nf; maxlen=maxdeg)
     @test Rtot_fr.tmin == R0_fr.tot.tmin
@@ -1148,7 +1269,7 @@ end
     fbad = TO.ModuleCochainMap(Ch, Dh, [idM, zM]; tmin=0, tmax=1, check=false)
     Hbad = TO.ModuleCochainHomotopy(f, g, [h0, h0]; tmin=0, tmax=1, check=false)
     tri_bad = MCM.ModuleDistinguishedTriangle(tri.C, tri.D, tri.Cone, tri.f, tri.i, f)
-    RHbad = MCM.RHomComplex(C0, N, RH.resN, RH.homs, RH.DC, CC.shift(RH.tot, 1))
+    RHbad = MCM.RHomComplex(C0, N, RH.res, RH.offsets, RH.DC, CC.shift(RH.tot, 1))
     DTbad = MCM.DerivedTensorComplex(M, C0, DT.resR, DT.DC, CC.shift(DT.tot, 1))
 
     @test !MCM.check_module_complex(Cbad).valid
@@ -1228,6 +1349,80 @@ end
 
     # Sanity: diff-length mismatch should fail fast (constructor invariant).
     @test_throws AssertionError TO.ModuleCochainComplex(terms, TO.PMorphism[]; tmin=-1, check=false)
+end
+
+@testset "Cochain map boundaries with implicit zero components" begin
+    I = eye_mat(1)
+    X = CC.CochainComplex(-1, 0, [1,1], [sparse(I)])
+    # d F^(-1) = F^0 d compares zero with the identity in either truncation.
+    for t in (-1, 0)
+        @test_throws ErrorException CC.CochainMap(X, X, [I]; tmin=t, tmax=t)
+        f = CC.CochainMap(X, X, [I]; tmin=t, tmax=t, check=false)
+        @test !CC.is_cochain_map(f)
+        @test CC.is_cochain_map(CC.CochainMap(X, X, [zero(I)]; tmin=t, tmax=t))
+    end
+    @test CC.is_cochain_map(CC.CochainMap(X, X, [I, I]))
+end
+
+@testset "Tensor maps at truncations of the complex and resolution" begin
+    M = one_vertex_module(1)
+    id = MD.id_morphism(M)
+    C = MCM.ModuleCochainComplex([M,M], [id])
+    short = MCM.DerivedTensorComplex(M, C; maxlen=0, maxdeg=0)
+    full = MCM.DerivedTensorComplex(M, C; maxlen=0)
+    # Projection onto degree zero commutes with d. Inclusion by zero does not.
+    @test_throws ErrorException MCM.derived_tensor_map_first(id, short, full)
+    @test !CC.is_cochain_map(MCM.derived_tensor_map_first(id, short, full; check=false))
+    projection = MCM.derived_tensor_map_first(id, full, short)
+    @test CC.is_cochain_map(projection)
+    @test CC.component(projection, 0) == eye_mat(1)
+    @test size(CC.component(projection, 1)) == (0,1)
+    # With zero differential, inclusion by zero is also a map.
+    Z = MCM.ModuleCochainComplex([M,M], [MD.zero_morphism(M,M)])
+    A = MCM.DerivedTensorComplex(M, Z; maxlen=0, maxdeg=0)
+    B = MCM.DerivedTensorComplex(M, Z; maxlen=0)
+    @test CC.is_cochain_map(MCM.derived_tensor_map_first(id, A, B))
+    @test_throws ErrorException MCM.derived_tensor_map_second(MCM.idmap(C), short, full)
+
+    # For resolution truncations the omitted differential is incoming.
+    P = chain_poset(2)
+    L = MD.PModule(P, [1,1], Dict((1,2)=>eye_mat(1)))
+    R = MD.PModule(FF.opposite_poset(P), [0,1], Dict((2,1)=>zmat(0,1)))
+    D = MCM.ModuleCochainComplex([L], MD.PMorphism{Kc}[])
+    first = MCM.DerivedTensorComplex(R, D; maxlen=0)
+    both = MCM.DerivedTensorComplex(R, D; maxlen=1)
+    f = MD.id_morphism(R)
+    @test_throws ErrorException MCM.derived_tensor_map_first(f, both, first)
+    @test !CC.is_cochain_map(MCM.derived_tensor_map_first(f, both, first; check=false))
+    inclusion = MCM.derived_tensor_map_first(f, first, both)
+    @test CC.is_cochain_map(inclusion)
+    @test CC.component(inclusion, 0) == eye_mat(1)
+    @test size(CC.component(inclusion,-1)) == (1,0)
+end
+
+@testset "Tensor modules on opposite posets" begin
+    P = chain_poset(2)
+    L = MD.PModule(P, [1,1], Dict((1,2)=>eye_mat(1)))
+    C = MCM.ModuleCochainComplex([L], MD.PMorphism{Kc}[])
+    @test_throws ArgumentError MCM.DerivedTensorComplex(L, C; maxlen=0)
+    @test_throws ArgumentError MCM.hyperTor(L, C; maxlen=1, check=true)
+    @test_throws ArgumentError DF.TorDoubleComplex(L, L; maxlen=0)
+    @test_throws ArgumentError DF.TorSpectralSequence(L, L)
+    for Q in (FF.opposite_poset(P), FF.FinitePoset(permutedims(FF.leq_matrix(P))))
+        R = MD.PModule(Q, [1,1], Dict((2,1)=>eye_mat(1)))
+        H = MCM.hyperTor(R, C; maxlen=1, check=true)
+        @test MCM.dim(H, 0) == DF.dim(DF.Tor(R, L; opts=OPT.DerivedFunctorOptions(maxdeg=0)), 0) == 1
+        T = H.T
+        @test MCM.check_derived_tensor_complex(T).valid
+        @test MCM.check_derived_tensor_complex(MCM.DerivedTensorComplex(R, C, T.resR, T.DC, T.tot)).valid
+        bad_offsets = copy(T.offsets)
+        bad_offsets[end,1] = [0,0]
+        wrong_block = MCM.DerivedTensorComplex(R, C, T.resR, bad_offsets, T.DC, T.tot)
+        @test !MCM.check_derived_tensor_complex(wrong_block).valid
+        wrong = MCM.DerivedTensorComplex(L, C, T.resR, T.DC, T.tot)
+        @test !MCM.check_derived_tensor_complex(wrong).valid
+        @test_throws ArgumentError MCM.check_derived_tensor_complex(wrong; throw=true)
+    end
 end
 
 @testset "ModuleCochainMap chain map validation" begin
@@ -3938,6 +4133,18 @@ end
             @test occursin("resolution_complete: false", plain)
             @test_throws ArgumentError MCM.dim(H, -p)
         end
+    end
+    # The projective resolution of S1 has length two. Its last term
+    # detects Ext^2(S1,S4) even when the complex starts away from zero.
+    S1 = IR.pmodule_from_fringe(interval_module(P, 1, 1))
+    for p in (-2, 1)
+        D = MCM.ModuleCochainComplex([S4], MD.PMorphism[]; tmin=p)
+        short = MCM.hyperExt(S1,D; maxlen=1)
+        full = MCM.hyperExt(S1,D; maxlen=2)
+        @test MCM.degree_range(short) == p:p
+        @test_throws ArgumentError MCM.dim(short,p+1)
+        @test MCM.degree_range(full) == p:p+2
+        @test MCM.dim(full,p+2) == 1
     end
     # Enlarging a resolution budget preserves already certified nonzero
     # classes, including representative/coordinate access and cache reuse.

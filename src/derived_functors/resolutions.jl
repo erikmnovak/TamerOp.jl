@@ -296,7 +296,6 @@ module Resolutions
 
     const _ACTIVE_INDEX_PLAN_LOCK = ReentrantLock()
     const _ACTIVE_INDEX_PLAN_CACHE = Dict{Tuple{UInt,UInt64,Bool},_PackedActiveIndexPlan}()
-    const _RESOLUTIONS_USE_PROJECTIVE_LIFT_STRUCTURE_CACHE = Ref(true)
 
     @inline function _active_index_plan_key(P::AbstractPoset, base_vertices::Vector{Int}, upset_side::Bool)
         return (hash(P, zero(UInt64)), hash(base_vertices, zero(UInt64)), upset_side)
@@ -374,93 +373,75 @@ module Resolutions
     @inline _packed_active_downset_plan(P::AbstractPoset, base_vertices::Vector{Int}) =
         _cached_packed_active_index_plan(P, base_vertices, false)
 
-    function _active_upset_indices(P::AbstractPoset, base_vertices::Vector{Int})
-        plan = _packed_active_upset_plan(P, base_vertices)
-        active = [Int[] for _ in 1:nvertices(P)]
-        @inbounds for u in 1:nvertices(P)
-            start = plan.ptr[u]
-            stop = plan.ptr[u + 1] - 1
-            if start <= stop
-                active[u] = plan.data[start:stop]
-            end
-        end
-        return active
-    end
-
-
-
     @inline _active_indices(plan::_PackedActiveIndexPlan, u) =
         @view plan.data[plan.ptr[u]:plan.ptr[u+1]-1]
-    @inline _active_indices(lists, u) = lists[u]
+    @inline _generators_at(plan::_PackedActiveIndexPlan, u) =
+        @view plan.base_data[plan.base_ptr[u]:plan.base_ptr[u+1]-1]
 
-    # A hand-built term must use the indicated downsets in generator order.
-    # Equal stalk dimensions alone do not identify the coordinates of a row.
-    function _downset_plan(E::PModule, gens::Vector{Int})
-        plan = _packed_active_downset_plan(E.Q, gens)
+    # Across a cover the active summands of the smaller stalk form a
+    # subsequence of the larger one. Upsets include it, downsets project onto it.
+    function _summand_plan(E::PModule, gens::Vector{Int}, upset::Bool)
+        length(E.dims) == nvertices(E.Q) ||
+            throw(DimensionMismatch("expected one stalk dimension per vertex"))
+        plan = _cached_packed_active_index_plan(E.Q, gens, upset)
         for u in eachindex(E.dims)
             E.dims[u] == length(_active_indices(plan, u)) ||
-                throw(DimensionMismatch("injective generators disagree with the stalk at $u"))
+                throw(DimensionMismatch("generators disagree with the stalk at $u"))
         end
         for (u, v) in cover_edges(E.Q)
             A = E.edge_maps[u, v]
-            src = _active_indices(plan, u)
-            dst = _active_indices(plan, v)
+            small = _active_indices(plan, upset ? u : v)
+            large = _active_indices(plan, upset ? v : u)
+            inclusion = upset ? A : transpose(A)
             entries = A isa SparseMatrixCSC ? nonzeros(A) : A
-            count(!iszero, entries) == length(dst) &&
-                all(i -> isone(A[i, searchsortedfirst(src, dst[i])]), eachindex(dst)) ||
-                throw(ArgumentError("expected the downset projection in generator order on $u -> $v"))
+            size(inclusion) == (length(large), length(small)) &&
+                count(!iszero, entries) == length(small) &&
+                all(i -> isone(inclusion[searchsortedfirst(large, small[i]), i]), eachindex(small)) ||
+                throw(ArgumentError("expected the principal summands in generator order on $u -> $v"))
         end
         return plan
     end
 
-    struct _BaseVertexGroupsKey
-        qid::UInt
-        bases_id::UInt
-    end
+    _downset_plan(E, gens) = _summand_plan(E, gens, false)
 
-    const _BASE_VERTEX_GROUPS_CACHE = Dict{_BaseVertexGroupsKey,Any}()
-    const _BASE_VERTEX_GROUPS_LOCK = ReentrantLock()
-    const _ACTIVE_UPSET_VECTOR_CACHE = Dict{_BaseVertexGroupsKey,Any}()
-    const _ACTIVE_UPSET_VECTOR_LOCK = ReentrantLock()
-
-    @inline function _base_vertex_groups(P::AbstractPoset, base_vertices::Vector{Int})
-        if !_RESOLUTIONS_USE_PROJECTIVE_LIFT_STRUCTURE_CACHE[]
-            groups = [Int[] for _ in 1:nvertices(P)]
-            @inbounds for i in eachindex(base_vertices)
-                push!(groups[base_vertices[i]], i)
+    # The coefficient at (i,j) gives a map P_dom[j] -> P_cod[i]. It is
+    # visible at every vertex above dom[j]. A forbidden pair may never be
+    # active together, so its coefficient must be checked separately.
+    function _check_projective_coordinates(res::ProjectiveResolution, n::Int)
+        P = res.M.Q
+        length(res.Pmods) >= n+1 && length(res.gens) >= n+1 &&
+            length(res.d_mor) >= n && length(res.d_mat) >= n ||
+            throw(ArgumentError("incomplete projective resolution data through degree $n"))
+        plans = map(1:n+1) do i
+            term = res.Pmods[i]
+            poset_equal(term.Q, P) ||
+                throw(ArgumentError("projective term in degree $(i-1) has a different poset"))
+            _summand_plan(term, res.gens[i], true)
+        end
+        for a in 1:n
+            d, C = res.d_mor[a], res.d_mat[a]
+            dom, cod = res.gens[a+1], res.gens[a]
+            d.dom == res.Pmods[a+1] && d.cod == res.Pmods[a] ||
+                throw(ArgumentError("d_$a has the wrong endpoints"))
+            size(C) == (length(cod), length(dom)) ||
+                throw(ArgumentError("coefficient matrix $a has the wrong dimensions"))
+            for j in eachindex(dom), k in nzrange(C, j)
+                iszero(nonzeros(C)[k]) && continue
+                i = rowvals(C)[k]
+                leq(P, cod[i], dom[j]) ||
+                    throw(ArgumentError("coefficient ($i, $j) of d_$a violates the summand order"))
             end
-            return groups
-        end
-        key = _BaseVertexGroupsKey(UInt(objectid(P)), UInt(objectid(base_vertices)))
-        lock(_BASE_VERTEX_GROUPS_LOCK)
-        try
-            return get!(_BASE_VERTEX_GROUPS_CACHE, key) do
-                groups = [Int[] for _ in 1:nvertices(P)]
-                @inbounds for i in eachindex(base_vertices)
-                    push!(groups[base_vertices[i]], i)
-                end
-                groups
+            length(d.comps) == nvertices(P) ||
+                throw(ArgumentError("d_$a must have one component per vertex"))
+            for u in eachindex(d.comps)
+                rows = _active_indices(plans[a], u)
+                cols = _active_indices(plans[a+1], u)
+                C[rows, cols] == d.comps[u] ||
+                    throw(ArgumentError("coefficient matrix $a disagrees with d_$a at vertex $u"))
             end
-        finally
-            unlock(_BASE_VERTEX_GROUPS_LOCK)
         end
+        return nothing
     end
-
-    @inline function _active_upset_indices_cached(P::AbstractPoset, base_vertices::Vector{Int})
-        if !_RESOLUTIONS_USE_PROJECTIVE_LIFT_STRUCTURE_CACHE[]
-            return _active_upset_indices(P, base_vertices)
-        end
-        key = _BaseVertexGroupsKey(UInt(objectid(P)), UInt(objectid(base_vertices)))
-        lock(_ACTIVE_UPSET_VECTOR_LOCK)
-        try
-            return get!(_ACTIVE_UPSET_VECTOR_CACHE, key) do
-                _active_upset_indices(P, base_vertices)
-            end
-        finally
-            unlock(_ACTIVE_UPSET_VECTOR_LOCK)
-        end
-    end
-
 
     """
         _coeff_matrix_downsets(P, dom_bases, cod_bases, f) -> SparseMatrixCSC{K,Int}
@@ -1415,8 +1396,9 @@ module Resolutions
     Validate the structural resolution data of a `ProjectiveResolution`.
 
     This check is intended for hand-built or externally cross-checked resolution
-    objects. It verifies degree alignment, generator bookkeeping, differential
-    shapes, and the chain relation `d_a * d_(a+1) = 0`. When `check_cover=true`,
+    objects. It checks the principal summands in generator order and compares
+    each coefficient matrix with the differential at every vertex. It also
+    verifies degree alignment and `d_a * d_(a+1) = 0`. When `check_cover=true`,
     the report also records whether the built-in minimality diagnostics certify
     the cover stage, but a nonminimal resolution is not treated as invalid.
     """
@@ -1444,12 +1426,11 @@ module Resolutions
         end
 
         if isempty(issues)
-            for a in eachindex(res.d_mor)
-                d = res.d_mor[a]
-                d.dom == res.Pmods[a + 1] || push!(issues, "d_$a domain must equal P_$a.")
-                d.cod == res.Pmods[a] || push!(issues, "d_$a codomain must equal P_$(a - 1).")
-                size(res.d_mat[a]) == (length(res.gens[a]), length(res.gens[a + 1])) ||
-                    push!(issues, "coefficient matrix $a has size $(size(res.d_mat[a])) but expected ($(length(res.gens[a])), $(length(res.gens[a + 1]))).")
+            try
+                _check_projective_coordinates(res, length(res.d_mor))
+            catch err
+                err isa Union{ArgumentError,DimensionMismatch} || rethrow()
+                push!(issues, sprint(showerror, err))
             end
         end
         if isempty(issues)
@@ -1570,61 +1551,66 @@ module Resolutions
 
 
     # ---------------------------------------------------------------------------
-    # Injective chain-map lifting
+    # Lifts between resolutions
     # ---------------------------------------------------------------------------
-
-    # Injective resolutions constructed by `injective_resolution` are explicit direct sums
-    # of principal downset modules. Each summand is determined by a base vertex b, and the
-    # summand contributes a 1-dimensional fiber at u iff u <= b.
-    #
-    # A morphism between such sums is determined by coefficients between summands. A map
-    # Dn(v) -> Dn(w) can be nonzero only when w <= v. This restriction is essential for the
-    # resulting fiberwise matrices to commute with structure maps (edges).
-    #
-    # The helpers below solve Phi o f = g for Phi between downset sums, then package Phi as a
-    # genuine PMorphism. The public API is `lift_injective_chainmap`.
 
     # Package-image training must not retain fixture-specific identities or
     # numerical workspaces. Also used by focused cache-lifecycle validation.
     function _clear_resolution_plan_caches!()
-        for (store, cache_lock) in ((_ACTIVE_INDEX_PLAN_CACHE, _ACTIVE_INDEX_PLAN_LOCK),
-                                    (_BASE_VERTEX_GROUPS_CACHE, _BASE_VERTEX_GROUPS_LOCK),
-                                    (_ACTIVE_UPSET_VECTOR_CACHE, _ACTIVE_UPSET_VECTOR_LOCK))
-            lock(() -> empty!(store), cache_lock)
-        end
+        lock(() -> empty!(_ACTIVE_INDEX_PLAN_CACHE), _ACTIVE_INDEX_PLAN_LOCK)
         return nothing
     end
 
     # Restrict coefficients to the summands active at each vertex, in the
     # order used by both projective covers and injective hulls.
-    @inline function _gather_component_matrix(C::AbstractMatrix{K},
-                                              rows::AbstractVector{Int},
-                                              cols::AbstractVector{Int}) where {K}
-        nr = length(rows)
-        nc = length(cols)
-        M = Matrix{K}(undef, nr, nc)
-        @inbounds for j in 1:nc
-            cj = cols[j]
-            for i in 1:nr
-                M[i, j] = C[rows[i], cj]
-            end
-        end
-        return M
-    end
-
     function _summand_morphism(dom::PModule{K}, cod::PModule{K}, active_dom, active_cod,
                                 C::AbstractMatrix{K}) where {K}
-        comps = [_gather_component_matrix(C, _active_indices(active_cod, u), _active_indices(active_dom, u))
+        comps = [Matrix(view(C, _active_indices(active_cod, u), _active_indices(active_dom, u)))
                  for u in 1:nvertices(dom.Q)]
         return PMorphism(dom, cod, comps)
     end
 
     function _projective_component(dom::ProjectiveResolution, cod::ProjectiveResolution, i, C)
-        active_dom = _active_upset_indices_cached(dom.M.Q, dom.gens[i])
-        active_cod = _active_upset_indices_cached(cod.M.Q, cod.gens[i])
+        active_dom = _packed_active_upset_plan(dom.M.Q, dom.gens[i])
+        active_cod = _packed_active_upset_plan(cod.M.Q, cod.gens[i])
         return _summand_morphism(dom.Pmods[i], cod.Pmods[i], active_dom, active_cod, C)
     end
 
+    # Given alpha : P_q(L) -> M, solve aug_M F_0 = alpha, then
+    # d^M_k F_k = F_{k-1} d^L_{q+k}. Columns based at u are determined
+    # by their values at u. The active summands there are already in the
+    # order of the stalk matrices of the resolution.
+    function _lift_projective_coefficients(initial, dom::ProjectiveResolution{K},
+                                           cod::ProjectiveResolution{K}, q::Int, upto::Int) where {K}
+        @assert 0 <= q <= length(dom.d_mor)
+        @assert 0 <= upto <= min(length(dom.d_mor) - q, length(cod.d_mor))
+        F = Vector{SparseMatrixCSC{K,Int}}(undef, upto + 1)
+        previous = nothing
+        for k in 0:upto
+            source = _packed_active_upset_plan(dom.M.Q, dom.gens[q+k+1])
+            target = _packed_active_upset_plan(cod.M.Q, cod.gens[k+1])
+            d = k == 0 ? cod.aug : cod.d_mor[k]
+            # Exactness puts this product in the image of d for every
+            # choice of the preceding lift. An inconsistent solve is an error.
+            rhs = k == 0 ? nothing : F[k] * dom.d_mat[q+k]
+            I, J, V = Int[], Int[], K[]
+            for u in eachindex(cod.M.dims)
+                cols = _generators_at(source, u)
+                isempty(cols) && continue
+                rows = _active_indices(target, u)
+                B = k == 0 ? initial(u, cols, source.base_pos) :
+                    rhs[_active_indices(previous, u), cols]
+                X = solve_particular(d.comps[u], B)
+                _append_scaled_triplets!(I, J, V, X, rows, cols)
+            end
+            F[k+1] = sparse(I, J, V, length(target.base_pos), length(source.base_pos))
+            previous = target
+        end
+        return F
+    end
+
+    # For injectives the rows replace the columns. A map between principal
+    # downsets ending at v and w can be nonzero only when w <= v.
     # To solve Phi * f = g, a row ending at v is determined at v.
     # Naturality then gives the same equation below v. Solve all rows
     # ending there together, using only the source summands active at v.
@@ -1633,7 +1619,7 @@ module Resolutions
                                                target::_PackedActiveIndexPlan) where {K}
         I, J, V = Int[], Int[], K[]
         for v in eachindex(f.dom.dims)
-            rows = @view target.base_data[target.base_ptr[v]:target.base_ptr[v+1]-1]
+            rows = _generators_at(target, v)
             isempty(rows) && continue
             cols = _active_indices(source, v)
             rhs = g.comps[v][target.base_pos[rows], :]
@@ -1684,10 +1670,10 @@ module Resolutions
     end
 
     # A map of Ext groups needs only the last coefficient matrix. The public
-    # chain map also collects the morphisms in all the preceding degrees.
+    # chain map collects the morphisms, while RHom needs every coefficient matrix.
     function _lift_injective_coefficients(g::PMorphism{K}, dom::InjectiveResolution{K},
                                           cod::InjectiveResolution{K}, upto::Int;
-                                          check::Bool=true, phis=nothing) where {K}
+                                          check::Bool=true, phis=nothing, coeffs=nothing) where {K}
         if check
             @assert g.dom === dom.N && g.cod === cod.N
             @assert 0 <= upto <= min(length(dom.d_mor), length(cod.d_mor))
@@ -1695,6 +1681,10 @@ module Resolutions
         if _identity_lift(dom, cod, g)
             if phis !== nothing
                 append!(phis, (id_morphism(dom.Emods[i]) for i in 1:upto+1))
+            end
+            if coeffs !== nothing
+                append!(coeffs, (spdiagm(0 => ones(K, length(dom.gens[i]))) for i in 1:upto+1))
+                return last(coeffs)
             end
             return spdiagm(0 => ones(K, length(dom.gens[upto+1])))
         end
@@ -1707,6 +1697,7 @@ module Resolutions
             source = _downset_plan(dom.Emods[i], dom.gens[i])
             target = dom === cod ? source : _downset_plan(cod.Emods[i], cod.gens[i])
             C = _solve_downset_postcompose_coeff(f, rhs, source, target)
+            coeffs === nothing || push!(coeffs, C)
             if check || phis !== nothing || i <= upto
                 previous = _summand_morphism(dom.Emods[i], cod.Emods[i], source, target, C)
                 if check
@@ -1759,7 +1750,5 @@ module Resolutions
 
 import ...CoreModules: _register_runtime_cache!
 _register_runtime_cache!(:resolution_active_indices, _ACTIVE_INDEX_PLAN_CACHE; retention=:until_reset, cache_lock=_ACTIVE_INDEX_PLAN_LOCK)
-_register_runtime_cache!(:resolution_base_groups, _BASE_VERTEX_GROUPS_CACHE; retention=:until_reset, cache_lock=_BASE_VERTEX_GROUPS_LOCK)
-_register_runtime_cache!(:resolution_active_upsets, _ACTIVE_UPSET_VECTOR_CACHE; retention=:until_reset, cache_lock=_ACTIVE_UPSET_VECTOR_LOCK)
 
 end

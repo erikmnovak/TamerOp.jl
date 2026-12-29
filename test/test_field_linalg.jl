@@ -320,6 +320,35 @@ end
     end
 end
 
+@testset "Restricted matrices preserve repeated indices" begin
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        one_entry = sparse(ones(K, 1, 1))
+        for A in (one_entry, transpose(one_entry), adjoint(one_entry))
+            N = FL.nullspace_restricted(A, [1], [1, 1]; check=true)
+            @test size(N) == (2, 1)
+            @test !iszero(N) && iszero(K[1 1] * N)
+            @test FL.solve_fullcolumn_restricted(A, [1, 1], [1], K[1]; check=true) == K[1]
+        end
+
+        # Interleave repetitions with other indices on both axes.
+        A = sparse(K[1 0 2; 0 1 1; 1 1 0])
+        rows, cols = [3, 1, 3, 2, 1], [2, 3, 2, 1]
+        for B in (A, SparseMatrixCSC{K,Int32}(A), transpose(A), adjoint(A))
+            block = Matrix(B)[rows, cols]
+            selected = FL._restricted_matrix(B, rows, cols)
+            @test issparse(selected) && selected == block
+            N = FL.nullspace_restricted(B, rows, cols)
+            @test iszero(block * N)
+            @test FL.rank(N) == length(cols) - FL.rank(block)
+            @test FL.rank_restricted(B, rows, cols) == FL.rank(block)
+            X = K[1 0; 1 1]
+            Y = Matrix(B)[:, [2, 1]] * X
+            @test FL.solve_fullcolumn_restricted(B, rows, [2, 1], Y) == X
+        end
+    end
+end
+
 @testset "Exact linear algebra shares pivots and solve conventions" begin
     for field in FIELDS_FULL
         K = CM.coeff_type(field)

@@ -19,25 +19,27 @@ function _rank_restricted(A::SparseMatrixCSC{K},
                           backend::Symbol=:auto, check::Bool=false) where {K}
     nr, nc = length(rows), length(cols)
     if backend in (:nemo, :modular)
-        return rank(_sparse_extract_restricted(A, rows, cols; check); backend)
+        return rank(_restricted_matrix(A, rows, cols; check); backend)
     end
     if backend === :auto && _is_tiny_matrix_dims(nr, nc) &&
             (K === QQ || K === FpElem{2} || K === FpElem{3})
-        return rank(Matrix(_sparse_extract_restricted(A, rows, cols; check)); backend)
+        return rank(Matrix(_restricted_matrix(A, rows, cols; check)); backend)
     end
     K === FpElem{2} && return _rank_restricted_f2(A, rows, cols; check)
     K === FpElem{3} && return _rank_restricted_f3(A, rows, cols; check)
 
     # Restrict in local coordinates so the workspace scales with the selection.
     equations = [SparseRow{K}() for _ in rows]
-    _foreach_restricted_entry(A, rows, cols, check) do i, j, value
+    _foreach_rank_entry(A, rows, cols, check) do i, j, value
         push!(equations[i].idx, j)
         push!(equations[i].val, value)
     end
     return _rref_rank(_reduce_sparse_rows!(_SparseRREF{K}(nc), equations))
 end
 
-function _foreach_restricted_entry(f, A::SparseMatrixCSC, rows, cols, check)
+# A repeated row adds nothing to the rank. Only the rank calculation can
+# use a single local position for each source row.
+function _foreach_rank_entry(f, A::SparseMatrixCSC, rows, cols, check)
     if check
         @assert all(i -> 1 <= i <= size(A, 1), rows)
         @assert all(j -> 1 <= j <= size(A, 2), cols)
@@ -51,25 +53,13 @@ function _foreach_restricted_entry(f, A::SparseMatrixCSC, rows, cols, check)
     end
 end
 
-function _sparse_extract_restricted(A::SparseMatrixCSC{K}, rows, cols; check::Bool=false) where {K}
-    nr, nc = length(rows), length(cols)
-    (nr == 0 || nc == 0) && return spzeros(K, nr, nc)
-    I, J, V = Int[], Int[], K[]
-    _foreach_restricted_entry(A, rows, cols, check) do i, j, value
-        push!(I, i)
-        push!(J, j)
-        push!(V, value)
-    end
-    return sparse(I, J, V, nr, nc)
-end
-
 function _rank_restricted(A::AbstractMatrix,
                           rows::AbstractVector{Int}, cols::AbstractVector{Int};
                           backend::Symbol=:auto, check::Bool=false)
     return rank(_restricted_matrix(A, rows, cols; check); backend)
 end
 
-function _foreach_restricted_entry(f, A::AbstractMatrix, rows, cols, check)
+function _foreach_rank_entry(f, A::AbstractMatrix, rows, cols, check)
     for (j, col) in enumerate(cols), (i, row) in enumerate(rows)
         f(i, j, A[row, col])
     end
@@ -78,7 +68,7 @@ end
 # Pack the selected entries directly, without allocating a Julia submatrix.
 function _rank_restricted_nemo(A::AbstractMatrix{QQ}, rows, cols; check)
     M = Nemo.QQMatrix(length(rows), length(cols))
-    _foreach_restricted_entry(A, rows, cols, check) do i, j, value
+    _foreach_rank_entry(A, rows, cols, check) do i, j, value
         isfinite(value) || throw(ArgumentError("Nemo requires finite rational entries"))
         M[i, j] = value
     end
@@ -156,12 +146,10 @@ end
 end
 
 function _restricted_matrix(A, rows, cols; check=false)
-    if A isa SparseMatrixCSC
-        return _sparse_extract_restricted(A, rows, cols; check)
-    elseif _is_sparse_like(A)
-        return transpose(_sparse_extract_restricted(parent(A), cols, rows; check))
-    end
-    return view(A, rows, cols)
+    # Every occurrence has its own coordinate, including when a transpose
+    # turns repeated columns into repeated rows of the sparse parent.
+    check && checkbounds(A, rows, cols)
+    return _is_sparse_like(A) ? A[rows, cols] : view(A, rows, cols)
 end
 
 function nullspace_restricted(A::AbstractMatrix,

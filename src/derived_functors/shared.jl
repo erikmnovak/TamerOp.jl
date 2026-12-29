@@ -104,6 +104,7 @@ Stored entries:
 - `precompose`: typed coordinate matrices with weak input/basis identity witnesses
 - `postcompose`: typed coordinate matrices with weak input/basis identity witnesses
 - `tensor`: evaluated maps of projectives for the chosen module and coordinates
+- `derived`: resolutions, lifts, plans and maps for derived Hom and tensor keyed by their inputs
 
 Integer identity keys select candidate entries; every coordinate-result hit
 also verifies its live owners. Keep source matrices read-only while cached.
@@ -114,6 +115,7 @@ mutable struct HomSystemCache{HV,PV,QV} <: AbstractHomSystemCache
     precompose::Dict{_HomKey3,_IdentityCacheEntry{7,Nothing,PV}}
     postcompose::Dict{_HomKey3,_IdentityCacheEntry{7,Nothing,QV}}
     tensor::Dict{NTuple{6,UInt},_IdentityCacheEntry{6,Nothing,PV}}
+    derived::IdDict{Any,Any}
 end
 
 function HomSystemCache(::Type{HV}, ::Type{PV}, ::Type{QV}; shard_capacity::Int=256) where {HV,PV,QV}
@@ -126,7 +128,7 @@ function HomSystemCache(::Type{HV}, ::Type{PV}, ::Type{QV}; shard_capacity::Int=
         sizehint!(post, shard_capacity)
     end
     tensor = Dict{NTuple{6,UInt},_IdentityCacheEntry{6,Nothing,PV}}()
-    return HomSystemCache(ReentrantLock(), hom, pre, post, tensor)
+    return HomSystemCache(ReentrantLock(), hom, pre, post, tensor, IdDict{Any,Any}())
 end
 
 @inline function _cache_lookup(cache::HomSystemCache,
@@ -155,6 +157,7 @@ function clear_hom_system_cache!(cache::HomSystemCache)
         empty!(cache.precompose)
         empty!(cache.postcompose)
         empty!(cache.tensor)
+        empty!(cache.derived)
     end
     return nothing
 end
@@ -162,7 +165,7 @@ end
 import ..CoreModules: _session_helper_counts
 _session_helper_counts(cache::HomSystemCache) = lock(cache.lock) do
     (hom=length(cache.hom), precompose=length(cache.precompose), postcompose=length(cache.postcompose),
-     tensor=length(cache.tensor))
+     tensor=length(cache.tensor), derived=length(cache.derived))
 end
 
 @inline _cache_key2(a, b) = _HomKey2(UInt(objectid(a)), UInt(objectid(b)))
@@ -265,48 +268,6 @@ function Base.show(io::IO, ::MIME"text/plain", summary::DerivedFunctorValidation
     if !isempty(r.issues)
         println(io, "  first_issue: ", first(r.issues))
     end
-end
-
-@inline _total_offset_aidx(a::Int, amin::Int) = a - amin + 1
-
-function _build_total_offsets_grid(
-    amin::Int, amax::Int,
-    bmin::Int, bmax::Int,
-    dims::AbstractMatrix{Int},
-)
-    tmin = amin + bmin
-    tmax = amax + bmax
-    offsets = [fill(-1, amax - amin + 1) for _ in tmin:tmax]
-    dimsCt = zeros(Int, tmax - tmin + 1)
-
-    for t in tmin:tmax
-        off = 0
-        row = offsets[t - tmin + 1]
-        alo = max(amin, t - bmax)
-        ahi = min(amax, t - bmin)
-        for a in alo:ahi
-            ai = _total_offset_aidx(a, amin)
-            b = t - a
-            bi = b - bmin + 1
-            row[ai] = off
-            off += dims[ai, bi]
-        end
-        dimsCt[t - tmin + 1] = off
-    end
-
-    return offsets, dimsCt, tmin, tmax
-end
-
-@inline function _total_offset_get(
-    offsets::Vector{Vector{Int}},
-    t::Int,
-    tmin::Int,
-    amin::Int,
-    a::Int,
-)
-    v = offsets[t - tmin + 1][_total_offset_aidx(a, amin)]
-    v >= 0 || error("_total_offset_get: invalid (t,a)=($t,$a)")
-    return v
 end
 
 """

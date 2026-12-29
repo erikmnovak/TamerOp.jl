@@ -25,6 +25,10 @@ the rational rank. If no probe proves full rank, exact elimination
 determines the answer. Use `backend=:exact` to skip probes. Operations
 that cannot use a requested backend now reject it.
 
+`nullspace_restricted` and `solve_fullcolumn_restricted` now preserve
+repeated row and column indices in sparse matrices, including transposes
+and adjoints. Each occurrence has its own position, as in `A[rows, cols]`.
+
 `Modules.PModule`, `FiniteFringe.FringeModule`, `FlangeZn.Flange` and
 complexes derive their field from their coefficients. Omit the `field`
 argument when constructing them from typed maps. A typed collection
@@ -77,6 +81,11 @@ The individual upset presentation and downset copresentation come from
 the first step of the corresponding resolution and retain the original
 fringe presentation.
 
+`check_projective_resolution` now checks the order of principal summands
+and compares each coefficient matrix with the differential at every vertex.
+When you supply a projective resolution to compute Ext or Tor through
+degree `d`, the same checks apply through degree `d+1`.
+
 ### Injective Ext
 
 An injective Ext cocycle now stores one functional on the stalk `M(v)`
@@ -88,7 +97,38 @@ summands in generator order.
 Bases and matrices can differ from earlier versions. Recompute coordinates
 from the original maps before combining them with a new model. Use
 `comparison_isomorphisms` to move between projective and injective Ext
-coordinates.
+coordinates. Editing a comparison matrix returned by either
+`comparison_isomorphism` or `comparison_isomorphisms` now leaves the
+stored change of basis intact.
+
+### Derived Hom
+
+Use `rhom(M, C)` and `hyperext(M, C)` to resolve the module `M` by
+projectives when the complex `C` is the second argument. With the complex
+first, `rhom(C, N)` and `hyperext(C, N)` resolve `N` by injectives.
+A term of `C` in degree `p` and a resolution term in degree `q` contribute
+to degree `q+p` in the first calculation and `q-p` in the second.
+
+RHom cochains and induced maps now use the stalks at the generators of
+the resolution in summand order. Recompute saved coordinates before
+combining them with new results. Use `source_module` and `target_module`
+to inspect the arguments of either model.
+
+### Cochain maps and derived tensor products
+
+`CochainMap` now checks the equation entering the first stored degree.
+Omitted components are zero. For example, on the complex `K -> K` with
+identity differential, the identity in degree one alone does not define
+a cochain map.
+
+`derived_tensor_map_first` now checks the resulting map when truncations
+differ. Projection onto a shorter complex can work even when extending by
+zero in the reverse direction fails. Both hyper-Tor map operations assemble
+only the requested total degree.
+
+For a complex on `P`, the right module must use the opposite order with the
+same vertex labels. Derived tensor, hyper-Tor and the Tor double complex
+now reject incompatible orders.
 
 ### Derived pushforwards
 
@@ -98,7 +138,24 @@ For degrees through `d`, the complex and its maps use terms through
 `d+1`. Longer resolutions now work even for degree zero. A shorter
 resolution raises `ArgumentError`.
 
+### Connecting homomorphisms
+
+For a connecting map in Ext from degree `t` to `t+1`, compute the source
+and middle terms through `t` and the target through `t+1`. In the first
+argument the target is `Ext^(t+1)(C,N)`. In the second it is
+`Ext^(t+1)(M,A)`. Both functions now accept these bounds and raise
+`ArgumentError` if any required degree is missing.
+
+Ext and Tor now reuse the maps of complexes when building a long exact
+sequence. Tor lifts all basis vectors together. Its entry `delta[s+1]`
+stores the connecting map in degree `s`, including the map to zero at
+`s = 0`.
+
 ### Spectral sequences and quotient coordinates
+
+`ExtDoubleComplex(F, dF, E, dE; cache)` now uses the supplied differentials
+even when the resolution terms are unchanged. Previously, reusing a cache
+after changing `dF` or `dE` could return the old horizontal or vertical maps.
 
 Homology, cohomology and spectral sequence terms now use the same
 subquotient coordinates. To compute an induced map, TamerOp lifts a

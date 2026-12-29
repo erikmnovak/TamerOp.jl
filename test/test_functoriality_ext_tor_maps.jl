@@ -272,26 +272,6 @@ end
             actual = DF.precompose_matrix_cached(H, H, g; cache=cache)
             @test H.basis_matrix * actual == kron(transpose(swap), identity) * H.basis_matrix
 
-            A, B = copy(identity), copy(swap)
-            first_plan = F._cached_particular_solve_plan(A, A, nothing)
-            key_a = F._SupportSolvePlanKey(UInt(objectid(A)), UInt(0), 2, 2)
-            key_b = F._SupportSolvePlanKey(UInt(objectid(B)), UInt(0), 2, 2)
-            F._SUPPORT_SOLVE_PLAN_CACHE[key_b] = F._SUPPORT_SOLVE_PLAN_CACHE[key_a]
-            second_plan = F._cached_particular_solve_plan(B, B, nothing)
-            rhs = reshape(K[1,0], 2, 1)
-            @test FL.solve_particular(first_plan, rhs) == rhs
-            @test FL.solve_particular(second_plan, rhs) == reshape(K[0,1], 2, 1)
-            @test F._cached_particular_solve_plan(B, B, nothing) === second_plan
-            # A support-hash collision must compare the actual selected columns.
-            wide = K[1 0 1; 0 1 1]
-            left, right = [1,2], [2,3]
-            F._cached_particular_solve_plan(wide[:,left], wide, left)
-            key_left = F._SupportSolvePlanKey(UInt(objectid(wide)), F._support_hash(left), 2, 2)
-            key_right = F._SupportSolvePlanKey(UInt(objectid(wide)), F._support_hash(right), 2, 2)
-            F._SUPPORT_SOLVE_PLAN_CACHE[key_right] = F._SUPPORT_SOLVE_PLAN_CACHE[key_left]
-            right_plan = F._cached_particular_solve_plan(wide[:,right], wide, right)
-            @test FL.solve_particular(right_plan, rhs) == reshape(K[-1,1], 2, 1)
-
             bases, offsets = [1,1], [0,2,4]
             ca, cb = sparse(identity), sparse(swap)
             tensor(coeff; gens=bases) = DF.ExtTorSpaces._tensor_on_projectives(
@@ -320,13 +300,11 @@ end
             pre_gc = DF.precompose_matrix_cached(H, H, g; cache=cache)
             post_gc = DF.postcompose_matrix_cached(H, H, g; cache=cache)
             tensor_gc = tensor(cb)
-            support_gc = F._cached_particular_solve_plan(B, B, nothing)
-            GC.@preserve M H g cb B bases offsets begin
+            GC.@preserve M H g cb bases offsets begin
                 GC.gc(true)
                 @test DF.precompose_matrix_cached(H, H, g; cache=cache) === pre_gc
                 @test DF.postcompose_matrix_cached(H, H, g; cache=cache) === post_gc
                 @test tensor(cb) === tensor_gc
-                @test F._cached_particular_solve_plan(B, B, nothing) === support_gc
             end
             module_entry = DF._identity_cache_entry((M,), nothing, nothing)
             other_poset = chain_poset(1)
@@ -448,7 +426,7 @@ end
     end
 end
 
-@testset "Injective connecting map on a rectangular extension" begin
+@testset "Connecting maps on a rectangular extension and its dual" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
         P = chain_poset(2)
@@ -467,6 +445,45 @@ end
             x = DF.coordinates(les.EA, 0, vec(transpose(X)))
             y = DF.coordinates(les.EC, 1, vec(transpose(D * X * U)))
             @test only(les.delta) * x == y
+        end
+        ses = TamerOp.AbelianCategories.short_exact_sequence(i, p)
+        @test only(les.delta) == DF.connecting_hom_first(les.EA, les.EB, les.EC, ses; t=0)
+        @test only(les.iH) == DF.ext_map_first(les.EA, les.EB, i; t=0)
+        @test only(les.pH) == DF.ext_map_first(les.EB, les.EC, p; t=0)
+
+        # For the simple at vertex 1 the projective resolution has just
+        # one generator in each of degrees 0 and 1. Up to its orientation,
+        # the connecting matrix is the edge U itself.
+        S1 = _chain_module(P, [1, 0], zeros(K, 0, 1), field)
+        ext = DF.ExtLongExactSequenceSecond(S1, ses; opts=OPT.DerivedFunctorOptions(maxdeg=1))
+        @test ext.delta[1] == only(ext.EA.res.d_mat[1]) .* U
+        for t in 0:1
+            @test ext.iH[t+1] == DF.ext_map_second(ext.EA, ext.EB, i; t)
+            @test ext.pH[t+1] == DF.ext_map_second(ext.EB, ext.EC, p; t)
+            @test ext.delta[t+1] == DF.connecting_hom(ext.EA, ext.EB, ext.EC, i, p; t)
+        end
+
+        # Tensoring the resolution of the right simple at 2 gives U.
+        # Dualizing the extension interchanges the roles of 1 and 2.
+        Pop = FF.FinitePoset(transpose(FF.leq_matrix(P)))
+        R2 = _chain_module(Pop, [0, 1], zeros(K, 0, 1), field)
+        Aop, Bop, Cop = MD.pointwise_dual.((C, B, A); opposite=Pop)
+        iop = MD.PMorphism(Aop, Bop, [CM.eye(field, 3), zeros(K, 2, 0)])
+        pop = MD.PMorphism(Bop, Cop, [zeros(K, 0, 3), CM.eye(field, 2)])
+        dual = TamerOp.AbelianCategories.short_exact_sequence(iop, pop)
+        opts = OPT.DerivedFunctorOptions(maxdeg=1)
+        second = DF.TorLongExactSequenceSecond(R2, ses; opts)
+        first = DF.TorLongExactSequenceFirst(S1, dual; opts)
+        @test second.delta[2] == only(second.TorA.resRop.d_mat[1]) .* U
+        @test first.delta[2] == only(first.TorA.resL.d_mat[1]) .* transpose(U)
+        for (seq, induced) in ((second, DF.tor_map_second), (first, DF.tor_map_first))
+            @test size(seq.delta[1]) == (0, DF.dim(seq.TorC, 0))
+            for s in 0:1
+                entry = DF.sequence_entry(seq; degree=s)
+                @test entry.i == induced(seq.TorA, seq.TorB, seq.i; s)
+                @test entry.p == induced(seq.TorB, seq.TorC, seq.p; s)
+                @test entry.delta === seq.delta[s+1]
+            end
         end
     end
 end
@@ -497,14 +514,13 @@ end
             @test reps * actual[j] == kron(CM.eye(field, 2), transpose(values[j])) * reps
         end
 
-        # The joint degree-zero/one lift must also work when its resolutions
-        # are the same object. For S1^2 on 1<2, lifting the original augmentation
-        # gives identity coefficient matrices and a nonzero d1 square.
+        # A cocycle given by the augmentation exercises the ordinary solve
+        # even when the module identity has a shortcut.
         res = DF.projective_resolution(M, TO.ResolutionOptions(maxlen=1))
         active = [[findall(v -> FF.leq(P, v, u), res.gens[k]) for u in 1:2] for k in 1:2]
-        alpha_parts = [Vector{K}(res.aug.comps[u][:, findfirst(==(i), active[1][u])])
-                       for (i, u) in enumerate(res.gens[1])]
-        F0, F1 = DF.Functoriality._solve_projective_q0_q1_joint_coeff(res, res, alpha_parts, active)
+        model = DF.Ext(res, M; maxdeg=0)
+        alpha = DF.ExtTorSpaces._cochain_vector_from_morphism(model, 0, res.aug)
+        F0, F1 = DF.Functoriality._lift_cocycle_to_chainmap_coeff(res, res, model, 0, alpha; upto=1)
         @test Matrix(F0) == CM.eye(field, 2)
         @test Matrix(F1) == CM.eye(field, 2)
         for u in 1:2
@@ -512,6 +528,70 @@ end
         end
         @test !iszero(res.d_mat[1])
         @test res.d_mat[1] * F1 == F0 * res.d_mat[1]
+    end
+end
+
+@testset "Projective lifts of maps and cocycles share the same equations" begin
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        P = chain_poset(2)
+        # Resolve two copies of S1 with an extra contractible pair P1 -> P1.
+        # The two copies of P2 in degree one are separated by the extra P1.
+        M = _chain_module(P, [2,0], zeros(K,0,2), field)
+        P0 = _chain_module(P, [3,3], CM.eye(field,3), field)
+        P1 = _chain_module(P, [1,3], reshape(K[0,1,0],3,1), field)
+        Z = MD.zero_pmodule(P; field)
+        A = K[1 1 0; 0 0 1]
+        D = K[1 1 0; 0 -1 0; 0 0 1]
+        aug = MD.PMorphism(P0, M, [A, zeros(K,0,3)])
+        d = MD.PMorphism(P1, P0, [D[:,2:2], D])
+        R = DF.ProjectiveResolution{K}(M, [P0,P1,Z], [[1,1,1],[2,1,2],Int[]],
+            [d, MD.zero_morphism(Z,P1)], [sparse(D),spzeros(K,3,0)], aug)
+        @test DF.check_projective_resolution(R; throw=true).valid
+        W = K[1 1; 1 0]
+        f = endo_at_vertex(M, 1, W)
+        E = DF.Ext(R, M; maxdeg=0)
+        alpha = vec(W * A)
+        lift = DF.Functoriality._lift_cocycle_to_chainmap_coeff
+        F = DF.Functoriality.lift_chainmap(R,R,f; maxlen=2)
+        @test all(issparse, F)
+        @test F == lift(R,R,E,0,alpha; upto=2)
+        @test F == lift(R,R,E,0,reshape(alpha,:,1); upto=2)
+        @test size(F[3]) == (0,0)
+        identity_lift = DF.Functoriality.lift_chainmap(R,R,MD.id_morphism(M); maxlen=2)
+        @test identity_lift[1] == identity_lift[2] == CM.eye(field,3)
+        @test lift(R,R,E,0,vec(A); upto=1)[1] != identity_lift[1]
+        @test A * F[1] == W * A
+        @test D * F[2] == F[1] * D
+        @test iszero(F[1][2,:])
+        @test iszero(F[2][[1,3],2])
+        # A different solution of the augmentation equation also extends.
+        H = sparse([2], [1], K[1], 3, 3)
+        G0, G1 = F[1] + D*H, F[2] + H*D
+        @test G0 != F[1] && A * G0 == W * A
+        @test D * G1 == G0 * D
+        bad = DF.ProjectiveResolution{K}(M, R.Pmods, R.gens, R.d_mor,
+            [spzeros(K,3,3), spzeros(K,3,0)], aug)
+        @test_throws ErrorException DF.Functoriality.lift_chainmap(R,bad,f; maxlen=1)
+        @test_throws ArgumentError lift(R,R,E,0,hcat(alpha,alpha); upto=1)
+        @test_throws DimensionMismatch lift(R,R,E,0,alpha[2:end]; upto=1)
+        # Changing only one of two equal columns violates alpha*d = 0.
+        broken = copy(alpha)
+        broken[1] += one(K)
+        @test_throws FL.InconsistentSystem lift(R,R,E,0,broken; upto=1)
+
+        # In positive degree, read every basis image in the original order.
+        N = _chain_module(P, [2,2], CM.eye(field,2), field)
+        T = DF.projective_resolution(N, OPT.ResolutionOptions(maxlen=1))
+        EN = DF.Ext(R, N; maxdeg=1)
+        beta = K[1,0, 1,1, 0,1]
+        B0, B1 = lift(R,T,EN,1,beta; upto=1)
+        @test T.aug.comps[2] * B0 == reshape(beta,2,3)
+        @test T.d_mat[1] * B1 == B0 * R.d_mat[2]
+        # With no target summands in degree one, a nonzero right hand
+        # side must still be detected, even in just one column.
+        @test isempty(T.gens[2])
+        @test_throws FL.InconsistentSystem lift(R,T,EN,0,alpha; upto=1)
     end
 end
 
@@ -1247,35 +1327,22 @@ end
     @test G2map_cached1 === G2map_cached2
     @test TO.tor_map_second(g2, T, T; n=1, cache=hcache) == G2t
 
-    plan_cached = TO.ModuleComplexes._tensor_map_first_plan(HT.T, HT.T, hcache)
-    idx = findfirst(d -> !isempty(d.adeg), plan_cached.degrees)
-    @test idx !== nothing
-    dplan = plan_cached.degrees[idx]
-    upto_cached = maximum(dplan.adeg; init=0)
-    coeffs_cached = TO.ModuleComplexes._lift_projective_chainmap_coeff_cached(
-        f2, HT.T.resR, HT.T.resR; upto=upto_cached, cache=hcache
-    )
-    block1 = DF.ExtTorSpaces._tensor_on_projectives(
-        dplan.terms[1],
-        dplan.dom_gens[1],
-        dplan.cod_gens[1],
-        dplan.dom_offsets[1],
-        dplan.cod_offsets[1],
-        coeffs_cached[dplan.adeg[1] + 1];
-        cache=hcache,
-    )
-    block2 = DF.ExtTorSpaces._tensor_on_projectives(
-        dplan.terms[1],
-        dplan.dom_gens[1],
-        dplan.cod_gens[1],
-        dplan.dom_offsets[1],
-        dplan.cod_offsets[1],
-        coeffs_cached[dplan.adeg[1] + 1];
-        cache=hcache,
-    )
-    @test block1 === block2
+    # Use the same summand coordinates for the requested degree and full map.
+    upto_cached = 1
+    coeffs_cached = TO.ModuleComplexes._projective_lift(
+        f2, HT.T.resR, HT.T.resR; upto=upto_cached, cache=hcache)
+    gens = HT.T.resR.gens[2]
+    offsets = HT.T.offsets[end-1,1]
+    tensor_block() = DF.ExtTorSpaces._tensor_on_projectives(
+        L, gens, gens, offsets, offsets, coeffs_cached[2]; cache=hcache)
+    @test tensor_block() === tensor_block()
+    @test tensor_block() == CC.component(F2map_cached1, -1)
+    DF.clear_hom_system_cache!(hcache)
+    @test isempty(hcache.derived)
+    @test TO.derived_tensor_map_first(f2, HT.T, HT.T; cache=hcache) !== F2map_cached1
+    @test TO.derived_tensor_map_second(gC2, HT.T, HT.T; cache=hcache) !== G2map_cached1
 
-    coeffs_scalar = TO.ModuleComplexes._lift_projective_chainmap_coeff_uncached(
+    coeffs_scalar = TO.ModuleComplexes._projective_lift(
         f2, HT.T.resR, HT.T.resR; upto=upto_cached
     )
     for a in 0:upto_cached
@@ -1309,6 +1376,69 @@ end
     @test G3 * F2h == F2h * G3
 end
 
+
+@testset "Total tensor maps on repeated summands and individual degrees" begin
+    P = chain_poset(2)
+    Q = FF.opposite_poset(P)
+    R = _chain_module(Q, [0,2], zeros(K,0,2), field)
+    S = _chain_module(Q, [0,1], zeros(K,0,1), field)
+    X = _chain_module(P, [2,1], zeros(K,1,2), field)
+    Y = _chain_module(P, [1,2], zeros(K,2,1), field)
+    C = TO.ModuleCochainComplex([X,X], [MD.zero_morphism(X,X)])
+    D = TO.ModuleCochainComplex([Y,Y], [MD.zero_morphism(Y,Y)])
+    A = K[1 -1]
+    B = reshape(K[1,1],2,1)
+    f = MD.PMorphism(R, S, [zeros(K,0,0),A])
+    g = MD.PMorphism(X, Y, sparse.([A,B]))
+    h = TO.ModuleCochainMap(C, D, [g,g])
+    H = TO.hyperTor(R, C; maxlen=1)
+    Hf = TO.hyperTor(S, C; maxlen=1)
+    Hg = TO.hyperTor(R, D; maxlen=1)
+    F = TO.derived_tensor_map_first(f, H.T, Hf.T; threads=false)
+    G = TO.derived_tensor_map_second(h, H.T, Hg.T; threads=false)
+    @test CC.is_cochain_map(F) && CC.is_cochain_map(G)
+    @test all(issparse, F.maps) && all(issparse, G.maps)
+    @test TO.derived_tensor_map_first(f, H.T, Hf.T; threads=true).maps == F.maps
+    @test TO.derived_tensor_map_second(h, H.T, Hg.T; threads=true).maps == G.maps
+
+    # S2 resolves by P1 -> P2. In total degree zero, (-1,1) precedes
+    # (0,0), so the two copies of the first stalk precede the second.
+    I2 = CM.eye(field,2)
+    @test CC.component(F,0) == [kron(A,I2) zeros(K,2,2); zeros(K,1,4) A]
+    @test CC.component(G,0) == [kron(I2,A) zeros(K,2,2); zeros(K,4,4) kron(I2,B)]
+    for n in -1:1
+        @test TO.hyperTor_map_first(f, H, Hf; n) ==
+            CC.induced_map_on_cohomology(F, H.cohom, Hf.cohom, -n)
+        @test TO.hyperTor_map_second(h, H, Hg; n) ==
+            CC.induced_map_on_cohomology(G, H.cohom, Hg.cohom, -n)
+    end
+    # In degree t=1 only q=0 can occur. Do not build the other lift or
+    # evaluate the tensor blocks in other degrees.
+    cache = DF.HomSystemCache(K)
+    @test TO.hyperTor_map_first(f, H, Hf; n=-1, cache) == A
+    @test length(cache.tensor) == 1
+    @test !any(v -> v isa CC.CochainMap, values(cache.derived))
+    @test TO.hyperTor_map_first(f, H, Hf; n=1, cache) == kron(A,I2)
+    @test length(cache.tensor) == 2
+
+    # A leading target block with no matching source still takes up rows.
+    short = TO.ModuleCochainComplex([X], MD.PMorphism{K}[])
+    Hshort = TO.hyperTor(R, short; maxlen=1)
+    inc = TO.ModuleCochainMap(short, D, [g])
+    J = TO.derived_tensor_map_second(inc, Hshort.T, Hg.T)
+    @test CC.component(J,0) == vcat(zeros(K,2,2), kron(I2,B))
+    @test TO.hyperTor_map_second(inc, Hshort, Hg; n=0) == CC.component(J,0)
+
+    # Changing the augmentation by a swap leaves all generator labels
+    # intact, but the identity on coefficients no longer lifts the identity.
+    res = H.T.resR
+    aug = MD.PMorphism(res.Pmods[1], R,
+        [res.aug.comps[1], K[0 1; 1 0] * res.aug.comps[2]])
+    other = DF.ProjectiveResolution{K}(R, res.Pmods, res.gens, res.d_mor, res.d_mat, aug)
+    @test DF.check_projective_resolution(other; throw=true).valid
+    alt = TO.DerivedTensorComplex(R, C, other, H.T.DC, H.T.tot)
+    @test_throws ErrorException TO.derived_tensor_map_second(TO.ModuleComplexes.idmap(C), H.T, alt)
+end
 
 @testset "Tor by hand on chain of length 2" begin
     P = chain_poset(2)

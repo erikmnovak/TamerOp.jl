@@ -615,6 +615,9 @@ end
 Return true iff `P` equals the opposite of `Q`.
 """
 function poset_equal_opposite(P::AbstractPoset, Q::AbstractPoset)
+    # A shared opposite view witnesses the order without materializing it.
+    ((Q isa OppositePoset && Q.parent === P) ||
+     (P isa OppositePoset && P.parent === Q)) && return true
     nvertices(P) == nvertices(Q) || return false
     return leq_matrix(P) == transpose(leq_matrix(Q))
 end
@@ -1650,13 +1653,9 @@ _fringe_describe(P::OppositePoset) =
     (kind=:opposite_poset, nvertices=nvertices(P), parent_kind=Symbol(nameof(typeof(P.parent))))
 Base.show(io::IO, P::OppositePoset) = print(io, "OppositePoset(", nvertices(P), " vertices)")
 
-# The witness form avoids comparing every pair when a dual construction shares
-# an opposite view. Other supplied posets must preserve labels and reverse order.
 function _check_opposite_poset(P::AbstractPoset, Q::AbstractPoset)
-    ((Q isa OppositePoset && Q.parent === P) ||
-     (P isa OppositePoset && P.parent === Q)) && return Q
     poset_equal_opposite(P, Q) || throw(ArgumentError(
-        "pointwise_dual: opposite must reverse the order with unchanged vertex labels"))
+        "the opposite poset must reverse the order with unchanged vertex labels"))
     return Q
 end
 

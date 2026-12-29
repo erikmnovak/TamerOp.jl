@@ -52,6 +52,93 @@ function _derived_window_chain(field)
             R1=interval(Pop, 1, 1), R2=interval(Pop, 2, 2), Rfull=interval(Pop, 2, 1))
 end
 
+@testset "Projective coefficients agree with every stalk of the differential" begin
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        (; S1, P1, Rfull) = _derived_window_chain(field)
+        R = DF.projective_resolution(S1, OPT.ResolutionOptions(maxlen=1))
+        @test DF.check_projective_resolution(R; check_cover=true).valid
+        @test DF.dim(DF.Ext(R, P1), 0) == DF.dim(DF.Hom(S1, P1)) == 0
+        # Replacing the inclusion P_2 -> P_1 by zero in the coefficient
+        # matrix alone would turn the zero Hom space into a line.
+        bad = DF.ProjectiveResolution(S1, R.Pmods, R.gens, R.d_mor, [spzeros(K, 1, 1)], R.aug)
+        report = DF.check_projective_resolution(bad; check_cover=true)
+        @test !report.valid
+        @test any(s -> occursin("coefficient", s), report.issues)
+        @test_throws ArgumentError DF.check_projective_resolution(bad; throw=true)
+        @test_throws ArgumentError DF.Ext(bad, P1)
+        for (model, a, b) in ((:first, S1, Rfull), (:second, Rfull, S1))
+            opts = OPT.DerivedFunctorOptions(; maxdeg=0, model)
+            @test DF.dim(DF.Tor(a, b, opts; res=R), 0) == 0
+            @test_throws ArgumentError DF.Tor(a, b, opts; res=bad)
+        end
+
+        # Agreement at the base of P_2 does not excuse a different map at 3.
+        Q = chain_poset(3)
+        M = _derived_window_interval(Q, 1, 1, field)
+        T = DF.projective_resolution(M, OPT.ResolutionOptions(maxlen=1))
+        d = only(T.d_mor)
+        parts = copy(d.comps)
+        parts[3] = zero(parts[3])
+        inconsistent = MD.PMorphism(d.dom, d.cod, parts)
+        wrong = DF.ProjectiveResolution(M, T.Pmods, T.gens, [inconsistent], T.d_mat, T.aug)
+        @test !DF.check_projective_resolution(wrong).valid
+
+        # The inclusion at 1 -> 2 selects the second row in generator order.
+        U = MD.PModule{K}(S1.Q, [1, 2], Dict((1, 2) => reshape(K[0, 1], 2, 1)))
+        term(gens) = DF.ProjectiveResolution(U, [U], [gens], MD.PMorphism{K}[],
+                                              SparseMatrixCSC{K,Int}[], MD.id_morphism(U))
+        @test DF.check_projective_resolution(term([2, 1])).valid
+        @test !DF.check_projective_resolution(term([1, 2])).valid
+
+        # Incomparable generators on an antichain never share a stalk.
+        A = FF.FinitePoset(Bool[1 0; 0 1])
+        V = MD.PModule{K}(A, [1, 1], Dict{Tuple{Int,Int},Matrix{K}}())
+        Z = MD.zero_pmodule(A; field)
+        C = sparse(K[1 1; 0 1])
+        split = DF.ProjectiveResolution(Z, [V, V], [[1, 2], [1, 2]],
+                                        [MD.id_morphism(V)], [C], MD.zero_morphism(V, Z))
+        @test !DF.check_projective_resolution(split).valid
+        C[1, 2] = zero(K) # An explicitly stored zero is legal.
+        @test DF.check_projective_resolution(split).valid
+
+        # A supplied resolution may extend beyond the requested degrees.
+        long = DF.projective_resolution(S1, OPT.ResolutionOptions(maxlen=2))
+        long.d_mat[2] = spzeros(K, 1, 1)
+        @test !DF.check_projective_resolution(long).valid
+        @test DF.dim(DF.Ext(long, P1; maxdeg=0), 0) == 0
+        opts = OPT.DerivedFunctorOptions(maxdeg=0, model=:second)
+        @test DF.dim(DF.Tor(Rfull, S1, opts; res=long), 0) == 0
+    end
+end
+
+@testset "Ext comparison matrices can be edited independently" begin
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        (; S1, S2) = _derived_window_chain(field)
+        E = DF.Ext(S1, S2, OPT.DerivedFunctorOptions(maxdeg=1, model=:unified))
+        forward, backward = DF.comparison_isomorphisms(E)
+        x = ones(K, 1)
+        y = DF.representative(E, 1, x; model=:injective)
+        for (family, from, to) in ((forward, :projective, :injective),
+                                   (backward, :injective, :projective))
+            expected = copy(family[2])
+            @test !iszero(expected)
+            fill!(DF.comparison_isomorphism(E, 1; from, to), zero(K))
+            @test family[2] == expected
+            fill!(family[2], zero(K))
+            @test DF.comparison_isomorphism(E, 1; from, to) == expected
+        end
+        @test !E.comparison.complete
+        for family in (forward, backward)
+            fill!(collect(family)[2], zero(K))
+        end
+        @test forward[2] * backward[2] == ones(K, 1, 1)
+        @test DF.representative(E, 1, x; model=:injective) == y
+        @test DF.coordinates(E, 1, y; model=:injective) == x
+    end
+end
+
 @testset "Ext dimensions defer quotient data without losing maps and products" begin
     with_fields(FIELDS_FULL) do field
         P = diamond_poset()
@@ -522,6 +609,38 @@ end
     end
 end
 
+@testset "Connecting maps use the degrees of the source, middle and target" begin
+    with_fields(FIELDS_FULL) do field
+        (; S1, S2, P1) = _derived_window_chain(field)
+        i = MD.PMorphism(S2, P1, [CM.zeros(field, 1, 0), CM.eye(field, 1)])
+        p = MD.PMorphism(P1, S1, [CM.eye(field, 1), CM.zeros(field, 0, 1)])
+        opts = OPT.ResolutionOptions(maxlen=3)
+        inj = DF.injective_resolution(S2, opts)
+        proj = DF.projective_resolution(S1, opts)
+        # In either variance the identity maps to the class of this nonsplit
+        # extension. A middle complex computed through degree zero stores d^0.
+        for (space, delta, source, target) in (
+            ((M, d) -> DF.ExtInjective(M, inj; maxdeg=d),
+             (X, Y, Z, t) -> DF.connecting_hom_first(X, Y, Z, i, p; t), S2, S1),
+            ((M, d) -> DF.Ext(proj, M; maxdeg=d),
+             (X, Y, Z, t) -> DF.connecting_hom(Z, Y, X, i, p; t), S1, S2))
+            X0, X1 = space(source, 0), space(source, 1)
+            Y0, Y1 = space(P1, 0), space(P1, 1)
+            Z0, Z1, Z2 = space(target, 0), space(target, 1), space(target, 2)
+            expected = delta(X1, Y1, Z1, 0)
+            @test size(expected) == (1, 1)
+            @test !iszero(only(expected))
+            @test delta(X0, Y1, Z1, 0) == expected
+            @test delta(X0, Y0, Z1, 0) == expected
+            @test_throws ArgumentError delta(X1, Y1, Z0, 0)
+            @test_throws ArgumentError delta(X0, Y1, Z2, 1)
+            @test_throws ArgumentError delta(X1, Y0, Z2, 1)
+            @test_throws ArgumentError delta(X1, Y1, Z1, -1)
+            @test_throws ArgumentError delta(X1, Y1, Z1, typemax(Int))
+        end
+    end
+end
+
 @testset "Derived long exact sequences certify connecting degrees" begin
     with_fields(FIELDS_FULL) do field
         (; S1, S2, P1, R1, R2, Rfull) = _derived_window_chain(field)
@@ -980,6 +1099,96 @@ end
     end
 end
 
+@testset "Indicator Hom differentials and cache reuse" begin
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        P = diamond_poset()
+        U0, D0 = FF.principal_upset(P, 1), FF.principal_downset(P, 4)
+        U1 = FF.Upset(P, BitVector([0, 1, 1, 1]))
+        D1 = FF.Downset(P, BitVector([1, 1, 1, 0]))
+        up(us) = TamerOp.IndicatorTypes.UpsetPresentation(P, us, FF.Upset[],
+            spzeros(K, 0, length(us)), nothing)
+        down(ds) = TamerOp.IndicatorTypes.DownsetCopresentation(P, ds, FF.Downset[],
+            spzeros(K, 0, length(ds)), nothing)
+        F, E = [up([U0, U0]), up([U1])], [down([D0]), down([D1, D1])]
+        x, z = one(K), zero(K)
+        dF, dE = [sparse([x -x])], [sparse(reshape([x, -x], 2, 1))]
+
+        # U1 meets D1 at two incomparable vertices. Restriction copies the
+        # value to both vertices, once for each copy of D1. The diagonal of
+        # degree one starts with (0,1), where precomposition changes sign.
+        v00 = [x z; z x; -x z; z -x]
+        v10 = reshape([x, x, -x, -x], 4, 1)
+        h00 = [x -x]
+        h01 = [-x x z z; -x x z z; z z -x x; z z -x x]
+        expected = [vcat(v00, h00), hcat(h01, v10)]
+        for threads in (false, true)
+            dc = DF.ExtDoubleComplex(F, dF, E, dE; threads)
+            @test CC.check_bicomplex(dc).valid
+            @test dc.dims == [2 4; 1 4]
+            @test dc.dv[1,1] == v00
+            @test dc.dv[2,1] == v10
+            @test dc.dh[1,1] == h00
+            @test dc.dh[1,2] == h01
+            tot = CC.total_complex(dc)
+            @test tot.dims == [2, 5, 4]
+            @test tot.d == expected
+            @test HE.build_hom_tot_complex(F, dF, E, dE; threads) == (tot.dims, tot.d)
+            first_two = HE._hom_total(F, dF, E, dE, 1; threads)
+            @test first_two.dims == [2, 5]
+            @test first_two.d == expected[1:1]
+        end
+
+        cache = CM.ResolutionCache()
+        @test isempty(cache.hom_bicomplex)
+        original = DF.ExtDoubleComplex(F, dF, E, dE; cache)
+        @test length(cache.hom_bicomplex) == 1
+        @test DF.ExtDoubleComplex(F, dF, E, dE; cache).dh === original.dh
+        # Negation is invisible in characteristic two, so also change the support.
+        for (df, de) in (([-dF[1]], dE), (dF, [-dE[1]]),
+                         ([sparse([x z])], dE), (dF, [sparse(reshape([z, x], 2, 1))]))
+            fresh = DF.ExtDoubleComplex(F, df, E, de)
+            reused = DF.ExtDoubleComplex(F, df, E, de; cache)
+            @test reused.dh == fresh.dh
+            @test reused.dv == fresh.dv
+        end
+        # The same vectors can be used to supply a different set of input
+        # matrices. A stored zero must have the same effect as an absent entry.
+        dF[1][1,2] = z
+        @test DF.ExtDoubleComplex(F, dF, E, dE; cache).dh[1,1] == [x z]
+        dF[1][1,2] = -x
+        dE[1][1,1] = z
+        @test DF.ExtDoubleComplex(F, dF, E, dE; cache).dv[2,1] == reshape([z, z, -x, -x], 4, 1)
+        dE[1][1,1] = x
+        F[2].U0[1] = FF.principal_upset(P, 2)
+        @test DF.ExtDoubleComplex(F, dF, E, dE; cache).dims == [2 4; 1 2]
+        F[2].U0[1] = U1
+        @test DF.ExtDoubleComplex(F, dF, E, dE; cache) === original
+        @test original.dh[1,2] == h01
+        @test original.dv[2,1] == v10
+        @test_throws ArgumentError DF.ExtDoubleComplex(F, empty(dF), E, dE; cache)
+        @test_throws DimensionMismatch DF.ExtDoubleComplex(F, [spzeros(K, 2, 1)], E, dE; cache)
+        @test_throws DimensionMismatch HE.build_hom_tot_complex(F, dF, E, [spzeros(K, 1, 2)])
+        CM._clear_resolution_cache!(cache)
+        @test isempty(cache.hom_bicomplex)
+        @test DF.ExtDoubleComplex(F, dF, E, dE; cache) !== original
+
+        # Truncating both resolutions at degree one certifies only Hom.
+        # Dropping the outgoing map would incorrectly give dimension one.
+        S1 = _derived_window_interval(P, 1, 1, field)
+        S4 = _derived_window_interval(P, 4, 4, field)
+        for limit in (1, 2)
+            pair = IR.IndicatorResolutionsResult(IR.upset_resolution(S1; maxlen=limit),
+                                                  IR.downset_resolution(S4; maxlen=limit))
+            oracle = limit == 1 ? Dict(0 => 0) : Dict(t => Int(t == 2) for t in 0:4)
+            for threads in (false, true)
+                @test HE.ext_dims_via_resolutions(pair; threads) == oracle
+                @test HE.ext_dims_via_resolutions(pair...; threads) == oracle
+            end
+        end
+    end
+end
+
 @testset "Derived assembly parity + allocation guards" begin
     field = CM.QQField()
     K = CM.coeff_type(field)
@@ -1000,48 +1209,13 @@ end
         @test DC_ext_t.dh == DC_ext_s.dh
     end
 
-    DC_tor_s = DF.TorDoubleComplex(M, N; maxlen=2, threads=false)
+    Rop = MD.pointwise_dual(M)
+    DC_tor_s = DF.TorDoubleComplex(Rop, N; maxlen=2, threads=false)
     if Threads.nthreads() > 1
-        DC_tor_t = DF.TorDoubleComplex(M, N; maxlen=2, threads=true)
+        DC_tor_t = DF.TorDoubleComplex(Rop, N; maxlen=2, threads=true)
         @test DC_tor_t.dims == DC_tor_s.dims
         @test DC_tor_t.dv == DC_tor_s.dv
         @test DC_tor_t.dh == DC_tor_s.dh
-    end
-
-    hom_trip_old = DF.HomExtEngine._HOM_ASSEMBLY_USE_TRIPLETS[]
-    hom_off_old = DF.HomExtEngine._HOM_ASSEMBLY_CACHE_OFFSETS[]
-    try
-        F, dF = IR.upset_resolution(M; maxlen=2)
-        E, dE = IR.downset_resolution(N; maxlen=2)
-
-        DF.HomExtEngine._HOM_ASSEMBLY_USE_TRIPLETS[] = false
-        DF.HomExtEngine._HOM_ASSEMBLY_CACHE_OFFSETS[] = false
-        dimsCt_off, dts_off = DF.HomExtEngine.build_hom_tot_complex(F, dF, E, dE; threads=false)
-        dims_off, dv_off, dh_off = DF.HomExtEngine.build_hom_bicomplex_data(F, dF, E, dE; threads=false)
-        DC_ext_off = DF.ExtDoubleComplex(M, N; maxlen=2, threads=false)
-        DC_tor_off = DF.TorDoubleComplex(M, N; maxlen=2, threads=false)
-
-        DF.HomExtEngine._HOM_ASSEMBLY_USE_TRIPLETS[] = true
-        DF.HomExtEngine._HOM_ASSEMBLY_CACHE_OFFSETS[] = true
-        dimsCt_on, dts_on = DF.HomExtEngine.build_hom_tot_complex(F, dF, E, dE; threads=false)
-        dims_on, dv_on, dh_on = DF.HomExtEngine.build_hom_bicomplex_data(F, dF, E, dE; threads=false)
-        DC_ext_on = DF.ExtDoubleComplex(M, N; maxlen=2, threads=false)
-        DC_tor_on = DF.TorDoubleComplex(M, N; maxlen=2, threads=true)
-
-        @test dimsCt_on == dimsCt_off
-        @test dts_on == dts_off
-        @test dims_on == dims_off
-        @test dv_on == dv_off
-        @test dh_on == dh_off
-        @test DC_ext_on.dims == DC_ext_off.dims
-        @test DC_ext_on.dv == DC_ext_off.dv
-        @test DC_ext_on.dh == DC_ext_off.dh
-        @test DC_tor_on.dims == DC_tor_off.dims
-        @test DC_tor_on.dv == DC_tor_off.dv
-        @test DC_tor_on.dh == DC_tor_off.dh
-    finally
-        DF.HomExtEngine._HOM_ASSEMBLY_USE_TRIPLETS[] = hom_trip_old
-        DF.HomExtEngine._HOM_ASSEMBLY_CACHE_OFFSETS[] = hom_off_old
     end
 
     # Warm + allocation budgets on fixed tiny fixtures.
@@ -1049,8 +1223,8 @@ end
     alloc_extdc = @allocated DF.ExtDoubleComplex(M, N; maxlen=2, threads=false)
     @test alloc_extdc < 60_000_000
 
-    DF.TorDoubleComplex(M, N; maxlen=2, threads=false)
-    alloc_tordc = @allocated DF.TorDoubleComplex(M, N; maxlen=2, threads=false)
+    DF.TorDoubleComplex(Rop, N; maxlen=2, threads=false)
+    alloc_tordc = @allocated DF.TorDoubleComplex(Rop, N; maxlen=2, threads=false)
     @test alloc_tordc < 60_000_000
 
     Hm = one_by_one_fringe(P, FF.principal_upset(P, 2), FF.principal_downset(P, 3); scalar=one(K), field=field)
@@ -1070,8 +1244,8 @@ end
     DC_ext_cache_2 = DF.ExtDoubleComplex(M, N; maxlen=2, threads=false, cache=cache)
     @test DC_ext_cache_2 === DC_ext_cache_1
 
-    DC_tor_cache_1 = DF.TorDoubleComplex(M, N; maxlen=2, threads=false, cache=cache)
-    DC_tor_cache_2 = DF.TorDoubleComplex(M, N; maxlen=2, threads=false, cache=cache)
+    DC_tor_cache_1 = DF.TorDoubleComplex(Rop, N; maxlen=2, threads=false, cache=cache)
+    DC_tor_cache_2 = DF.TorDoubleComplex(Rop, N; maxlen=2, threads=false, cache=cache)
     @test DC_tor_cache_2 === DC_tor_cache_1
 end
 
@@ -2499,57 +2673,46 @@ end
     end
 end
 
-@testset "Connecting homomorphisms: split exact sequences give zero maps" begin
+@testset "Connecting homomorphisms: split and nonsplit extensions on the diamond" begin
     with_fields(FIELDS_FULL) do field
-        Q = chain_poset(4)
-        K = CM.coeff_type(field)
-
-        Sm = Vector{MD.PModule{K}}(undef, Q.n)
-        for v in 1:Q.n
-            Hv = one_by_one_fringe(Q, FF.principal_upset(Q, v), FF.principal_downset(Q, v); scalar=one(K), field=field)
-            Sm[v] = IR.pmodule_from_fringe(Hv)
+        Q = diamond_poset()
+        Qop = FF.FinitePoset(transpose(FF.leq_matrix(Q)))
+        simple(P, v) = _derived_window_interval(P, v, v, field)
+        S1, S4, R4 = simple(Q, 1), simple(Q, 4), simple(Qop, 4)
+        function extension(P, u, v, split)
+            # 0 -> S_v -> B -> S_u -> 0, with edge u -> v zero or the identity.
+            A, C = simple(P, v), simple(P, u)
+            B = split ? MD.direct_sum(A, C) : _derived_window_interval(P, u, v, field)
+            i = MD.PMorphism(A, B, [CM.ones(field, B.dims[j], A.dims[j]) for j in 1:P.n])
+            p = MD.PMorphism(B, C, [CM.ones(field, C.dims[j], B.dims[j]) for j in 1:P.n])
+            return TamerOp.AbelianCategories.short_exact_sequence(i, p)
         end
-        S1, S2, S3, S4 = Sm
 
-        # -------------------------------------------------------------------------
-        # Second argument LES: 0 -> A -> A oplus C -> C -> 0
-        # delta : Ext^t(M,C) -> Ext^{t+1}(M,A)
-        # Choose M=S1, C=S3 (Ext^2), A=S4 (Ext^3), t=2.
-        # -------------------------------------------------------------------------
-        A = S4
-        C = S3
-        B, i, p = direct_sum_with_split_sequence(A, C)
-
-        # Computing the target Ext^(t+1) requires the resolution through degree t+2.
-        t = 2
-        resM = DF.projective_resolution(S1, TO.ResolutionOptions(maxlen=t+2))   # i.e. maxlen=4
-        EMA = DF.Ext(resM, A)
-        EMB = DF.Ext(resM, B)
-        EMC = DF.Ext(resM, C)
-
-        delta2 = DF.connecting_hom(EMA, EMB, EMC, i, p; t=2)
-        @test all(delta2 .== 0)
-
-        # -------------------------------------------------------------------------
-        # First argument LES: 0 -> A -> A oplus C -> C -> 0
-        # delta : Ext^t(A,N) -> Ext^{t+1}(C,N)
-        # Choose N=S4, A=S3 (Ext^1), C=S2 (Ext^2), t=1.
-        # -------------------------------------------------------------------------
-        A1 = S3
-        C1 = S2
-        B1, i1, p1 = direct_sum_with_split_sequence(A1, C1)
-
-        resN = DF.injective_resolution(S4, TO.ResolutionOptions(maxlen=3))
-        EA = TO.ExtInjective(A1, resN)
-        EB = TO.ExtInjective(B1, resN)
-        EC = TO.ExtInjective(C1, resN)
-
-        delta1 = DF.connecting_hom_first(EA, EB, EC, i1, p1; t=1)
-        @test all(delta1 .== 0)
+        # The two paths from 1 to 4 give one relation. All four connecting
+        # maps have one-dimensional source and target. A split extension
+        # gives zero, while the edge through vertex 2 gives an isomorphism.
+        for split in (true, false)
+            lower = extension(Q, 1, 2, split)
+            upper = extension(Q, 2, 4, split)
+            opposite = extension(Qop, 4, 2, split)
+            eopts = OPT.DerivedFunctorOptions(maxdeg=1)
+            topts = OPT.DerivedFunctorOptions(maxdeg=2)
+            first = DF.ExtLongExactSequenceFirst(lower, S4, eopts)
+            second = DF.ExtLongExactSequenceSecond(S1, upper, eopts)
+            tor1 = DF.TorLongExactSequenceFirst(S1, opposite, topts)
+            tor2 = DF.TorLongExactSequenceSecond(R4, lower, topts)
+            for seq in (first, second, tor1, tor2)
+                delta = DF.sequence_maps(seq; degree=last(DF.degree_range(seq))).delta
+                @test size(delta) == (1, 1)
+                @test iszero(delta) == split
+            end
+            @test first.delta[2] == DF.connecting_hom_first(first.EA, first.EB, first.EC, lower; t=1)
+            @test second.delta[2] == DF.connecting_hom(second.EA, second.EB, second.EC, upper.i, upper.p; t=1)
+        end
     end
 end
 
-@testset "DerivedFunctors support-plan and Hom-workspace parity" begin
+@testset "DerivedFunctors Hom workspace parity" begin
     field = CM.QQField()
     K = CM.coeff_type(field)
     Q = chain_poset(4)
@@ -2578,18 +2741,12 @@ end
     EB = TO.ExtInjective(B1, resN)
     EC = TO.ExtInjective(C1, resN)
 
-    old_support = DF.Functoriality._FUNCTORIALITY_USE_SUPPORT_SOLVE_PLANS[]
     old_hom_solve_cache = DF.Functoriality._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[]
     old_hom_basis_plan = DF.Functoriality._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[]
-    old_proj_lift_cache = DF.Resolutions._RESOLUTIONS_USE_PROJECTIVE_LIFT_STRUCTURE_CACHE[]
     try
-        DF.Functoriality._FUNCTORIALITY_USE_SUPPORT_SOLVE_PLANS[] = false
         DF.Functoriality._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] = false
         DF.Functoriality._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[] = false
-        DF.Resolutions._RESOLUTIONS_USE_PROJECTIVE_LIFT_STRUCTURE_CACHE[] = false
-        lift_off = DF.Functoriality._lift_pmodule_map_to_projective_resolution_chainmap_coeff(
-            resS1, resS1, IR.id_morphism(S1); upto=2
-        )
+        lift_off = DF.Functoriality.lift_chainmap(resS1, resS1, IR.id_morphism(S1); maxlen=2)
         delta_off = DF.connecting_hom(EMA, EMB, EMC, i, p; t=2)
         delta_first_off = DF.connecting_hom_first(EA, EB, EC, i1, p1; t=1)
         ext_first_off = DF.ext_map_first(EA, EB, i1; t=1)
@@ -2597,13 +2754,9 @@ end
         les_first_off = DF.ExtLongExactSequenceFirst(A1, B1, C1, S4, i1, p1,
                                                      TO.DerivedFunctorOptions(maxdeg=1, model=:injective))
 
-        DF.Functoriality._FUNCTORIALITY_USE_SUPPORT_SOLVE_PLANS[] = true
         DF.Functoriality._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] = true
         DF.Functoriality._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[] = true
-        DF.Resolutions._RESOLUTIONS_USE_PROJECTIVE_LIFT_STRUCTURE_CACHE[] = true
-        lift_on = DF.Functoriality._lift_pmodule_map_to_projective_resolution_chainmap_coeff(
-            resS1, resS1, IR.id_morphism(S1); upto=2
-        )
+        lift_on = DF.Functoriality.lift_chainmap(resS1, resS1, IR.id_morphism(S1); maxlen=2)
         delta_on = DF.connecting_hom(EMA, EMB, EMC, i, p; t=2)
         delta_first_on = DF.connecting_hom_first(EA, EB, EC, i1, p1; t=1)
         ext_first_on = DF.ext_map_first(EA, EB, i1; t=1)
@@ -2621,10 +2774,8 @@ end
         @test les_first_on.iH == les_first_off.iH
         @test les_first_on.delta == les_first_off.delta
     finally
-        DF.Functoriality._FUNCTORIALITY_USE_SUPPORT_SOLVE_PLANS[] = old_support
         DF.Functoriality._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] = old_hom_solve_cache
         DF.Functoriality._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[] = old_hom_basis_plan
-        DF.Resolutions._RESOLUTIONS_USE_PROJECTIVE_LIFT_STRUCTURE_CACHE[] = old_proj_lift_cache
     end
 end
 
@@ -3443,7 +3594,7 @@ end
     basesP0 = resP.gens[1]
     Eb = resE.Emods[1]
     offs0t = DF.ExtTorSpaces._block_offsets_for_gens(Eb, basesP0)
-    active_lists = DF.Resolutions._active_upset_indices(P, basesP0)
+    active_lists = [findall(v -> FF.leq(P, v, u), basesP0) for u in 1:FF.nvertices(P)]
     active_plan = DF.Resolutions._packed_active_upset_plan(P, basesP0)
 
     H = DF.Hom(M, Eb)
@@ -3718,7 +3869,16 @@ end
             @test E.Eproj !== nothing && E.Einj !== nothing
             @test size(p2i) == size(i2p) == (1, 1)
             @test i2p * p2i == ones(K, 1, 1)
-            @test forward[2] === p2i
+            # Reuse the computed matrices internally. Each caller owns its copy.
+            for (family, slots, first_copy) in ((forward, comparison.P2I, p2i),
+                                                (backward, comparison.I2P, i2p))
+                cached = slots[2]
+                next_copy = family[2]
+                @test slots[2] === cached
+                @test cached == first_copy == next_copy
+                @test first_copy !== cached && next_copy !== cached
+                @test first_copy !== next_copy
+            end
             @test comparison.P2I[1] === nothing
             @test comparison.I2P[1] === nothing
         end

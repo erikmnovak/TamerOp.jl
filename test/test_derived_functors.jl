@@ -588,8 +588,7 @@ end
             FL._clear_f2_fullcolumn_cache!()
             FL._clear_f3_fullcolumn_cache!()
             for name in (:_ACTIVE_INDEX_PLAN_CACHE, :_BASE_VERTEX_GROUPS_CACHE,
-                         :_ACTIVE_UPSET_VECTOR_CACHE, :_DOWNSET_HOM_STRUCTURE_CACHE,
-                         :_DOWNSET_POSTCOMPOSE_SYSTEM_CACHE)
+                         :_ACTIVE_UPSET_VECTOR_CACHE)
                 @test isempty(getfield(DF.Resolutions, name))
             end
         end
@@ -620,8 +619,7 @@ end
         FL._clear_f2_fullcolumn_cache!()
         FL._clear_f3_fullcolumn_cache!()
         for name in (:_ACTIVE_INDEX_PLAN_CACHE, :_BASE_VERTEX_GROUPS_CACHE,
-                     :_ACTIVE_UPSET_VECTOR_CACHE, :_DOWNSET_HOM_STRUCTURE_CACHE,
-                     :_DOWNSET_POSTCOMPOSE_SYSTEM_CACHE)
+                     :_ACTIVE_UPSET_VECTOR_CACHE)
             @test isempty(getfield(DF.Resolutions, name))
         end
     end
@@ -2581,17 +2579,11 @@ end
     EC = TO.ExtInjective(C1, resN)
 
     old_support = DF.Functoriality._FUNCTORIALITY_USE_SUPPORT_SOLVE_PLANS[]
-    old_hom_ws = DF.Functoriality._FUNCTORIALITY_USE_HOM_WORKSPACES[]
-    old_inj_downset_cache = DF.Resolutions._RESOLUTIONS_USE_INJECTIVE_DOWNSET_SYSTEM_CACHE[]
-    old_inj_downset_solve_plan = DF.Resolutions._RESOLUTIONS_USE_INJECTIVE_DOWNSET_SOLVE_PLAN_CACHE[]
     old_hom_solve_cache = DF.Functoriality._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[]
     old_hom_basis_plan = DF.Functoriality._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[]
     old_proj_lift_cache = DF.Resolutions._RESOLUTIONS_USE_PROJECTIVE_LIFT_STRUCTURE_CACHE[]
     try
         DF.Functoriality._FUNCTORIALITY_USE_SUPPORT_SOLVE_PLANS[] = false
-        DF.Functoriality._FUNCTORIALITY_USE_HOM_WORKSPACES[] = false
-        DF.Resolutions._RESOLUTIONS_USE_INJECTIVE_DOWNSET_SYSTEM_CACHE[] = false
-        DF.Resolutions._RESOLUTIONS_USE_INJECTIVE_DOWNSET_SOLVE_PLAN_CACHE[] = false
         DF.Functoriality._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] = false
         DF.Functoriality._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[] = false
         DF.Resolutions._RESOLUTIONS_USE_PROJECTIVE_LIFT_STRUCTURE_CACHE[] = false
@@ -2606,9 +2598,6 @@ end
                                                      TO.DerivedFunctorOptions(maxdeg=1, model=:injective))
 
         DF.Functoriality._FUNCTORIALITY_USE_SUPPORT_SOLVE_PLANS[] = true
-        DF.Functoriality._FUNCTORIALITY_USE_HOM_WORKSPACES[] = true
-        DF.Resolutions._RESOLUTIONS_USE_INJECTIVE_DOWNSET_SYSTEM_CACHE[] = true
-        DF.Resolutions._RESOLUTIONS_USE_INJECTIVE_DOWNSET_SOLVE_PLAN_CACHE[] = true
         DF.Functoriality._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] = true
         DF.Functoriality._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[] = true
         DF.Resolutions._RESOLUTIONS_USE_PROJECTIVE_LIFT_STRUCTURE_CACHE[] = true
@@ -2633,9 +2622,6 @@ end
         @test les_first_on.delta == les_first_off.delta
     finally
         DF.Functoriality._FUNCTORIALITY_USE_SUPPORT_SOLVE_PLANS[] = old_support
-        DF.Functoriality._FUNCTORIALITY_USE_HOM_WORKSPACES[] = old_hom_ws
-        DF.Resolutions._RESOLUTIONS_USE_INJECTIVE_DOWNSET_SYSTEM_CACHE[] = old_inj_downset_cache
-        DF.Resolutions._RESOLUTIONS_USE_INJECTIVE_DOWNSET_SOLVE_PLAN_CACHE[] = old_inj_downset_solve_plan
         DF.Functoriality._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] = old_hom_solve_cache
         DF.Functoriality._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[] = old_hom_basis_plan
         DF.Resolutions._RESOLUTIONS_USE_PROJECTIVE_LIFT_STRUCTURE_CACHE[] = old_proj_lift_cache
@@ -3446,7 +3432,7 @@ end
     K = CM.coeff_type(field)
     P = chain_poset(3)
     Hm = one_by_one_fringe(P, FF.principal_upset(P, 1), FF.principal_downset(P, 2); scalar=one(K), field=field)
-    Hn = one_by_one_fringe(P, FF.principal_upset(P, 2), FF.principal_downset(P, 3); scalar=one(K), field=field)
+    Hn = one_by_one_fringe(P, FF.principal_upset(P, 2), FF.principal_downset(P, 2); scalar=one(K), field=field)
     M = IR.pmodule_from_fringe(Hm)
     N = IR.pmodule_from_fringe(Hn)
 
@@ -3460,9 +3446,10 @@ end
     active_lists = DF.Resolutions._active_upset_indices(P, basesP0)
     active_plan = DF.Resolutions._packed_active_upset_plan(P, basesP0)
 
-    F_old = zeros(K, offs0t[end], DF.dim(Einj.homs[1]))
-    for j in 1:DF.dim(Einj.homs[1])
-        psi = DF.basis(Einj.homs[1])[j]
+    H = DF.Hom(M, Eb)
+    F_old = zeros(K, offs0t[end], DF.dim(H))
+    for j in 1:DF.dim(H)
+        psi = DF.basis(H)[j]
         comp = DF.compose(psi, resP.aug)
         for i in 1:length(basesP0)
             u = basesP0[i]
@@ -3472,7 +3459,9 @@ end
         end
     end
 
-    F_new = DF.ExtTorSpaces._precompose_to_projective_cochains_matrix(Einj.homs[1], resP.aug, basesP0, active_plan, offs0t, Eb)
+    @test !iszero(F_old)
+    F_new = DF.ExtTorSpaces._precompose_to_projective_cochains_matrix(resP.aug, active_plan,
+        offs0t, resE.gens[1], Einj.offsets[1])
     @test F_new == F_old
 
     cache = CM.ResolutionCache()
@@ -3511,19 +3500,17 @@ end
         f = MD.PMorphism(X, E,  [F1])
         g = MD.PMorphism(X, Ep, [G1])
 
-        dom_bases = [1, 1, 1]
-        cod_bases = [1, 1]
-        act_dom = [collect(1:3)]
-        act_cod = [collect(1:2)]
+        dom_bases = DF.Resolutions._downset_plan(E, [1, 1, 1])
+        cod_bases = DF.Resolutions._downset_plan(Ep, [1, 1])
 
-        C = DF._solve_downset_postcompose_coeff(f, g, dom_bases, cod_bases, act_dom, act_cod)
+        C = DF.Resolutions._solve_downset_postcompose_coeff(f, g, dom_bases, cod_bases)
         @test C == G1
         @test C * F1 == G1
 
         # Inconsistent system: F = 0, G != 0 should throw.
         F0 = CM.zeros(field, 3, 3)
         f0 = MD.PMorphism(X, E, [F0])
-        @test_throws FL.InconsistentSystem DF._solve_downset_postcompose_coeff(f0, g, dom_bases, cod_bases, act_dom, act_cod)
+        @test_throws FL.InconsistentSystem DF.Resolutions._solve_downset_postcompose_coeff(f0, g, dom_bases, cod_bases)
     end
 end
 

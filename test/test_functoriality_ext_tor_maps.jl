@@ -213,10 +213,10 @@ end
             # A live lease remains private across clear; returning it does not
             # attach it to the fresh pool. Nested acquisition cannot alias it.
             for W in (functor._PrecomposeWorkspace{K}, functor._PostcomposeWorkspace{K})
-                functor._with_hom_workspace(H, nothing, W) do held
+                functor._with_hom_workspace(H, W) do held
                     held.rhs = fill(one(K), 3, 3)
                     functor._clear_functoriality_caches!()
-                    functor._with_hom_workspace(H, nothing, W) do nested
+                    functor._with_hom_workspace(H, W) do nested
                         @test nested !== held
                         nested.rhs = zeros(K, 3, 3)
                         yield()
@@ -358,7 +358,120 @@ end
     end
 end
 
-@testset "A10 Ext maps share Hom spaces with independent input scratch" begin
+@testset "Injective Ext cochains agree with general Hom and pointwise duality" begin
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        P = diamond_poset()
+        A, B = K[1 2 0; 0 1 1], K[1 1]
+        M = MD.PModule{K}(P, [3, 2, 2, 1], Dict((1,2)=>A, (1,3)=>A, (2,4)=>B, (3,4)=>B))
+        ns = [0, 0, 0, 2]
+        N = MD.PModule{K}(P, ns, Dict((u,v)=>zeros(K, ns[v], ns[u]) for (u,v) in FF.cover_edges(P)))
+        R = DF.injective_resolution(N, OPT.ResolutionOptions(maxlen=3))
+        E = DF.ExtInjective(M, R; maxdeg=2, threads=true)
+        Q = FF.opposite_poset(P)
+        D = DF.Ext(MD.pointwise_dual(R; opposite=Q), MD.pointwise_dual(M; opposite=Q);
+                   maxdeg=2, threads=false)
+        @test [DF.dim(E, t) for t in 0:2] == [0, 2, 2]
+        @test E.complex.d == D.complex.d
+        @test DF.ExtInjective(M, R; maxdeg=0, threads=false).complex.d == E.complex.d[1:1]
+
+        # Recover each functional by evaluating a general natural transformation
+        # at the end of that downset. Count active rows independently of the
+        # resolution code, including repeated copies at the same vertex.
+        H = [DF.Hom(M, term) for term in R.Emods]
+        changes = Matrix{K}[]
+        for (gens, space) in zip(R.gens, H)
+            T = zeros(K, sum((M.dims[v] for v in gens); init=0), DF.dim(space))
+            offset = 0
+            for (j, v) in enumerate(gens)
+                row = count(w -> FF.leq(P, v, w), gens[1:j])
+                for (k, psi) in enumerate(DF.basis(space))
+                    T[offset+1:offset+M.dims[v], k] = psi.comps[v][row, :]
+                end
+                offset += M.dims[v]
+            end
+            @test size(T, 1) == size(T, 2)
+            @test isempty(T) || FL.rank(T) == size(T, 1)
+            push!(changes, T)
+        end
+        for q in eachindex(R.d_mor)
+            post = DF._postcompose_matrix(H[q+1], H[q], R.d_mor[q])
+            @test E.complex.d[q] * changes[q] == changes[q+1] * post
+        end
+
+        # The lift must solve the coaugmentation and every square, including
+        # components away from the vertices used to determine the lift.
+        g = endo_at_vertex(N, 4, K[0 1; 1 1])
+        phis = DF.lift_injective_chainmap(g, R, R)
+        for i in eachindex(phis)
+            d = i == 1 ? R.iota0 : R.d_mor[i-1]
+            prev = i == 1 ? g : phis[i-1]
+            @test DF.compose(phis[i], d).comps == DF.compose(d, prev).comps
+            i == length(phis) && continue
+            post = DF._postcompose_matrix(H[i], H[i], phis[i])
+            action = DF.ext_map_second(E, E, g; t=i-1)
+            for x in DF.basis(E, i-1)
+                y = changes[i] * post * FL.solve_fullcolumn(changes[i], reshape(x, :, 1))
+                @test DF.coordinates(E, i-1, vec(y)) == action * DF.coordinates(E, i-1, x)
+            end
+        end
+    end
+end
+
+@testset "Injective summand order, nonminimal resolutions and checked lifts" begin
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        P = chain_poset(2)
+        # Resolve I_2 by adding the contractible pair I_1 -> I_1.
+        N = _chain_module(P, [1, 1], ones(K, 1, 1), field)
+        S = _chain_module(P, [1, 0], zeros(K, 0, 1), field)
+        B = _chain_module(P, [2, 1], K[0 1], field)
+        iota = MD.PMorphism(N, B, [reshape(K[0, 1], 2, 1), ones(K, 1, 1)])
+        d = MD.PMorphism(B, S, [K[1 0], zeros(K, 0, 1)])
+        R = DF.InjectiveResolution{K}(N, [B, S], [[1, 2], [1]], [d], iota)
+        @test DF.check_injective_resolution(R).valid
+        E = DF.ExtInjective(N, R; maxdeg=0)
+        @test only(E.complex.d) == K[1 0]
+        @test DF.dim(E, 0) == 1
+        @test DF.ext_map_second(E, E, MD.id_morphism(N); t=0) == ones(K, 1, 1)
+        @test last(DF.lift_injective_chainmap(MD.id_morphism(N), R, R)).comps == MD.id_morphism(S).comps
+        # Reordering labels without changing the projection keeps all stalk
+        # dimensions but identifies the wrong row at vertex 1.
+        wrong = DF.InjectiveResolution{K}(N, [B, S], [[2, 1], [1]], [d], iota)
+        @test !DF.check_injective_resolution(wrong).valid
+        @test_throws ArgumentError DF.ExtInjective(N, wrong; maxdeg=0)
+
+        # The equation at the end of I_2 holds for the zero lift, but a
+        # non-natural input can violate the same equation lower down.
+        bad = MD.PMorphism(N, N, [ones(K, 1, 1), zeros(K, 1, 1)])
+        @test_throws FL.InconsistentSystem DF.lift_injective_chainmap(bad, R, R; upto=0)
+    end
+end
+
+@testset "Injective connecting map on a rectangular extension" begin
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        P = chain_poset(2)
+        U = K[1 0 -1; 1 1 0]
+        A = _chain_module(P, [0, 2], zeros(K, 2, 0), field)
+        B = _chain_module(P, [3, 2], U, field)
+        C = _chain_module(P, [3, 0], zeros(K, 0, 3), field)
+        i = MD.PMorphism(A, B, [zeros(K, 3, 0), CM.eye(field, 2)])
+        p = MD.PMorphism(B, C, [CM.eye(field, 3), zeros(K, 0, 2)])
+        les = DF.ExtLongExactSequenceFirst(A, B, C, A, i, p,
+            OPT.DerivedFunctorOptions(maxdeg=0, model=:injective))
+        # Extend each row of X at vertex 2 to B. At vertex 1 this gives
+        # X*U, followed by the first differential of the chosen resolution.
+        D = les.EA.res.d_mor[1].comps[1]
+        for X in (reshape(e, 2, 2) for e in eachcol(CM.eye(field, 4)))
+            x = DF.coordinates(les.EA, 0, vec(transpose(X)))
+            y = DF.coordinates(les.EC, 1, vec(transpose(D * X * U)))
+            @test only(les.delta) * x == y
+        end
+    end
+end
+
+@testset "A10 Ext maps share a resolution with independent inputs" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
         P = chain_poset(2)
@@ -379,10 +492,9 @@ end
             @test actual[j] == serial[j]
             # On this quiver Ext^1(S1^2,S2^2)=Hom(K^2,K^2), with
             # first-argument action X -> X*A. Check representatives directly.
-            H = E.homs[2]
+            # Each row of X occupies one consecutive block.
             reps = E.cohom[2].Hrep
-            @test H.basis_matrix * reps * actual[j] ==
-                      kron(transpose(values[j]), CM.eye(field, 2)) * H.basis_matrix * reps
+            @test reps * actual[j] == kron(CM.eye(field, 2), transpose(values[j])) * reps
         end
 
         # The joint degree-zero/one lift must also work when its resolutions
@@ -1470,7 +1582,7 @@ end
         action = DF.ext_map_first(base, changed, f; t=1)
         Jbase = hcat((DF.coordinates(base, 1, Matrix{K}(I, 4, 4)[:, j]) for j in 1:4)...)
         Jchanged = hcat((DF.coordinates(changed, 1, Matrix{K}(I, 6, 6)[:, j]) for j in 1:6)...)
-        @test action * Jchanged == Jbase * kron(transpose(fmatrix), inverses[2])
+        @test action * Jchanged == Jbase * kron(inverses[2], transpose(fmatrix))
     end
 end
 

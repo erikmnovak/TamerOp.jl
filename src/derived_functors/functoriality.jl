@@ -29,12 +29,12 @@ module Functoriality
     import ..Utils: compose
     using ...FieldLinAlg: ParticularSolvePlan, particular_solve_plan, solve_particular, InconsistentSystem
     import ..ExtTorSpaces: ExtSpaceProjective, ExtSpaceInjective, ExtSpace,
-        TorSpace, TorSpaceSecond, Ext, Tor, ExtInjective, HomSpace, Hom,
+        TorSpace, TorSpaceSecond, Ext, Tor, ExtInjective, HomSpace,
         _comparison_P2I, _comparison_I2P, _required_resolution_length,
         projective_model, injective_model, _block_offsets_for_gens
     import ..Resolutions: ProjectiveResolution, InjectiveResolution,
         projective_resolution, injective_resolution,
-        lift_injective_chainmap, _base_vertex_groups, _active_upset_indices_cached,
+        _lift_injective_coefficients, _base_vertex_groups, _active_upset_indices_cached,
         _same_projective_resolution_model, _identity_lift
     import ..DerivedFunctors: derived_les_summary
     import ..DerivedFunctors: _identity_cache_entry, _identity_cache_matches
@@ -42,15 +42,13 @@ module Functoriality
     import ..GradedSpaces: degree_range, dim
 
     import ..ExtTorSpaces: _cochain_vector_from_morphism, split_cochain, _morphism_to_vector,
-        _hom_on_projectives, _tensor_on_projectives, _map_on_summands
+        _hom_on_projectives, _hom_on_injectives, _tensor_on_projectives, _map_on_summands
 
     # Support-pattern batched solves and Hom workspaces are kept behind explicit
     # internal gates. They are enabled by default only for problem sizes large
     # enough to amortize plan construction / scratch setup.
     const _FUNCTORIALITY_USE_SUPPORT_SOLVE_PLANS = Ref(true)
-    const _FUNCTORIALITY_USE_HOM_WORKSPACES = Ref(true)
     const _FUNCTORIALITY_SUPPORT_PLAN_MIN_EST_WORK = Ref(256)
-    const _FUNCTORIALITY_HOM_WORKSPACE_MIN_SIZE = Ref(512)
     const _FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE = Ref(true)
     const _FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE = Ref(true)
     const _FUNCTORIALITY_USE_PROJECTIVE_Q0_JOINT_FALLBACK = Ref(true)
@@ -60,13 +58,9 @@ module Functoriality
         rhs::Matrix{K}
     end
 
-    @inline _PrecomposeWorkspace(::Type{K}) where {K} = _PrecomposeWorkspace{K}(zeros(K, 0, 0))
-
     mutable struct _PostcomposeWorkspace{K}
         rhs::Matrix{K}
     end
-
-    @inline _PostcomposeWorkspace(::Type{K}) where {K} = _PostcomposeWorkspace{K}(zeros(K, 0, 0))
 
     struct _HomSolveWorkspaceEntry{K}
         lock::ReentrantLock
@@ -155,8 +149,7 @@ module Functoriality
     @inline _hom_idle_workspaces(entry::_HomSolveWorkspaceEntry{K}, ::Type{_PrecomposeWorkspace{K}}) where {K} = entry.pre
     @inline _hom_idle_workspaces(entry::_HomSolveWorkspaceEntry{K}, ::Type{_PostcomposeWorkspace{K}}) where {K} = entry.post
 
-    function _with_hom_workspace(f, H::HomSpace{K}, workspace, ::Type{W}) where {K,W}
-        workspace === nothing || return f(workspace)
+    function _with_hom_workspace(f, H::HomSpace{K}, ::Type{W}) where {K,W}
         _FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] || return f(nothing)
         entry = _hom_solve_workspace_entry(H)
         idle = _hom_idle_workspaces(entry, W)
@@ -212,11 +205,6 @@ module Functoriality
     @inline function _use_support_solve_plan(nrows::Int, ncols::Int, nrhs::Int)
         _FUNCTORIALITY_USE_SUPPORT_SOLVE_PLANS[] || return false
         return _support_solve_est_work(nrows, ncols, nrhs) >= _FUNCTORIALITY_SUPPORT_PLAN_MIN_EST_WORK[]
-    end
-
-    @inline function _use_hom_workspace(nrows::Int, ncols::Int)
-        _FUNCTORIALITY_USE_HOM_WORKSPACES[] || return false
-        return max(1, nrows) * max(1, ncols) >= _FUNCTORIALITY_HOM_WORKSPACE_MIN_SIZE[]
     end
 
     @inline function _cached_particular_solve_plan(A::AbstractMatrix{K},
@@ -1094,56 +1082,47 @@ module Functoriality
         return F
     end
 
-    # Contravariant map in first argument: f : M -> Mp induces Ext^t(Mp,N) -> Ext^t(M,N)
+    # Precomposition acts on each functional by the transpose of f at
+    # the corresponding vertex. Offsets follow f, before dualization.
+    function _precompose_injective(f, gens, dom, cod)
+        return copy(transpose(_map_on_summands(f, gens, dom, cod)))
+    end
+
+    # f : M -> Mp induces Ext^t(Mp,N) -> Ext^t(M,N).
     function ext_map_first(EMN::ExtSpaceInjective{K}, EMPN::ExtSpaceInjective{K}, f::PMorphism{K}; t::Int) where {K}
         @assert EMN.N === EMPN.N
         @assert EMN.M === f.dom && EMPN.M === f.cod
         @assert 0 <= t <= min(EMN.tmax, EMPN.tmax)
-        # map on cochains at degree t: Hom(Mp, E^t) -> Hom(M, E^t), g |-> g circ f
-        Hsrc = EMPN.homs[t+1]
-        Htgt = EMN.homs[t+1]
-        F = if EMN.res === EMPN.res
-            _precompose_matrix(Htgt, Hsrc, f)
-        else
-            # Independently built models need not use the same injective
-            # coordinates. Lift id_N instead of identifying their storage.
-            phis = lift_injective_chainmap(id_morphism(EMN.N), EMPN.res, EMN.res; upto=t)
-            Hmid = Hom(EMN.M, Hsrc.cod)
-            _postcompose_matrix(Htgt, Hmid, phis[t+1]) * _precompose_matrix(Hmid, Hsrc, f)
+        i = t + 1
+        gens = EMPN.res.gens[i]
+        shared = EMN.res === EMPN.res
+        mid = shared ? EMN.offsets[i] : _block_offsets_for_gens(EMN.M, gens)
+        F = _precompose_injective(f, gens, mid, EMPN.offsets[i])
+        if !shared
+            # Matching generator labels do not identify the two resolutions.
+            C = _lift_injective_coefficients(id_morphism(EMN.N), EMPN.res, EMN.res, t)
+            F = _hom_on_injectives(EMN.M, gens, EMN.res.gens[i], mid, EMN.offsets[i], C) * F
         end
-        return ChainComplexes.induced_map_on_cohomology(EMPN.cohom[t+1], EMN.cohom[t+1], F)
+        return ChainComplexes.induced_map_on_cohomology(EMPN.cohom[i], EMN.cohom[i], F)
     end
 
     """
         ext_map_second(EMN, EMNp, g; t, check=true)
 
-    Induced map Ext^t(M,N) -> Ext^t(M,Np) computed in the injective model.
-
-    Implementation:
-    1. Lift `g : N -> Np` to a cochain map between the chosen injective resolutions using
-    `lift_injective_chainmap` (only up to degree t).
-    2. Postcompose on Hom(M,-) in degree t and take the induced map on cohomology.
-
-    This avoids the older basis-transport through the projective model and is usually faster.
+    Lift `g : N -> Np` through degree `t` and apply its coefficients to
+    the dual stalks of M to compute `Ext^t(M,N) -> Ext^t(M,Np)`.
     """
-    function ext_map_second(EMN::ExtSpaceInjective{K},
-                            EMNp::ExtSpaceInjective{K},
-                            g::PMorphism{K};
-                            t::Int,
-                            check::Bool = true) where {K}
-        @assert g.dom === EMN.N
-        @assert g.cod === EMNp.N
-        @assert 0 <= t <= EMN.tmax
-        @assert 0 <= t <= EMNp.tmax
-
-        phis = lift_injective_chainmap(g, EMN.res, EMNp.res; upto=t, check=check)
-
-        # postcompose by phi^t : E^t -> E'^t
-        F = _postcompose_matrix(EMNp.homs[t+1], EMN.homs[t+1], phis[t+1])
-
-        return ChainComplexes.induced_map_on_cohomology(EMN.cohom[t+1], EMNp.cohom[t+1], F)
+    function ext_map_second(EMN::ExtSpaceInjective{K}, EMNp::ExtSpaceInjective{K},
+                            g::PMorphism{K}; t::Int, check::Bool=true) where {K}
+        @assert EMN.M === EMNp.M
+        @assert g.dom === EMN.N && g.cod === EMNp.N
+        @assert 0 <= t <= min(EMN.tmax, EMNp.tmax)
+        i = t + 1
+        C = _lift_injective_coefficients(g, EMN.res, EMNp.res, t; check)
+        F = _hom_on_injectives(EMN.M, EMN.res.gens[i], EMNp.res.gens[i],
+                               EMN.offsets[i], EMNp.offsets[i], C)
+        return ChainComplexes.induced_map_on_cohomology(EMN.cohom[i], EMNp.cohom[i], F)
     end
-
 
     # -----------------------------------------------------------------------------
     # Internal helper: precomposition matrices on Hom spaces
@@ -1160,14 +1139,10 @@ module Functoriality
     return the matrix of the linear map
         f^* : Hom(B, E) -> Hom(A, E),   g |-> g circ f
     in the bases stored inside the HomSpace objects.
-
-    This is the cochain-level map used by Ext functoriality in the first argument
-    when Ext is computed via an injective resolution.
     """
     function _precompose_matrix(Hdom::HomSpace{K},
                                 Hcod::HomSpace{K},
-                                f::PMorphism{K};
-                                workspace::Union{Nothing,_PrecomposeWorkspace{K}}=nothing) where {K}
+                                f::PMorphism{K}) where {K}
         ncols = dim(Hcod)
         nrows = dim(Hdom)
         if ncols == 0 || nrows == 0
@@ -1179,7 +1154,7 @@ module Functoriality
         else
             nothing
         end
-        return _with_hom_workspace(Hdom, workspace, _PrecomposeWorkspace{K}) do owned
+        return _with_hom_workspace(Hdom, _PrecomposeWorkspace{K}) do owned
             _precompose_matrix_owned(Hdom, Hcod, f, owned, plan_entry, ncols)
         end
     end
@@ -1240,8 +1215,7 @@ module Functoriality
     """
     function _postcompose_matrix(Hdom::HomSpace{K},
                                  Hcod::HomSpace{K},
-                                 g::PMorphism{K};
-                                 workspace::Union{Nothing,_PostcomposeWorkspace{K}}=nothing) where {K}
+                                 g::PMorphism{K}) where {K}
         # Sanity checks: all Hom spaces must share the same domain module.
         @assert Hdom.dom === Hcod.dom
         @assert Hcod.cod === g.dom
@@ -1258,7 +1232,7 @@ module Functoriality
         else
             nothing
         end
-        return _with_hom_workspace(Hdom, workspace, _PostcomposeWorkspace{K}) do owned
+        return _with_hom_workspace(Hdom, _PostcomposeWorkspace{K}) do owned
             _postcompose_matrix_owned(Hdom, Hcod, g, owned, plan_entry, ncols)
         end
     end
@@ -1324,11 +1298,9 @@ module Functoriality
         # Cochain-level maps at the relevant degrees:
         #   i^* : Hom(B, E^t) -> Hom(A, E^t)
         #   p^* : Hom(C, E^{t+1}) -> Hom(B, E^{t+1})
-        max_rhs = max(dim(EB.homs[t+1]), dim(EC.homs[t+2]))
-        max_rows = max(size(EA.homs[t+1].basis_matrix, 1), size(EB.homs[t+2].basis_matrix, 1))
-        ws = _use_hom_workspace(max_rows, max_rhs) ? _PrecomposeWorkspace(K) : nothing
-        It   = _precompose_matrix(EA.homs[t+1], EB.homs[t+1], i; workspace=ws)
-        Ptp1 = _precompose_matrix(EB.homs[t+2], EC.homs[t+2], p; workspace=ws)
+        @assert i.dom === EA.M && i.cod === EB.M && p.dom === EB.M && p.cod === EC.M
+        It = _precompose_injective(i, EA.res.gens[t+1], EA.offsets[t+1], EB.offsets[t+1])
+        Ptp1 = _precompose_injective(p, EA.res.gens[t+2], EB.offsets[t+2], EC.offsets[t+2])
 
         return _connecting_hom_solve_reduce(It, EB.complex.d[t+1], Ptp1, EA.cohom[t+1].Hrep, EC.cohom[t+2])
     end

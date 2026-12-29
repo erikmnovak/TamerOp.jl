@@ -79,6 +79,12 @@ function _hom_on_projectives(N, dom, cod, dom_offsets, cod_offsets, C)
     return _projective_matrix(N, _hom_blocks(dom, cod, C), cod_offsets, dom_offsets)
 end
 
+# Hom(M, I_u) = M(u)*. For I_u -> I_v with v <= u the same
+# coefficient now acts by M(v <= u)^T, from the u block to the v block.
+function _hom_on_injectives(M, dom, cod, source, target, C)
+    return copy(transpose(_hom_on_projectives(M, dom, cod, source, target, C)))
+end
+
 function _tensor_on_projectives(R::PModule{K}, dom, cod, source, target, C::AbstractMatrix{K};
                                 cache=nothing) where {K}
     # Hyper-Tor can request a component on its own and then in the whole
@@ -94,16 +100,22 @@ function _tensor_on_projectives(R::PModule{K}, dom, cod, source, target, C::Abst
     return _cache_store_or_get!(cache, cache.tensor, key, result, owners)
 end
 
-# A differential is just another map of projectives. A resolution with
-# L differentials contributes L+1 terms in either variance.
+# A resolution with L differentials contributes L+1 terms. Projective
+# differentials run from i+1 to i and injective ones from i to i+1.
 function _evaluate_resolution(apply, res::ProjectiveResolution{K}, M::PModule{K}, L::Int;
                               threads::Bool) where {K}
     0 <= L < length(res.Pmods) || throw(ArgumentError("maxlen exceeds the supplied projective resolution"))
-    offsets = [_block_offsets_for_gens(M, res.gens[i]) for i in 1:L+1]
+    return _evaluate_resolution(res.gens, M, L; threads) do i, offsets
+        apply(M, res.gens[i+1], res.gens[i], offsets[i+1], offsets[i], res.d_mat[i])
+    end
+end
+
+function _evaluate_resolution(differential, gens, M::PModule{K}, L::Int; threads::Bool) where {K}
+    offsets = [_block_offsets_for_gens(M, gens[i]) for i in 1:L+1]
     maps = Vector{SparseMatrixCSC{K,Int}}(undef, L)
     _foreach_workchunk(L; threads) do indices, _
         for i in indices
-            maps[i] = apply(M, res.gens[i+1], res.gens[i], offsets[i+1], offsets[i], res.d_mat[i])
+            maps[i] = differential(i, offsets)
         end
     end
     return last.(offsets), offsets, maps

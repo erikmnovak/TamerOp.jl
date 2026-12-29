@@ -10,7 +10,7 @@ module Resolutions
     import Base.Threads
 
     using ...CoreModules: ResolutionCache, ResolutionKey2, _resolution_key2,
-                          _CoefficientObject,
+                          _CoefficientObject, _append_scaled_triplets!,
                           ProjectiveResolutionPayload, InjectiveResolutionPayload
     using ...Options: ResolutionOptions
     using ...Modules: PModule, PMorphism, zero_pmodule, zero_morphism, id_morphism, _get_cover_cache
@@ -22,7 +22,7 @@ module Resolutions
                                   _generator_bases, _generator_matrix
     import ...IndicatorResolutions: resolution_length
     import ...FieldLinAlg
-    using ...FieldLinAlg: particular_solve_plan, solve_particular
+    using ...FieldLinAlg: solve_particular
 
 
     import ...Modules: pointwise_dual, _pointwise_dual, _dual_morphism
@@ -296,8 +296,6 @@ module Resolutions
 
     const _ACTIVE_INDEX_PLAN_LOCK = ReentrantLock()
     const _ACTIVE_INDEX_PLAN_CACHE = Dict{Tuple{UInt,UInt64,Bool},_PackedActiveIndexPlan}()
-    const _RESOLUTIONS_USE_INJECTIVE_DOWNSET_SYSTEM_CACHE = Ref(true)
-    const _RESOLUTIONS_USE_INJECTIVE_DOWNSET_SOLVE_PLAN_CACHE = Ref(true)
     const _RESOLUTIONS_USE_PROJECTIVE_LIFT_STRUCTURE_CACHE = Ref(true)
 
     @inline function _active_index_plan_key(P::AbstractPoset, base_vertices::Vector{Int}, upset_side::Bool)
@@ -312,6 +310,7 @@ module Resolutions
 
         @inbounds for i in 1:ns
             v = base_vertices[i]
+            1 <= v <= n || throw(ArgumentError("summand vertex $v outside 1:$n"))
             base_counts[v] += 1
             verts = upset_side ? upset_indices(P, v) : downset_indices(P, v)
             for u in verts
@@ -390,33 +389,28 @@ module Resolutions
 
 
 
-    """
-        _active_downset_indices(P::AbstractPoset, base_vertices::Vector{Int}) -> Vector{Vector{Int}}
+    @inline _active_indices(plan::_PackedActiveIndexPlan, u) =
+        @view plan.data[plan.ptr[u]:plan.ptr[u+1]-1]
+    @inline _active_indices(lists, u) = lists[u]
 
-    For a direct sum of principal downsets
-
-        oplus_i k[Dn(base_vertices[i])],
-
-    return `active[u]` = the list of summand indices that are active at vertex `u`.
-
-    Convention:
-    - A principal downset Dn(v) contains u iff u <= v.
-    - Summand i is active at u iff leq(P, u, base_vertices[i]).
-
-    The returned lists are in increasing summand index order. This matches the fiber
-    basis ordering used in `_injective_hull` and makes coefficient extraction stable.
-    """
-    function _active_downset_indices(P::AbstractPoset, base_vertices::Vector{Int})
-        plan = _packed_active_downset_plan(P, base_vertices)
-        active = [Int[] for _ in 1:nvertices(P)]
-        @inbounds for u in 1:nvertices(P)
-            start = plan.ptr[u]
-            stop = plan.ptr[u + 1] - 1
-            if start <= stop
-                active[u] = plan.data[start:stop]
-            end
+    # A hand-built term must use the indicated downsets in generator order.
+    # Equal stalk dimensions alone do not identify the coordinates of a row.
+    function _downset_plan(E::PModule, gens::Vector{Int})
+        plan = _packed_active_downset_plan(E.Q, gens)
+        for u in eachindex(E.dims)
+            E.dims[u] == length(_active_indices(plan, u)) ||
+                throw(DimensionMismatch("injective generators disagree with the stalk at $u"))
         end
-        return active
+        for (u, v) in cover_edges(E.Q)
+            A = E.edge_maps[u, v]
+            src = _active_indices(plan, u)
+            dst = _active_indices(plan, v)
+            entries = A isa SparseMatrixCSC ? nonzeros(A) : A
+            count(!iszero, entries) == length(dst) &&
+                all(i -> isone(A[i, searchsortedfirst(src, dst[i])]), eachindex(dst)) ||
+                throw(ArgumentError("expected the downset projection in generator order on $u -> $v"))
+        end
+        return plan
     end
 
     struct _BaseVertexGroupsKey
@@ -494,11 +488,15 @@ module Resolutions
                                     dom_bases::Vector{Int},
                                     cod_bases::Vector{Int},
                                     f::PMorphism{K}) where {K}
-        n_dom = length(dom_bases)
-        n_cod = length(cod_bases)
-
         dom_plan = _packed_active_downset_plan(P, dom_bases)
         cod_plan = _packed_active_downset_plan(P, cod_bases)
+        return _coeff_matrix_downsets(dom_plan, cod_plan, cod_bases, f)
+    end
+
+    function _coeff_matrix_downsets(dom_plan::_PackedActiveIndexPlan, cod_plan::_PackedActiveIndexPlan,
+                                    cod_bases, f::PMorphism{K}) where {K}
+        n_dom = length(dom_plan.base_pos)
+        n_cod = length(cod_bases)
 
         I = Int[]
         J = Int[]
@@ -507,7 +505,7 @@ module Resolutions
         sizehint!(J, n_cod)
         sizehint!(V, n_cod)
 
-        @inbounds for row in 1:n_cod
+        for row in 1:n_cod
             u = cod_bases[row]
             pos_row = cod_plan.base_pos[row]
             Fu = f.comps[u]
@@ -1027,7 +1025,8 @@ module Resolutions
         0 -> N -> E^0 -> E^1 -> ...
 
     The field `gens[b+1]` stores the base vertices of the indecomposable injective
-    summands k[Dn(v)] appearing in E^b, with repetition.
+    summands k[Dn(v)] appearing in E^b, with repetition. At each vertex u,
+    the stalk basis consists of the summands with u <= v in this order.
 
     This makes it possible to extract Bass-type multiplicity data (injective summands
     by vertex and cohomological degree) in a canonical, user-facing way.
@@ -1493,8 +1492,9 @@ module Resolutions
     Validate the structural resolution data of an `InjectiveResolution`.
 
     This check is intended for hand-built or externally cross-checked resolution
-    objects. It verifies degree alignment, generator bookkeeping, differential
-    shapes, and the chain relation `d^(b+1) * d^b = 0`. When `check_hull=true`,
+    objects. It verifies degree alignment, the stalk bases and projections
+    of the indicated downsets, differential shapes, and the chain relation
+    `d^(b+1) * d^b = 0`. When `check_hull=true`,
     the report also records whether the built-in minimality diagnostics certify
     the hull stage, but a nonminimal resolution is not treated as invalid.
     """
@@ -1515,8 +1515,16 @@ module Resolutions
         res.iota0.dom == res.N || push!(issues, "coaugmentation domain must equal the source module.")
 
         for (b, gens_b) in enumerate(res.gens)
-            all(1 <= u <= nverts for u in gens_b) ||
+            if !all(1 <= u <= nverts for u in gens_b)
                 push!(issues, "generator block $b contains a vertex outside 1:$nverts.")
+            elseif b <= length(res.Emods)
+                try
+                    _downset_plan(res.Emods[b], gens_b)
+                catch err
+                    err isa Union{ArgumentError,DimensionMismatch} || rethrow()
+                    push!(issues, "term $b: " * sprint(showerror, err))
+                end
+            end
         end
 
         if isempty(issues)
@@ -1576,147 +1584,22 @@ module Resolutions
     # The helpers below solve Phi o f = g for Phi between downset sums, then package Phi as a
     # genuine PMorphism. The public API is `lift_injective_chainmap`.
 
-    # Build an index map for unknown coefficients, restricting to valid downset maps:
-    # coefficient (r,c) corresponds to Dn(dom_bases[c]) -> Dn(cod_bases[r]) and is allowed
-    # only if cod_bases[r] <= dom_bases[c].
-    function _downset_hom_varidx(Q, dom_bases::Vector{Int}, cod_bases::Vector{Int})
-        n_dom = length(dom_bases)
-        n_cod = length(cod_bases)
-        var_idx = zeros(Int, n_cod, n_dom)
-        idx = 0
-        for r in 1:n_cod
-            br = cod_bases[r]
-            for c in 1:n_dom
-                bc = dom_bases[c]
-                if leq(Q, br, bc)   # br <= bc
-                    idx += 1
-                    var_idx[r, c] = idx
-                end
-            end
-        end
-        return var_idx, idx
-    end
-
-    struct _DownsetStructureKey
-        qid::UInt
-        dom_id::UInt
-        cod_id::UInt
-    end
-
-    struct _DownsetHomStructure
-        act_dom::Vector{Vector{Int}}
-        act_cod::Vector{Vector{Int}}
-        var_idx::Matrix{Int}
-        nunk::Int
-    end
-
-    struct _DownsetSystemKey
-        fmap_id::UInt
-        dom_id::UInt
-        cod_id::UInt
-        planned::Bool
-    end
-
-    struct _DownsetSystemRowRef
-        u::Int
-        rpos::Int
-        j::Int
-    end
-
-    struct _DownsetPostcomposeSystem{S}
-        structure::_DownsetHomStructure
-        rhs_refs::Vector{_DownsetSystemRowRef}
-        solver::S
-    end
-
-    const _DOWNSET_HOM_STRUCTURE_CACHE = Dict{_DownsetStructureKey,Any}()
-    const _DOWNSET_HOM_STRUCTURE_LOCK = ReentrantLock()
-    const _DOWNSET_POSTCOMPOSE_SYSTEM_CACHE = Dict{_DownsetSystemKey,Any}()
-    const _DOWNSET_POSTCOMPOSE_SYSTEM_LOCK = ReentrantLock()
-
     # Package-image training must not retain fixture-specific identities or
     # numerical workspaces. Also used by focused cache-lifecycle validation.
     function _clear_resolution_plan_caches!()
         for (store, cache_lock) in ((_ACTIVE_INDEX_PLAN_CACHE, _ACTIVE_INDEX_PLAN_LOCK),
                                     (_BASE_VERTEX_GROUPS_CACHE, _BASE_VERTEX_GROUPS_LOCK),
-                                    (_ACTIVE_UPSET_VECTOR_CACHE, _ACTIVE_UPSET_VECTOR_LOCK),
-                                    (_DOWNSET_HOM_STRUCTURE_CACHE, _DOWNSET_HOM_STRUCTURE_LOCK),
-                                    (_DOWNSET_POSTCOMPOSE_SYSTEM_CACHE, _DOWNSET_POSTCOMPOSE_SYSTEM_LOCK))
+                                    (_ACTIVE_UPSET_VECTOR_CACHE, _ACTIVE_UPSET_VECTOR_LOCK))
             lock(() -> empty!(store), cache_lock)
         end
         return nothing
     end
 
-    @inline function _cached_downset_hom_structure(Q::AbstractPoset,
-                                                   dom_bases::Vector{Int},
-                                                   cod_bases::Vector{Int})
-        if !_RESOLUTIONS_USE_INJECTIVE_DOWNSET_SYSTEM_CACHE[]
-            act_dom = _active_downset_indices(Q, dom_bases)
-            act_cod = _active_downset_indices(Q, cod_bases)
-            var_idx, nunk = _downset_hom_varidx(Q, dom_bases, cod_bases)
-            return _DownsetHomStructure(act_dom, act_cod, var_idx, nunk)
-        end
-        key = _DownsetStructureKey(UInt(objectid(Q)), UInt(objectid(dom_bases)), UInt(objectid(cod_bases)))
-        lock(_DOWNSET_HOM_STRUCTURE_LOCK)
-        try
-            return get!(_DOWNSET_HOM_STRUCTURE_CACHE, key) do
-                act_dom = _active_downset_indices(Q, dom_bases)
-                act_cod = _active_downset_indices(Q, cod_bases)
-                var_idx, nunk = _downset_hom_varidx(Q, dom_bases, cod_bases)
-                _DownsetHomStructure(act_dom, act_cod, var_idx, nunk)
-            end
-        finally
-            unlock(_DOWNSET_HOM_STRUCTURE_LOCK)
-        end
-    end
-
-    function _build_downset_postcompose_system(f::PMorphism{K},
-                                               structure::_DownsetHomStructure, planned::Bool) where {K}
-        rows, cols, values = Int[], Int[], K[]
-        rhs_refs = _DownsetSystemRowRef[]
-        for u in 1:nvertices(f.dom.Q)
-            Fu = f.comps[u]
-            for (rpos, r) in enumerate(structure.act_cod[u]), j in axes(Fu, 2)
-                push!(rhs_refs, _DownsetSystemRowRef(u, rpos, j))
-                for (cpos, c) in enumerate(structure.act_dom[u])
-                    vidx = structure.var_idx[r, c]
-                    vidx == 0 && continue
-                    value = Fu[cpos, j]
-                    iszero(value) && continue
-                    push!(rows, length(rhs_refs))
-                    push!(cols, vidx)
-                    push!(values, value)
-                end
-            end
-        end
-        A = sparse(rows, cols, values, length(rhs_refs), structure.nunk)
-        solver = planned ? particular_solve_plan(A) : A
-        return _DownsetPostcomposeSystem(structure, rhs_refs, solver)
-    end
-
-    @inline function _cached_downset_postcompose_system(f::PMorphism{K},
-                                                        dom_bases::Vector{Int},
-                                                        cod_bases::Vector{Int}) where {K}
-        planned = _RESOLUTIONS_USE_INJECTIVE_DOWNSET_SOLVE_PLAN_CACHE[]
-        if !_RESOLUTIONS_USE_INJECTIVE_DOWNSET_SYSTEM_CACHE[]
-            return _build_downset_postcompose_system(f, _cached_downset_hom_structure(f.dom.Q, dom_bases, cod_bases), planned)
-        end
-        key = _DownsetSystemKey(UInt(objectid(f)), UInt(objectid(dom_bases)), UInt(objectid(cod_bases)), planned)
-        lock(_DOWNSET_POSTCOMPOSE_SYSTEM_LOCK)
-        try
-            return get!(_DOWNSET_POSTCOMPOSE_SYSTEM_CACHE, key) do
-                _build_downset_postcompose_system(f, _cached_downset_hom_structure(f.dom.Q, dom_bases, cod_bases), planned)
-            end
-        finally
-            unlock(_DOWNSET_POSTCOMPOSE_SYSTEM_LOCK)
-        end
-    end
-
     # Restrict coefficients to the summands active at each vertex, in the
     # order used by both projective covers and injective hulls.
     @inline function _gather_component_matrix(C::AbstractMatrix{K},
-                                              rows::Vector{Int},
-                                              cols::Vector{Int}) where {K}
+                                              rows::AbstractVector{Int},
+                                              cols::AbstractVector{Int}) where {K}
         nr = length(rows)
         nc = length(cols)
         M = Matrix{K}(undef, nr, nc)
@@ -1731,7 +1614,8 @@ module Resolutions
 
     function _summand_morphism(dom::PModule{K}, cod::PModule{K}, active_dom, active_cod,
                                 C::AbstractMatrix{K}) where {K}
-        comps = [_gather_component_matrix(C, active_cod[u], active_dom[u]) for u in 1:nvertices(dom.Q)]
+        comps = [_gather_component_matrix(C, _active_indices(active_cod, u), _active_indices(active_dom, u))
+                 for u in 1:nvertices(dom.Q)]
         return PMorphism(dom, cod, comps)
     end
 
@@ -1741,70 +1625,23 @@ module Resolutions
         return _summand_morphism(dom.Pmods[i], cod.Pmods[i], active_dom, active_cod, C)
     end
 
-    # Solve for C (coefficients) such that Phi(C) o f = g, where Phi(C) is a morphism between
-    # direct sums of principal downsets described by dom_bases/cod_bases.
-    #
-    # This is used internally by lift_injective_chainmap, which threads the downset-basis
-    # metadata explicitly (dom_bases, cod_bases, act_dom, act_cod) to avoid recomputation and
-    # to keep the solver honest.
-    """
-        _solve_downset_postcompose_coeff(f, g, dom_bases, cod_bases, act_dom, act_cod; check=true) -> Matrix{K}
-
-    Solve for a coefficient matrix `C` such that, fiberwise for every vertex `u`,
-    `C[act_cod[u], act_dom[u]] * f(u) = g(u)`.
-
-    Each scalar equation contributes a row of the sparse system. Both
-    streaming elimination and a reusable plan set free variables to zero.
-
-    If the system is inconsistent, this throws an error (as that indicates a bug or incompatible truncation).
-    """
-    function _solve_downset_postcompose_coeff(
-        f::PMorphism{K},
-        g::PMorphism{K},
-        dom_bases::Vector{Int},
-        cod_bases::Vector{Int},
-        act_dom::Vector{Vector{Int}},
-        act_cod::Vector{Vector{Int}};
-        check::Bool = true,
-    ) where {K}
-        Q = f.dom.Q
-
-        if check
-            @assert g.dom === f.dom
-            @assert f.cod.Q === Q
-            @assert g.cod.Q === Q
-            @assert length(act_dom) == nvertices(Q)
-            @assert length(act_cod) == nvertices(Q)
-            for u in 1:nvertices(Q)
-                @assert f.cod.dims[u] == length(act_dom[u])
-                @assert g.cod.dims[u] == length(act_cod[u])
-                @assert size(f.comps[u], 1) == f.cod.dims[u]
-                @assert size(g.comps[u], 1) == g.cod.dims[u]
-                @assert size(f.comps[u], 2) == f.dom.dims[u]
-                @assert size(g.comps[u], 2) == g.dom.dims[u]
-                @assert size(f.comps[u], 2) == size(g.comps[u], 2)
-            end
+    # To solve Phi * f = g, a row ending at v is determined at v.
+    # Naturality then gives the same equation below v. Solve all rows
+    # ending there together, using only the source summands active at v.
+    function _solve_downset_postcompose_coeff(f::PMorphism{K}, g::PMorphism{K},
+                                               source::_PackedActiveIndexPlan,
+                                               target::_PackedActiveIndexPlan) where {K}
+        I, J, V = Int[], Int[], K[]
+        for v in eachindex(f.dom.dims)
+            rows = @view target.base_data[target.base_ptr[v]:target.base_ptr[v+1]-1]
+            isempty(rows) && continue
+            cols = _active_indices(source, v)
+            rhs = g.comps[v][target.base_pos[rows], :]
+            X = solve_particular(copy(transpose(f.comps[v])), copy(transpose(rhs)))
+            _append_scaled_triplets!(I, J, V, transpose(X), rows, cols)
         end
-
-        system = _cached_downset_postcompose_system(f, dom_bases, cod_bases)
-        structure = system.structure
-        var_idx = structure.var_idx
-        rhs = K[g.comps[ref.u][ref.rpos, ref.j] for ref in system.rhs_refs]
-        x = solve_particular(system.solver, rhs)
-
-        # Assemble the full coefficient matrix C (zeros where no downset-hom variable exists).
-        n_dom = length(dom_bases)
-        n_cod = length(cod_bases)
-        C = zeros(K, n_cod, n_dom)
-        for r in 1:n_cod, c in 1:n_dom
-            vidx = var_idx[r, c]
-            vidx == 0 && continue
-            C[r, c] = x[vidx]
-        end
-        return C
+        return sparse(I, J, V, length(target.base_pos), length(source.base_pos))
     end
-
-
 
     # The identity on a chosen resolution lifts the identity on its module.
     # Distinct resolutions of the same module may use different coordinates.
@@ -1840,60 +1677,49 @@ module Resolutions
                                     res_cod::InjectiveResolution{K};
                                     upto::Union{Nothing, Int} = nothing,
                                     check::Bool = true) where {K}
-        if check
-            @assert g.dom === res_dom.N
-            @assert g.cod === res_cod.N
-        end
-        Q = g.dom.Q
-
-        Ldom = length(res_dom.d_mor)
-        Lcod = length(res_cod.d_mor)
-        L = (upto === nothing) ? min(Ldom, Lcod) : upto
-
-        if check
-            @assert 0 <= L
-            @assert L <= Ldom
-            @assert L <= Lcod
-        end
-
-        if _identity_lift(res_dom, res_cod, g)
-            return PMorphism{K}[id_morphism(res_dom.Emods[i]) for i in 1:L+1]
-        end
-        phis = Vector{PMorphism{K}}(undef, L + 1)
-
-        # Degree 0: solve phi0 o iota0_dom = iota0_cod o g.
-        dom_bases0 = res_dom.gens[1]
-        cod_bases0 = res_cod.gens[1]
-        structure0 = _cached_downset_hom_structure(Q, dom_bases0, cod_bases0)
-
-        rhs0_comps = [res_cod.iota0.comps[u] * g.comps[u] for u in 1:nvertices(Q)]
-        rhs0 = PMorphism(g.dom, res_cod.Emods[1], rhs0_comps)
-
-        C0 = _solve_downset_postcompose_coeff(res_dom.iota0, rhs0,
-                                            dom_bases0, cod_bases0,
-                                            structure0.act_dom, structure0.act_cod;
-                                            check = check)
-        phis[1] = _summand_morphism(res_dom.Emods[1], res_cod.Emods[1],
-                                            structure0.act_dom, structure0.act_cod, C0)
-
-        # Higher degrees: solve phi^k o d_dom^{k-1} = d_cod^{k-1} o phi^{k-1}.
-        for k in 1:L
-            dom_bases = res_dom.gens[k+1]
-            cod_bases = res_cod.gens[k+1]
-            structure = _cached_downset_hom_structure(Q, dom_bases, cod_bases)
-
-            rhs_comps = [res_cod.d_mor[k].comps[u] * phis[k].comps[u] for u in 1:nvertices(Q)]
-            rhs = PMorphism(res_dom.Emods[k], res_cod.Emods[k+1], rhs_comps)
-
-            Ck = _solve_downset_postcompose_coeff(res_dom.d_mor[k], rhs,
-                                                dom_bases, cod_bases,
-                                                structure.act_dom, structure.act_cod;
-                                                check = check)
-            phis[k+1] = _summand_morphism(res_dom.Emods[k+1], res_cod.Emods[k+1],
-                                                    structure.act_dom, structure.act_cod, Ck)
-        end
-
+        last = isnothing(upto) ? min(length(res_dom.d_mor), length(res_cod.d_mor)) : upto
+        phis = PMorphism{K}[]
+        _lift_injective_coefficients(g, res_dom, res_cod, last; check, phis)
         return phis
+    end
+
+    # A map of Ext groups needs only the last coefficient matrix. The public
+    # chain map also collects the morphisms in all the preceding degrees.
+    function _lift_injective_coefficients(g::PMorphism{K}, dom::InjectiveResolution{K},
+                                          cod::InjectiveResolution{K}, upto::Int;
+                                          check::Bool=true, phis=nothing) where {K}
+        if check
+            @assert g.dom === dom.N && g.cod === cod.N
+            @assert 0 <= upto <= min(length(dom.d_mor), length(cod.d_mor))
+        end
+        if _identity_lift(dom, cod, g)
+            if phis !== nothing
+                append!(phis, (id_morphism(dom.Emods[i]) for i in 1:upto+1))
+            end
+            return spdiagm(0 => ones(K, length(dom.gens[upto+1])))
+        end
+
+        previous = g
+        for i in 1:upto+1
+            f = i == 1 ? dom.iota0 : dom.d_mor[i-1]
+            d = i == 1 ? cod.iota0 : cod.d_mor[i-1]
+            rhs = compose(d, previous)
+            source = _downset_plan(dom.Emods[i], dom.gens[i])
+            target = dom === cod ? source : _downset_plan(cod.Emods[i], cod.gens[i])
+            C = _solve_downset_postcompose_coeff(f, rhs, source, target)
+            if check || phis !== nothing || i <= upto
+                previous = _summand_morphism(dom.Emods[i], cod.Emods[i], source, target, C)
+                if check
+                    @assert f.dom === rhs.dom && f.cod === previous.dom && rhs.cod === previous.cod
+                    for u in eachindex(f.comps)
+                        FieldLinAlg._matmul(previous.comps[u], f.comps[u]) == rhs.comps[u] ||
+                            throw(FieldLinAlg.InconsistentSystem("injective lift failed in degree $(i-1) at vertex $u"))
+                    end
+                end
+                phis === nothing || push!(phis, previous)
+            end
+            i == upto+1 && return C
+        end
     end
 
     """
@@ -1935,7 +1761,5 @@ import ...CoreModules: _register_runtime_cache!
 _register_runtime_cache!(:resolution_active_indices, _ACTIVE_INDEX_PLAN_CACHE; retention=:until_reset, cache_lock=_ACTIVE_INDEX_PLAN_LOCK)
 _register_runtime_cache!(:resolution_base_groups, _BASE_VERTEX_GROUPS_CACHE; retention=:until_reset, cache_lock=_BASE_VERTEX_GROUPS_LOCK)
 _register_runtime_cache!(:resolution_active_upsets, _ACTIVE_UPSET_VECTOR_CACHE; retention=:until_reset, cache_lock=_ACTIVE_UPSET_VECTOR_LOCK)
-_register_runtime_cache!(:resolution_downset_homs, _DOWNSET_HOM_STRUCTURE_CACHE; retention=:until_reset, cache_lock=_DOWNSET_HOM_STRUCTURE_LOCK)
-_register_runtime_cache!(:resolution_downset_systems, _DOWNSET_POSTCOMPOSE_SYSTEM_CACHE; retention=:until_reset, cache_lock=_DOWNSET_POSTCOMPOSE_SYSTEM_LOCK)
 
 end

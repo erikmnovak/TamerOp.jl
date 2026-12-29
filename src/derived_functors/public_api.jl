@@ -16,8 +16,7 @@ import .Resolutions:
     ProjectiveMinimalityReport, InjectiveMinimalityReport,
     is_minimal, assert_minimal,
     lift_injective_chainmap,
-    _coeff_matrix_upsets,
-    _solve_downset_postcompose_coeff
+    _coeff_matrix_upsets
 
 import .ExtTorSpaces:
     Hom, HomSpace,
@@ -36,9 +35,6 @@ import .Functoriality:
     connecting_hom, connecting_hom_first,
     ExtLongExactSequenceSecond, ExtLongExactSequenceFirst,
     TorLongExactSequenceFirst, TorLongExactSequenceSecond,
-    _FUNCTORIALITY_USE_HOM_WORKSPACES,
-    _PrecomposeWorkspace,
-    _PostcomposeWorkspace,
     _precompose_matrix,
     _postcompose_matrix
 

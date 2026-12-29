@@ -77,6 +77,19 @@ The individual upset presentation and downset copresentation come from
 the first step of the corresponding resolution and retain the original
 fringe presentation.
 
+### Injective Ext
+
+An injective Ext cocycle now stores one functional on the stalk `M(v)`
+for each principal injective ending at `v`, in the order of the summands.
+Repeated summands have separate blocks. If you supply a resolution,
+`check_injective_resolution` verifies that each stalk lists its active
+summands in generator order.
+
+Bases and matrices can differ from earlier versions. Recompute coordinates
+from the original maps before combining them with a new model. Use
+`comparison_isomorphisms` to move between projective and injective Ext
+coordinates.
+
 ### Derived pushforwards
 
 `derived_pushforward_left` and `derived_pushforward_right` accept a supplied

@@ -86,6 +86,18 @@ and compares each coefficient matrix with the differential at every vertex.
 When you supply a projective resolution to compute Ext or Tor through
 degree `d`, the same checks apply through degree `d+1`.
 
+### Hom spaces
+
+For modules on the same finite poset, `hom_dimension(M, N)` counts free
+variables without constructing a basis. With `H = hom(M, N)` and
+`A = TamerOp.Advanced`, `A.basis(H)[j]` constructs only the requested
+morphism. Use `collect(A.basis(H))` for a vector of all basis morphisms.
+
+`A.coordinates(H, f)` reads the free entries of a morphism in the native
+basis. `A.representative(H, x)` recovers a morphism from its coordinates.
+Precomposition and postcomposition check both endpoints and the fixed
+module before returning a matrix, even when a Hom space is zero.
+
 ### Injective Ext
 
 An injective Ext cocycle now stores one functional on the stalk `M(v)`

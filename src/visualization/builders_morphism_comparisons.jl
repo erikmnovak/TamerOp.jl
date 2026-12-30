@@ -20,7 +20,7 @@ _visual_request_keywords(::DerivedFunctors.ProjectiveResolution, kind::Symbol) =
 
 _visual_request_cost(::DerivedFunctors.HomSpace, kind::Symbol) =
     kind===:graded_dimensions ? (;work=:stored_dimensions,basis=:not_requested,timing=:not_measured) :
-    (; work=:selected_hom_basis_morphism, basis=:explicit_selection_materializes_basis,
+    (; work=:selected_hom_basis_morphism, basis=:selected_morphism_only,
        algebra=:already_computed_hom_space, timing=:not_measured)
 _visual_request_cost(::ModuleComplexes.ModuleCochainMap, kind::Symbol) =
     kind===:chain_inspector ? _chain_cost() :
@@ -72,25 +72,22 @@ end
     visual_spec(H::HomSpace; kind=:hom_basis, basis_index=nothing,
                 vertex=nothing, pair=nothing, matrix_limit=(12,12))
 
-Inspect an actual selected basis morphism in the already computed ordinary
-`Hom` space. Selecting a basis element explicitly materializes the stored Hom
-basis. The basis depends on the algebra's coordinate choices. This is neither
-a support-overlap heuristic nor a quotient of Hom by maps vanishing at a point.
-With no explicit index, the first basis element is selected when one exists;
-the zero Hom space instead displays an informative no-basis view.
+Inspect one morphism in the chosen basis of `Hom`. Only the selected
+morphism is constructed. The default is the first basis element when one
+exists. For the zero space the view reports that there is no basis element.
 """
 function _visual_spec(H::DerivedFunctors.HomSpace, kind::Symbol;
                       basis_index=nothing, vertex=nothing, pair=nothing, matrix_limit=(12, 12))
     kind===:graded_dimensions && return _derived_dimensions(H;matrix_limit)
     kind === :hom_basis || throw(ArgumentError("Unsupported Hom visualization $kind."))
-    before = DerivedFunctors.hom_summary(H).basis_cached
+    before = DerivedFunctors.hom_summary(H).cached_morphisms
     if DerivedFunctors.dim(H) == 0
         return VisualizationSpec(:hom_basis; title="The zero Hom space",
             subtitle="There is no basis element to select; the zero map is its only member.",
             panels=[_algebra_module_panel(DerivedFunctors.source_module(H), "Source module"),
                     _algebra_module_panel(DerivedFunctors.target_module(H), "Target module")],
             metadata=(; basis_index=nothing, hom_dimension=0, basis_materialized=false,
-                basis_cached_before=before, provenance=DerivedFunctors.provenance(H),
+                basis_cached_before=before > 0, provenance=DerivedFunctors.provenance(H),
                 panel_columns=2, figure_size=(1100, 500)))
     end
     basis_index = basis_index === nothing ? 1 : Int(basis_index)
@@ -102,7 +99,8 @@ function _visual_spec(H::DerivedFunctors.HomSpace, kind::Symbol;
         interaction=base.interaction,
         metadata=merge(base.metadata, (; basis_index=Int(basis_index),
             hom_dimension=DerivedFunctors.dim(H), basis_convention=:computed_hom_basis,
-            basis_cached_before=before, basis_materialized=!before,
+            basis_cached_before=before > 0,
+            basis_materialized=DerivedFunctors.hom_summary(H).cached_morphisms > before,
             provenance=DerivedFunctors.provenance(H))))
 end
 

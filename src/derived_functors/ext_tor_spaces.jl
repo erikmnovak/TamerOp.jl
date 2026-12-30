@@ -26,7 +26,7 @@ module ExtTorSpaces
               _nullspace_from_pivots
 
     using ...IndicatorTypes: UpsetPresentation, DownsetCopresentation
-    using ...Modules: PModule, PMorphism, MapLeqQueryBatch, _prepare_map_leq_batch_owned,
+    using ...Modules: PModule, PMorphism, check_morphism, MapLeqQueryBatch, _prepare_map_leq_batch_owned,
                        _append_map_leq_many_scaled_triplets!, _accum_map_leq_many_scaled_sourcevec!
     using ...FiniteFringe: AbstractPoset, FringeModule, fiber_dimension, Upset, Downset,
                            poset_equal, poset_equal_opposite, nvertices
@@ -222,24 +222,40 @@ module ExtTorSpaces
         _resolution_key4(M, N, maxdeg, Int(_canon_tag(canon) | (check ? 0x10 : 0x00)))
 
 
-    # ----------------------------
-    # Hom space with explicit basis
-    # ----------------------------
+    include("hom_generators.jl")
 
+    struct _HomBasis{K,H} <: AbstractVector{PMorphism{K}}
+        space::H
+        entries::Dict{Int,PMorphism{K}}
+    end
+
+    """
+        HomSpace{K}
+
+    The space of natural transformations between two modules. Its free
+    coordinates determine the dimension and the order of the basis.
+    Use `basis(H)[j]` for one morphism and `basis_matrix(H)` for the
+    complete matrix of vectorized vertex maps.
+    """
     mutable struct HomSpace{K} <: _CoefficientObject{K}
         dom::PModule{K}
         cod::PModule{K}
-        basis::Union{Nothing,Vector{PMorphism{K}}}
-        basis_matrix::Matrix{K}  # columns are vectorizations of basis morphisms
-        offsets::Vector{Int}     # per vertex block offsets in the vectorization
+        offsets::Vector{Int}
         algorithm::Symbol
         variables::Int
+        system::Union{Nothing,_SparseRREF{K},FieldLinAlg._SparseQQEchelon}
+        lift::Union{Nothing,Vector{SparseMatrixCSC{K,Int}},_HomGeneratorPlan{K}}
+        free::Vector{Int} # positions in the system of equations
+        rows::Vector{Int} # corresponding entries of the vertex maps
+        basis::Union{Nothing,_HomBasis{K}}
+        basis_matrix::Union{Nothing,Matrix{K}}
+        change::Union{Nothing,FieldLinAlg.ParticularSolvePlan{K}}
+        lock::ReentrantLock
     end
 
     function Base.getproperty(H::HomSpace{K}, s::Symbol) where {K}
-        if s === :basis
-            return _ensure_hom_basis!(H)
-        end
+        s === :basis && return basis(H)
+        s === :basis_matrix && return basis_matrix(H)
         return _coefficient_property(H, s, K)
     end
 
@@ -252,23 +268,6 @@ module ExtTorSpaces
             offs[i+1] = offs[i] + N.dims[i] * M.dims[i]
         end
         return offs
-    end
-
-    function _morphism_to_vector(f::PMorphism{K}, offs::Vector{Int}) where {K}
-        Q = f.dom.Q
-        v = zeros(K, offs[end], 1)
-        for i in 1:nvertices(Q)
-            di = f.cod.dims[i]
-            ei = f.dom.dims[i]
-            if di == 0 || ei == 0
-                continue
-            end
-            block = vec(f.comps[i]) # column-major
-            s = offs[i] + 1
-            t = offs[i+1]
-            v[s:t, 1] = block
-        end
-        return v
     end
 
     function _vector_to_morphism(dom::PModule{K}, cod::PModule{K}, offs::Vector{Int}, x::AbstractVector{K}) where {K}
@@ -292,49 +291,47 @@ module ExtTorSpaces
     """
         Hom(M::PModule{K}, N::PModule{K}) -> HomSpace{K}
 
-    Compute Hom_Q(M,N) together with an explicit basis of module morphisms.
+    Compute the space of module morphisms from M to N. The dimension
+    is the number of variables minus the rank of the relations. Neither
+    `dim(H)` nor `hom_summary(H)` constructs a basis matrix.
 
-    Cheap-first workflow
-    - Start with `hom_summary(H)`, `dim(H)`, or `degree_dimensions(H)` after the
-      call returns.
-    - Ask for `basis(H)` only when you actually need explicit morphisms.
+    `basis(H)[j]` recovers one basis morphism. Use `representative(H, x)`
+    for a linear combination and `coordinates(H, f)` for its inverse.
+    The entries of `H.basis_matrix` are ordered by vertex, then by column
+    and row of the vertex map. Treat the returned matrix as read-only.
 
-    Use generator-image coordinates when these substantially
-    reduce the system; other requests stream cover-edge naturality equations.
-    Rational projective sources on rooted forests admit a factored transport
-    route.
-    `hom_summary(H)` reports the selected algorithm and number of unknowns.
-
-    Every route returns the same Hom space, including full vertex-map bases.
-    Generator coordinates are reconstructed before the result is returned;
-    `basis(H)` lazily materializes the individual `PMorphism` objects.
+    `hom_summary(H)` reports whether the equations use all vertex entries
+    or only the images of generators. Projective sources on rooted forests
+    admit a separate transport calculation over the rationals.
     """
     function Hom(M::PModule{K}, N::PModule{K}) where {K}
-        Q = M.Q
-        @assert N.Q === Q
-
         offs = _hom_offsets(M, N)
-        nvars = offs[end]
-
-        # Degenerate case: all vertex dimensions are zero.
-        if nvars == 0
-            return HomSpace{K}(M, N, PMorphism{K}[], zeros(K, 0, 0), offs, :zero, 0)
-        end
+        nvars = last(offs)
         if _hom_generator_candidate(M, N, nvars)
             plan = _hom_generator_plan(M, N)
-            if 4plan.offsets[end] <= nvars
-                forest = _hom_projective_forest(M, plan)
-                B = forest ? _hom_forest_basis(M, N, offs, plan) :
-                             _hom_generator_basis(M, N, offs, plan)
-                return HomSpace{K}(M, N, nothing, B, offs,
-                                   forest ? :projective_forest : :generators, plan.offsets[end])
+            if 4 * last(plan.offsets) <= nvars
+                if _hom_projective_forest(M, plan)
+                    return _hom_space(M, N, offs, nothing; plan, lift=plan)
+                end
+                R, lifts = _hom_generator_system(M, N, plan)
+                return _hom_space(M, N, offs, R; plan, lift=lifts)
             end
         end
-        return HomSpace{K}(M, N, nothing, _hom_naturality_basis(M, N, offs),
-                           offs, :naturality, nvars)
+        R = iszero(nvars) ? nothing : _hom_naturality_system(M, N, offs)
+        return _hom_space(M, N, offs, R)
     end
 
-    function _hom_naturality_basis(M::PModule{K}, N::PModule{K}, offs) where {K}
+    function _hom_space(M::PModule{K}, N, offs, R; plan=nothing, lift=nothing, matrix=nothing) where {K}
+        n = plan === nothing ? last(offs) : last(plan.offsets)
+        free = R === nothing ? collect(1:n) : findall(iszero, R.pivot_pos)
+        rows = plan === nothing ? free : _hom_generator_rows(N, offs, plan)[free]
+        algorithm = iszero(last(offs)) ? :zero : plan === nothing ? :naturality :
+                    R === nothing ? :projective_forest : :generators
+        return HomSpace{K}(M, N, offs, algorithm, n, R, lift, free, rows,
+                           nothing, matrix, nothing, ReentrantLock())
+    end
+
+    function _hom_naturality_system(M::PModule{K}, N::PModule{K}, offs) where {K}
         Q = M.Q
         nvars = offs[end]
         dM = M.dims
@@ -410,12 +407,8 @@ module ExtTorSpaces
             fullrank && break
         end
 
-        basis_matrix = fullrank ? zeros(K, nvars, 0) : _nullspace_from_pivots(R, nvars)
-
-        return basis_matrix
+        return R
     end
-
-    include("hom_generators.jl")
 
     Hom(H::FringeModule{K}, N::PModule{K}) where {K} =
         Hom(pmodule_from_fringe(H), N)
@@ -425,22 +418,132 @@ module ExtTorSpaces
         Hom(pmodule_from_fringe(H1), pmodule_from_fringe(H2))
 
 
-    function _ensure_hom_basis!(H::HomSpace{K}) where {K}
-        basis_cache = getfield(H, :basis)
-        basis_cache !== nothing && return basis_cache
-        B = getfield(H, :basis_matrix)
-        offs = getfield(H, :offsets)
-        out = Vector{PMorphism{K}}(undef, size(B, 2))
-        @inbounds for j in 1:size(B, 2)
-            out[j] = _vector_to_morphism(getfield(H, :dom), getfield(H, :cod), offs, @view(B[:, j]))
+    dim(H::HomSpace) = length(H.free)
+    dimension(H::HomSpace) = dim(H)
+
+    """
+        basis_matrix(H::HomSpace)
+
+    Materialize all columns of the basis in vertex order, with each vertex
+    matrix stored column by column. Treat this cached matrix as read-only.
+    """
+    function basis_matrix(H::HomSpace{K}) where {K}
+        lock(H.lock) do
+            B = getfield(H, :basis_matrix)
+            B === nothing || return B
+            lift = H.lift
+            B = if iszero(dim(H))
+                zeros(K, last(H.offsets), 0)
+            elseif lift isa _HomGeneratorPlan
+                _hom_forest_basis(H.dom, H.cod, H.offsets, lift)
+            else
+                Z = _nullspace_from_pivots(H.system, H.variables)
+                lift === nothing ? Z : _hom_expand(lift, H.offsets, sparse(Z))
+            end
+            setfield!(H, :basis_matrix, B)
         end
-        setfield!(H, :basis, out)
-        return out
     end
 
-    dimension(H::HomSpace) = size(getfield(H, :basis_matrix), 2)
-    basis(H::HomSpace) = _ensure_hom_basis!(H)
-    dim(H::HomSpace) = size(getfield(H, :basis_matrix), 2)
+    # A different basis B has change of coordinates B[rows,:] in the native
+    # basis. Check that its columns are morphisms before using this restriction.
+    function Base.setproperty!(H::HomSpace{K}, name::Symbol, value) where {K}
+        name === :basis_matrix || return setfield!(H, name, value)
+        value isa AbstractMatrix{K} || throw(ArgumentError("expected a Hom basis over $K"))
+        size(value) == (last(H.offsets), dim(H)) || throw(DimensionMismatch("wrong Hom basis size"))
+        B = convert(Matrix{K}, value)
+        for column in eachcol(B)
+            check_morphism(_vector_to_morphism(H.dom, H.cod, H.offsets, column); throw=true)
+        end
+        change = FieldLinAlg.particular_solve_plan(B[H.rows,:])
+        length(change.pivots) == dim(H) || throw(ArgumentError("dependent Hom basis columns"))
+        lock(H.lock) do
+            cached = getfield(H, :basis)
+            cached === nothing || empty!(cached.entries)
+            setfield!(H, :change, change)
+            setfield!(H, :basis_matrix, B)
+        end
+    end
+
+    # One column and one linear combination both specify the free entries
+    # of a single solution. Neither requires the other columns.
+    function _hom_vector(H::HomSpace{K}, x) where {K}
+        B = lock(() -> getfield(H, :basis_matrix), H.lock)
+        B === nothing || return x isa Int ? view(B, :, x) : B * x
+        iszero(dim(H)) && return zeros(K, last(H.offsets))
+        y = zeros(K, H.variables)
+        if x isa Int
+            y[H.free[x]] = one(K)
+        else
+            y[H.free] = x
+        end
+        H.system === nothing || FieldLinAlg._complete_kernel!(y, H.system)
+        lift = H.lift
+        lift === nothing && return y
+        lift isa _HomGeneratorPlan && return _hom_forest_image(H.dom, H.cod, H.offsets, lift, y)
+        return _hom_expand(lift, H.offsets, y)
+    end
+
+    function basis(H::HomSpace{K}) where {K}
+        lock(H.lock) do
+            B = getfield(H, :basis)
+            B === nothing || return B
+            setfield!(H, :basis, _HomBasis(H, Dict{Int,PMorphism{K}}()))
+        end
+    end
+
+    Base.size(B::_HomBasis) = (dim(B.space),)
+    Base.IndexStyle(::Type{<:_HomBasis}) = IndexLinear()
+    function Base.getindex(B::_HomBasis, j::Int)
+        @boundscheck checkbounds(B, j)
+        H = B.space
+        lock(H.lock) do
+            get!(B.entries, j) do
+                _vector_to_morphism(H.dom, H.cod, H.offsets, _hom_vector(H, j))
+            end
+        end
+    end
+
+    """
+        representative(H::HomSpace, x)
+        representative(H::HomSpace, 0, x)
+
+    Return the morphism with coordinates `x` in `basis(H)`.
+    """
+    function representative(H::HomSpace{K}, x::AbstractVector{K}) where {K}
+        length(x) == dim(H) || throw(DimensionMismatch("wrong number of Hom coordinates"))
+        return _vector_to_morphism(H.dom, H.cod, H.offsets, _hom_vector(H, x))
+    end
+    representative(H::HomSpace, j::Int) = basis(H)[j]
+
+    # A free row is an entry (i,j) of the matrix at v. Zero stalks contribute
+    # no entries, so the last offset strictly below the row identifies v.
+    function _hom_entry(H::HomSpace, row)
+        v = searchsortedlast(H.offsets, row-1)
+        j, i = divrem(row-H.offsets[v]-1, H.cod.dims[v])
+        return v, i+1, j+1
+    end
+
+    _hom_coordinates(H::HomSpace, Y) =
+        H.change === nothing ? Y : FieldLinAlg.solve_particular(H.change, Y)
+
+    """
+        coordinates(H::HomSpace, f)
+        coordinates(H::HomSpace, 0, f)
+
+    Check that `f` is a morphism between the modules of `H` and return its
+    coordinates in `basis(H)`. The native basis restricts to the identity
+    on the free entries, so these entries give the coordinates directly.
+    """
+    function coordinates(H::HomSpace{K}, f::PMorphism{K}) where {K}
+        f.dom === H.dom && f.cod === H.cod || throw(ArgumentError("wrong endpoints for Hom coordinates"))
+        check_morphism(f; throw=true)
+        y = Vector{K}(undef, dim(H))
+        for (k,row) in enumerate(H.rows)
+            v, i, j = _hom_entry(H, row)
+            y[k] = f.comps[v][i,j]
+        end
+        return _hom_coordinates(H, y)
+    end
 
     """
         hom_ext_first_page(F, E) -> (dimHom, dimExt1)
@@ -1574,6 +1677,16 @@ module ExtTorSpaces
         return basis(H)
     end
 
+    function coordinates(H::HomSpace, t::Int, f::PMorphism)
+        t == 0 || throw(DomainError(t, "HomSpace is concentrated in degree 0"))
+        return coordinates(H, f)
+    end
+
+    function representative(H::HomSpace, t::Int, x::Union{Int,AbstractVector})
+        t == 0 || throw(DomainError(t, "HomSpace is concentrated in degree 0"))
+        return representative(H, x)
+    end
+
     @inline source_module(H::HomSpace) = H.dom
     @inline target_module(H::HomSpace) = H.cod
 
@@ -1633,15 +1746,15 @@ module ExtTorSpaces
     """
         hom_summary(H) -> NamedTuple
 
-    Cheap-first summary of a `HomSpace`.
-
-    This reports the field, ambient poset size, total source/target fiber
-    dimensions, and whether a basis cache is already populated.
-
-    Start with this, `dim(H)`, or `degree_dimensions(H)` before materializing
-    the full basis of morphisms.
+    Report the dimension, algorithm and number of variables. The count of
+    cached basis morphisms and the presence of the complete basis matrix
+    are independent. This call constructs neither.
     """
-    @inline function hom_summary(H::HomSpace)
+    function hom_summary(H::HomSpace)
+        count, matrix = lock(H.lock) do
+            B = getfield(H, :basis)
+            (B === nothing ? 0 : length(B.entries), getfield(H, :basis_matrix) !== nothing)
+        end
         return (
             kind=:hom_space,
             algorithm=H.algorithm,
@@ -1651,7 +1764,9 @@ module ExtTorSpaces
             nvertices=nvertices(H.dom.Q),
             dimension=dim(H),
             degree_range=degree_range(H),
-            basis_cached=getfield(H, :basis) !== nothing,
+            basis_cached=count > 0,
+            cached_morphisms=count,
+            basis_matrix_cached=matrix,
             source_total_dim=sum(H.dom.dims),
             target_total_dim=sum(H.cod.dims),
         )
@@ -1743,7 +1858,8 @@ module ExtTorSpaces
               "\n  nvertices: ", d.nvertices,
               "\n  degree_range: ", repr(d.degree_range),
               "\n  dimension: ", d.dimension,
-              "\n  basis_cached: ", d.basis_cached,
+              "\n  cached_morphisms: ", d.cached_morphisms,
+              "\n  basis_matrix_cached: ", d.basis_matrix_cached,
               "\n  source_total_dim: ", d.source_total_dim,
               "\n  target_total_dim: ", d.target_total_dim)
     end

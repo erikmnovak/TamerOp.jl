@@ -1105,8 +1105,10 @@ end
         @test MD.check_morphism(basis[1]).valid
         @test getfield(H, :hom) !== nothing
         @test getfield(H, :translated) !== nothing
-        @test getfield(H, :basis_matrix) !== nothing
+        @test getfield(H, :basis_matrix) === nothing
+        @test !DF.hom_summary(getfield(H, :hom)).basis_matrix_cached
         @test only(collect(basis)).comps == basis[1].comps
+        @test TOA.basis_matrix(H) === TOA.basis_matrix(getfield(H, :hom))
     end
 end
 

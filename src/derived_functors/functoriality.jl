@@ -13,13 +13,13 @@ module Functoriality
     using ...Options: ResolutionOptions, DerivedFunctorOptions
     using ...FieldLinAlg
 
-    using ...Modules: PModule, PMorphism, id_morphism
-    import ...FiniteFringe: nvertices, poset_equal
+    using ...Modules: PModule, PMorphism, check_morphism, id_morphism
+    import ...FiniteFringe: poset_equal
     using ...ChainComplexes
     import ...ChainComplexes: sequence_dimensions, sequence_maps, sequence_entry
     using ...AbelianCategories: ShortExactSequence
 
-    using ...FieldLinAlg: ParticularSolvePlan, particular_solve_plan, solve_particular
+    using ...FieldLinAlg: solve_particular
     import ..ExtTorSpaces: ExtSpaceProjective, ExtSpaceInjective, ExtSpace,
         TorSpace, TorSpaceSecond, Ext, Tor, ExtInjective, HomSpace,
         _comparison_P2I, _comparison_I2P, _required_resolution_length,
@@ -35,146 +35,7 @@ module Functoriality
     import ..ExtTorSpaces: _hom_on_projectives, _hom_on_injectives, _tensor_on_projectives,
         _map_on_summands, _precompose_injective, _complex_block, _ExtModel
 
-    const _FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE = Ref(true)
-    const _FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE = Ref(true)
-
-
-    mutable struct _PrecomposeWorkspace{K}
-        rhs::Matrix{K}
-    end
-
-    mutable struct _PostcomposeWorkspace{K}
-        rhs::Matrix{K}
-    end
-
-    struct _HomSolveWorkspaceEntry{K}
-        lock::ReentrantLock
-        pre::Vector{_PrecomposeWorkspace{K}}
-        post::Vector{_PostcomposeWorkspace{K}}
-    end
-
-    struct _HomSolvePlanEntry{K}
-        plan::ParticularSolvePlan{K}
-    end
-
-    const _HOM_SOLVE_WORKSPACE_CACHE = Dict{UInt,Any}()
-    const _HOM_SOLVE_WORKSPACE_LOCK = ReentrantLock()
-    const _HOM_BASIS_SOLVE_PLAN_CACHE = Dict{UInt,Any}()
-    const _HOM_BASIS_SOLVE_PLAN_LOCK = ReentrantLock()
-
-    struct _HomSolveCacheEntry{E}
-        basis::WeakRef
-        value::E
-    end
-
-    # An objectid may be reused after its matrix is collected. Retain a weak
-    # reference to the actual matrix. Its identity also fixes its element type.
-    function _hom_solve_cache_entry(build, store, cache_lock, H::HomSpace)
-        basis = H.basis_matrix
-        key = UInt(objectid(basis))
-        cached = lock(cache_lock) do
-            cached = get(store, key, nothing)
-            if cached !== nothing && cached.basis.value === basis
-                return cached.value
-            end
-            return nothing
-        end
-        cached === nothing || return cached
-        # Plans can require substantial exact elimination. Concurrent misses
-        # may build independently, but never hold the publication lock while
-        # computing or expose partially initialized data.
-        value = build()
-        return lock(cache_lock) do
-            cached = get(store, key, nothing)
-            if cached !== nothing && cached.basis.value === basis
-                return cached.value
-            end
-            store[key] = _HomSolveCacheEntry(WeakRef(basis), value)
-            return value
-        end
-    end
-
-    @inline function _rhs_buffer!(
-        ::Nothing,
-        ::Type{K},
-        nrows::Int,
-        ncols::Int,
-    ) where {K}
-        return zeros(K, nrows, ncols)
-    end
-
-    @inline function _rhs_buffer!(
-        ws::Union{_PrecomposeWorkspace{K},_PostcomposeWorkspace{K}},
-        ::Type{K},
-        nrows::Int,
-        ncols::Int,
-    ) where {K}
-        if ws === nothing
-            return zeros(K, nrows, ncols)
-        end
-        rhs = ws.rhs
-        if size(rhs, 1) != nrows || size(rhs, 2) != ncols
-            rhs = zeros(K, nrows, ncols)
-            ws.rhs = rhs
-        else
-            fill!(rhs, zero(K))
-        end
-        return rhs
-    end
-
-    @inline function _hom_solve_workspace_entry(H::HomSpace{K}) where {K}
-        if !_FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[]
-            return _HomSolveWorkspaceEntry{K}(ReentrantLock(), _PrecomposeWorkspace{K}[], _PostcomposeWorkspace{K}[])
-        end
-        return _hom_solve_cache_entry(_HOM_SOLVE_WORKSPACE_CACHE, _HOM_SOLVE_WORKSPACE_LOCK, H) do
-            _HomSolveWorkspaceEntry{K}(ReentrantLock(), _PrecomposeWorkspace{K}[], _PostcomposeWorkspace{K}[])
-        end::_HomSolveWorkspaceEntry{K}
-    end
-
-    @inline _hom_idle_workspaces(entry::_HomSolveWorkspaceEntry{K}, ::Type{_PrecomposeWorkspace{K}}) where {K} = entry.pre
-    @inline _hom_idle_workspaces(entry::_HomSolveWorkspaceEntry{K}, ::Type{_PostcomposeWorkspace{K}}) where {K} = entry.post
-
-    function _with_hom_workspace(f, H::HomSpace{K}, ::Type{W}) where {K,W}
-        _FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] || return f(nothing)
-        entry = _hom_solve_workspace_entry(H)
-        idle = _hom_idle_workspaces(entry, W)
-        owned = lock(entry.lock) do
-            isempty(idle) ? nothing : pop!(idle)
-        end
-        owned === nothing && (owned = W(zeros(K, 0, 0)))
-        # Ownership follows this invocation, not a worker ID or task-local
-        # singleton. Nested calls and yielding/migrating tasks take new leases.
-        try
-            return f(owned)
-        finally
-            lock(entry.lock) do
-                push!(idle, owned)
-            end
-        end
-    end
-
-    @inline function _hom_solve_plan_entry(H::HomSpace{K}) where {K}
-        if !_FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[]
-            return _HomSolvePlanEntry{K}(
-                particular_solve_plan(H.basis_matrix),
-            )
-        end
-        return _hom_solve_cache_entry(_HOM_BASIS_SOLVE_PLAN_CACHE, _HOM_BASIS_SOLVE_PLAN_LOCK, H) do
-            _HomSolvePlanEntry{K}(
-                particular_solve_plan(H.basis_matrix),
-            )
-        end::_HomSolvePlanEntry{K}
-    end
-
-    # Clearing detaches idle pools. Active calls retain their own pool and
-    # return leases there, so they cannot publish old scratch into a new pool.
-    function _clear_functoriality_caches!()
-        for (store, cache_lock) in ((_HOM_SOLVE_WORKSPACE_CACHE, _HOM_SOLVE_WORKSPACE_LOCK),
-                                    (_HOM_BASIS_SOLVE_PLAN_CACHE, _HOM_BASIS_SOLVE_PLAN_LOCK))
-            lock(() -> empty!(store), cache_lock)
-        end
-        return nothing
-    end
+    import ..ExtTorSpaces: _hom_vector, _hom_entry, _hom_coordinates
 
     # ----------------------------
     # Functoriality in second argument: g : N -> N2 induces Ext(M,N) -> Ext(M,N2)
@@ -352,142 +213,45 @@ module Functoriality
         return ChainComplexes.induced_map_on_cohomology(EMN.cohom[i], EMNp.cohom[i], F)
     end
 
-    # -----------------------------------------------------------------------------
-    # Internal helper: precomposition matrices on Hom spaces
-    # -----------------------------------------------------------------------------
-
-    """
-        _precompose_matrix(Hdom, Hcod, f) -> Matrix{K}
-
-    Given a morphism f: A -> B and Hom spaces
-
-    - Hcod = Hom(B, E)
-    - Hdom = Hom(A, E)
-
-    return the matrix of the linear map
-        f^* : Hom(B, E) -> Hom(A, E),   g |-> g circ f
-    in the bases stored inside the HomSpace objects.
-    """
-    function _precompose_matrix(Hdom::HomSpace{K},
-                                Hcod::HomSpace{K},
-                                f::PMorphism{K}) where {K}
-        ncols = dim(Hcod)
-        nrows = dim(Hdom)
-        if ncols == 0 || nrows == 0
-            return zeros(K, nrows, ncols)
-        end
-
-        plan_entry = if _FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[]
-            _hom_solve_plan_entry(Hdom)
-        else
-            nothing
-        end
-        return _with_hom_workspace(Hdom, _PrecomposeWorkspace{K}) do owned
-            _precompose_matrix_owned(Hdom, Hcod, f, owned, plan_entry, ncols)
-        end
+    # A PMorphism constructor checks sizes but does not impose naturality.
+    # Verify the map before taking a cache hit or projecting to free entries.
+    function _precomposition(target::HomSpace{K}, source::HomSpace{K}, f::PMorphism{K}) where {K}
+        target.cod === source.cod || throw(ArgumentError("precomposition must fix the codomain"))
+        f.dom === target.dom && f.cod === source.dom ||
+            throw(ArgumentError("precomposition requires a map from the target domain to the source domain"))
+        check_morphism(f; throw=true)
+        return (X, v, i, j) -> dot(view(X, i, :), view(f.comps[v], :, j))
     end
 
-    function _precompose_matrix_owned(Hdom::HomSpace{K}, Hcod::HomSpace{K},
-                                       f::PMorphism{K}, workspace, plan_entry, ncols::Int) where {K}
-        rhs = _rhs_buffer!(workspace, K, size(Hdom.basis_matrix, 1), ncols)
-        @inbounds for i in 1:nvertices(Hdom.dom.Q)
-            ai = Hdom.dom.dims[i]
-            bi = Hcod.dom.dims[i]
-            ei = Hdom.cod.dims[i]
-            if ai == 0 || bi == 0 || ei == 0
-                continue
-            end
+    function _postcomposition(target::HomSpace{K}, source::HomSpace{K}, g::PMorphism{K}) where {K}
+        target.dom === source.dom || throw(ArgumentError("postcomposition must fix the domain"))
+        g.dom === source.cod && g.cod === target.cod ||
+            throw(ArgumentError("postcomposition requires a map from the source codomain to the target codomain"))
+        check_morphism(g; throw=true)
+        return (X, v, i, j) -> dot(view(g.comps[v], i, :), view(X, :, j))
+    end
 
-            src_rng = (Hcod.offsets[i] + 1):Hcod.offsets[i + 1]
-            dst_rng = (Hdom.offsets[i] + 1):Hdom.offsets[i + 1]
-            src_view = reshape(@view(Hcod.basis_matrix[src_rng, :]), ei, bi * ncols)
-            dst_view = reshape(@view(rhs[dst_rng, :]), ei, ai * ncols)
-            fi = f.comps[i]
-
-            for a in 1:ai
-                for b in 1:bi
-                    coeff = fi[b, a]
-                    iszero(coeff) && continue
-                    src_col = b
-                    dst_col = a
-                    for j in 1:ncols
-                        @simd for r in 1:ei
-                            dst_view[r, dst_col] += coeff * src_view[r, src_col]
-                        end
-                        src_col += bi
-                        dst_col += ai
-                    end
-                end
+    # Each column is a composite. Only the entries at the free rows of the
+    # target are needed, even when that space uses a different basis.
+    function _hom_matrix(entry, target::HomSpace{K}, source::HomSpace{K}) where {K}
+        Y = Matrix{K}(undef, dim(target), dim(source))
+        isempty(Y) && return Y
+        entries = [_hom_entry(target, row) for row in target.rows]
+        for k in axes(Y, 2)
+            x = _hom_vector(source, k)
+            for (r, (v,i,j)) in enumerate(entries)
+                block = view(x, source.offsets[v]+1:source.offsets[v+1])
+                X = reshape(block, source.cod.dims[v], source.dom.dims[v])
+                Y[r,k] = entry(X, v, i, j)
             end
         end
-        if plan_entry !== nothing
-            return solve_particular(plan_entry.plan, rhs)
-        end
-        return FieldLinAlg.solve_fullcolumn(Hdom.basis_matrix, rhs)
+        return _hom_coordinates(target, Y)::Matrix{K}
     end
 
-    """
-        _postcompose_matrix(Hdom, Hcod, g)
-
-    Return the matrix representing postcomposition with `g` on Hom spaces.
-
-    If
-    * `Hcod == Hom(M, E)` and
-    * `Hdom == Hom(M, Eprime)` and
-    * `g : E -> Eprime`,
-    then this returns the matrix of the linear map
-
-        g_* : Hom(M, E) -> Hom(M, Eprime),   phi |-> g circ phi.
-
-    The basis used is the one stored in `Hcod` and `Hdom`.
-    """
-    function _postcompose_matrix(Hdom::HomSpace{K},
-                                 Hcod::HomSpace{K},
-                                 g::PMorphism{K}) where {K}
-        # Sanity checks: all Hom spaces must share the same domain module.
-        @assert Hdom.dom === Hcod.dom
-        @assert Hcod.cod === g.dom
-        @assert Hdom.cod === g.cod
-
-        ncols = dim(Hcod)
-        nrows = dim(Hdom)
-        if ncols == 0 || nrows == 0
-            return zeros(K, nrows, ncols)
-        end
-
-        plan_entry = if _FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[]
-            _hom_solve_plan_entry(Hdom)
-        else
-            nothing
-        end
-        return _with_hom_workspace(Hdom, _PostcomposeWorkspace{K}) do owned
-            _postcompose_matrix_owned(Hdom, Hcod, g, owned, plan_entry, ncols)
-        end
-    end
-
-    function _postcompose_matrix_owned(Hdom::HomSpace{K}, Hcod::HomSpace{K},
-                                       g::PMorphism{K}, workspace, plan_entry, ncols::Int) where {K}
-        rhs = _rhs_buffer!(workspace, K, size(Hdom.basis_matrix, 1), ncols)
-        M = Hdom.dom
-        @inbounds for i in 1:nvertices(M.Q)
-            mi = M.dims[i]
-            src_dim = Hcod.cod.dims[i]
-            dst_dim = Hdom.cod.dims[i]
-            if mi == 0 || src_dim == 0 || dst_dim == 0
-                continue
-            end
-            src_rng = (Hcod.offsets[i] + 1):Hcod.offsets[i + 1]
-            dst_rng = (Hdom.offsets[i] + 1):Hdom.offsets[i + 1]
-            src_view = reshape(@view(Hcod.basis_matrix[src_rng, :]), src_dim, mi * ncols)
-            dst_view = reshape(@view(rhs[dst_rng, :]), dst_dim, mi * ncols)
-            mul!(dst_view, g.comps[i], src_view)
-        end
-
-        if plan_entry !== nothing
-            return solve_particular(plan_entry.plan, rhs)
-        end
-        return FieldLinAlg.solve_fullcolumn(Hdom.basis_matrix, rhs)
-    end
+    _precompose_matrix(target, source, f) =
+        _hom_matrix(_precomposition(target, source, f), target, source)
+    _postcompose_matrix(target, source, g) =
+        _hom_matrix(_postcomposition(target, source, g), target, source)
 
     """
         ext_map_first(EMN, EMPN, f; t, backend=:projective)
@@ -1104,9 +868,5 @@ module Functoriality
               "\n  first_entry: ", repr(d.first_entry),
               "\n  last_entry: ", repr(d.last_entry))
     end
-
-import ...CoreModules: _register_runtime_cache!
-_register_runtime_cache!(:hom_solve_workspaces, _HOM_SOLVE_WORKSPACE_CACHE; retention=:until_reset, cache_lock=_HOM_SOLVE_WORKSPACE_LOCK)
-_register_runtime_cache!(:hom_basis_solve_plans, _HOM_BASIS_SOLVE_PLAN_CACHE; retention=:until_reset, cache_lock=_HOM_BASIS_SOLVE_PLAN_LOCK)
 
 end

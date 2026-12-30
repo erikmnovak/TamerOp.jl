@@ -539,12 +539,11 @@ struct HomBicomplexPayload{R} <: AbstractCachePayload
     value::R
 end
 
-struct ExtDoubleComplexPayload{R} <: AbstractCachePayload
+struct DoubleComplexPayload{A,B,R} <: AbstractCachePayload
+    left::A
+    right::B
     value::R
-end
-
-struct TorDoubleComplexPayload{R} <: AbstractCachePayload
-    value::R
+    complete::Bool
 end
 
 struct PosetCachePayload{P} <: AbstractCachePayload
@@ -600,8 +599,8 @@ mutable struct ResolutionCache
     tor_first::Dict{ResolutionKey3,TorFirstPayload}
     tor_second::Dict{ResolutionKey3,TorSecondPayload}
     hom_bicomplex::Dict{_StructuralCacheKey,HomBicomplexPayload}
-    ext_doublecomplex::Dict{ResolutionKey3,ExtDoubleComplexPayload}
-    tor_doublecomplex::Dict{ResolutionKey5,TorDoubleComplexPayload}
+    ext_doublecomplex::Dict{ResolutionKey3,DoubleComplexPayload}
+    tor_doublecomplex::Dict{ResolutionKey5,DoubleComplexPayload}
     projective_promotion_type::Union{Nothing,DataType}
     projective_promotion_hits::Int
     injective_promotion_type::Union{Nothing,DataType}
@@ -627,8 +626,8 @@ function ResolutionCache()
         Dict{ResolutionKey3,TorFirstPayload}(),
         Dict{ResolutionKey3,TorSecondPayload}(),
         Dict{_StructuralCacheKey,HomBicomplexPayload}(),
-        Dict{ResolutionKey3,ExtDoubleComplexPayload}(),
-        Dict{ResolutionKey5,TorDoubleComplexPayload}(),
+        Dict{ResolutionKey3,DoubleComplexPayload}(),
+        Dict{ResolutionKey5,DoubleComplexPayload}(),
         nothing,
         0,
         nothing,

@@ -3501,6 +3501,34 @@ end
     @test Set(keys(ss.page_cache)) == Set((1, 2))
 end
 
+@testset "Spectral sequence selected outputs agree with the full sequence" begin
+    # A shifted square with two independent paths and opposite composites.
+    # The extra summand at (-1,2) survives to give nonempty limit coordinates.
+    dims = [2 1; 1 1; 0 0]
+    dv = [spzeros(Kc, j == 2 ? 0 : dims[i,j+1], dims[i,j]) for i in 1:3, j in 1:2]
+    dh = [spzeros(Kc, i == 3 ? 0 : dims[i+1,j], dims[i,j]) for i in 1:3, j in 1:2]
+    dv[1,1][1,1] = dv[2,1][1,1] = dh[1,1][1,1] = one(Kc)
+    dh[1,2][1,1] = -one(Kc)
+    square = CC.DoubleComplex{Kc}(-1, 1, 2, 3, dims, dv, dh)
+    point = CC.DoubleComplex{Kc}(0, 0, 0, 0, ones(Int, 1, 1),
+                                 fill(spzeros(Kc, 0, 1), 1, 1), fill(spzeros(Kc, 0, 1), 1, 1))
+    for dc in (square, point), first in (:vertical, :horizontal)
+        ss = CC.spectral_sequence(dc; first, output=:full)
+        for page in (1, 2, 3, :inf, :infty, typemax(Int))
+            dims = CC.spectral_sequence(dc; first, page)
+            @test dims == CC.page_dims_dict(ss, page)
+            @test sum(values(dims)) == 1
+            @test CC.spectral_sequence(dc; first, page, output=:differentials) == CC.page_differentials(ss, page)
+            terms = CC.spectral_sequence(dc; first, page, output=:terms)
+            @test keys(terms) == keys(dims)
+            for (ab, t) in terms
+                @test t.dimH == dims[ab]
+                @test t.Hrep == CC.term(ss, page, ab).Hrep
+            end
+        end
+    end
+end
+
 @testset "Spectral sequence filtration images and ordered denominators" begin
     # In total degree 5, the four basis vectors have first degrees 0,1,2,5.
     # The only relation is e1 + e2. While both vectors and the relation
@@ -3550,6 +3578,59 @@ end
     end
 end
 
+@testset "Tor spectral summaries agree with direct Tor" begin
+    P = chain_poset(2)
+    Pop = FF.FinitePoset(transpose(FF.leq_matrix(P)))
+    R = MD.PModule{Kc}(Pop, [0, 1], Dict((2,1) => zeros(Kc, 0, 1)))
+    L = MD.PModule{Kc}(P, [2, 1], Dict((1,2) => zeros(Kc, 1, 2)))
+    # Tensoring the right simple's resolution with L gives K^2 -> K
+    # with zero differential. The two axes are padded unequally.
+    T = DF.Tor(R, L; opts=OPT.DerivedFunctorOptions(maxdeg=3))
+    dims = [DF.dim(T, t) for t in 0:3]
+    @test dims == [1, 2, 0, 0]
+    for first in (:vertical, :horizontal)
+        ss = DF.TorSpectralSequence(R, L; maxlenR=1, maxlenL=2, first)
+        info = DF.spectral_sequence_summary(ss)
+        @test info.provenance.degree == 0:3
+        @test info.total_degree_range == (0, 3)
+        @test info.bidegree_ranges == (a=(0, 1), b=(0, 2))
+        @test info.p_range == (first == :vertical ? (0, 1) : (0, 2))
+        @test info.total_homology_dims == dims
+        raw = DF.wrapped_spectral_sequence(ss)
+        @test raw.Htot_dims == reverse(dims)
+        @test CC.describe(raw).total_cohomology_dims !== raw.Htot_dims
+        @test occursin("total_degree_range: (0, 3)", sprint(show, MIME"text/plain"(), ss))
+        @test DF.check_tor_spectral_sequence(ss).valid
+        expected = Dict((0,0) => 1, (first == :vertical ? (1,0) : (0,1)) => 2)
+        @test DF.page_dimensions(ss; page=2) == expected
+        args = (; maxlenR=1, maxlenL=2, first, cache=CM.ResolutionCache())
+        @test DF.TorSpectralSequence(R, L; args..., page=2) == expected
+        @test DF.TorSpectralSequence(R, L; args..., output=:dims) == expected
+        @test DF.TorSpectralSequence(R, L; args..., page=:inf) == expected
+        terms = DF.TorSpectralSequence(R, L; args..., page=2, output=:terms)
+        @test Dict(k => t.dimH for (k, t) in terms) == expected
+        @test DF.TorSpectralSequence(R, L; args..., page=1, output=:differentials) ==
+              CC.page_differentials(ss, 1)
+        @test CC.term_dims(ss; page=2) == expected
+        @test CC.term(ss; page=2, p=0, q=0).dimH == 1
+        @test CC.page(ss; page=2)[0, 0] == 1
+        @test CC.page_terms(ss; page=2)[(0, 0)].dimH == 1
+        @test Set(keys(CC.page_differentials(ss, 1; nonzero_only=false))) ==
+              Set((a, b) for a in 0:1 for b in 0:2)
+        @test CC.diagonal_criterion(ss; degree=1)
+        report = CC.convergence_report(ss; verbose=true)
+        @test occursin("a in [0, 1]", report)
+        @test occursin("b in [0, 2]", report)
+        @test occursin("dim Tor_1 = 2", report)
+        @test occursin("OK", report)
+    end
+    other = CM.coeff_type(field isa CM.QQField ? CM.F3() : CM.QQField())
+    wrong = MD.PModule{other}(Pop, [0, 1], Dict((2,1) => zeros(other, 0, 1)))
+    @test_throws ArgumentError DF.TorSpectralSequence(wrong, L)
+    @test_throws ArgumentError DF.TorDoubleComplex(wrong, L)
+    @test_throws MethodError DF.TorSpectralSequence(:invalid, L)
+end
+
 @testset "Tor page wrappers use homological bidegrees" begin
     dims = [1 2; 3 4; 5 6]
     dv = [spzeros(Kc, j == 2 ? 0 : dims[i, j+1], dims[i, j]) for i in 1:3, j in 1:2]
@@ -3559,6 +3640,9 @@ end
     for r in (1, 2, :inf, :infty)
         pg, ts = CC.page(tor, r), CC.page_terms(tor, r)
         @test size(ts) == size(dims)
+        @test CC.page_dims(tor; page=r) == dims
+        @test CC.page_dict(tor; page=r) == CC.page_dims_dict(tor, r)
+        @test CC.nonzero_terms(tor; page=r) == sort!(collect(keys(CC.page_dict(tor, r))))
         @test ts[1, 2].dimH == dims[1, 2]
         for a in 0:2, b in 0:1
             ab = (a, b)
@@ -3568,6 +3652,12 @@ end
             @test size(CC.differential(tor, r, ab), 2) == n
         end
     end
+    @test CC.dr_target(tor; page=1, p=2, q=0) == (1, 0)
+    @test CC.dr_source(tor, 1, 1, 0) == (2, 0)
+    @test CC.E_r(tor; page=2)[2, 0] == tor[2, (2, 0)]
+    @test CC.E2_terms(tor)[(2, 0)] === CC.E_r_terms(tor; page=2)[(2, 0)]
+    @test CC.differential(tor; page=1, p=2, q=0) == CC.page_differentials(tor; page=1)[(2, 0)]
+    @test CC.edge_projection(tor; p=2, q=0) * CC.edge_inclusion(tor; p=2, q=0) == Matrix{Kc}(I, 2, 2)
     @test CC.dr_target(tor, 1, (2, 0)) == (1, 0)
     @test CC.dr_source(tor, 1, (1, 0)) == (2, 0)
     @test CC.dr_target(tor, 1, (0, 0)) === nothing
@@ -3621,6 +3711,9 @@ end
     ))
 
     ss = TO.ExtSpectralSequence(M, N; maxlen=2)
+    @test TO.ExtSpectralSequence(M, N; maxlen=2, page=1) == CC.page_dims_dict(ss, 1)
+    @test TO.ExtSpectralSequence(M, N; maxlen=2, output=:dims) == CC.page_dims_dict(ss, 2)
+    @test TO.ExtSpectralSequence(M, N; maxlen=2, output=:differentials) == CC.page_differentials(ss, 2)
 
     if Threads.nthreads() > 1
         ss_serial = TO.ExtSpectralSequence(M, N; maxlen=2, threads=false)
@@ -4197,18 +4290,24 @@ end
     @test all(iszero, DF.wrapped_spectral_sequence(DF.TorSpectralSequence(R4, P1; maxlen=2)).Htot_dims)
     # A cached raw truncation cannot count as a completion certificate.
     ecache = CM.ResolutionCache()
+    @test_throws ArgumentError DF.ExtSpectralSequence(P1, S4; maxlen=1, cache=ecache)
+    @test_throws ArgumentError DF.ExtSpectralSequence(P1, S4; maxlen=1, page=1, cache=ecache)
+    @test_throws ErrorException DF.ExtSpectralSequence(P1, S4; page=0, cache=ecache)
     @test isempty(ecache.ext_doublecomplex)
     DF.ExtDoubleComplex(P1, S4; maxlen=1, cache=ecache)
     @test length(ecache.ext_doublecomplex) == 1
     @test_throws ArgumentError DF.ExtSpectralSequence(P1, S4; maxlen=1, cache=ecache)
     @test length(ecache.ext_doublecomplex) == 1
+    completed = DF.ExtDoubleComplex(P1, S4; maxlen=2, cache=ecache)
     ess = DF.ExtSpectralSequence(P1, S4; maxlen=2, cache=ecache)
+    @test ess.DC === completed
     @test length(ecache.ext_doublecomplex) == 2
     @test_throws ArgumentError DF.ExtDoubleComplex(P1, S4; maxlen=-4, cache=ecache)
     @test DF.ExtSpectralSequence(P1, S4; maxlen=2, cache=ecache).DC === ess.DC
     @test DF.ExtSpectralSequence(P1, S4; maxlen=2, first=:horizontal, cache=ecache).DC === ess.DC
     defaultss = DF.ExtSpectralSequence(P1, S4; cache=ecache)
     @test defaultss.DC !== ess.DC
+    @test DF.ExtDoubleComplex(P1, S4; cache=ecache) === defaultss.DC
     @test length(ecache.ext_doublecomplex) == 3
     @test DF.ExtSpectralSequence(P1, S4; cache=ecache).DC === defaultss.DC
     @test_throws ArgumentError DF.ExtSpectralSequence(P1, S4; maxlen=-1, cache=ecache)
@@ -4218,9 +4317,14 @@ end
     @test DF.ExtSpectralSequence(P1, S4; maxlen=2, cache=ecache).DC !== ess.DC
     @test_throws ArgumentError DF.TorDoubleComplex(R4, P1; maxlen=-1)
     rcache = CM.ResolutionCache()
+    @test_throws ArgumentError DF.TorSpectralSequence(R4, P1; maxlen=1, cache=rcache)
+    @test_throws ArgumentError DF.TorSpectralSequence(R4, P1; maxlen=1, page=1, cache=rcache)
+    @test_throws ErrorException DF.TorSpectralSequence(R4, P1; page=:invalid, cache=rcache)
+    @test isempty(rcache.tor_doublecomplex)
     defaultdc = DF.TorDoubleComplex(R4, P1; cache=rcache)
     padded = DF.TorDoubleComplex(R4, P1; maxlen=3, cache=rcache)
     @test size(defaultdc.dims) == (3, 1)
+    @test DF.wrapped_spectral_sequence(DF.TorSpectralSequence(R4, P1; first=:horizontal, cache=rcache)).DC === defaultdc
     @test size(padded.dims) == (4, 4)
     @test DF.TorDoubleComplex(R4, P1; cache=rcache) === defaultdc
     @test DF.TorDoubleComplex(R4, P1; maxlen=3, cache=rcache) === padded
@@ -4364,6 +4468,8 @@ end
             initial_state = (copy(ss.page_cache), copy(ss.diff_cache), copy(ss.split_cache),
                              deepcopy(ss.filt_img), ss.Einf_spaces.value,
                              map(H -> H.quotient.choice.representatives, ss.Htot))
+            @test DF.check_ext_spectral_sequence(ss; throw=true).valid
+            @test DF.check_tor_spectral_sequence(wrapped; throw=true).valid
             for pass in 1:2
                 for object in (ss, wrapped)
                     @test !isempty(sprint(show, object))
@@ -4390,6 +4496,7 @@ end
             @test CC.describe(ss).convergence_page == r + 1
             populated_pages = copy(ss.page_cache)
             @test haskey(populated_pages, 3)
+            @test populated_pages[3].spaces === nothing
             @test Set(keys(ss.diff_cache)) == Set([1])
             @test DF.spectral_sequence_summary(wrapped).convergence_page == r + 1
             @test !isempty(sprint(show, MIME"text/plain"(), wrapped))
@@ -4399,6 +4506,17 @@ end
             @test size(dr) == (1, 1)
             @test !iszero(dr[1, 1])
             @test CC.page_dims_dict(ss, r + 1) == Dict{Tuple{Int,Int},Int}()
+            @test CC.spectral_sequence(dc; page=r) == Dict((0, r - 1) => 1, (r, 0) => 1)
+            @test CC.spectral_sequence(dc; page=r, output=:differentials)[(0, r-1)] == dr
+            @test isempty(CC.spectral_sequence(dc; page=r + 1))
+            @test CC.term(ss, 3, (0, r - 1)).dimH == (r == 3 ? 1 : 0)
+            @test ss.page_cache[3].spaces !== nothing
+            # Transposing the staircase exchanges both filtration axes.
+            transposed = CC.DoubleComplex{K}(0, r - 1, 0, r + 2, permutedims(dims),
+                                             permutedims(dh), permutedims(dv))
+            @test CC.spectral_sequence(transposed; first=:horizontal, page=r) ==
+                  Dict((r - 1, 0) => 1, (0, r) => 1)
+            @test isempty(CC.spectral_sequence(transposed; first=:horizontal, page=r + 1))
         end
     end
 end

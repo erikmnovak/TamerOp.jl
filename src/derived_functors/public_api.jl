@@ -171,11 +171,6 @@ Tor(Rop, L; opts::DerivedFunctorOptions=DerivedFunctorOptions(), res=nothing, ca
 ExtAlgebra(M; opts::DerivedFunctorOptions=DerivedFunctorOptions()) =
     ExtAlgebra(M, opts)
 
-TorSpectralSequence(Rop, L; maxlen=nothing, maxlenR=nothing, maxlenL=nothing,
-                    first::Symbol=:vertical, cache=nothing) =
-    TorSpectralSequence(Rop, L; maxlen=maxlen, maxlenR=maxlenR, maxlenL=maxlenL,
-                        first=first, cache=cache)
-
 ExtZn(FG1, FG2; enc::EncodingOptions=EncodingOptions(field=FG1.field), df::DerivedFunctorOptions=DerivedFunctorOptions(), kwargs...) =
     ExtZn(FG1, FG2, enc, df; kwargs...)
 ExtRn(F1, F2; enc::EncodingOptions=EncodingOptions(), df::DerivedFunctorOptions=DerivedFunctorOptions()) =

@@ -779,14 +779,6 @@ module ExtTorSpaces
     coordinates(E::_ExtModel, t::Int, z::AbstractVector) =
         vec(ChainComplexes.cohomology_coordinates(E.cohom[t+1], z))
 
-    @inline function _empty_sparse_matrix!(cache::Dict{Tuple{Int,Int},SparseMatrixCSC{K,Int}},
-                                           nrows::Int,
-                                           ncols::Int) where {K}
-        return get!(cache, (nrows, ncols)) do
-            spzeros(K, nrows, ncols)
-        end
-    end
-
     """
         ExtInjective(M, N, df::DerivedFunctorOptions)
 
@@ -854,7 +846,7 @@ module ExtTorSpaces
     # augmentation at v. Within each projective block the resulting rows
     # occur in injective summand order.
     function _precompose_to_projective_cochains_matrix(aug::PMorphism{K}, active::_PackedActiveIndexPlan,
-                                                       offs, gens, source) where {K}
+                                                       offs, gens, source; nrows=offs[end]) where {K}
         rows, cols, vals = Int[], Int[], K[]
         nextrow = copy(offs)
         for (j, v) in enumerate(gens)
@@ -870,7 +862,7 @@ module ExtTorSpaces
                 end
             end
         end
-        return sparse(rows, cols, vals, offs[end], source[end])
+        return sparse(rows, cols, vals, nrows, source[end])
     end
 
     """
@@ -892,78 +884,52 @@ module ExtTorSpaces
         maxdeg::Int=min(Eproj.tmax, Einj.tmax),
         check::Bool=true
     ) where {K}
-        return _comparison_projective_injective(Eproj, Einj; maxdeg=maxdeg, check=check)
+        last_degree = min(maxdeg, Eproj.tmax, Einj.tmax)
+        cmp = _new_ext_comparison_cache(K, last_degree, check)
+        _compare_ext!(cmp, Eproj, Einj, 0:last_degree)
+        return cmp.P2I, cmp.I2P
     end
 
-    # Internal engine: compute the comparison using Tot(Hom(P_*,E^*)).
-    function _build_ext_comparison_context(
-        Eproj::ExtSpaceProjective{K},
-        Einj::ExtSpaceInjective{K},
-        maxdeg::Int,
-    ) where {K}
+    # Order the summands Hom(P_a, I^(t-a)) by increasing a. Each block
+    # stores its stalk offsets relative to the start of the whole diagonal.
+    function _comparison_diagonal(P, E, t)
+        offsets = [_block_offsets_for_gens(E.Emods[t-a+1], P.gens[a+1]) for a in 0:t]
+        for i in 2:length(offsets)
+            offsets[i] .+= offsets[i-1][end]
+        end
+        return offsets
+    end
+
+    # At (a,b) the vertical map preserves a and the horizontal map raises
+    # it by one. The total differential is d_I + (-1)^b Hom(d_P, I^b).
+    function _comparison_differential(P::ProjectiveResolution{K}, E, horizontal, source, target) where {K}
+        rows, cols, vals = Int[], Int[], K[]
+        for i in eachindex(source)
+            b = length(source) - i
+            _append_summands!(rows, cols, vals, E.d_mor[b+1], P.gens[i], source[i], target[i])
+            _append_projective!(rows, cols, vals, E.Emods[b+1], horizontal[i],
+                                source[i], target[i+1]; negate=isodd(b))
+        end
+        return sparse(rows, cols, vals, target[end][end], source[end][end])
+    end
+
+    function _build_ext_comparison_context(Eproj::ExtSpaceProjective{K}, Einj::ExtSpaceInjective{K},
+                                           degrees::UnitRange{Int}) where {K}
         @assert Eproj.M === Einj.M
         @assert Eproj.N === Einj.res.N
-
-        maxdeg = min(maxdeg, Eproj.tmax, Einj.tmax)
-        resP = Eproj.res
-        resE = Einj.res
-        Q = Eproj.M.Q
-
-        # The total complex must also contain the outgoing differential at
-        # maxdeg; a square ending at maxdeg can introduce artificial classes.
-        amax = _check_resolution_length(maxdeg, length(resP.Pmods) - 1)
-        bmax = _check_resolution_length(maxdeg, length(resE.Emods) - 1)
-
-        offs_blocks = Array{Vector{Int}}(undef, amax + 1, bmax + 1)
-        dims_blocks = zeros(Int, amax + 1, bmax + 1)
-
-        for a in 0:amax
-            gens_a = resP.gens[a + 1]
-            for b in 0:bmax
-                Eb = resE.Emods[b + 1]
-                off = _block_offsets_for_gens(Eb, gens_a)
-                offs_blocks[a + 1, b + 1] = off
-                dims_blocks[a + 1, b + 1] = off[end]
-            end
-        end
-
-        dv = Array{SparseMatrixCSC{K,Int}}(undef, amax + 1, bmax + 1)
-        dh = Array{SparseMatrixCSC{K,Int}}(undef, amax + 1, bmax + 1)
-        empty_boundary_cache = Dict{Tuple{Int,Int},SparseMatrixCSC{K,Int}}()
-
-        for a in 0:amax
-            gens_a = resP.gens[a + 1]
-            # Every row of the comparison double complex uses this same
-            # map of projectives, evaluated at the different injective terms.
-            horizontal = a < amax ? _hom_blocks(resP.gens[a+2], gens_a, resP.d_mat[a+1]) : nothing
-            for b in 0:bmax
-                dom_dim = dims_blocks[a + 1, b + 1]
-                if b < bmax
-                    g = resE.d_mor[b + 1]
-                    offs_src = offs_blocks[a + 1, b + 1]
-                    offs_tgt = offs_blocks[a + 1, b + 2]
-                    dv[a + 1, b + 1] = _map_on_summands(g, gens_a, offs_src, offs_tgt)
-                else
-                    dv[a + 1, b + 1] = _empty_sparse_matrix!(empty_boundary_cache, 0, dom_dim)
-                end
-
-                if a < amax
-                    Eb = resE.Emods[b + 1]
-                    H = _projective_matrix(Eb, horizontal, offs_blocks[a + 1, b + 1], offs_blocks[a + 2, b + 1])
-                    if isodd(b)
-                        H = -H
-                    end
-                    dh[a + 1, b + 1] = H
-                else
-                    dh[a + 1, b + 1] = _empty_sparse_matrix!(empty_boundary_cache, 0, dom_dim)
-                end
-            end
-        end
-
-        DC = ChainComplexes.DoubleComplex{K}(0, amax, 0, bmax, dims_blocks, dv, dh)
-        Tot = ChainComplexes.total_complex(DC)
-        active = _packed_active_upset_plan(Q, resP.gens[1])
-        return (; maxdeg, Tot, offs_blocks, active)
+        P, E = Eproj.res, Einj.res
+        # Only the incoming and outgoing differentials can affect H^t.
+        lo = max(0, first(degrees) - 1)
+        hi = _check_resolution_length(last(degrees), length(P.Pmods) - 1)
+        _check_resolution_length(last(degrees), length(E.Emods) - 1)
+        diagonals = [_comparison_diagonal(P, E, t) for t in lo:hi]
+        horizontal = [_hom_blocks(P.gens[i+1], P.gens[i], P.d_mat[i]) for i in 1:hi]
+        dims = [d[end][end] for d in diagonals]
+        maps = [_comparison_differential(P, E, horizontal, diagonals[i], diagonals[i+1])
+                for i in 1:length(diagonals)-1]
+        Tot = ChainComplexes.CochainComplex{K}(lo, hi, dims, maps)
+        active = _packed_active_upset_plan(Eproj.M.Q, P.gens[1])
+        return (; Tot, diagonals, active)
     end
 
     # The two models must describe inverse changes of Ext coordinates.
@@ -982,12 +948,10 @@ module ExtTorSpaces
     function _comparison_degree(P::ExtSpaceProjective{K}, E::ExtSpaceInjective{K},
                                 ctx, cohomT, t, check) where {K}
         i = t + 1
-        n = ctx.Tot.dims[i]
-        proj = _map_on_summands(E.res.iota0, P.res.gens[i], P.offsets[i], ctx.offs_blocks[i, 1])
-        inj = _precompose_to_projective_cochains_matrix(P.res.aug, ctx.active, ctx.offs_blocks[1, i],
-                                                       E.res.gens[i], E.offsets[i])
-        Fproj = vcat(spzeros(K, n - size(proj, 1), size(proj, 2)), proj)
-        Finj = vcat(inj, spzeros(K, n - size(inj, 1), size(inj, 2)))
+        blocks = ctx.diagonals[ChainComplexes.degree_index(ctx.Tot, t)]
+        Fproj = _map_on_summands(E.res.iota0, P.res.gens[i], P.offsets[i], last(blocks))
+        Finj = _precompose_to_projective_cochains_matrix(P.res.aug, ctx.active, first(blocks),
+                                                        E.res.gens[i], E.offsets[i]; nrows=last(blocks)[end])
         mp = ChainComplexes.induced_map_on_cohomology(P.cohom[i], cohomT, Fproj)
         mi = ChainComplexes.induced_map_on_cohomology(E.cohom[i], cohomT, Finj)
         P2I = FieldLinAlg.solve_fullcolumn(mi, mp)
@@ -1000,39 +964,16 @@ module ExtTorSpaces
         return P2I, I2P
     end
 
-    function _comparison_projective_injective_degree(P::ExtSpaceProjective, E::ExtSpaceInjective,
-                                                     t::Int; check::Bool=true)
-        ctx = _build_ext_comparison_context(P, E, t)
-        t <= ctx.maxdeg || error("comparison degree $t exceeds maximum $(ctx.maxdeg)")
-        return _comparison_degree(P, E, ctx, ChainComplexes.cohomology_data(ctx.Tot, t), t, check)
-    end
-
-    function _comparison_projective_injective(P::ExtSpaceProjective{K}, E::ExtSpaceInjective{K};
-                                              maxdeg::Int=min(P.tmax, E.tmax), check::Bool=true) where {K}
-        ctx = _build_ext_comparison_context(P, E, maxdeg)
-        cohomT = ChainComplexes.cohomology_data(ctx.Tot; degrees=0:ctx.maxdeg)
-        P2I = Vector{Union{Nothing,Matrix{K}}}(undef, length(cohomT))
-        I2P = similar(P2I)
-        for i in eachindex(cohomT)
-            P2I[i], I2P[i] = _comparison_degree(P, E, ctx, cohomT[i], i-1, check)
+    function _compare_ext!(cmp, P, E, degrees)
+        ctx = _build_ext_comparison_context(P, E, degrees)
+        groups = ChainComplexes.cohomology_data(ctx.Tot; degrees)
+        for (t, H) in zip(degrees, groups)
+            cmp.P2I[t+1], cmp.I2P[t+1] = _comparison_degree(P, E, ctx, H, t, cmp.check)
         end
-        return P2I, I2P
+        cmp.complete = all(!isnothing, cmp.P2I)
+        return cmp
     end
 
-    """
-        ExtSpace(M, N, df::DerivedFunctorOptions; check=true)
-
-    A model-independent Ext object that contains BOTH:
-
-    - the projective-resolution model of Ext(M,N), and
-    - the injective-resolution model of Ext(M,N),
-
-    together with explicit comparison isomorphisms between them.
-
-    The field df.maxdeg sets the truncation degree (0 <= t <= df.maxdeg).
-    The field df.canon chooses which coordinate basis is treated as canonical in the unified object:
-    :projective or :injective (or :auto as alias for :projective).
-    """
     mutable struct _ExtComparisonCache{K}
         P2I::Vector{Union{Nothing,Matrix{K}}}
         I2P::Vector{Union{Nothing,Matrix{K}}}
@@ -1068,27 +1009,7 @@ module ExtTorSpaces
         return _ExtComparisonCache{K}(copy(slots), slots, check, false)
     end
 
-    @inline function _ensure_ext_comparison_degree!(E::ExtSpace{K,QT}, t::Int) where {K,QT}
-        cmp = E.comparison
-        p2i = cmp.P2I[t + 1]
-        i2p = cmp.I2P[t + 1]
-        if p2i === nothing || i2p === nothing
-            p2i_t, i2p_t = _comparison_projective_injective_degree(
-                _ensure_ext_projective!(E),
-                _ensure_ext_injective!(E),
-                t;
-                check=cmp.check,
-            )
-            cmp.P2I[t + 1] = p2i_t
-            cmp.I2P[t + 1] = i2p_t
-            p2i = p2i_t
-            i2p = i2p_t
-            cmp.complete = all(!isnothing, cmp.P2I) && all(!isnothing, cmp.I2P)
-        end
-        return (p2i::Matrix{K}, i2p::Matrix{K})
-    end
-
-    @inline function _ensure_ext_projective!(E::ExtSpace{K,QT}) where {K,QT}
+    @inline function projective_model(E::ExtSpace{K,QT}) where {K,QT}
         proj = E.Eproj
         if proj === nothing
             proj = _Ext_projective(E.M, E.N; maxdeg=E.tmax, threads=E.threads, cache=E.cache)
@@ -1097,7 +1018,7 @@ module ExtTorSpaces
         return proj::ExtSpaceProjective{K,QT}
     end
 
-    @inline function _ensure_ext_injective!(E::ExtSpace{K}) where {K}
+    @inline function injective_model(E::ExtSpace{K}) where {K}
         inj = E.Einj
         if inj === nothing
             # The native realization uses its own coordinates. The unified
@@ -1109,37 +1030,34 @@ module ExtTorSpaces
         return inj::ExtSpaceInjective{K}
     end
 
-    @inline function _ensure_ext_comparison!(E::ExtSpace{K}) where {K}
-        cmp = E.comparison
-        if !cmp.complete
-            P2I, I2P = _comparison_projective_injective(
-                _ensure_ext_projective!(E),
-                _ensure_ext_injective!(E);
-                maxdeg=E.tmax,
-                check=cmp.check,
-            )
-            cmp.P2I = P2I
-            cmp.I2P = I2P
-            cmp.complete = true
+    # Share the differentials across consecutive missing degrees. An
+    # earlier request may have populated either end or the middle.
+    function Base.collect(F::_ExtComparisonFamily)
+        E, cmp = F.E, F.E.comparison
+        t = E.tmin
+        while !cmp.complete && t <= E.tmax
+            if isnothing(cmp.P2I[t+1])
+                start = t
+                while t <= E.tmax && isnothing(cmp.P2I[t+1])
+                    t += 1
+                end
+                _compare_ext!(cmp, projective_model(E), injective_model(E), start:t-1)
+            else
+                t += 1
+            end
         end
-        return (
-            cmp.P2I::Vector{Union{Nothing,Matrix{K}}},
-            cmp.I2P::Vector{Union{Nothing,Matrix{K}}},
-        )
+        return [F[i] for i in 1:length(F)]
     end
-
-    @inline _comparison_P2I(E::ExtSpace{K,QT}, t::Int) where {K,QT} = _ensure_ext_comparison_degree!(E, t)[1]
-    @inline _comparison_I2P(E::ExtSpace{K,QT}, t::Int) where {K,QT} = _ensure_ext_comparison_degree!(E, t)[2]
 
     function Base.getindex(F::_ExtComparisonFamily{K,QT}, i::Int) where {K,QT}
         @boundscheck 1 <= i <= length(F) || throw(BoundsError(F, i))
         t = F.E.tmin + i - 1
-        return copy(F.projective_to_injective ? _comparison_P2I(F.E, t) : _comparison_I2P(F.E, t))
+        from, to = F.projective_to_injective ? (:projective, :injective) : (:injective, :projective)
+        return comparison_isomorphism(F.E, t; from, to)
     end
 
     function Base.iterate(F::_ExtComparisonFamily{K,QT}, state::Int=1) where {K,QT}
         state > length(F) && return nothing
-        _ensure_ext_comparison!(F.E)
         return (F[state], state + 1)
     end
 
@@ -1167,8 +1085,8 @@ module ExtTorSpaces
     """
         ExtSpace(M, N, df::DerivedFunctorOptions; check=true)
 
-    Return the model-independent ExtSpace containing both the projective and injective models,
-    together with explicit comparison isomorphisms.
+    Construct Ext in the canonical basis. The other model and the comparisons
+    between the two bases are computed on demand.
 
     - df.maxdeg controls the truncation degree.
     - df.canon selects the canonical coordinate basis in the unified object (:projective or :injective;
@@ -1201,19 +1119,36 @@ module ExtTorSpaces
         return cache_key === nothing ? E : _cache_ext_unified_store!(cache, cache_key, E)
     end
 
+    # Resolve an alias before testing for identical coordinates. In particular,
+    # two identical misspellings must never select the identity map.
+    function _ext_model_name(E, name)
+        name === :canonical && return E.canon
+        name in (:projective, :injective) ||
+            error("Unknown Ext model $name. Use :projective, :injective or :canonical.")
+        return name
+    end
 
-    # Accessors for the two realizations
-    projective_model(E::ExtSpace{K}) where {K} = _ensure_ext_projective!(E)
-    injective_model(E::ExtSpace{K}) where {K}  = _ensure_ext_injective!(E)
+    _ext_model(E, name) = name === :projective ? projective_model(E) : injective_model(E)
+
+    # Internal callers borrow the comparison. The identity needs neither
+    # a matrix nor a second resolution. Public access always returns a copy.
+    function _ext_change(E::ExtSpace{K}, t, from, to) where {K}
+        from === to && return I
+        cmp = E.comparison
+        if isnothing(cmp.P2I[t+1])
+            _compare_ext!(cmp, projective_model(E), injective_model(E), t:t)
+        end
+        return (from === :projective ? cmp.P2I : cmp.I2P)[t+1]::Matrix{K}
+    end
 
     """
         forward, backward = comparison_isomorphisms(E::ExtSpace)
 
     In degree `t`, `forward[t+1]` takes projective coordinates to injective
-    coordinates and `backward[t+1]` is its inverse. Indexing computes the
-    comparison only for the requested degree. Iterating over either family
-    computes all degrees. Both operations return copies of the cached
-    matrices, so editing a result leaves the coordinates of `E` intact.
+    coordinates and `backward[t+1]` is its inverse. Indexing and iteration
+    compute only the requested degrees. Calling `collect` fills any gaps in
+    the cache. All three return copies, so editing a result leaves the
+    coordinates of `E` intact.
     """
     comparison_isomorphisms(E::ExtSpace{K,QT}) where {K,QT} =
         (_ExtComparisonFamily{K,QT}(E, true), _ExtComparisonFamily{K,QT}(E, false))
@@ -1234,25 +1169,10 @@ module ExtTorSpaces
     ) where {K}
         @assert 0 <= t <= E.tmax
 
-        if from === :canonical
-            from = E.canon
-        end
-        if to === :canonical
-            to = E.canon
-        end
-
-        if from === to
-            d = dim(E, t)
-            return Matrix{K}(I, d, d)
-        end
-
-        if from === :projective && to === :injective
-            return copy(_comparison_P2I(E, t))
-        elseif from === :injective && to === :projective
-            return copy(_comparison_I2P(E, t))
-        else
-            error("comparison_isomorphism: from=$(from), to=$(to) not supported")
-        end
+        change = _ext_change(E, t, _ext_model_name(E, from), _ext_model_name(E, to))
+        change === I || return copy(change)
+        d = dim(E, t)
+        return Matrix{K}(I, d, d)
     end
 
     function dim(E::ExtSpace{K}, t::Int) where {K}
@@ -1261,7 +1181,7 @@ module ExtTorSpaces
         elseif E.Einj !== nothing
             return dim(E.Einj, t)
         end
-        return dim(_ensure_ext_projective!(E), t)
+        return dim(projective_model(E), t)
     end
 
     """
@@ -1283,29 +1203,9 @@ module ExtTorSpaces
         model::Symbol=:canonical
     ) where {K}
         @assert 0 <= t <= E.tmax
-        if model === :canonical
-            model = E.canon
-        end
-
-        if model === :projective
-            if E.canon === :projective
-                return representative(_ensure_ext_projective!(E), t, coords)
-            else
-                # coords are canonical injective; convert to projective
-                coordsP = _comparison_I2P(E, t) * coords
-                return representative(_ensure_ext_projective!(E), t, coordsP)
-            end
-        elseif model === :injective
-            if E.canon === :injective
-                return representative(_ensure_ext_injective!(E), t, coords)
-            else
-                # coords are canonical projective; convert to injective
-                coordsI = _comparison_P2I(E, t) * coords
-                return representative(_ensure_ext_injective!(E), t, coordsI)
-            end
-        else
-            error("representative(::ExtSpace): model must be :projective, :injective, or :canonical")
-        end
+        model = _ext_model_name(E, model)
+        change = _ext_change(E, t, E.canon, model)
+        return representative(_ext_model(E, model), t, change === I ? coords : change * coords)
     end
 
     """
@@ -1325,27 +1225,10 @@ module ExtTorSpaces
         model::Symbol=:canonical
     ) where {K}
         @assert 0 <= t <= E.tmax
-        if model === :canonical
-            model = E.canon
-        end
-
-        if model === :projective
-            coordsP = coordinates(_ensure_ext_projective!(E), t, cocycle)
-            if E.canon === :projective
-                return coordsP
-            else
-                return _comparison_P2I(E, t) * coordsP
-            end
-        elseif model === :injective
-            coordsI = coordinates(_ensure_ext_injective!(E), t, cocycle)
-            if E.canon === :injective
-                return coordsI
-            else
-                return _comparison_I2P(E, t) * coordsI
-            end
-        else
-            error("coordinates(::ExtSpace): model must be :projective, :injective, or :canonical")
-        end
+        model = _ext_model_name(E, model)
+        native = coordinates(_ext_model(E, model), t, cocycle)
+        change = _ext_change(E, t, model, E.canon)
+        return change === I ? native : change * native
     end
 
     """
@@ -1359,22 +1242,12 @@ module ExtTorSpaces
     """
     function basis(E::ExtSpace{K}, t::Int; model::Symbol=:canonical) where {K}
         @assert 0 <= t <= E.tmax
-        model === :canonical && (model = E.canon)
-        model in (:projective, :injective) ||
-            error("basis(::ExtSpace): model must be :projective, :injective, or :canonical")
-        # An empty basis needs neither representatives nor a comparison map.
-        d = dim(E, t)
-        d == 0 && return Vector{Vector{K}}()
-        if model === E.canon
-            native = model === :projective ? _ensure_ext_projective!(E) : _ensure_ext_injective!(E)
-            return basis(native, t)
-        end
-
-        # Native bases can have different coordinates and order. Transport the
-        # entire canonical basis together, then copy its representative columns.
-        transport = model === :projective ? _comparison_I2P(E, t) : _comparison_P2I(E, t)
-        native = model === :projective ? _ensure_ext_projective!(E) : _ensure_ext_injective!(E)
-        return _representative_columns(ChainComplexes.cohomology_representative(native.cohom[t+1], transport))
+        model = _ext_model_name(E, model)
+        dim(E, t) == 0 && return Vector{Vector{K}}()
+        native = _ext_model(E, model)
+        change = _ext_change(E, t, E.canon, model)
+        change === I && return basis(native, t)
+        return _representative_columns(ChainComplexes.cohomology_representative(native.cohom[t+1], change))
     end
 
     # ----------------------------

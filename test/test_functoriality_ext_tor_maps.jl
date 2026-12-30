@@ -1640,6 +1640,54 @@ end
     end
 end
 
+@testset "Ext maps with independent canonical bases" begin
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        P = chain_poset(2)
+        simple(m, n) = MD.PModule{K}(P, [m, n], Dict((1, 2) => zeros(K, n, m)))
+        M, Mp = simple(2, 0), simple(3, 0)
+        N, Np = simple(0, 3), simple(0, 2)
+        cache = CM.ResolutionCache()
+        space(X, Y, canon) = DF.Ext(X, Y, OPT.DerivedFunctorOptions(maxdeg=1, model=:unified, canon=canon); cache)
+        A, B = space(M, N, :projective), space(M, N, :injective)
+
+        # Ext^1(S1^m,S2^n) is Mat(n,m). In the comparison bicomplex
+        # the boundary of X has entries (X, X) in the two end blocks.
+        # Injective coordinates list the rows of -X instead of the columns of X.
+        units = Matrix{K}(I, 6, 6)
+        change = hcat((-vec(transpose(reshape(x, 3, 2))) for x in eachcol(units))...)
+        @test change != units
+        @test DF.ext_map_first(B, A, MD.id_morphism(M); t=1) == change
+        @test A.Einj === nothing
+        @test all(isnothing, A.comparison.P2I)
+        @test DF.ext_map_second(A, B, MD.id_morphism(N); t=1, backend=:auto) == change
+        @test DF.ext_map_second(B, A, MD.id_morphism(N); t=1, backend=:injective) == transpose(change)
+        @test DF.ext_map_first(A, B, MD.id_morphism(M); t=1, backend=:injective) == transpose(change)
+
+        # F -> A -> G and F -> H -> G must both send X to g*X*f.
+        F, G = space(Mp, N, :injective), space(M, Np, :injective)
+        H = space(Mp, Np, :projective)
+        f, g = K[1 0; -1 1; 0 1], K[0 1 1; 1 1 0]
+        u = MD.PMorphism(M, Mp, [f, zeros(K, 0, 0)])
+        v = MD.PMorphism(N, Np, [zeros(K, 0, 0), g])
+        for backend in (:projective, :injective)
+            fa = DF.ext_map_first(A, F, u; t=1, backend)
+            ag = DF.ext_map_second(A, G, v; t=1, backend)
+            fh = DF.ext_map_second(F, H, v; t=1, backend)
+            hg = DF.ext_map_first(G, H, u; t=1, backend)
+            @test ag * fa == hg * fh
+            for x in eachcol(Matrix{K}(I, 9, 9))
+                X = reshape(x, 3, 3)
+                y = -vec(transpose(X))
+                @test fa * y == vec(X * f)
+                @test fh * y == vec(g * X)
+                @test ag * (fa * y) == -vec(transpose(g * X * f))
+            end
+            @test DF.ext_map_first(A, F, u; t=0, backend) == zeros(K, 0, 0)
+        end
+    end
+end
+
 @testset "A75 lazy Ext maps preserve rectangular functoriality and comparisons" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)

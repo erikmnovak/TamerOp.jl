@@ -101,6 +101,16 @@ coordinates. Editing a comparison matrix returned by either
 `comparison_isomorphism` or `comparison_isomorphisms` now leaves the
 stored change of basis intact.
 
+`ext_map_first` and `ext_map_second` now accept different canonical bases
+at the source and target. The matrix takes coordinates in the source basis
+and returns coordinates in the target basis. `comparison_isomorphism`
+rejects unknown model names even when both names agree.
+
+A comparison in degree `t` now uses only total degrees `t-1`, `t` and
+`t+1`, omitting negative degrees. Iteration computes each comparison as
+needed. Use `collect` to compute the remaining degrees together and reuse
+comparisons already in the cache.
+
 ### Derived Hom
 
 Use `rhom(M, C)` and `hyperext(M, C)` to resolve the module `M` by

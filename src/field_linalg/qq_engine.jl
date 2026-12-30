@@ -1142,15 +1142,22 @@ function _nullspace_from_pivots(R::_SparseQQEchelon, nvars::Int)
     for (k, j) in enumerate(free)
         Z[j, k] = 1
     end
-    for p in sort(R.pivot_cols; rev=true)
+    return _complete_kernel!(Z, R)
+end
+
+# The free entries of each column have already been supplied. Integer echelon
+# rows require back substitution. Reduced rows have no other pivot entries.
+function _complete_kernel!(Z::AbstractVecOrMat{K}, R::Union{_SparseQQEchelon,_SparseRREF{K}}) where {K}
+    pivots = R isa _SparseQQEchelon ? sort(R.pivot_cols; rev=true) : R.pivot_cols
+    for p in pivots
         row = R.pivot_rows[R.pivot_pos[p]]
-        for k in eachindex(free)
-            v = zero(QQ)
+        for k in axes(Z, 2)
+            v = zero(K)
             @inbounds for i in 2:length(row.idx)
                 z = Z[row.idx[i], k]
                 iszero(z) || (v -= row.val[i] * z)
             end
-            iszero(v) || (Z[p, k] = v / row.val[1])
+            Z[p, k] = iszero(v) || isone(row.val[1]) ? v : v / row.val[1]
         end
     end
     return Z

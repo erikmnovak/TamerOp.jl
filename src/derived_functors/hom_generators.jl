@@ -105,14 +105,26 @@ function _hom_generator_plan(M::PModule{K}, N::PModule{K}) where {K}
     return _HomGeneratorPlan{K}(order, selected, inverses, offsets)
 end
 
-function _hom_generator_basis(M::PModule{K}, N::PModule{K}, offs,
-                              plan::_HomGeneratorPlan{K}) where {K}
+# Every new generator is a standard vector in the original stalk. Its
+# image can therefore be read directly from a column of the vertex map.
+function _hom_generator_rows(N, offs, plan)
+    rows = Int[]
+    for v in eachindex(N.dims), (e, k) in plan.selected[v]
+        e == 0 || continue
+        n = N.dims[v]
+        start = offs[v] + (k-1)*n
+        append!(rows, start+1:start+n)
+    end
+    return rows
+end
+
+function _hom_generator_system(M::PModule{K}, N::PModule{K}, plan::_HomGeneratorPlan{K}) where {K}
     nf = plan.offsets[end]
-    nf == 0 && return zeros(K, offs[end], 0)
     # Each column records the coefficients of one entry of F_v as a linear
     # function of generator images. Transposed storage makes equations CSC columns.
     lifts = Vector{SparseMatrixCSC{K,Int}}(undef, length(M.dims))
     R = K === QQ ? FieldLinAlg._SparseQQEchelon(nf) : _SparseRREF{K}(nf)
+    nf == 0 && return R, nothing
     row = SparseRow{K}()
     for v in plan.order
         dv, nv = M.dims[v], N.dims[v]
@@ -170,14 +182,42 @@ function _hom_generator_basis(M::PModule{K}, N::PModule{K}, offs,
                     push!(row.idx, equations.rowval[t]); push!(row.val, equations.nzval[t])
                 end
                 isempty(row) || FieldLinAlg._sparse_kernel_push!(R, row)
-                length(R.pivot_cols) == nf && return zeros(K, offs[end], 0)
+                length(R.pivot_cols) == nf && return R, nothing
             end
         end
     end
-    kernel = sparse(_nullspace_from_pivots(R, nf))
-    result = zeros(K, offs[end], size(kernel, 2))
-    for v in eachindex(M.dims)
-        result[offs[v]+1:offs[v+1], :] = transpose(lifts[v]) * kernel
+    return R, lifts
+end
+
+# Apply the same linear expressions to one set of generator images or to
+# every column of the kernel. The lifts are stored transposed for elimination.
+function _hom_expand(lifts, offs, X::AbstractVecOrMat{K}) where {K}
+    Y = zeros(K, offs[end], size(X,2))
+    for v in eachindex(lifts)
+        Y[offs[v]+1:offs[v+1], :] = transpose(lifts[v]) * X
+    end
+    return X isa AbstractVector ? vec(Y) : Y
+end
+
+# For one morphism on a forest, propagate the specified images, without
+# computing the transport matrices for all possible choices of images.
+function _hom_forest_image(M, N, offs, plan, x::AbstractVector{K}) where {K}
+    result = zeros(K, offs[end])
+    for v in plan.order
+        n = N.dims[v]
+        images = zeros(K, n, M.dims[v])
+        free = plan.offsets[v]
+        for (j,(e,k)) in enumerate(plan.selected[v])
+            if e == 0
+                images[:,j] = view(x, free+1:free+n)
+                free += n
+            else
+                u = M.edge_maps.preds[v][e]
+                start = offs[u] + (k-1)*N.dims[u]
+                images[:,j] = N.edge_maps.maps_from_pred[v][e] * view(result, start+1:start+N.dims[u])
+            end
+        end
+        result[offs[v]+1:offs[v+1]] = vec(images * plan.inverses[v])
     end
     return result
 end

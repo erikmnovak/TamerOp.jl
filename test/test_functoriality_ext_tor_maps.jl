@@ -113,6 +113,76 @@ end
 end
 
 
+@testset "Hom validates both endpoints before zero maps and cache hits" begin
+    K = CM.coeff_type(CM.F3())
+    P = chain_poset(2)
+    module_on_arrow(x,y,c) = MD.PModule{K}(P, [x,y], Dict((1,2) => fill(K(c),y,x)))
+    S, Z = module_on_arrow(0,1,0), module_on_arrow(1,0,0)
+    A, B = module_on_arrow(1,1,0), module_on_arrow(1,1,1)
+    U, V, W = DF.Hom(S,A), DF.Hom(S,B), DF.Hom(S,Z)
+    id = MD.id_morphism(S)
+    bad = MD.PMorphism(B, B, [K[1;;], K[0;;]])
+    for cache in (nothing, DF.HomSystemCache(K))
+        pre, post = DF.precompose_matrix_cached, DF.postcompose_matrix_cached
+        @test pre(U,U,id; cache) == K[1;;]
+        @test_throws ArgumentError pre(V,U,id; cache)
+        @test_throws ArgumentError pre(W,U,id; cache)
+        @test_throws ArgumentError pre(U,U,MD.id_morphism(B); cache)
+        @test_throws ArgumentError post(V,U,MD.id_morphism(B); cache)
+        @test_throws ArgumentError post(DF.Hom(A,A),U,MD.id_morphism(A); cache)
+        @test_throws ArgumentError post(DF.Hom(Z,S),DF.Hom(S,S),id; cache)
+        @test_throws ErrorException post(V,V,bad; cache)
+        @test size(post(W,U,MD.PMorphism(A,Z,[K[1;;],zeros(K,0,1)]); cache)) == (0,1)
+        @test size(pre(DF.Hom(A,S),DF.Hom(Z,S),MD.PMorphism(A,Z,[K[1;;],zeros(K,0,1)]); cache)) == (1,0)
+        @test getfield(W, :basis_matrix) === nothing
+    end
+    @test_throws ArgumentError DF._precompose_matrix(V,U,id)
+    @test_throws ArgumentError DF._postcompose_matrix(W,U,MD.id_morphism(A))
+end
+
+@testset "Hom composition agrees with degree zero Ext in each basis" begin
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        P = chain_poset(2)
+        arrow(X) = MD.PModule{K}(P, [size(X,2),size(X,1)], Dict((1,2)=>X))
+        A, B = arrow(K[1;;]), arrow(K[1 1])
+        E, F = arrow(K[0 1]), arrow(K[1 0 0; 0 0 1])
+        f = MD.PMorphism(A,B,[reshape(K[0,1],2,1), K[1;;]])
+        g = MD.PMorphism(E,F,[K[0 1; 1 0; 0 1], reshape(K[1,1],2,1)])
+        U, V, W, Z = DF.Hom(B,E), DF.Hom(A,E), DF.Hom(B,F), DF.Hom(A,F)
+        pre, post = DF._precompose_matrix(V,U,f), DF._postcompose_matrix(W,U,g)
+        @test DF._postcompose_matrix(Z,V,g) * pre == DF._precompose_matrix(Z,W,f) * post
+        for (j,h) in enumerate(DF.basis(U))
+            @test DF.representative(V, pre[:,j]).comps == compose_morphism(h,f).comps
+            @test DF.representative(W, post[:,j]).comps == compose_morphism(g,h).comps
+        end
+        @test all(H -> getfield(H, :basis_matrix) === nothing, (U,V,W,Z))
+        # Restrict h composed with the augmentation to the generator of each
+        # projective summand. This identifies the two bases independently.
+        function compare(H)
+            T = DF.Ext(H.dom,H.cod,OPT.DerivedFunctorOptions(maxdeg=0, model=:projective))
+            gens = T.res.gens[1]
+            C = zeros(K,DF.dim(T,0),DF.dim(H))
+            for (j,h) in enumerate(DF.basis(H))
+                a = compose_morphism(h,T.res.aug)
+                z = K[]
+                for (k,v) in enumerate(gens)
+                    i = count(u -> FF.leq(P,u,v), gens[1:k])
+                    append!(z, a.comps[v][:,i])
+                end
+                C[:,j] = DF.coordinates(T,0,z)
+            end
+            @test FL.rank(C) == DF.dim(T,0) == DF.dim(H)
+            return T,C
+        end
+        TU,CU = compare(U)
+        TV,CV = compare(V)
+        TW,CW = compare(W)
+        @test CV * pre == DF.ext_map_first(TV,TU,f; t=0) * CU
+        @test CW * post == DF.ext_map_second(TU,TW,g; t=0) * CU
+    end
+end
+
 # A matrix wrapper supplies real yield/nesting/error points inside composition,
 # without adding a production-only test hook to the algebra kernels.
 struct _A10CallbackMatrix{K,F} <: AbstractMatrix{K}
@@ -134,205 +204,166 @@ function _a10_spawn(f, job::Int)
     return Base.Threads.@spawn :default f()
 end
 
-@testset "A10 Hom leases isolate concurrent, nested and failing calls" begin
-    functor = DF.Functoriality
-    old_plan = functor._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[]
-    old_scratch = functor._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[]
-    try
-        with_fields(FIELDS_FULL) do field
-            K = CM.coeff_type(field)
-            P = chain_poset(1)
-            M = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}())
-            cache = DF.HomSystemCache(K)
-            # Tensor/complex consumers attach their memo stores to this owner
-            # through weak keys; distinct empty caches must retain identities.
-            weak_owners = WeakKeyDict{Any,Int}(cache => 1)
-            other_cache = DF.HomSystemCache(K)
-            weak_owners[other_cache] = 2
-            @test weak_owners[cache] == 1
-            @test weak_owners[other_cache] == 2
-            @test length(weak_owners) == 2
-            H = DF.hom_with_cache(M, M; cache=cache)
-            @test DF.dim(H) == 4
-            I2 = CM.eye(field, 2)
-            values = [K[1 CM.coerce(field, j); CM.coerce(field, j + 1) 1] for j in 1:12]
-            # Column vectorization gives vec(X*A)=(A^T tensor I)vec(X)
-            # and vec(A*X)=(I tensor A)vec(X), independently of Hom basis choice.
-            for (use_plan, use_scratch) in ((true, true), (false, true), (false, false))
-                functor._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[] = use_plan
-                functor._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] = use_scratch
-                functor._clear_functoriality_caches!()
-                DF.clear_hom_system_cache!(cache)
-                tasks = [_a10_spawn(j) do
-                    A = values[j]
-                    f = _a10_callback_morphism(M, [A], yield)
-                    pre = DF.precompose_matrix_cached(H, H, f; cache=cache)
-                    post = DF.postcompose_matrix_cached(H, H, f; cache=cache)
-                    # Repeated hits must preserve the same cached result.
-                    @assert DF.precompose_matrix_cached(H, H, f; cache=cache) === pre
-                    @assert DF.postcompose_matrix_cached(H, H, f; cache=cache) === post
-                    (pre, post)
-                end for j in eachindex(values)]
-                results = fetch.(tasks)
-                for (j, (pre, post)) in enumerate(results)
-                    @test H.basis_matrix * pre == kron(transpose(values[j]), I2) * H.basis_matrix
-                    @test H.basis_matrix * post == kron(I2, values[j]) * H.basis_matrix
-                end
-            end
-
-            functor._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[] = true
-            functor._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] = true
-            functor._clear_functoriality_caches!()
-            outer = values[1]
-            inner = MD.PMorphism(M, M, [values[2]])
-            for induce in (functor._precompose_matrix, functor._postcompose_matrix)
-                expected = induce(H, H, MD.PMorphism(M, M, [outer]))
-                entered = Ref(false)
-                nested_value = Ref{Matrix{K}}()
-                function nested()
-                    if !entered[]
-                        entered[] = true
-                        nested_value[] = induce(H, H, inner)
-                    end
-                    yield()
-                end
-                nested_map = _a10_callback_morphism(M, [outer], nested)
-                @test induce(H, H, nested_map) == expected
-                @test nested_value[] == induce(H, H, inner)
-                # The failing invocation has already leased and initialized its
-                # RHS. Both exceptional and normal exits must return that lease.
-                failure = _a10_callback_morphism(M, [outer], () -> error("A10 injected coefficient failure"))
-                pool = functor._hom_solve_workspace_entry(H)
-                before = (length(pool.pre), length(pool.post))
-                @test_throws ErrorException induce(H, H, failure)
-                @test (length(pool.pre), length(pool.post)) == before
-                @test induce(H, H, inner) == induce(H, H, inner)
-                @test expected == induce(H, H, MD.PMorphism(M, M, [outer]))
-            end
-
-            # A live lease remains private across clear; returning it does not
-            # attach it to the fresh pool. Nested acquisition cannot alias it.
-            for W in (functor._PrecomposeWorkspace{K}, functor._PostcomposeWorkspace{K})
-                functor._with_hom_workspace(H, W) do held
-                    held.rhs = fill(one(K), 3, 3)
-                    functor._clear_functoriality_caches!()
-                    functor._with_hom_workspace(H, W) do nested
-                        @test nested !== held
-                        nested.rhs = zeros(K, 3, 3)
-                        yield()
-                        @test held.rhs == fill(one(K), 3, 3)
-                    end
-                    pool = functor._hom_solve_workspace_entry(H)
-                    @test all(ws -> ws !== held, functor._hom_idle_workspaces(pool, W))
-                end
-            end
-            @test fieldnames(typeof(functor._hom_solve_plan_entry(H))) == (:plan,)
-            DF.clear_hom_system_cache!(cache)
-            @test isempty(cache.hom) && isempty(cache.precompose) && isempty(cache.postcompose)
-            rebuilt = DF.hom_with_cache(M, M; cache=cache)
-            @test rebuilt !== H
-            @test DF.hom_with_cache(M, M; cache=cache) === rebuilt
+@testset "A10 Hom maps isolate concurrent, nested and failing calls" begin
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        P = chain_poset(1)
+        M = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}())
+        cache = DF.HomSystemCache(K)
+        # Tensor/complex consumers attach their memo stores to this owner
+        # through weak keys; distinct empty caches must retain identities.
+        weak_owners = WeakKeyDict{Any,Int}(cache => 1)
+        other_cache = DF.HomSystemCache(K)
+        weak_owners[other_cache] = 2
+        @test weak_owners[cache] == 1
+        @test weak_owners[other_cache] == 2
+        @test length(weak_owners) == 2
+        H = DF.hom_with_cache(M, M; cache=cache)
+        @test DF.dim(H) == 4
+        I2 = CM.eye(field, 2)
+        values = [K[1 CM.coerce(field, j); CM.coerce(field, j + 1) 1] for j in 1:12]
+        # Column vectorization gives vec(X*A)=(A^T tensor I)vec(X)
+        # and vec(A*X)=(I tensor A)vec(X), independently of Hom basis choice.
+        DF.clear_hom_system_cache!(cache)
+        tasks = [_a10_spawn(j) do
+            A = values[j]
+            f = _a10_callback_morphism(M, [A], yield)
+            pre = DF.precompose_matrix_cached(H, H, f; cache=cache)
+            post = DF.postcompose_matrix_cached(H, H, f; cache=cache)
+            # Repeated hits must preserve the same cached result.
+            @assert DF.precompose_matrix_cached(H, H, f; cache=cache) === pre
+            @assert DF.postcompose_matrix_cached(H, H, f; cache=cache) === post
+            (pre, post)
+        end for j in eachindex(values)]
+        results = fetch.(tasks)
+        for (j, (pre, post)) in enumerate(results)
+            @test H.basis_matrix * pre == kron(transpose(values[j]), I2) * H.basis_matrix
+            @test H.basis_matrix * post == kron(I2, values[j]) * H.basis_matrix
         end
-    finally
-        functor._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[] = old_plan
-        functor._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] = old_scratch
-        functor._clear_functoriality_caches!()
+
+        @test getfield(H, :basis) === nothing
+        # Concurrent requests for the same column and matrix share the result.
+        H2 = DF.Hom(M,M)
+        columns = fetch.([_a10_spawn(() -> DF.basis(H2)[2], j) for j in 1:8])
+        @test all(x -> x === first(columns), columns)
+        @test getfield(H2, :basis_matrix) === nothing
+        matrices = fetch.([_a10_spawn(() -> H2.basis_matrix, j) for j in 1:8])
+        @test all(x -> x === first(matrices), matrices)
+        outer = values[1]
+        inner = MD.PMorphism(M, M, [values[2]])
+        for induce in (DF._precompose_matrix, DF._postcompose_matrix)
+            expected = induce(H, H, MD.PMorphism(M, M, [outer]))
+            entered = Ref(false)
+            nested_value = Ref{Matrix{K}}()
+            function nested()
+                if !entered[]
+                    entered[] = true
+                    nested_value[] = induce(H, H, inner)
+                end
+                yield()
+            end
+            nested_map = _a10_callback_morphism(M, [outer], nested)
+            @test induce(H, H, nested_map) == expected
+            @test nested_value[] == induce(H, H, inner)
+            failure = _a10_callback_morphism(M, [outer], () -> error("A10 injected coefficient failure"))
+            @test_throws ErrorException induce(H, H, failure)
+            @test expected == induce(H, H, MD.PMorphism(M, M, [outer]))
+        end
+        DF.clear_hom_system_cache!(cache)
+        @test isempty(cache.hom) && isempty(cache.precompose) && isempty(cache.postcompose)
+        rebuilt = DF.hom_with_cache(M, M; cache=cache)
+        @test rebuilt !== H
+        @test DF.hom_with_cache(M, M; cache=cache) === rebuilt
     end
 end
 
 @testset "A10 derived caches reject recycled identity and pattern keys" begin
-    F = DF.Functoriality
-    try
-        with_fields(FIELDS_FULL) do field
-            F._clear_functoriality_caches!()
-            K = CM.coeff_type(field)
-            P = chain_poset(1)
-            M = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}())
-            cache = DF.HomSystemCache(K)
-            H = DF.hom_with_cache(M, M; cache=cache)
-            identity = CM.eye(field, 2)
-            swap = K[0 1; 1 0]
-            f = MD.PMorphism(M, M, [identity])
-            g = MD.PMorphism(M, M, [swap])
-            # Simulate an object-ID collision by putting the old live entry
-            # under the new key. No garbage-collector timing is involved.
-            for (store, action, expected) in
-                ((cache.precompose, DF.precompose_matrix_cached, kron(transpose(swap), identity)),
-                 (cache.postcompose, DF.postcompose_matrix_cached, kron(identity, swap)))
-                action(H, H, f; cache=cache)
-                store[DF._cache_key3(H, H, g)] = store[DF._cache_key3(H, H, f)]
-                actual = action(H, H, g; cache=cache)
-                @test H.basis_matrix * actual == expected * H.basis_matrix
-                @test action(H, H, g; cache=cache) === actual
-                @test store[DF._cache_key3(H, H, g)].value === actual
-            end
-            # Replacing a basis leaves the HomSpace object's identity intact,
-            # but changes the coordinate matrix that the cache must return.
-            H.basis_matrix = H.basis_matrix[:, [2,1,3,4]]
-            actual = DF.precompose_matrix_cached(H, H, g; cache=cache)
-            @test H.basis_matrix * actual == kron(transpose(swap), identity) * H.basis_matrix
-
-            bases, offsets = [1,1], [0,2,4]
-            ca, cb = sparse(identity), sparse(swap)
-            tensor(coeff; gens=bases) = DF.ExtTorSpaces._tensor_on_projectives(
-                M, gens, gens, offsets, offsets, coeff; cache=cache)
-            @test tensor(ca) == kron(identity, identity)
-            tensor_key_a = map(objectid, (M, bases, bases, offsets, offsets, ca))
-            # A collision must not return a map from another owner.
-            for gens in (bases, copy(bases))
-                tensor_key_b = map(objectid, (M, gens, gens, offsets, offsets, cb))
-                store = cache.tensor
-                store[tensor_key_b] = store[tensor_key_a]
-                result = tensor(cb; gens=gens)
-                @test result == kron(swap, identity)
-                @test tensor(cb; gens=gens) === result
-            end
-            # A stored zero must never request a structure map.
-            explicit_zero = copy(ca)
-            explicit_zero.nzval[1] = zero(K)
-            @test tensor(explicit_zero) == kron(Matrix(explicit_zero), identity)
-            # Distinct coefficient matrices can have the same sparsity
-            # pattern but different scales.
-            @test tensor(-cb) == kron(-swap, identity)
-            # Immutable module wrappers may be reboxed at every function call.
-            # Force collection while their mutable storage remains live: a hit
-            # must keep returning the already-published matrix, not rebuild it.
-            pre_gc = DF.precompose_matrix_cached(H, H, g; cache=cache)
-            post_gc = DF.postcompose_matrix_cached(H, H, g; cache=cache)
-            tensor_gc = tensor(cb)
-            GC.@preserve M H g cb bases offsets begin
-                GC.gc(true)
-                @test DF.precompose_matrix_cached(H, H, g; cache=cache) === pre_gc
-                @test DF.postcompose_matrix_cached(H, H, g; cache=cache) === post_gc
-                @test tensor(cb) === tensor_gc
-            end
-            module_entry = DF._identity_cache_entry((M,), nothing, nothing)
-            other_poset = chain_poset(1)
-            changed_fields = map(fieldnames(typeof(M))) do name
-                name === :Q ? other_poset : getfield(M, name)
-            end
-            changed_poset_module = typeof(M)(changed_fields...)
-            @test changed_poset_module.map_compose === M.map_compose
-            @test !DF._identity_cache_matches(module_entry, (changed_poset_module,))
-            # Matrix views are also immutable and share a parent; their exact
-            # view identity, not just the parent's identity, distinguishes maps.
-            parent = K[1 0 0 1; 0 1 1 0]
-            left_view = @view parent[:,1:2]
-            right_view = @view parent[:,3:4]
-            left_tensor, right_tensor = tensor(left_view), tensor(right_view)
-            @test left_tensor == kron(identity, identity)
-            @test right_tensor == kron(swap, identity)
-            GC.@preserve M parent left_view right_view begin
-                GC.gc(true)
-                @test tensor(left_view) === left_tensor
-                @test tensor(right_view) === right_tensor
-            end
-            DF.clear_hom_system_cache!(cache)
-            @test isempty(cache.precompose) && isempty(cache.postcompose)
-            @test isempty(cache.tensor)
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        P = chain_poset(1)
+        M = MD.PModule{K}(P, [2], Dict{Tuple{Int,Int},Matrix{K}}())
+        cache = DF.HomSystemCache(K)
+        H = DF.hom_with_cache(M, M; cache=cache)
+        identity = CM.eye(field, 2)
+        swap = K[0 1; 1 0]
+        f = MD.PMorphism(M, M, [identity])
+        g = MD.PMorphism(M, M, [swap])
+        # Simulate an object-ID collision by putting the old live entry
+        # under the new key. No garbage-collector timing is involved.
+        for (store, action, expected) in
+            ((cache.precompose, DF.precompose_matrix_cached, kron(transpose(swap), identity)),
+             (cache.postcompose, DF.postcompose_matrix_cached, kron(identity, swap)))
+            action(H, H, f; cache=cache)
+            store[DF._cache_key3(H, H, g)] = store[DF._cache_key3(H, H, f)]
+            actual = action(H, H, g; cache=cache)
+            @test H.basis_matrix * actual == expected * H.basis_matrix
+            @test action(H, H, g; cache=cache) === actual
+            @test store[DF._cache_key3(H, H, g)].value === actual
         end
-    finally
-        F._clear_functoriality_caches!()
+        # Replacing a basis leaves the HomSpace object's identity intact,
+        # but changes the coordinate matrix that the cache must return.
+        H.basis_matrix = H.basis_matrix[:, [2,1,3,4]]
+        actual = DF.precompose_matrix_cached(H, H, g; cache=cache)
+        @test H.basis_matrix * actual == kron(transpose(swap), identity) * H.basis_matrix
+
+        bases, offsets = [1,1], [0,2,4]
+        ca, cb = sparse(identity), sparse(swap)
+        tensor(coeff; gens=bases) = DF.ExtTorSpaces._tensor_on_projectives(
+            M, gens, gens, offsets, offsets, coeff; cache=cache)
+        @test tensor(ca) == kron(identity, identity)
+        tensor_key_a = map(objectid, (M, bases, bases, offsets, offsets, ca))
+        # A collision must not return a map from another owner.
+        for gens in (bases, copy(bases))
+            tensor_key_b = map(objectid, (M, gens, gens, offsets, offsets, cb))
+            store = cache.tensor
+            store[tensor_key_b] = store[tensor_key_a]
+            result = tensor(cb; gens=gens)
+            @test result == kron(swap, identity)
+            @test tensor(cb; gens=gens) === result
+        end
+        # A stored zero must never request a structure map.
+        explicit_zero = copy(ca)
+        explicit_zero.nzval[1] = zero(K)
+        @test tensor(explicit_zero) == kron(Matrix(explicit_zero), identity)
+        # Distinct coefficient matrices can have the same sparsity
+        # pattern but different scales.
+        @test tensor(-cb) == kron(-swap, identity)
+        # Immutable module wrappers may be reboxed at every function call.
+        # Force collection while their mutable storage remains live: a hit
+        # must keep returning the already-published matrix, not rebuild it.
+        pre_gc = DF.precompose_matrix_cached(H, H, g; cache=cache)
+        post_gc = DF.postcompose_matrix_cached(H, H, g; cache=cache)
+        tensor_gc = tensor(cb)
+        GC.@preserve M H g cb bases offsets begin
+            GC.gc(true)
+            @test DF.precompose_matrix_cached(H, H, g; cache=cache) === pre_gc
+            @test DF.postcompose_matrix_cached(H, H, g; cache=cache) === post_gc
+            @test tensor(cb) === tensor_gc
+        end
+        module_entry = DF._identity_cache_entry((M,), nothing, nothing)
+        other_poset = chain_poset(1)
+        changed_fields = map(fieldnames(typeof(M))) do name
+            name === :Q ? other_poset : getfield(M, name)
+        end
+        changed_poset_module = typeof(M)(changed_fields...)
+        @test changed_poset_module.map_compose === M.map_compose
+        @test !DF._identity_cache_matches(module_entry, (changed_poset_module,))
+        # Matrix views are also immutable and share a parent; their exact
+        # view identity, not just the parent's identity, distinguishes maps.
+        parent = K[1 0 0 1; 0 1 1 0]
+        left_view = @view parent[:,1:2]
+        right_view = @view parent[:,3:4]
+        left_tensor, right_tensor = tensor(left_view), tensor(right_view)
+        @test left_tensor == kron(identity, identity)
+        @test right_tensor == kron(swap, identity)
+        GC.@preserve M parent left_view right_view begin
+            GC.gc(true)
+            @test tensor(left_view) === left_tensor
+            @test tensor(right_view) === right_tensor
+        end
+        DF.clear_hom_system_cache!(cache)
+        @test isempty(cache.precompose) && isempty(cache.postcompose)
+        @test isempty(cache.tensor)
     end
 end
 

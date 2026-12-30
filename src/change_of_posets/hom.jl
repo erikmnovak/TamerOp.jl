@@ -1,5 +1,7 @@
 # Hom on the common product, with lazy translation of the basis.
 
+import ..DerivedFunctors: basis_matrix
+
 """
     CommonRefinementHomSpace{K}
 
@@ -180,7 +182,14 @@ function _ensure_common_refinement_basis_matrix!(H::CommonRefinementHomSpace{K})
     offs = getfield(H, :offsets)
     R = getfield(H, :rref)
     nvars = offs[end]
-    B = iszero(nvars) ? zeros(K, 0, 0) : _nullspace_from_pivots(R, nvars)
+    hs = getfield(H, :hom)
+    B = if hs !== nothing
+        basis_matrix(hs)
+    elseif iszero(nvars)
+        zeros(K, 0, 0)
+    else
+        _nullspace_from_pivots(R, nvars)
+    end
     setfield!(H, :basis_matrix, B)
     return B
 end
@@ -191,13 +200,11 @@ function _materialize_common_refinement_hom!(H::CommonRefinementHomSpace{K}) whe
     data = _ensure_common_refinement_translation!(H)
     T1 = data.dom
     T2 = data.cod
-    # The materialized basis path densifies the refinement modules so the vectorization
-    # order must match the dense product order used by `Hom(...)`.
-    B = _ensure_common_refinement_basis_matrix!(H)
+    # The translated modules use the same dense product ordering as the
+    # equations. One column needs only those equations, even on a refinement.
+    B = getfield(H, :basis_matrix)
     offs = getfield(H, :offsets)
-    nvars = offs[end]
-    hs = HomSpace{K}(T1, T2, nothing, B, offs,
-                     nvars == 0 ? :zero : :naturality, nvars)
+    hs = DerivedFunctors.ExtTorSpaces._hom_space(T1, T2, offs, getfield(H, :rref); matrix=B)
     setfield!(H, :hom, hs)
     return hs
 end
@@ -385,7 +392,7 @@ end
 
 function Base.collect(B::CommonRefinementHomBasis{K}) where {K}
     hs = _materialize_common_refinement_hom!(getfield(B, :parent))
-    return copy(DerivedFunctors.basis(hs))
+    return collect(DerivedFunctors.basis(hs))
 end
 
 # The basis is materialized on the dense product, where j varies first.

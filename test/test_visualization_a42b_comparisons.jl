@@ -20,6 +20,10 @@ using SparseArrays
     @test DF.hom_summary(H).basis_cached
     @test MD.component(DF.basis(H)[2], 1) == reshape(K[0, 1], 1, 2)
     @test V.check_visual_spec(spec).valid
+    @test DF.hom_summary(H).cached_morphisms == 1
+    @test !DF.hom_summary(H).basis_matrix_cached
+    @test !V.visual_spec(H; basis_index=2).metadata.basis_materialized
+    @test V.visual_spec(H; basis_index=1).metadata.basis_materialized
     @test_throws ArgumentError V.visual_spec(H; basis_index=0)
     @test_throws ArgumentError V.visual_spec(H; basis_index=3)
     @test_throws ArgumentError V.visual_spec(H; basis_index=true)

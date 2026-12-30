@@ -534,79 +534,73 @@ end
     end
 end
 
-@testset "Hom solve caches validate basis identity and field contracts" begin
-    functor = DF.Functoriality
-    finite = CM.F3()
-    rational = CM.QQField()
-    M3 = _derived_window_chain(finite).S1
-    Mr = _derived_window_chain(rational).S1
-    Mother = _derived_window_chain(rational).S1
-    H3, Hr, Hother = DF.Hom(M3, M3), DF.Hom(Mr, Mr), DF.Hom(Mother, Mother)
-    f3 = MD.PMorphism(M3, M3, [CM.coerce(finite, 2) .* CM.eye(finite, d) for d in M3.dims])
-    fr = MD.PMorphism(Mr, Mr, [QQ(2) .* CM.eye(rational, d) for d in Mr.dims])
-    old_plan = functor._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[]
-    old_workspace = functor._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[]
-    try
-        for use_plan in (true, false)
-            functor._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[] = use_plan
-            functor._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] = !use_plan
-            store, cache_lock, entry = use_plan ?
-                (functor._HOM_BASIS_SOLVE_PLAN_CACHE, functor._HOM_BASIS_SOLVE_PLAN_LOCK,
-                    functor._hom_solve_plan_entry) :
-                (functor._HOM_SOLVE_WORKSPACE_CACHE, functor._HOM_SOLVE_WORKSPACE_LOCK,
-                    functor._hom_solve_workspace_entry)
-            key3, keyr, keyother = UInt(objectid(H3.basis_matrix)),
-                UInt(objectid(Hr.basis_matrix)), UInt(objectid(Hother.basis_matrix))
-            saved = lock(cache_lock) do
-                Dict(key => get(store, key, nothing) for key in (key3, keyr, keyother))
-            end
-            read_payload(key) = lock(() -> store[key], cache_lock)
-            write_payload(key, value) = lock(() -> (store[key] = value), cache_lock)
-            try
-                finite_entry = entry(H3)
-                @test entry(H3) === finite_entry
-                finite_payload = read_payload(key3)
-                # Deterministically emulate reuse of a collected matrix's
-                # integer objectid across fields, without depending on GC.
-                for induce in (functor._precompose_matrix, functor._postcompose_matrix)
-                    write_payload(keyr, finite_payload)
-                    @test induce(Hr, Hr, fr) == QQ[2;;]
-                    rational_entry = entry(Hr)
-                    @test use_plan ? rational_entry.plan isa FL.ParticularSolvePlan{QQ} :
-                        rational_entry isa functor._HomSolveWorkspaceEntry{QQ}
-                    @test entry(Hr) === rational_entry
-                    @test induce(H3, H3, f3) == CM.coerce(finite, 2) .* CM.eye(finite, 1)
-                end
+@testset "Hom coordinates, individual representatives and changes of basis" begin
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        P = chain_poset(2)
+        M = MD.PModule{K}(P, [2,1], Dict((1,2) => K[1 1]))
+        N = MD.PModule{K}(P, [2,1], Dict((1,2) => K[0 1]))
+        H = TamerOp.hom(M, N)
+        # F_2 = [c] forces the second row of F_1 to be [c c].
+        @test TamerOp.hom_dimension(M, N) == DF.dim(H, 0) == 3
+        @test getfield(H, :basis_matrix) === nothing
+        @test !DF.hom_summary(H).basis_cached
+        x = K[1, 0, 1]
+        f = MD.PMorphism(M, N, [K[1 0; 1 1], K[1;;]])
+        @test TOA.coordinates(H, f) == TOA.coordinates(H, 0, f) == x
+        @test TOA.representative(H, x).comps == DF.representative(H, 0, x).comps == f.comps
+        @test DF.basis(H, 0)[3].comps == [K[0 0; 1 1], K[1;;]]
+        @test DF.basis(H)[3] === DF.basis(H)[3]
+        @test_throws BoundsError DF.basis(H)[4]
+        @test_throws DimensionMismatch DF.representative(H, K[1])
+        @test_throws DomainError DF.representative(H, 1, x)
+        @test_throws DomainError DF.coordinates(H, -1, f)
+        @test_throws ArgumentError DF.coordinates(H, MD.id_morphism(M))
+        bad = MD.PMorphism(M, N, [K[1 0; 0 1], K[1;;]])
+        @test_throws ErrorException DF.coordinates(H, bad)
+        @test getfield(H, :basis_matrix) === nothing
+        B = H.basis_matrix
+        @test B == K[1 0 0; 0 0 1; 0 1 0; 0 0 1; 0 0 1]
+        @test B === TOA.basis_matrix(H) === H.basis_matrix
+        @test DF.hom_summary(H).basis_matrix_cached
+        # Replacing the basis must invalidate both morphisms and coordinates.
+        H.basis_matrix = B[:, [3,1,2]]
+        @test DF.basis(H)[3].comps == [K[0 1; 0 0], K[0;;]]
+        @test DF.coordinates(H, f) == K[1,1,0]
+        @test DF.representative(H, K[1,1,0]).comps == f.comps
+        @test_throws ArgumentError (H.basis_matrix = B[:, [1,1,3]])
+        @test_throws DimensionMismatch (H.basis_matrix = B[:, 1:2])
+        @test DF.coordinates(H, f) == K[1,1,0]
 
-                rational_entry = entry(Hr)
-                write_payload(keyother, read_payload(keyr))
-                @test entry(Hother) !== rational_entry
-                @test entry(Hother) === entry(Hother)
-                # A dead weak identity witness must invalidate even a value
-                # whose coefficient type and field happen to be correct.
-                write_payload(keyr, functor._HomSolveCacheEntry(WeakRef(nothing), rational_entry))
-                rebuilt = entry(Hr)
-                @test rebuilt !== rational_entry
-                @test entry(Hr) === rebuilt
-                @test functor._precompose_matrix(Hr, Hr, fr) == QQ[2;;]
-            finally
-                lock(cache_lock) do
-                    for (key, value) in saved
-                        value === nothing ? delete!(store, key) : (store[key] = value)
-                    end
-                end
-            end
+        Z = MD.PModule{K}(P, [0,0], Dict((1,2) => zeros(K,0,0)))
+        for V in (DF.Hom(Z,N), DF.Hom(M,Z))
+            @test DF.dim(V) == 0
+            @test isempty(DF.basis(V))
+            @test isempty(DF.coordinates(V, DF.representative(V, K[])))
+            @test size(V.basis_matrix) == (0,0)
         end
-        functor._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[] = false
-        functor._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] = false
-        for induce in (functor._precompose_matrix, functor._postcompose_matrix)
-            @test induce(Hr, Hr, fr) == QQ[2;;]
-            @test induce(H3, H3, f3) == CM.coerce(finite, 2) .* CM.eye(finite, 1)
-        end
-    finally
-        functor._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[] = old_plan
-        functor._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] = old_workspace
     end
+end
+
+@testset "Hom dimensions and single columns avoid the full endomorphism basis" begin
+    K = CM.coeff_type(CM.F3())
+    P = chain_poset(1)
+    M = MD.PModule{K}(P, [100], Dict{Tuple{Int,Int},Matrix{K}}())
+    cache = CM.SessionCache()
+    @test TamerOp.hom_dimension(M, M; cache) == 10000
+    H = TamerOp.hom(M, M; cache)
+    @test H === TamerOp.hom(M, M; cache)
+    @test DF.hom_summary(H).dimension == 10000
+    @test getfield(H, :basis_matrix) === nothing
+    @test getfield(H, :basis) === nothing
+    B = DF.basis(H)
+    @test length(B) == 10000
+    X = zeros(K, 100, 100)
+    X[23,71] = one(K)
+    @test only(B[7023].comps) == X
+    @test DF.hom_summary(H).cached_morphisms == 1
+    @test DF.coordinates(H, B[7023]) == vec(X)
+    @test getfield(H, :basis_matrix) === nothing
 end
 
 @testset "Connecting maps use the degrees of the source, middle and target" begin
@@ -701,15 +695,11 @@ end
                 @test product.coords == x.coords
             end
             DF.Resolutions._clear_resolution_plan_caches!()
-            DF.Functoriality._clear_functoriality_caches!()
             IR._clear_indicator_prefix_caches!()
             FL._clear_fullcolumn_cache!()
             FL._clear_f2_fullcolumn_cache!()
             FL._clear_f3_fullcolumn_cache!()
-            for name in (:_ACTIVE_INDEX_PLAN_CACHE, :_BASE_VERTEX_GROUPS_CACHE,
-                         :_ACTIVE_UPSET_VECTOR_CACHE)
-                @test isempty(getfield(DF.Resolutions, name))
-            end
+            @test isempty(DF.Resolutions._ACTIVE_INDEX_PLAN_CACHE)
         end
     end
     # The branching QQ workload uses nonzero higher-degree map batches. The
@@ -732,15 +722,11 @@ end
         E = DF.Ext(M, M, OPT.DerivedFunctorOptions(maxdeg=2, model=:projective))
         @test [DF.dim(E, t) for t in 0:2] == [7, 4, 1]
         DF.Resolutions._clear_resolution_plan_caches!()
-        DF.Functoriality._clear_functoriality_caches!()
         IR._clear_indicator_prefix_caches!()
         FL._clear_fullcolumn_cache!()
         FL._clear_f2_fullcolumn_cache!()
         FL._clear_f3_fullcolumn_cache!()
-        for name in (:_ACTIVE_INDEX_PLAN_CACHE, :_BASE_VERTEX_GROUPS_CACHE,
-                     :_ACTIVE_UPSET_VECTOR_CACHE)
-            @test isempty(getfield(DF.Resolutions, name))
-        end
+        @test isempty(DF.Resolutions._ACTIVE_INDEX_PLAN_CACHE)
     end
 end
 
@@ -2769,7 +2755,7 @@ end
     end
 end
 
-@testset "DerivedFunctors Hom workspace parity" begin
+@testset "Split sequences have zero connecting maps in both Ext models" begin
     field = CM.QQField()
     K = CM.coeff_type(field)
     Q = chain_poset(4)
@@ -2798,42 +2784,17 @@ end
     EB = TO.ExtInjective(B1, resN)
     EC = TO.ExtInjective(C1, resN)
 
-    old_hom_solve_cache = DF.Functoriality._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[]
-    old_hom_basis_plan = DF.Functoriality._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[]
-    try
-        DF.Functoriality._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] = false
-        DF.Functoriality._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[] = false
-        lift_off = DF.Functoriality.lift_chainmap(resS1, resS1, IR.id_morphism(S1); maxlen=2)
-        delta_off = DF.connecting_hom(EMA, EMB, EMC, i, p; t=2)
-        delta_first_off = DF.connecting_hom_first(EA, EB, EC, i1, p1; t=1)
-        ext_first_off = DF.ext_map_first(EA, EB, i1; t=1)
-        ext_second_off = DF.ext_map_second(EC, EC, IR.id_morphism(S4); t=1)
-        les_first_off = DF.ExtLongExactSequenceFirst(A1, B1, C1, S4, i1, p1,
-                                                     TO.DerivedFunctorOptions(maxdeg=1, model=:injective))
-
-        DF.Functoriality._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] = true
-        DF.Functoriality._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[] = true
-        lift_on = DF.Functoriality.lift_chainmap(resS1, resS1, IR.id_morphism(S1); maxlen=2)
-        delta_on = DF.connecting_hom(EMA, EMB, EMC, i, p; t=2)
-        delta_first_on = DF.connecting_hom_first(EA, EB, EC, i1, p1; t=1)
-        ext_first_on = DF.ext_map_first(EA, EB, i1; t=1)
-        ext_second_on = DF.ext_map_second(EC, EC, IR.id_morphism(S4); t=1)
-        les_first_on = DF.ExtLongExactSequenceFirst(A1, B1, C1, S4, i1, p1,
-                                                    TO.DerivedFunctorOptions(maxdeg=1, model=:injective))
-
-        @test length(lift_on) == length(lift_off)
-        @test all(lift_on[k] == lift_off[k] for k in eachindex(lift_on))
-        @test delta_on == delta_off
-        @test delta_first_on == delta_first_off
-        @test ext_first_on == ext_first_off
-        @test ext_second_on == ext_second_off
-        @test les_first_on.pH == les_first_off.pH
-        @test les_first_on.iH == les_first_off.iH
-        @test les_first_on.delta == les_first_off.delta
-    finally
-        DF.Functoriality._FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE[] = old_hom_solve_cache
-        DF.Functoriality._FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE[] = old_hom_basis_plan
-    end
+    lift = DF.Functoriality.lift_chainmap(resS1, resS1, IR.id_morphism(S1); maxlen=2)
+    @test length(lift) == 3
+    @test all(L -> L == I, lift)
+    @test iszero(DF.connecting_hom(EMA, EMB, EMC, i, p; t=2))
+    @test iszero(DF.connecting_hom_first(EA, EB, EC, i1, p1; t=1))
+    @test DF.ext_map_second(EC, EC, IR.id_morphism(S4); t=1) == I
+    les = DF.ExtLongExactSequenceFirst(A1, B1, C1, S4, i1, p1,
+                                        TO.DerivedFunctorOptions(maxdeg=1, model=:injective))
+    @test les.iH[2] == DF.ext_map_first(EA, EB, i1; t=1)
+    @test all(iszero, les.delta)
+    @test all(iszero, [a*b for (a,b) in zip(les.iH, les.pH)])
 end
 
 @testset "Projective lift identity regression on grid direct sum" begin
@@ -4491,12 +4452,15 @@ end
                     @test plan.offsets[v+1]-plan.offsets[v] ==
                         (M.dims[v]-FL.rank(image))*N.dims[v]
                 end
-                B = ES._hom_generator_basis(M,N,offsets,plan)
+                R, lift = ES._hom_generator_system(M,N,plan)
+                G = ES._hom_space(M,N,offsets,R; plan, lift)
+                B = G.basis_matrix
+                @test B[G.rows,:] == I
                 @test iszero(A * B)
                 @test size(B,2) == size(oracle,2)
                 @test FL.rank(B) == size(B,2)
                 @test FL.rank(hcat(B,oracle)) == size(B,2)
-                direct = ES._hom_naturality_basis(M,N,offsets)
+                direct = ES._hom_space(M,N,offsets,ES._hom_naturality_system(M,N,offsets)).basis_matrix
                 @test FL.rank(hcat(B,direct)) == size(B,2)
                 H = DF.Hom(M,N)
                 @test getfield(H,:basis) === nothing || size(B,1) == 0
@@ -4510,7 +4474,8 @@ end
         N = _a47_interval_sum(P,field,[(1,2),(1,3),(4,4)],rng)
         A,B = _a47_dense_oracle(M,N)
         plan = ES._hom_generator_plan(M,N)
-        reduced = ES._hom_generator_basis(M,N,ES._hom_offsets(M,N),plan)
+        R, lift = ES._hom_generator_system(M,N,plan)
+        reduced = ES._hom_space(M,N,ES._hom_offsets(M,N),R; plan, lift).basis_matrix
         @test iszero(A*reduced) && FL.rank(hcat(B,reduced)) == size(B,2) == size(reduced,2)
     end
 end
@@ -4530,7 +4495,15 @@ end
         @test DF.hom_summary(H).variables == H.variables
         @test H.variables == 6
         @test !DF.hom_summary(H).basis_cached
+        @test getfield(H,:basis_matrix) === nothing
+        x = K[1,0,1,0,1,1]
+        h = DF.representative(H,x)
+        @test DF.coordinates(H,h) == x
         @test all(f -> MD.check_morphism(f).valid, DF.basis(H))
+        @test getfield(H,:basis_matrix) === nothing
+        @test H.basis_matrix[H.rows,:] == I
+        @test H.basis_matrix * x == vcat(vec.(h.comps)...)
+        @test all(H.basis_matrix[:,j] == vcat(vec.(f.comps)...) for (j,f) in enumerate(DF.basis(H)))
         @test DF.hom_summary(H).basis_cached
         f = DF.basis(DF.Hom(M,M))[1]
         g = DF.basis(DF.Hom(N,N))[end]
@@ -4621,6 +4594,11 @@ end
         @test H.algorithm == :generators
         @test H.variables == 12
         @test DF.dim(H) == 4
+        x = K[1,1,0,1]
+        h = DF.representative(H,x)
+        @test DF.coordinates(H,h) == x
+        @test !DF.hom_summary(H).basis_matrix_cached
+        @test H.basis_matrix * x == vcat(vec.(h.comps)...)
         @test FL.rank(H.basis_matrix) == 4
         @test all(f -> MD.check_morphism(f).valid,DF.basis(H))
         # A projective source may acquire new generators along the chain;

@@ -1756,12 +1756,17 @@ end
 # Derived functors and invariants from workflow objects
 
 """
+    hom_dimension(A::Modules.PModule, B::Modules.PModule; cache=:auto)
     hom_dimension(A::EncodingResult, B::EncodingResult; cache=:auto,
                   transport=:shared) -> Int
 
-Return the dimension of `Hom(A,B)` using the cheapest workflow path.
+Return the dimension of `Hom(A,B)` without constructing the basis.
 
-This is a dimension-only workflow fast path:
+For two modules on the same finite poset, count the free variables of the
+Hom equations. A shared cache can reuse these equations in `hom(A, B)`.
+
+For encoded modules, the calculation depends on the representation.
+
 - Native presentations are used directly.
 - For Fenc diagrams, a presentation is computed from the diagram and can be
   reused through the workflow cache. A saved view may retain independent
@@ -1815,17 +1820,17 @@ function hom_dimension(A::EncodingResult, B::EncodingResult;
 end
 
 """
+    hom(A::Modules.PModule, B::Modules.PModule; cache=:auto)
     hom(A::EncodingResult, B::EncodingResult; cache=:auto,
         transport=:shared)
 
-Compute the full `Hom(A, B)` object for two encoded modules on the same finite
-poset, or transport them through a common refinement when requested.
+Compute the space of module morphisms from A to B. On a shared finite
+poset, `H = hom(A,B)` retains the equations for constructing morphisms.
+Use `TamerOp.Advanced.basis(H)[j]` for one morphism or [`hom_dimension`](@ref)
+if you only need the dimension.
 
-Use [`hom_dimension`](@ref) first when you only need the dimension. Choose
-`hom(...)` when you explicitly want the heavier graded/basis-bearing Hom
-object.
+For encoded modules the transport policy determines the poset.
 
-Transport policy
 - `transport=:shared` is the canonical default and requires `A.P === B.P`,
 - `transport=:common_refinement` delegates to
   `ChangeOfPosets.hom_common_refinement(...)` and may return a lazy
@@ -1863,6 +1868,9 @@ Base.@constprop :none Base.@noinline Base.@nospecializeinfer function _run_workf
 )
     return operation(args...; kwargs...)
 end
+
+hom_dimension(A::Modules.PModule{K}, B::Modules.PModule{K}; cache=:auto) where {K} =
+    DerivedFunctors.dim(hom(A, B; cache))
 
 function hom(A::Modules.PModule{K}, B::Modules.PModule{K};
              cache=:auto) where {K}

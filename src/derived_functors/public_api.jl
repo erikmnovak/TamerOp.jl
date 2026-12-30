@@ -19,7 +19,7 @@ import .Resolutions:
     _coeff_matrix_upsets
 
 import .ExtTorSpaces:
-    Hom, HomSpace,
+    Hom, HomSpace, basis_matrix,
     degree_range,
     ExtSpaceProjective, ExtSpaceInjective, ExtSpace,
     Ext, ExtInjective,
@@ -92,56 +92,29 @@ function hom_with_cache(M::PModule{K}, N::PModule{K}; cache::Union{Nothing,HomSy
     return _hom_with_cache(M, N, cache)
 end
 
-@inline function _precompose_cached(Hdom::HomSpace{K}, Hcod::HomSpace{K}, f::PMorphism{K}, ::Nothing) where {K}
-    return sparse(_precompose_matrix(Hdom, Hcod, f))
-end
-
-function _precompose_cached(
-    Hdom::HomSpace{K},
-    Hcod::HomSpace{K},
-    f::PMorphism{K},
-    cache::HomSystemCache{HomSpace{K},SparseMatrixCSC{K,Int},SparseMatrixCSC{K,Int}},
-) where {K}
-    key = _cache_key3(Hdom, Hcod, f)
-    owners = _hom_map_owners(Hdom, Hcod, f)
-    cached = _cache_lookup(cache, cache.precompose, key, owners)
+function _cached_hom_map(store_for, entry, target::HomSpace{K}, source, f, cache) where {K}
+    cache === nothing && return sparse(Functoriality._hom_matrix(entry, target, source))
+    cache isa HomSystemCache{HomSpace{K},SparseMatrixCSC{K,Int},SparseMatrixCSC{K,Int}} ||
+        throw(ArgumentError("Hom cache does not match coefficient type $K"))
+    store = store_for(cache)
+    key = _cache_key3(target, source, f)
+    owners = _hom_map_owners(target, source, f)
+    cached = _cache_lookup(cache, store, key, owners)
     cached === nothing || return cached
-    F = sparse(_precompose_matrix(Hdom, Hcod, f))
-    return _cache_store_or_get!(cache, cache.precompose, key, F, owners)
+    F = sparse(Functoriality._hom_matrix(entry, target, source))
+    return _cache_store_or_get!(cache, store, key, F, owners)
 end
 
-function _precompose_cached(Hdom::HomSpace{K}, Hcod::HomSpace{K}, f::PMorphism{K}, ::HomSystemCache) where {K}
-    error("precompose_matrix_cached: cache scalar type mismatch for coefficient type $(K).")
+"""Matrix of precomposition by `f : A -> B` from `Hom(B,E)` to `Hom(A,E)`."""
+function precompose_matrix_cached(target, source, f; cache::Union{Nothing,HomSystemCache}=nothing)
+    entry = Functoriality._precomposition(target, source, f)
+    return _cached_hom_map(c -> c.precompose, entry, target, source, f, cache)
 end
 
-function precompose_matrix_cached(Hdom::HomSpace{K}, Hcod::HomSpace{K}, f::PMorphism{K}; cache::Union{Nothing,HomSystemCache}=nothing) where {K}
-    return _precompose_cached(Hdom, Hcod, f, cache)
-end
-
-@inline function _postcompose_cached(Hdom::HomSpace{K}, Hcod::HomSpace{K}, g::PMorphism{K}, ::Nothing) where {K}
-    return sparse(_postcompose_matrix(Hdom, Hcod, g))
-end
-
-function _postcompose_cached(
-    Hdom::HomSpace{K},
-    Hcod::HomSpace{K},
-    g::PMorphism{K},
-    cache::HomSystemCache{HomSpace{K},SparseMatrixCSC{K,Int},SparseMatrixCSC{K,Int}},
-) where {K}
-    key = _cache_key3(Hdom, Hcod, g)
-    owners = _hom_map_owners(Hdom, Hcod, g)
-    cached = _cache_lookup(cache, cache.postcompose, key, owners)
-    cached === nothing || return cached
-    F = sparse(_postcompose_matrix(Hdom, Hcod, g))
-    return _cache_store_or_get!(cache, cache.postcompose, key, F, owners)
-end
-
-function _postcompose_cached(Hdom::HomSpace{K}, Hcod::HomSpace{K}, g::PMorphism{K}, ::HomSystemCache) where {K}
-    error("postcompose_matrix_cached: cache scalar type mismatch for coefficient type $(K).")
-end
-
-function postcompose_matrix_cached(Hdom::HomSpace{K}, Hcod::HomSpace{K}, g::PMorphism{K}; cache::Union{Nothing,HomSystemCache}=nothing) where {K}
-    return _postcompose_cached(Hdom, Hcod, g, cache)
+"""Matrix of postcomposition by `g : E -> F` from `Hom(A,E)` to `Hom(A,F)`."""
+function postcompose_matrix_cached(target, source, g; cache::Union{Nothing,HomSystemCache}=nothing)
+    entry = Functoriality._postcomposition(target, source, g)
+    return _cached_hom_map(c -> c.postcompose, entry, target, source, g, cache)
 end
 
 # -----------------------------------------------------------------------------

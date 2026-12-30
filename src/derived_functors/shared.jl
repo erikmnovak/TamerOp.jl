@@ -85,9 +85,11 @@ _identity_cache_entry(owners::Tuple, contract, value) =
 end
 
 # PMorphism is immutable; its mutable component vector is the stable witness.
-# Basis witnesses also invalidate coordinate results when a Hom basis is replaced.
+# Computing a native basis matrix does not change coordinates. A replacement
+# basis has its own change of coordinates and must invalidate earlier results.
+@inline _hom_basis_owner(H) = H.change === nothing ? H.rows : H.change.transform
 @inline _hom_map_owners(Hdom, Hcod, f) =
-    (Hdom, Hcod, Hdom.basis_matrix, Hcod.basis_matrix, f.dom, f.cod, f.comps)
+    (Hdom, Hcod, _hom_basis_owner(Hdom), _hom_basis_owner(Hcod), f.dom, f.cod, f.comps)
 
 # Derived-complex caches use this owner as a weak key. Its identity
 # must therefore be mutable/finalizable, even though its fields are not replaced.
@@ -96,8 +98,8 @@ end
     HomSystemCache(K::Type)
 
 Shared cache for expensive Hom-system setup reused across derived pipelines.
-Lookup and publication are synchronized; Hom construction and coordinate solves
-run outside the lock with independently leased scratch.
+Lookup and publication are synchronized. Construction and composition run
+outside the cache lock with private storage for each result.
 
 Stored entries:
 - `hom`: `HomSpace` objects keyed by `(objectid(dom), objectid(cod))`

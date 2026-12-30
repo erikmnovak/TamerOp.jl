@@ -2650,7 +2650,7 @@ end
             @test ELM.complex.d[2] * a == zeros(K, ELM.complex.dims[3])
             @test EMN.complex.d[2] * b == zeros(K, EMN.complex.dims[3])
             lift = DF.Functoriality._lift_cocycle_to_chainmap_coeff(
-                ELM.res, EMN.res, ELM, 1, a; upto=1)
+                ELM.res, EMN.res, ELM, 1, a, 0:1)
             # This is the classical unshifted comparison convention, dF=Fd.
             # No Koszul sign is inserted in this Yoneda composition model.
             @test EMN.res.d_mat[1] * lift[2] == lift[1] * ELM.res.d_mat[2]

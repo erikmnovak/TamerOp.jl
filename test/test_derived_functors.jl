@@ -112,6 +112,64 @@ end
     end
 end
 
+@testset "Ext comparison validates models and fills only missing degrees" begin
+    field = CM.F3()
+    K = CM.coeff_type(field)
+    (; S1, S2) = _derived_window_chain(field)
+    E = DF.Ext(S1, S2, OPT.DerivedFunctorOptions(maxdeg=3, model=:unified))
+    for (from, to) in ((:typo, :typo), (:canonical, :typo), (:typo, :projective))
+        @test_throws ErrorException DF.comparison_isomorphism(E, 1; from, to)
+    end
+    @test DF.comparison_isomorphism(E, 1; from=:canonical, to=:projective) == ones(K, 1, 1)
+    @test E.Einj === nothing
+    f, g = DF.comparison_isomorphisms(E)
+    saved = f[2]
+    c = E.comparison
+    cached_f, cached_g = c.P2I[2], c.I2P[2]
+    @test isnothing.(c.P2I) == [true, false, true, true]
+    @test first(g) == zeros(K, 0, 0)
+    @test isnothing.(c.I2P) == [false, false, true, true]
+    @test !c.complete
+    whole = collect(f)
+    @test c.complete
+    @test c.P2I[2] === cached_f && c.I2P[2] === cached_g
+    @test whole[2] == saved && whole[2] !== cached_f
+    fill!(whole[2], zero(K))
+    @test f[2] == saved
+    @test g[2] * saved == ones(K, 1, 1)
+end
+
+@testset "Ext comparison uses only adjacent total degrees" begin
+    field = CM.F3()
+    P = diamond_poset()
+    S1 = _derived_window_interval(P, 1, 1, field)
+    S4 = _derived_window_interval(P, 4, 4, field)
+    E = DF.Ext(S1, S4, OPT.DerivedFunctorOptions(maxdeg=10, model=:unified))
+    projective, injective = DF.projective_model(E), DF.injective_model(E)
+    for t in (0, 1, 2, 10)
+        ctx = DF.ExtTorSpaces._build_ext_comparison_context(projective, injective, t:t)
+        @test (ctx.Tot.tmin, ctx.Tot.tmax) == (max(0, t-1), t+1)
+        @test length.(ctx.diagonals) == collect(max(1, t):t+2)
+        @test length(ctx.Tot.d) == min(t+1, 2)
+        if t == 1
+            # Both paths around a square contribute in characteristic three.
+            incoming, outgoing = ctx.Tot.d
+            @test !iszero(incoming) && !iszero(outgoing)
+            @test iszero(outgoing * incoming)
+        end
+    end
+    @test DF.dim(E, 2) == 1
+    forward, backward = DF.comparison_isomorphisms(E)
+    f, g = DF.comparison_isomorphisms(projective, injective; maxdeg=2)
+    @test length(f) == length(g) == 3
+    @test forward[3] == f[3]
+    @test findall(!isnothing, E.comparison.P2I) == [3]
+    cached = E.comparison.I2P[3]
+    @test collect(backward)[1:3] == g
+    @test E.comparison.I2P[3] === cached
+    @test collect(forward)[1:3] == f
+end
+
 @testset "Ext comparison matrices can be edited independently" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)

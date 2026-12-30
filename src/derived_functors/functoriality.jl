@@ -22,8 +22,7 @@ module Functoriality
     using ...FieldLinAlg: ParticularSolvePlan, particular_solve_plan, solve_particular
     import ..ExtTorSpaces: ExtSpaceProjective, ExtSpaceInjective, ExtSpace,
         TorSpace, TorSpaceSecond, Ext, Tor, ExtInjective, HomSpace,
-        _comparison_P2I, _comparison_I2P, _required_resolution_length,
-        projective_model, injective_model, _block_offsets_for_gens
+        _ext_model, _ext_change, _required_resolution_length, _block_offsets_for_gens
     import ..Resolutions: ProjectiveResolution, InjectiveResolution,
         projective_resolution, injective_resolution,
         _lift_injective_coefficients, _lift_projective_coefficients,
@@ -489,6 +488,18 @@ module Functoriality
         return FieldLinAlg.solve_fullcolumn(Hdom.basis_matrix, rhs)
     end
 
+    # Change the source coordinates before applying the native map and
+    # the target coordinates afterwards. Each endpoint chooses its own basis.
+    function _ext_map(action, source, target, t, backend)
+        model = backend === :auto ? :projective : backend
+        model in (:projective, :injective) || error("Unknown Ext backend $backend.")
+        A = action(_ext_model(source, model), _ext_model(target, model))
+        input = _ext_change(source, t, source.canon, model)
+        output = _ext_change(target, t, model, target.canon)
+        input === I || (A = A * input)
+        return output === I ? A : output * A
+    end
+
     """
         ext_map_first(EMN, EMPN, f; t, backend=:projective)
 
@@ -496,7 +507,7 @@ module Functoriality
     given f: M -> Mp, returns f^*: Ext^t(Mp,N) -> Ext^t(M,N).
     Thus `EMN` is the target and `EMPN` is the source of the induced map.
 
-    The matrix is always returned in the CANONICAL bases of EMN and EMPN.
+    Each endpoint uses its own canonical basis. They can be different.
 
     `backend` chooses which realization is used for computation. `:projective` is always
     available and is the default.
@@ -510,25 +521,8 @@ module Functoriality
         t::Int,
         backend::Symbol=:projective
     ) where {K}
-        @assert EMN.N === EMPN.N
-        @assert EMN.canon === EMPN.canon
-
-        if backend === :projective || backend === :auto
-            Aproj = ext_map_first(projective_model(EMN), projective_model(EMPN), f; t=t)
-            if EMN.canon === :projective
-                return Aproj
-            else
-                return _comparison_P2I(EMN, t) * Aproj * _comparison_I2P(EMPN, t)
-            end
-        elseif backend === :injective
-            Ainj = ext_map_first(injective_model(EMN), injective_model(EMPN), f; t=t)
-            if EMN.canon === :injective
-                return Ainj
-            else
-                return _comparison_I2P(EMN, t) * Ainj * _comparison_P2I(EMPN, t)
-            end
-        else
-            error("ext_map_first(::ExtSpace): unknown backend=$(backend)")
+        return _ext_map(EMPN, EMN, t, backend) do source, target
+            ext_map_first(target, source, f; t)
         end
     end
 
@@ -538,9 +532,9 @@ module Functoriality
     Induced map on Ext in degree t, covariant in the second argument:
     given g: N -> Np, returns g_*: Ext^t(M,N) -> Ext^t(M,Np).
 
-    The matrix is always returned in the CANONICAL bases of EMN and EMNp.
+    Each endpoint uses its own canonical basis. They can be different.
 
-    `backend=:projective` is fastest and always available.
+    The default backend is `:projective`.
     `backend=:injective` uses the symmetric injective functoriality layer.
     Both backends work on a fresh lazy `ExtSpace`; no preliminary model or
     comparison access is required.
@@ -552,25 +546,8 @@ module Functoriality
         t::Int,
         backend::Symbol=:projective
     ) where {K}
-        @assert EMN.M === EMNp.M
-        @assert EMN.canon === EMNp.canon
-
-        if backend === :projective || backend === :auto
-            Aproj = ext_map_second(projective_model(EMN), projective_model(EMNp), g; t=t)
-            if EMN.canon === :projective
-                return Aproj
-            else
-                return _comparison_P2I(EMNp, t) * Aproj * _comparison_I2P(EMN, t)
-            end
-        elseif backend === :injective
-            Ainj = ext_map_second(injective_model(EMN), injective_model(EMNp), g; t=t)
-            if EMN.canon === :injective
-                return Ainj
-            else
-                return _comparison_I2P(EMNp, t) * Ainj * _comparison_P2I(EMN, t)
-            end
-        else
-            error("ext_map_second(::ExtSpace): unknown backend=$(backend)")
+        return _ext_map(EMN, EMNp, t, backend) do source, target
+            ext_map_second(source, target, g; t)
         end
     end
 

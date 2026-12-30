@@ -57,11 +57,18 @@ function _tensor_blocks(dom, cod, C)
     return _projective_blocks(dom, cod, rows, cols, values)
 end
 
-function _projective_matrix(M::PModule{K}, blocks::_ProjectiveBlocks{K}, source, target) where {K}
-    isempty(blocks.scales) && return spzeros(K, target[end], source[end])
-    I, J, V = Int[], Int[], K[]
+# Offsets can place the entries in a larger direct sum.
+function _append_projective!(I, J, V, M, blocks, source, target; negate=false)
+    isempty(blocks.scales) && return nothing
+    scales = negate ? -blocks.scales : blocks.scales
     _append_map_leq_many_scaled_triplets!(I, J, V, M, blocks.batch,
-        blocks.rows, blocks.cols, target, source, blocks.scales)
+        blocks.rows, blocks.cols, target, source, scales)
+    return nothing
+end
+
+function _projective_matrix(M::PModule{K}, blocks::_ProjectiveBlocks{K}, source, target) where {K}
+    I, J, V = Int[], Int[], K[]
+    _append_projective!(I, J, V, M, blocks, source, target)
     return sparse(I, J, V, target[end], source[end])
 end
 
@@ -136,11 +143,16 @@ end
 
 # In the other argument, a module morphism acts separately at each
 # generator. A total complex may attach a sign to the entire map.
-function _map_on_summands(f::PMorphism{K}, gens, source, target; scale::K=one(K)) where {K}
-    I, J, V = Int[], Int[], K[]
+function _append_summands!(I, J, V, f::PMorphism{K}, gens, source, target; scale=one(K)) where {K}
     for (i, u) in enumerate(gens)
         _append_scaled_triplets!(I, J, V, f.comps[u], target[i], source[i]; scale)
     end
+    return nothing
+end
+
+function _map_on_summands(f::PMorphism{K}, gens, source, target; scale::K=one(K)) where {K}
+    I, J, V = Int[], Int[], K[]
+    _append_summands!(I, J, V, f, gens, source, target; scale)
     return sparse(I, J, V, target[end], source[end])
 end
 

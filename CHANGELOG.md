@@ -138,6 +138,17 @@ For degrees through `d`, the complex and its maps use terms through
 `d+1`. Longer resolutions now work even for degree zero. A shorter
 resolution raises `ArgumentError`.
 
+### Tor maps
+
+`tor_map_first` and `tor_map_second` now check that the other module has
+the same stalk dimensions and structure maps on the same indexed poset.
+The source and target must have computed the requested degree. Use `s` or
+`n` to specify it. Conflicting values raise `ArgumentError`.
+
+A request for one degree of a Tor map, an Ext map, a Yoneda product or an
+Ext action on Tor now retains only the requested component of each
+projective lift. `lift_chainmap` still returns the full chain map.
+
 ### Ext and Tor products
 
 `ext_action_on_tor(A, T, x; opts=opts)` now accepts the same options as

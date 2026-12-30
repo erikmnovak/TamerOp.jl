@@ -520,7 +520,7 @@ end
         active = [[findall(v -> FF.leq(P, v, u), res.gens[k]) for u in 1:2] for k in 1:2]
         model = DF.Ext(res, M; maxdeg=0)
         alpha = DF.ExtTorSpaces._cochain_vector_from_morphism(model, 0, res.aug)
-        F0, F1 = DF.Functoriality._lift_cocycle_to_chainmap_coeff(res, res, model, 0, alpha; upto=1)
+        F0, F1 = DF.Functoriality._lift_cocycle_to_chainmap_coeff(res, res, model, 0, alpha, 0:1)
         @test Matrix(F0) == CM.eye(field, 2)
         @test Matrix(F1) == CM.eye(field, 2)
         for u in 1:2
@@ -555,12 +555,18 @@ end
         lift = DF.Functoriality._lift_cocycle_to_chainmap_coeff
         F = DF.Functoriality.lift_chainmap(R,R,f; maxlen=2)
         @test all(issparse, F)
-        @test F == lift(R,R,E,0,alpha; upto=2)
-        @test F == lift(R,R,E,0,reshape(alpha,:,1); upto=2)
+        @test F == lift(R,R,E,0,alpha, 0:2)
+        @test F == lift(R,R,E,0,reshape(alpha,:,1), 0:2)
+        for t in 0:2
+            @test only(DF.Functoriality._lift_chainmap(R, R, f, t:t; check=true)) == F[t+1]
+            @test only(lift(R, R, E, 0, alpha, t:t)) == F[t+1]
+        end
+        @test lift(R, R, E, 0, alpha, 1:2) == F[2:3]
         @test size(F[3]) == (0,0)
         identity_lift = DF.Functoriality.lift_chainmap(R,R,MD.id_morphism(M); maxlen=2)
         @test identity_lift[1] == identity_lift[2] == CM.eye(field,3)
-        @test lift(R,R,E,0,vec(A); upto=1)[1] != identity_lift[1]
+        @test only(DF.Functoriality._lift_chainmap(R, R, MD.id_morphism(M), 1:1)) == identity_lift[2]
+        @test lift(R,R,E,0,vec(A), 0:1)[1] != identity_lift[1]
         @test A * F[1] == W * A
         @test D * F[2] == F[1] * D
         @test iszero(F[1][2,:])
@@ -573,25 +579,27 @@ end
         bad = DF.ProjectiveResolution{K}(M, R.Pmods, R.gens, R.d_mor,
             [spzeros(K,3,3), spzeros(K,3,0)], aug)
         @test_throws ErrorException DF.Functoriality.lift_chainmap(R,bad,f; maxlen=1)
-        @test_throws ArgumentError lift(R,R,E,0,hcat(alpha,alpha); upto=1)
-        @test_throws DimensionMismatch lift(R,R,E,0,alpha[2:end]; upto=1)
+        # Check every intermediate equation even when its component is discarded.
+        @test_throws ErrorException DF.Functoriality._lift_chainmap(R, bad, f, 2:2; check=true)
+        @test_throws ArgumentError lift(R,R,E,0,hcat(alpha,alpha), 0:1)
+        @test_throws DimensionMismatch lift(R,R,E,0,alpha[2:end], 0:1)
         # Changing only one of two equal columns violates alpha*d = 0.
         broken = copy(alpha)
         broken[1] += one(K)
-        @test_throws FL.InconsistentSystem lift(R,R,E,0,broken; upto=1)
+        @test_throws FL.InconsistentSystem lift(R,R,E,0,broken, 0:1)
 
         # In positive degree, read every basis image in the original order.
         N = _chain_module(P, [2,2], CM.eye(field,2), field)
         T = DF.projective_resolution(N, OPT.ResolutionOptions(maxlen=1))
         EN = DF.Ext(R, N; maxdeg=1)
         beta = K[1,0, 1,1, 0,1]
-        B0, B1 = lift(R,T,EN,1,beta; upto=1)
+        B0, B1 = lift(R,T,EN,1,beta, 0:1)
         @test T.aug.comps[2] * B0 == reshape(beta,2,3)
         @test T.d_mat[1] * B1 == B0 * R.d_mat[2]
         # With no target summands in degree one, a nonzero right hand
         # side must still be detected, even in just one column.
         @test isempty(T.gens[2])
-        @test_throws FL.InconsistentSystem lift(R,T,EN,0,alpha; upto=1)
+        @test_throws FL.InconsistentSystem lift(R,T,EN,0,alpha, 0:1)
     end
 end
 
@@ -1740,6 +1748,50 @@ end
     end
 end
 
+@testset "Tor maps keep the other module fixed" begin
+    with_fields(FIELDS_FULL) do field
+        K = CM.coeff_type(field)
+        P = chain_poset(2)
+        Q = FF.opposite_poset(P)
+        cache = DF.HomSystemCache(K)
+        # Tensoring with the two representables evaluates the fixed module
+        # at the two vertices. The induced map is its structure map.
+        for (op, variable, fixed, dims) in ((DF.tor_map_first, Q, P, [1,0]),
+                                            (DF.tor_map_second, P, Q, [0,1]))
+            X = _chain_module(variable, dims, zeros(K, 1, 0), field)
+            Y = _chain_module(variable, [1,1], ones(K, 1, 1), field)
+            f = MD.PMorphism(X, Y, [ones(K, 1, d) for d in dims])
+            @test MD.check_morphism(f).valid
+            A = _chain_module(fixed, [1,1], zeros(K, 1, 1), field)
+            B = _chain_module(fixed, [1,1], ones(K, 1, 1), field)
+            Bcopy = _chain_module(fixed, [1,1], ones(K, 1, 1), field)
+            for model in (:first, :second)
+                function tor(M, N, maxdeg=0)
+                    R, L = op === DF.tor_map_first ? (M, N) : (N, M)
+                    return DF.Tor(R, L, OPT.DerivedFunctorOptions(; maxdeg, model))
+                end
+                XA, XB, YA, YB = tor(X,A), tor(X,B), tor(Y,A), tor(Y,B)
+                @test op(XA, YA, f; s=0) == zeros(K, 1, 1)
+                @test op(XB, YB, f; s=0) == ones(K, 1, 1)
+                @test op(XB, tor(Y, Bcopy), f; s=0) == ones(K, 1, 1)
+                @test op(f, XB, YB; n=0, cache) == ones(K, 1, 1)
+                @test op(XB, YB, f; s=0, n=0) == ones(K, 1, 1)
+                # The dimensions agree, but no map from A to B was given.
+                @test_throws ArgumentError op(XA, YB, f; s=0)
+                @test_throws ArgumentError op(XA, XB, MD.id_morphism(X); s=0)
+                @test_throws ArgumentError op(tor(X,A,1), tor(Y,B,1), f; s=1)
+                @test_throws ArgumentError op(XB, YB, MD.id_morphism(X); s=0)
+                @test_throws ArgumentError op(XB, YB, MD.id_morphism(Y); s=0)
+                @test_throws ArgumentError op(XB, YB, f)
+                @test_throws ArgumentError op(XB, YB, f; s=0, n=1)
+                @test_throws ArgumentError op(XB, YB, f; n=-1)
+                @test_throws ArgumentError op(XB, tor(Y,B,1), f; s=1)
+                @test_throws ArgumentError op(tor(X,B,1), YB, f; n=1)
+            end
+        end
+    end
+end
+
 @testset "A75 independent projective resolution coordinates preserve Ext and Tor maps" begin
     with_fields(FIELDS_FULL) do field
         K = CM.coeff_type(field)
@@ -1787,8 +1839,8 @@ end
         JT = hcat((DF.coordinates(T, 1, Matrix{K}(I, 4, 4)[:, j]) for j in 1:4)...)
         JTchanged = hcat((DF.coordinates(Tchanged, 1, Matrix{K}(I, 2, 2)[:, j]) for j in 1:2)...)
         @test DF.tor_map_first(T, Tchanged, f; s=1) * JT == JTchanged * kron(gauge1, K[1 -1])
-        @test_throws AssertionError DF.tor_map_first(T, Tchanged, f; s=-1)
-        @test_throws AssertionError DF.tor_map_first(T, Tchanged, f; s=2)
+        @test_throws ArgumentError DF.tor_map_first(T, Tchanged, f; s=-1)
+        @test_throws ArgumentError DF.tor_map_first(T, Tchanged, f; s=2)
 
         right_resolution = DF.projective_resolution(R, OPT.ResolutionOptions(maxlen=2))
         right_changed = regauge(right_resolution)
@@ -1798,8 +1850,8 @@ end
         JU = hcat((DF.coordinates(U, 1, Matrix{K}(I, 4, 4)[:, j]) for j in 1:4)...)
         JUchanged = hcat((DF.coordinates(Uchanged, 1, Matrix{K}(I, 2, 2)[:, j]) for j in 1:2)...)
         @test DF.tor_map_second(U, Uchanged, h; s=1) * JU == JUchanged * kron(gauge1, K[1 -1])
-        @test_throws AssertionError DF.tor_map_second(U, Uchanged, h; s=-1)
-        @test_throws AssertionError DF.tor_map_second(U, Uchanged, h; s=2)
+        @test_throws ArgumentError DF.tor_map_second(U, Uchanged, h; s=-1)
+        @test_throws ArgumentError DF.tor_map_second(U, Uchanged, h; s=2)
     end
 end
 

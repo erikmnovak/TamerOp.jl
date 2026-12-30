@@ -56,8 +56,7 @@ module Algebras
         # Ext checked the right resolution only through right.tmax + 1.
         # A longer lift must also check the previously unused differentials.
         r > right.tmax + 1 && _check_projective_coordinates(res, r)
-        comparison = _projective_comparison(target.res, res, r)
-        return target, last(comparison)
+        return target, _projective_comparison(target.res, res, r)
     end
 
     function _assert_same_pmodule_structure(A, B, role)
@@ -67,8 +66,8 @@ module Algebras
     # Compose P_target(L)[p+q] -> P(L)[p+q] -> P(M)[p] before applying Hom.
     # The first map is the comparison over id_L when the resolutions differ.
     function _yoneda_cocycle(left, p, beta, right, q, alpha, target, comparison)
-        lift = _lift_cocycle_to_chainmap_coeff(right.res, left.res, right, q, alpha; upto=p)
-        coeff = comparison === nothing ? last(lift) : last(lift) * comparison
+        lift = only(_lift_cocycle_to_chainmap_coeff(right.res, left.res, right, q, alpha, p:p))
+        coeff = comparison === nothing ? lift : lift * comparison
         k = p + q + 1
         blocks = _hom_blocks(target.res.gens[k], left.res.gens[p+1], coeff)
         return _apply_blocks(left.N, blocks, left.offsets[p+1], target.offsets[k], beta)
@@ -608,10 +607,9 @@ module Algebras
     end
 
     # Tensor the component P_s -> P_{s-m} with the right module.
-    function _tor_action(T::TorSpaceSecond{K}, s, m, coeffs) where {K}
-        s < m && return zeros(K, 0, dim(T, s))
+    function _tor_action(T::TorSpaceSecond, s, m, coeff)
         j, k = s + 1, s - m + 1
-        blocks = _tensor_blocks(T.resL.gens[j], T.resL.gens[k], coeffs[k])
+        blocks = _tensor_blocks(T.resL.gens[j], T.resL.gens[k], coeff)
         reps = ChainComplexes.basis(T.homol[j])
         images = _apply_blocks(T.Rop, blocks, T.offsets[j], T.offsets[k], reps)
         return ChainComplexes.homology_coordinates(T.homol[k], images)
@@ -656,12 +654,13 @@ module Algebras
         _same_projective_resolution_model(A.E.res, T.resL) || throw(ArgumentError(
             "ext_action_on_tor: the resolution models differ; construct Tor with res=A.E.res."))
 
-        coeffs = if maxdeg >= m
+        start = s === nothing ? m : max(m, s)
+        coeffs = if start <= maxdeg
             alpha = representative(A.E, m, x.coords)
-            _lift_cocycle_to_chainmap_coeff(A.E.res, A.E.res, A.E, m, alpha; upto=maxdeg-m)
+            _lift_cocycle_to_chainmap_coeff(A.E.res, A.E.res, A.E, m, alpha, (start-m):(maxdeg-m))
         end
-        s === nothing || return _tor_action(T, s, m, coeffs)
-        return [_tor_action(T, t, m, coeffs) for t in 0:maxdeg]
+        action(t) = t < m ? zeros(K, 0, dim(T, t)) : _tor_action(T, t, m, coeffs[t-start+1])
+        return s === nothing ? [action(t) for t in 0:maxdeg] : action(s)
     end
 
     ext_action_on_tor(A::ExtAlgebra{K}, T::TorSpaceSecond{K}, x::ExtElement{K},

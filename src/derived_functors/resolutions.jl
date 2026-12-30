@@ -1580,33 +1580,42 @@ module Resolutions
     # d^M_k F_k = F_{k-1} d^L_{q+k}. Columns based at u are determined
     # by their values at u. The active summands there are already in the
     # order of the stalk matrices of the resolution.
+    # Compute from k = 0, but keep only the requested components. Before
+    # the requested range, only the preceding lift enters the next equation.
     function _lift_projective_coefficients(initial, dom::ProjectiveResolution{K},
-                                           cod::ProjectiveResolution{K}, q::Int, upto::Int) where {K}
+                                           cod::ProjectiveResolution{K}, q::Int,
+                                           degrees::UnitRange{Int}; check::Bool=false) where {K}
         @assert 0 <= q <= length(dom.d_mor)
-        @assert 0 <= upto <= min(length(dom.d_mor) - q, length(cod.d_mor))
-        F = Vector{SparseMatrixCSC{K,Int}}(undef, upto + 1)
-        previous = nothing
-        for k in 0:upto
+        @assert 0 <= first(degrees) <= last(degrees) <= min(length(dom.d_mor) - q, length(cod.d_mor))
+        result = Vector{SparseMatrixCSC{K,Int}}(undef, length(degrees))
+        previous_target = nothing
+        component = nothing
+        for k in 0:last(degrees)
             source = _packed_active_upset_plan(dom.M.Q, dom.gens[q+k+1])
             target = _packed_active_upset_plan(cod.M.Q, cod.gens[k+1])
             d = k == 0 ? cod.aug : cod.d_mor[k]
             # Exactness puts this product in the image of d for every
             # choice of the preceding lift. An inconsistent solve is an error.
-            rhs = k == 0 ? nothing : F[k] * dom.d_mat[q+k]
+            rhs = k == 0 ? nothing : component * dom.d_mat[q+k]
             I, J, V = Int[], Int[], K[]
             for u in eachindex(cod.M.dims)
                 cols = _generators_at(source, u)
                 isempty(cols) && continue
                 rows = _active_indices(target, u)
                 B = k == 0 ? initial(u, cols, source.base_pos) :
-                    rhs[_active_indices(previous, u), cols]
+                    rhs[_active_indices(previous_target, u), cols]
                 X = solve_particular(d.comps[u], B)
                 _append_scaled_triplets!(I, J, V, X, rows, cols)
             end
-            F[k+1] = sparse(I, J, V, length(target.base_pos), length(source.base_pos))
-            previous = target
+            component = sparse(I, J, V, length(target.base_pos), length(source.base_pos))
+            if check && k > 0
+                cod.d_mat[k] * component == rhs ||
+                    error("projective lift does not commute with the differential in degree $k")
+            end
+            k in degrees && (result[k-first(degrees)+1] = component)
+            previous_target = target
         end
-        return F
+        return result
     end
 
     # For injectives the rows replace the columns. A map between principal

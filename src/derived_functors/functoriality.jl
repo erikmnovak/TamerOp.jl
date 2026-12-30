@@ -33,7 +33,7 @@ module Functoriality
     import ..GradedSpaces: degree_range, dim
 
     import ..ExtTorSpaces: _hom_on_projectives, _hom_on_injectives, _tensor_on_projectives,
-        _map_on_summands, _precompose_injective, _complex_block, _ExtModel
+        _map_on_summands, _precompose_injective, _complex_block, _ExtModel, _TorModel, _same_pmodule
 
     const _FUNCTORIALITY_USE_HOM_SOLVE_WORKSPACE_CACHE = Ref(true)
     const _FUNCTORIALITY_USE_HOM_BASIS_SOLVE_PLAN_CACHE = Ref(true)
@@ -189,11 +189,11 @@ module Functoriality
         else
             # Hom is contravariant in the resolution: compare target to
             # source projectives, then apply the covariant module map.
-            coefficients = _projective_comparison(E2.res, E1.res, t)
+            coeff = _projective_comparison(E2.res, E1.res, t)
             target_gens, source_gens = E2.res.gens[t+1], E1.res.gens[t+1]
             middle_offsets = _block_offsets_for_gens(E1.N, target_gens)
             comparison = _hom_on_projectives(
-                E1.N, target_gens, source_gens, middle_offsets, E1.offsets[t+1], coefficients[t+1])
+                E1.N, target_gens, source_gens, middle_offsets, E1.offsets[t+1], coeff)
             _map_on_summands(g, target_gens, middle_offsets, E2.offsets[t+1]) * comparison
         end
         return ChainComplexes.induced_map_on_cohomology(E1.cohom[t+1], E2.cohom[t+1], F)
@@ -205,10 +205,11 @@ module Functoriality
 
     # The caller has identified the two modules, possibly on distinct but
     # equally indexed posets. Their comparison starts with the augmentation.
-    function _projective_comparison(dom::ProjectiveResolution, cod::ProjectiveResolution, upto::Int)
-        return _lift_projective_coefficients(dom, cod, 0, upto) do u, cols, positions
+    function _projective_comparison(dom::ProjectiveResolution, cod::ProjectiveResolution, t::Int)
+        lift = _lift_projective_coefficients(dom, cod, 0, t:t) do u, cols, positions
             dom.aug.comps[u][:, positions[cols]]
         end
+        return only(lift)
     end
 
     """
@@ -228,21 +229,19 @@ module Functoriality
     """
     function lift_chainmap(dom::ProjectiveResolution{K}, cod::ProjectiveResolution{K},
                            f::PMorphism{K}; maxlen::Int, check::Bool=true) where {K}
+        return _lift_chainmap(dom, cod, f, 0:maxlen; check)
+    end
+
+    function _lift_chainmap(dom::ProjectiveResolution{K}, cod::ProjectiveResolution{K},
+                              f::PMorphism{K}, degrees::UnitRange{Int}; check::Bool=false) where {K}
         @assert f.dom === dom.M && f.cod === cod.M
-        @assert 0 <= maxlen <= min(length(dom.d_mor), length(cod.d_mor))
+        @assert 0 <= first(degrees) <= last(degrees) <= min(length(dom.d_mor), length(cod.d_mor))
         if _identity_lift(dom, cod, f)
-            return [spdiagm(0 => ones(K, length(dom.gens[i]))) for i in 1:maxlen+1]
+            return [spdiagm(0 => ones(K, length(dom.gens[t+1]))) for t in degrees]
         end
-        F = _lift_projective_coefficients(dom, cod, 0, maxlen) do u, cols, positions
+        return _lift_projective_coefficients(dom, cod, 0, degrees; check) do u, cols, positions
             FieldLinAlg._matmul(f.comps[u], dom.aug.comps[u][:, positions[cols]])
         end
-        if check
-            for k in 1:maxlen
-                cod.d_mat[k] * F[k+1] == F[k] * dom.d_mat[k] ||
-                    error("projective lift does not commute with the differential in degree $k")
-            end
-        end
-        return F
     end
 
     """
@@ -278,9 +277,7 @@ module Functoriality
         @assert t <= EMN.tmax
         @assert t <= EMPN.tmax
 
-        # Lift f to a chain map between the chosen projective resolutions up to degree t.
-        coeffs = lift_chainmap(EMN.res, EMPN.res, f; maxlen=t, check=false)
-        coeff_t = coeffs[t+1]  # P_t(M) -> P_t(Mp)
+        coeff_t = only(_lift_chainmap(EMN.res, EMPN.res, f, t:t))
 
         # The induced cochain map at degree t is precomposition:
         # Hom(P_t(Mp), N) -> Hom(P_t(M), N).
@@ -305,12 +302,12 @@ module Functoriality
     function _lift_cocycle_to_chainmap_coeff(dom::ProjectiveResolution{K},
                                              cod::ProjectiveResolution{K},
                                              E::ExtSpaceProjective{K}, q::Int,
-                                             alpha::AbstractVecOrMat{K}; upto::Int=0) where {K}
+                                             alpha::AbstractVecOrMat{K}, degrees::UnitRange{Int}) where {K}
         size(alpha, 2) == 1 || throw(ArgumentError("expected one cocycle column"))
         0 <= q <= E.tmax || throw(ArgumentError("cocycle degree outside the Ext model"))
         offsets = E.offsets[q+1]
         length(alpha) == last(offsets) || throw(DimensionMismatch("wrong cocycle length"))
-        return _lift_projective_coefficients(dom, cod, q, upto) do _, cols, _
+        return _lift_projective_coefficients(dom, cod, q, degrees) do _, cols, _
             # Summands at the same vertex need not be consecutive.
             stack(i -> view(alpha, offsets[i]+1:offsets[i+1]), cols)
         end
@@ -574,176 +571,87 @@ module Functoriality
         end
     end
 
-    # ----------------------------------------------------------------------
-    # Functoriality helpers (shared by TorSpace and TorSpaceSecond)
-    # ----------------------------------------------------------------------
+    # In either model the tensor complex pairs a projective resolution
+    # with the module in the other argument.
+    _tor_term(T::TorSpace, i) = T.resRop, T.L, T.offsets[i]
+    _tor_term(T::TorSpaceSecond, i) = T.resL, T.Rop, T.offsets[i]
 
-    # A map in the unresolved tensor variable still needs a comparison when
-    # the two objects use different coordinates in the fixed resolution.
-    function _tensor_map_with_resolution_comparison(f::PMorphism{K},
-            source::ProjectiveResolution{K}, target::ProjectiveResolution{K},
-            source_offsets, target_offsets, s::Int;
-            cache::Union{Nothing,AbstractHomSystemCache}=nothing) where {K}
-        @assert source.M === target.M
-        source_gens, target_gens = source.gens[s+1], target.gens[s+1]
-        if _same_projective_resolution_model(source, target)
-            return _map_on_summands(f, source_gens, source_offsets, target_offsets)
+    function _check_tor_arguments(f, X, Y, fixed, other)
+        f.dom === X && f.cod === Y ||
+            throw(ArgumentError("The morphism must connect the modules in the varying argument of Tor."))
+        fixed === other || _same_pmodule(fixed, other) ||
+            throw(ArgumentError("The other module in a Tor map must be fixed, including its structure maps."))
+    end
+
+    # The morphism acts on the resolved variable.
+    function _tensor_lift(f, (P, M, source), (Q, N, target), s, cache)
+        _check_tor_arguments(f, P.M, Q.M, M, N)
+        coeff = only(_lift_chainmap(P, Q, f, s:s))
+        return _tensor_on_projectives(M, P.gens[s+1], Q.gens[s+1], source, target, coeff; cache)
+    end
+
+    # The morphism acts on each summand. Independently chosen resolutions
+    # of the fixed module may also require a comparison over the identity.
+    function _tensor_summands(f, (P, M, source), (Q, N, target), s, cache)
+        _check_tor_arguments(f, M, N, P.M, Q.M)
+        from, to = P.gens[s+1], Q.gens[s+1]
+        if _same_projective_resolution_model(P, Q)
+            return _map_on_summands(f, from, source, target)
         end
-        coefficients = _projective_comparison(source, target, s)
-        middle_offsets = _block_offsets_for_gens(f.cod, source_gens)
-        variable_map = _map_on_summands(f, source_gens, source_offsets, middle_offsets)
-        comparison = _tensor_on_projectives(
-            f.cod, source_gens, target_gens, middle_offsets, target_offsets, coefficients[s+1]; cache=cache)
-        return comparison * variable_map
+        coeff = _projective_comparison(P, Q, s)
+        middle = _block_offsets_for_gens(N, from)
+        variable = _map_on_summands(f, from, source, middle)
+        comparison = _tensor_on_projectives(N, from, to, middle, target, coeff; cache)
+        return comparison * variable
     end
 
-    """
-        tor_map_first(T1, T2, f; s)
-
-    For `TorSpaceSecond` objects, the first-variable map is block diagonal when
-    the chosen resolutions agree. Otherwise an identity lift compares them.
-
-    Here `f : Rop -> Rop'` is a P^op-module map (right module map).
-    The output is the induced linear map:
-        Tor_s(Rop, L) -> Tor_s(Rop', L)
-    in the chosen homology bases.
-    """
-    function tor_map_first(T1::TorSpaceSecond{K}, T2::TorSpaceSecond{K}, f::PMorphism{K};
-        s::Union{Nothing,Int}=nothing,
-        n::Union{Nothing,Int}=nothing
-    ) where {K}
+    function _tor_map(action, X, Y, f; s::Union{Nothing,Int}=nothing,
+                      n::Union{Nothing,Int}=nothing, cache::Union{Nothing,AbstractHomSystemCache}=nothing)
         s === nothing && (s = n)
-        s === nothing && error("tor_map_first: provide s or n")
-        @assert f.dom === T1.Rop && f.cod === T2.Rop
-        @assert 0 <= s < min(length(T1.homol), length(T2.homol))
-        F = _tensor_map_with_resolution_comparison(f, T1.resL, T2.resL,
-            T1.offsets[s+1], T2.offsets[s+1], s)
-        return ChainComplexes.induced_map_on_homology(T1.homol[s + 1], T2.homol[s + 1], F)
+        s === nothing && throw(ArgumentError("Specify a Tor degree with s or n."))
+        n === nothing || n == s || throw(ArgumentError("Conflicting Tor degrees s=$s and n=$n."))
+        s in degree_range(X) && s in degree_range(Y) ||
+            throw(ArgumentError("Tor degree $s must lie in both $(degree_range(X)) and $(degree_range(Y))."))
+        i = s + 1
+        F = action(f, _tor_term(X, i), _tor_term(Y, i), s, cache)
+        return ChainComplexes.induced_map_on_homology(X.homol[i], Y.homol[i], F)
     end
 
-    tor_map_first(f::PMorphism{K}, T1::TorSpaceSecond{K}, T2::TorSpaceSecond{K};
-        s::Union{Nothing,Int}=nothing,
-        n::Union{Nothing,Int}=nothing
-    ) where {K} = tor_map_first(T1, T2, f; s=s, n=n)
-
     """
-        tor_map_second(T1, T2, g; s)
+        tor_map_first(X, Y, f; s, cache=nothing)
 
-    For `TorSpaceSecond` objects, functoriality in the second argument requires lifting the module map
-    to a chain map between projective resolutions, and then tensoring with the fixed right module.
+    Return the matrix induced by `f : R -> R'` from `Tor_s(R, L)` to
+    `Tor_s(R', L)` in the homology bases of `X` and `Y`. The left module
+    `L` must be fixed. Both spaces must use the same choice of resolved
+    argument, but their resolutions may have different coordinates.
 
-    Here `g : L -> L'` is a P-module map.
-    The output is the induced linear map:
-        Tor_s(Rop, L) -> Tor_s(Rop, L')
-    in the chosen homology bases.
+    The degree must be computed in both spaces. The keyword `n` is an
+    alias for `s`. If both are given, they must agree.
     """
-    function tor_map_second(T1::TorSpaceSecond{K}, T2::TorSpaceSecond{K}, g::PMorphism{K};
-        s::Union{Nothing,Int}=nothing,
-        n::Union{Nothing,Int}=nothing,
-        cache::Union{Nothing,AbstractHomSystemCache}=nothing,
-    ) where {K}
-        s === nothing && (s = n)
-        s === nothing && error("tor_map_second: provide s or n")
-        @assert poset_equal(T1.Rop.Q, T2.Rop.Q)
-        @assert poset_equal(g.dom.Q, T1.resL.M.Q)
-        @assert poset_equal(g.cod.Q, T2.resL.M.Q)
-
-        # Lift g to a chain map between the chosen projective resolutions.
-        coeffs = lift_chainmap(T1.resL, T2.resL, g; maxlen=s, check=false)
-        coeff = coeffs[s + 1]  # rows=cod gens, cols=dom gens
-
-        dom_bases = T1.resL.gens[s + 1]
-        cod_bases = T2.resL.gens[s + 1]
-        F = _tensor_on_projectives(
-            T1.Rop, dom_bases, cod_bases, T1.offsets[s + 1], T2.offsets[s + 1], coeff; cache=cache
-        )
-        return ChainComplexes.induced_map_on_homology(T1.homol[s + 1], T2.homol[s + 1], F)
+    function tor_map_first(X::T, Y::T, f::PMorphism{K}; kwargs...) where {K,T<:_TorModel{K}}
+        action = X isa TorSpace ? _tensor_lift : _tensor_summands
+        return _tor_map(action, X, Y, f; kwargs...)
     end
 
-    tor_map_second(g::PMorphism{K}, T1::TorSpaceSecond{K}, T2::TorSpaceSecond{K};
-        s::Union{Nothing,Int}=nothing,
-        n::Union{Nothing,Int}=nothing,
-        cache::Union{Nothing,AbstractHomSystemCache}=nothing
-    ) where {K} = tor_map_second(T1, T2, g; s=s, n=n, cache=cache)
-
-    # ============================================================
-    # Functoriality for TorSpace (resolve FIRST variable)
-    # ============================================================
+    tor_map_first(f::PMorphism, X::_TorModel, Y::_TorModel; kwargs...) = tor_map_first(X, Y, f; kwargs...)
 
     """
-        tor_map_second(T1::TorSpace{K}, T2::TorSpace{K}, g::PMorphism{K}; s::Int) -> Matrix{K}
+        tor_map_second(X, Y, g; s, cache=nothing)
 
-    Induced map on Tor_s in the second variable, when Tor was computed by resolving
-    the first variable (i.e. using `model=:first`).
+    Return the matrix induced by `g : L -> L'` from `Tor_s(R, L)` to
+    `Tor_s(R, L')` in the homology bases of `X` and `Y`. The right module
+    `R` must be fixed. Both spaces must use the same choice of resolved
+    argument, but their resolutions may have different coordinates.
 
-    Mathematically: if g : L -> L' is a morphism of P-modules, then there is an induced map
-    Tor_s(Rop, L) -> Tor_s(Rop, L').
-
-    Implementation notes:
-    - The chain-level map applies g_u on each resolution summand.
-    - Independently chosen projective resolutions of Rop are compared by
-      lifting its identity; equal generator labels alone do not identify them.
+    The degree must be computed in both spaces. The keyword `n` is an
+    alias for `s`. If both are given, they must agree.
     """
-    function tor_map_second(T1::TorSpace{K}, T2::TorSpace{K}, g::PMorphism{K};
-        s::Union{Nothing,Int}=nothing,
-        n::Union{Nothing,Int}=nothing,
-        cache::Union{Nothing,AbstractHomSystemCache}=nothing,
-    ) where {K}
-        s === nothing && (s = n)
-        s === nothing && error("tor_map_second: provide s or n")
-        @assert g.dom === T1.L && g.cod === T2.L
-        @assert 0 <= s < min(length(T1.homol), length(T2.homol))
-        F = _tensor_map_with_resolution_comparison(g, T1.resRop, T2.resRop,
-            T1.offsets[s+1], T2.offsets[s+1], s; cache=cache)
-        return ChainComplexes.induced_map_on_homology(T1.homol[s+1], T2.homol[s+1], F)
+    function tor_map_second(X::T, Y::T, g::PMorphism{K}; kwargs...) where {K,T<:_TorModel{K}}
+        action = X isa TorSpaceSecond ? _tensor_lift : _tensor_summands
+        return _tor_map(action, X, Y, g; kwargs...)
     end
 
-    tor_map_second(g::PMorphism{K}, T1::TorSpace{K}, T2::TorSpace{K};
-        s::Union{Nothing,Int}=nothing,
-        n::Union{Nothing,Int}=nothing,
-        cache::Union{Nothing,AbstractHomSystemCache}=nothing
-    ) where {K} = tor_map_second(T1, T2, g; s=s, n=n, cache=cache)
-
-    """
-        tor_map_first(T1::TorSpace{K}, T2::TorSpace{K}, f::PMorphism{K}; s::Int) -> Matrix{K}
-
-    Induced map on Tor_s in the first variable, when Tor was computed by resolving
-    the first variable (i.e. using `model=:first`).
-
-    Mathematically: if f : Rop -> Rop' is a morphism of P^op-modules, then there is an induced map
-    Tor_s(Rop, L) -> Tor_s(Rop', L).
-
-    Implementation strategy:
-    - Lift f to a chain map between projective resolutions (coefficient matrices)
-    - Tensor that chain map with L (using the same helper as the Tor boundary construction)
-    - Pass to induced map on homology.
-    """
-    function tor_map_first(T1::TorSpace{K}, T2::TorSpace{K}, f::PMorphism{K};
-        s::Union{Nothing,Int}=nothing,
-        n::Union{Nothing,Int}=nothing,
-        cache::Union{Nothing,AbstractHomSystemCache}=nothing,
-    ) where {K}
-        s === nothing && (s = n)
-        s === nothing && error("tor_map_first: provide s or n")
-        # Lift f to a chain map between the two resolutions (must be compatible).
-        coeffs = lift_chainmap(T1.resRop, T2.resRop, f; maxlen=s, check=false)
-        coeff = coeffs[s+1]
-
-        dom_bases = T1.resRop.gens[s + 1]
-        cod_bases = T2.resRop.gens[s + 1]
-
-        F = _tensor_on_projectives(
-            T1.L, dom_bases, cod_bases, T1.offsets[s + 1], T2.offsets[s + 1], coeff; cache=cache
-        )
-
-        return ChainComplexes.induced_map_on_homology(T1.homol[s+1], T2.homol[s+1], F)
-    end
-
-    tor_map_first(f::PMorphism{K}, T1::TorSpace{K}, T2::TorSpace{K};
-        s::Union{Nothing,Int}=nothing,
-        n::Union{Nothing,Int}=nothing,
-        cache::Union{Nothing,AbstractHomSystemCache}=nothing
-    ) where {K} = tor_map_first(T1, T2, f; s=s, n=n, cache=cache)
+    tor_map_second(g::PMorphism, X::_TorModel, Y::_TorModel; kwargs...) = tor_map_second(X, Y, g; kwargs...)
 
     # After applying the functor, write the short exact sequence of complexes
     # as X -> Y -> Z. Lift all representatives in Z at once, differentiate in

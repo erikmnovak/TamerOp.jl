@@ -13,16 +13,12 @@ module SpectralSequences
     using LinearAlgebra
     using SparseArrays
 
-    using ...CoreModules: ResolutionCache,
-                          ResolutionKey3, ResolutionKey5,
-                          ExtDoubleComplexPayload, TorDoubleComplexPayload,
-                          _resolution_key3, _resolution_key5
+    using ...CoreModules: ResolutionCache, DoubleComplexPayload, _resolution_key3, _resolution_key5
     using ...Options: ResolutionOptions
     using ...Modules: PModule
     using ...FiniteFringe: _check_opposite_poset
     using ...ChainComplexes
     import ...ChainComplexes: spectral_sequence_summary, convergence_page
-    import ...IndicatorResolutions
     using ...IndicatorResolutions: upset_resolution, downset_resolution
     using ...IndicatorTypes: UpsetPresentation, DownsetCopresentation
 
@@ -33,41 +29,52 @@ module SpectralSequences
                                check_ext_spectral_sequence, check_tor_spectral_sequence,
                                _derived_validation_report, _throw_invalid_derived_functor
 
-    @inline function _ext_doublecomplex_cache_key(M, N, maxlen::Int)
-        return _resolution_key3(M, N, maxlen)
+    # A budget specifies the complex, independently of how it will be used.
+    # Keep the completion certificate with that complex, even for a raw request.
+    function _resolved_bicomplex(prepare, left, right, cache, table, key, certify)
+        if cache !== nothing
+            entry = lock(cache.lock) do
+                get(table, key, nothing)
+            end
+            if entry !== nothing && entry.left === left && entry.right === right
+                certify && !entry.complete && _incomplete_resolution()
+                return entry.value
+            end
+        end
+        complete, assemble = prepare(certify || cache !== nothing)
+        certify && !complete && _incomplete_resolution()
+        DC = assemble()
+        if cache !== nothing
+            entry = DoubleComplexPayload(left, right, DC, complete)
+            lock(cache.lock) do
+                table[key] = entry
+            end
+        end
+        return DC
     end
 
-    @inline function _tor_doublecomplex_cache_key(Rop, L, lenR::Int, lenL::Int)
-        return _resolution_key5(Rop, L, lenR, lenL, 0)
+    _incomplete_resolution() = throw(ArgumentError(
+        "Resolution budget truncates an unfinished resolution. Increase or omit the lengths, " *
+        "or use spectral_sequence on the explicitly truncated double complex."))
+
+    function _resolution_budget(len)
+        len === nothing && return -1
+        len isa Int && len >= 0 || throw(ArgumentError("Resolution lengths must be nonnegative integers or nothing."))
+        Base.Checked.checked_add(len, 1) # the terms include degree zero
+        return len
     end
 
-    @inline function _cache_ext_doublecomplex_get(cache::ResolutionCache, key::ResolutionKey3)
-        Base.lock(cache.lock)
-        payload = get(cache.ext_doublecomplex, key, nothing)
-        Base.unlock(cache.lock)
-        return payload === nothing ? nothing : payload.value
-    end
-
-    @inline function _cache_ext_doublecomplex_store!(cache::ResolutionCache, key::ResolutionKey3, value)
-        Base.lock(cache.lock)
-        cache.ext_doublecomplex[key] = ExtDoubleComplexPayload(value)
-        Base.unlock(cache.lock)
-        return value
-    end
-
-    @inline function _cache_tor_doublecomplex_get(cache::ResolutionCache, key::ResolutionKey5)
-        Base.lock(cache.lock)
-        payload = get(cache.tor_doublecomplex, key, nothing)
-        Base.unlock(cache.lock)
-        return payload === nothing ? nothing : payload.value
-    end
-
-    @inline function _cache_tor_doublecomplex_store!(cache::ResolutionCache, key::ResolutionKey5, value)
-        payload = TorDoubleComplexPayload(value)
-        Base.lock(cache.lock)
-        cache.tor_doublecomplex[key] = payload
-        Base.unlock(cache.lock)
-        return value
+    function _ext_bicomplex(M, N, maxlen, threads, cache; certify)
+        key = _resolution_key3(M, N, _resolution_budget(maxlen))
+        table = cache === nothing ? nothing : cache.ext_doublecomplex
+        return _resolved_bicomplex(M, N, cache, table, key, certify) do check
+            up = upset_resolution(M; maxlen, threads)
+            down = downset_resolution(N; maxlen, threads)
+            complete = check && _indicator_resolution_is_complete(up) && _indicator_resolution_is_complete(down)
+            F, dF = up
+            E, dE = down
+            return complete, () -> ExtDoubleComplex(F, dF, E, dE; threads)
+        end
     end
 
     """
@@ -93,17 +100,7 @@ module SpectralSequences
                               maxlen::Union{Nothing,Int}=nothing,
                               threads::Bool = (Threads.nthreads() > 1),
                               cache::Union{Nothing,ResolutionCache}=nothing) where {K}
-        maxlen === nothing || maxlen >= 0 || throw(ArgumentError("maxlen must be nonnegative."))
-        cache_key = (cache === nothing || maxlen === nothing) ? nothing : _ext_doublecomplex_cache_key(M, N, maxlen)
-        if cache_key !== nothing
-            cached = _cache_ext_doublecomplex_get(cache, cache_key)
-            cached === nothing || return cached
-        end
-        F, dF = IndicatorResolutions.upset_resolution(M; maxlen=maxlen, threads=threads)
-        E, dE = IndicatorResolutions.downset_resolution(N; maxlen=maxlen, threads=threads)
-        # A module pair with an explicit budget already has its own cache entry.
-        DC = ExtDoubleComplex(F, dF, E, dE; threads, cache=maxlen === nothing ? cache : nothing)
-        return cache_key === nothing ? DC : _cache_ext_doublecomplex_store!(cache, cache_key, DC)
+        return _ext_bicomplex(M, N, maxlen, threads, cache; certify=false)
     end
 
     """
@@ -145,7 +142,10 @@ module SpectralSequences
     `SpectralSequence` retains the bicomplex but not `P`, the modules, or an
     ambient encoding. Its provenance therefore reports no retained base poset.
 
-    The returned object includes E1, d1, E2, Einf (graded pieces), and dim H^*(Tot).
+    By default the object includes E1, d1, E2, Einf and dim H^*(Tot).
+    Pass `page=r` to compute just the dimensions on that page. Use
+    `output=:terms` or `:differentials` for explicit data on that page,
+    or `output=:full` for the full sequence. The default page is 2.
 
     Cheap-first workflow
     - Start with `spectral_sequence_summary(ss)`, `page_dimensions(ss, 2)`, and
@@ -165,29 +165,14 @@ module SpectralSequences
     """
     function ExtSpectralSequence(M::PModule{K}, N::PModule{K};
                                 first::Symbol=:vertical,
+                                page::Union{Nothing,Int,Symbol}=nothing,
+                                output::Symbol=page === nothing ? :full : :dims,
                                 maxlen::Union{Nothing,Int}=nothing,
                                 threads::Bool = (Threads.nthreads() > 1),
                                 cache::Union{Nothing,ResolutionCache}=nothing) where {K}
-        maxlen === nothing || maxlen >= 0 || throw(ArgumentError("maxlen must be nonnegative."))
-        # Certified entries use negative keys, disjoint from raw capped
-        # ExtDoubleComplex entries (nonnegative). Never let a cached truncated
-        # complex bypass the completion check. The complete default is -1;
-        # explicit budgets use -(maxlen+2), with checked overflow.
-        cache_key = cache === nothing ? nothing : _ext_doublecomplex_cache_key(
-            M, N, maxlen === nothing ? -1 : -Base.Checked.checked_add(maxlen, 2))
-        if cache_key !== nothing
-            cached = _cache_ext_doublecomplex_get(cache, cache_key)
-            cached === nothing || return ChainComplexes.spectral_sequence(cached; output=:full, first=first)
+        return ChainComplexes._ss_request(first, page, output) do
+            _ext_bicomplex(M, N, maxlen, threads, cache; certify=true)
         end
-        up = IndicatorResolutions.upset_resolution(M; maxlen=maxlen, threads=threads)
-        down = IndicatorResolutions.downset_resolution(N; maxlen=maxlen, threads=threads)
-        _indicator_resolution_is_complete(up) && _indicator_resolution_is_complete(down) ||
-            throw(ArgumentError("maxlen truncates an unfinished resolution. Increase maxlen or omit it for a complete Ext spectral sequence; for the explicitly truncated complex use spectral_sequence(ExtDoubleComplex(...))."))
-        F, dF = up
-        E, dE = down
-        DC = ExtDoubleComplex(F, dF, E, dE; threads)
-        cache_key === nothing || _cache_ext_doublecomplex_store!(cache, cache_key, DC)
-        return ChainComplexes.spectral_sequence(DC; output=:full, first=first)
     end
 
     # ----------------------------------------------------------------------
@@ -229,44 +214,35 @@ module SpectralSequences
     homology need not equal Tor. `TorSpectralSequence` checks completion before
     advertising a Tor abutment.
     """
-    function TorDoubleComplex(Rop::PModule{K}, L::PModule{K};
+    function TorDoubleComplex(Rop::PModule, L::PModule;
         maxlen=nothing,
         maxlenR=nothing,
         maxlenL=nothing,
         threads::Bool = (Threads.nthreads() > 1),
         cache::Union{Nothing,ResolutionCache}=nothing,
-    ) where {K}
-        requestedR, requestedL = _tor_resolution_lengths(maxlen, maxlenR, maxlenL)
-        # Complete default resolutions and explicit padded prefixes differ.
-        cache_key = cache === nothing ? nothing :
-            _tor_doublecomplex_cache_key(Rop, L, something(requestedR, -1), something(requestedL, -1))
-        if cache_key !== nothing
-            cached = _cache_tor_doublecomplex_get(cache, cache_key)
-            cached === nothing || return cached
-        end
-        resR, resL = _tor_resolutions(Rop, L, requestedR, requestedL; threads=threads, cache=cache)
-        DC = _tor_double_complex_from_resolutions(resR, resL; threads)
-        return cache_key === nothing ? DC : _cache_tor_doublecomplex_store!(cache, cache_key, DC)
+    )
+        return _tor_bicomplex(Rop, L, maxlen, maxlenR, maxlenL, threads, cache; certify=false)
     end
 
-    function _tor_resolution_lengths(maxlen, maxlenR, maxlenL)
-        for len in (maxlen, maxlenR, maxlenL)
-            (len === nothing || (len isa Int && len >= 0)) ||
-                throw(ArgumentError("resolution lengths must be nonnegative integers or nothing."))
-        end
-        return maxlenR === nothing ? maxlen : maxlenR,
-               maxlenL === nothing ? maxlen : maxlenL
-    end
-
-    function _tor_resolutions(Rop, L, lenR, lenL; threads::Bool, cache)
+    function _tor_bicomplex(Rop, L, maxlen, maxlenR, maxlenL, threads, cache; certify)
         _check_opposite_poset(L.Q, Rop.Q)
         Rop.field == L.field || throw(ArgumentError("Tor bicomplexes require the same coefficient field."))
-        resR = lenR === nothing ? _complete_projective_resolution(Rop; threads=threads, cache=cache) :
-            projective_resolution(Rop, ResolutionOptions(maxlen=lenR); threads=threads, cache=cache)
-        resL = lenL === nothing ? _complete_projective_resolution(L; threads=threads, cache=cache) :
-            projective_resolution(L, ResolutionOptions(maxlen=lenL); threads=threads, cache=cache)
-        return resR, resL
+        _resolution_budget(maxlen)
+        lenR = maxlenR === nothing ? maxlen : maxlenR
+        lenL = maxlenL === nothing ? maxlen : maxlenL
+        key = _resolution_key5(Rop, L, _resolution_budget(lenR), _resolution_budget(lenL))
+        table = cache === nothing ? nothing : cache.tor_doublecomplex
+        return _resolved_bicomplex(Rop, L, cache, table, key, certify) do check
+            resR = _tor_resolution(Rop, lenR; threads, cache)
+            resL = _tor_resolution(L, lenL; threads, cache)
+            complete = check && _resolution_is_complete(resR) && _resolution_is_complete(resL)
+            return complete, () -> _tor_double_complex_from_resolutions(resR, resL; threads)
+        end
     end
+
+    _tor_resolution(M, len; threads, cache) = len === nothing ?
+        _complete_projective_resolution(M; threads, cache) :
+        projective_resolution(M, ResolutionOptions(maxlen=len); threads, cache)
 
     function _tor_double_complex_from_resolutions(resR::ProjectiveResolution{K},
                                                   resL::ProjectiveResolution{K}; threads::Bool) where {K}
@@ -289,12 +265,16 @@ module SpectralSequences
     resolutions. For pages of a truncated complex, call
     `ChainComplexes.spectral_sequence(TorDoubleComplex(...))` directly.
 
-    This is a small wrapper around `ChainComplexes.SpectralSequence` that reindexes bidegrees
-    to a homological convention (a,b) >= 0.
+    By default this wraps a full `ChainComplexes.SpectralSequence` in
+    homological degrees. Pass `page=r` to compute just its dimensions.
+    With `output=:terms` or `:differentials`, the returned dictionary also
+    uses homological bidegrees. The default page for these outputs is 2.
 
     Internals:
     - Underlying SS is computed on cochain bidegrees (A,B) = (-a,-b).
-    - Public indexing uses (a,b) >= 0.
+    - Public indexing uses (a,b) >= 0. The summary lists `total_homology_dims`
+      in increasing total degree. Use `wrapped_spectral_sequence` for the
+      cochain degrees and total cohomology of the underlying complex.
 
     The wrapper extends the `ChainComplexes` SS API so you can call:
     - `E_r(ss, r)` / `page(ss,r)` and index the returned page as `pg[a,b]`.
@@ -310,7 +290,7 @@ module SpectralSequences
     - Ask for `ChainComplexes.page_terms(ss, r)` only when you need explicit
       `SubquotientData` terms.
     """
-    struct TorSpectralSequence{K}
+    struct TorSpectralSequence{K} <: ChainComplexes._AbstractSpectralSequence{K}
         ss::ChainComplexes.SpectralSequence{K}
     end
 
@@ -321,7 +301,6 @@ module SpectralSequences
     # Passing a tuple selects a bidegree. Two integers on the underlying
     # page instead select a matrix entry, whose indices start at one.
     _tor_bidegree(ab::Tuple{Int,Int}) = (-ab[1], -ab[2])
-    _tor_bidegree(::Nothing) = nothing
     Base.getindex(P::TorSpectralPage, ab::Tuple{Int,Int}) = P.pg[_tor_bidegree(ab)]
     Base.getindex(P::TorSpectralPage, a::Int, b::Int) = P[(a, b)]
 
@@ -347,92 +326,39 @@ module SpectralSequences
         return TorSpectralTermsPage{K}(ChainComplexes.E_r_terms(TSS.ss, r))
     end
 
-    ChainComplexes.E2_terms(TSS::TorSpectralSequence) = ChainComplexes.E_r_terms(TSS, 2)
-
     # Convenience: allow `page_terms(TSS, r)` in Tor indexing convention.
     ChainComplexes.page_terms(TSS::TorSpectralSequence, r::Union{Int,Symbol}) = ChainComplexes.E_r_terms(TSS, r)
 
-    function _tor_dictionary(entries::Dict{Tuple{Int,Int},T}) where {T}
-        return Dict{Tuple{Int,Int},T}(_tor_bidegree(ab) => value for (ab, value) in entries)
-    end
-
-    function ChainComplexes.page_terms_dict(TSS::TorSpectralSequence, r::Union{Int,Symbol}; nonzero_only::Bool=true)
-        return _tor_dictionary(ChainComplexes.page_terms_dict(TSS.ss, r; nonzero_only))
-    end
-
-    function ChainComplexes.page_dims_dict(TSS::TorSpectralSequence, r::Union{Int,Symbol}; nonzero_only::Bool=true)
-        return _tor_dictionary(ChainComplexes.page_dims_dict(TSS.ss, r; nonzero_only))
-    end
+    ChainComplexes._ss_native(TSS::TorSpectralSequence) = TSS.ss
+    ChainComplexes._ss_degree(::TorSpectralSequence, n) = -n
 
     ChainComplexes.page(TSS::TorSpectralSequence, r::Union{Int,Symbol}) =
         TorSpectralPage(ChainComplexes.page(TSS.ss, r))
-    ChainComplexes.E_r(TSS::TorSpectralSequence, r::Union{Int,Symbol}) = ChainComplexes.page(TSS, r)
 
-    ChainComplexes.term(TSS::TorSpectralSequence, r::Union{Int,Symbol}, ab::Tuple{Int,Int}) =
-        ChainComplexes.term(TSS.ss, r, _tor_bidegree(ab))
-    ChainComplexes.differential(TSS::TorSpectralSequence, r::Union{Int,Symbol}, ab::Tuple{Int,Int}) =
-        ChainComplexes.differential(TSS.ss, r, _tor_bidegree(ab))
-
-    ChainComplexes.dr_target(TSS::TorSpectralSequence, r::Int, ab::Tuple{Int,Int}) =
-        _tor_bidegree(ChainComplexes.dr_target(TSS.ss, r, _tor_bidegree(ab)))
-    ChainComplexes.dr_source(TSS::TorSpectralSequence, r::Int, ab::Tuple{Int,Int}) =
-        _tor_bidegree(ChainComplexes.dr_source(TSS.ss, r, _tor_bidegree(ab)))
-
-    ChainComplexes.convergence_report(TSS::TorSpectralSequence) = ChainComplexes.convergence_report(TSS.ss)
-    ChainComplexes.convergence_page(TSS::TorSpectralSequence) = ChainComplexes.convergence_page(TSS.ss)
-
-    ChainComplexes.edge_inclusion(TSS::TorSpectralSequence, ab::Tuple{Int,Int}) =
-        ChainComplexes.edge_inclusion(TSS.ss, _tor_bidegree(ab))
-    ChainComplexes.edge_projection(TSS::TorSpectralSequence, ab::Tuple{Int,Int}) =
-        ChainComplexes.edge_projection(TSS.ss, _tor_bidegree(ab))
-
-    function TorSpectralSequence(Rop::PModule{K}, L::PModule{K};
-                                 maxlen=nothing, maxlenR=nothing, maxlenL=nothing, first=:vertical,
+    function TorSpectralSequence(Rop::PModule, L::PModule;
+                                 maxlen=nothing, maxlenR=nothing, maxlenL=nothing, first::Symbol=:vertical,
+                                 page::Union{Nothing,Int,Symbol}=nothing,
+                                 output::Symbol=page === nothing ? :full : :dims,
                                  threads::Bool = (Threads.nthreads() > 1),
-                                 cache::Union{Nothing,ResolutionCache}=nothing) where {K}
-        requestedR, requestedL = _tor_resolution_lengths(maxlen, maxlenR, maxlenL)
-        resR, resL = _tor_resolutions(Rop, L, requestedR, requestedL; threads=threads, cache=cache)
-        _resolution_is_complete(resR) && _resolution_is_complete(resL) ||
-            throw(ArgumentError("resolution budget truncates an unfinished resolution. Increase the lengths or omit them for a complete Tor spectral sequence; for the explicitly truncated complex use spectral_sequence(TorDoubleComplex(...))."))
-        # Sharing raw-complex cache entries is safe only after completion of
-        # these requested resolutions has been checked.
-        cache_key = cache === nothing ? nothing :
-            _tor_doublecomplex_cache_key(Rop, L, something(requestedR, -1), something(requestedL, -1))
-        if cache_key !== nothing
-            cached = _cache_tor_doublecomplex_get(cache, cache_key)
-            cached === nothing || return TorSpectralSequence{K}(
-                ChainComplexes.spectral_sequence(cached; output=:full, first=first))
+                                 cache::Union{Nothing,ResolutionCache}=nothing)
+        result = ChainComplexes._ss_request(first, page, output, -) do
+            _tor_bicomplex(Rop, L, maxlen, maxlenR, maxlenL, threads, cache; certify=true)
         end
-        DC = _tor_double_complex_from_resolutions(resR, resL; threads)
-        cache_key === nothing || _cache_tor_doublecomplex_store!(cache, cache_key, DC)
-        ss = ChainComplexes.spectral_sequence(DC; output=:full, first=first)
-        return TorSpectralSequence{K}(ss)
+        return output === :full ? TorSpectralSequence(result) : result
     end
 
-    @inline function page_dimensions(ss::ChainComplexes.SpectralSequence, r::Union{Int,Symbol}; nonzero_only::Bool=true)
-        return ChainComplexes.page_dims_dict(ss, r; nonzero_only=nonzero_only)
-    end
+    page_dimensions(ss::ChainComplexes._AbstractSpectralSequence, r::Union{Int,Symbol}; nonzero_only::Bool=true) =
+        ChainComplexes.page_dims_dict(ss, r; nonzero_only)
 
-    @inline function page_dimensions(ss::ChainComplexes.SpectralSequence; page::Union{Int,Symbol}=2, nonzero_only::Bool=true)
-        return page_dimensions(ss, page; nonzero_only=nonzero_only)
-    end
-
-    @inline function page_dimensions(TSS::TorSpectralSequence, r::Union{Int,Symbol}; nonzero_only::Bool=true)
-        return ChainComplexes.page_dims_dict(TSS, r; nonzero_only=nonzero_only)
-    end
-
-    @inline function page_dimensions(TSS::TorSpectralSequence; page::Union{Int,Symbol}=2, nonzero_only::Bool=true)
-        return page_dimensions(TSS, page; nonzero_only=nonzero_only)
-    end
+    page_dimensions(ss::ChainComplexes._AbstractSpectralSequence; page::Union{Int,Symbol}=2, nonzero_only::Bool=true) =
+        page_dimensions(ss, page; nonzero_only)
 
     @inline function spectral_sequence_summary(TSS::TorSpectralSequence)
-        base = ChainComplexes.spectral_sequence_summary(TSS.ss)
-        return merge(base, (
-            kind=:tor_spectral_sequence,
-            provenance=provenance(TSS),
-            indexing=:tor_homological,
-            wrapped_kind=base.kind,
-        ))
+        info = ChainComplexes._ss_summary(TSS)
+        return (; kind=:tor_spectral_sequence, info..., provenance=provenance(TSS),
+                indexing=:tor_homological, wrapped_kind=:spectral_sequence,
+                p_range=info.first === :vertical ? info.bidegree_ranges.a : info.bidegree_ranges.b,
+                total_homology_dims=reverse(TSS.ss.Htot_dims))
     end
 
     """
@@ -479,76 +405,34 @@ module SpectralSequences
         return merge(base, (kind=:derived_double_complex, provenance=provenance(DC)))
     end
 
-    """
-        check_ext_spectral_sequence(ss; throw=false) -> NamedTuple
-
-    Validate that an Ext spectral sequence object supports the canonical
-    cheap-first inspection workflow.
-    """
-    function check_ext_spectral_sequence(ss::ChainComplexes.SpectralSequence; throw::Bool=false)
+    function _check_spectral_sequence(ss, kind, validator, strict)
         issues = String[]
-        summary = try
-            ChainComplexes.spectral_sequence_summary(ss)
-        catch err
-            push!(issues, sprint(showerror, err))
-            nothing
-        end
-        page2 = try
-            page_dimensions(ss, 2)
-        catch err
-            push!(issues, sprint(showerror, err))
-            Dict{Tuple{Int,Int},Int}()
-        end
+        wrapped_kind = nothing
+        page2_nonzero = 0
         try
-            ChainComplexes.convergence_page(ss)
+            info = spectral_sequence_summary(ss)
+            wrapped_kind = info.kind
+            page2 = page_dimensions(ss, 2)
+            page2_nonzero = length(page2)
+            lo, hi = info.total_degree_range
+            totals = hasproperty(info, :total_homology_dims) ? info.total_homology_dims : info.total_cohomology_dims
+            length(totals) == hi - lo + 1 || push!(issues, "Inconsistent total degree range.")
+            a, b = info.bidegree_ranges
+            all(((i, j),) -> a[1] <= i <= a[2] && b[1] <= j <= b[2], keys(page2)) ||
+                push!(issues, "Page 2 lies outside the reported bidegrees.")
+            ChainComplexes.diagonal_criterion(ss) || push!(issues, "Limit dimensions disagree with total dimensions.")
         catch err
             push!(issues, sprint(showerror, err))
         end
-        report = _derived_validation_report(
-            :ext_spectral_sequence,
-            isempty(issues);
-            wrapped_kind=summary === nothing ? nothing : summary.kind,
-            page2_nonzero=length(page2),
-            issues=issues,
-        )
-        throw && !report.valid && _throw_invalid_derived_functor(:check_ext_spectral_sequence, issues)
-        return report
+        strict && !isempty(issues) && _throw_invalid_derived_functor(validator, issues)
+        return _derived_validation_report(kind, isempty(issues); wrapped_kind, page2_nonzero, issues)
     end
 
-    """
-        check_tor_spectral_sequence(ss; throw=false) -> NamedTuple
+    """Check the Ext summary, page 2 and limit dimensions without computing higher pages."""
+    check_ext_spectral_sequence(ss::ChainComplexes.SpectralSequence; throw::Bool=false) =
+        _check_spectral_sequence(ss, :ext_spectral_sequence, :check_ext_spectral_sequence, throw)
 
-    Validate that a Tor spectral sequence wrapper supports the canonical
-    cheap-first inspection workflow.
-    """
-    function check_tor_spectral_sequence(TSS::TorSpectralSequence; throw::Bool=false)
-        issues = String[]
-        summary = try
-            spectral_sequence_summary(TSS)
-        catch err
-            push!(issues, sprint(showerror, err))
-            nothing
-        end
-        page2 = try
-            page_dimensions(TSS, 2)
-        catch err
-            push!(issues, sprint(showerror, err))
-            Dict{Tuple{Int,Int},Int}()
-        end
-        try
-            ChainComplexes.convergence_page(TSS)
-        catch err
-            push!(issues, sprint(showerror, err))
-        end
-        report = _derived_validation_report(
-            :tor_spectral_sequence,
-            isempty(issues);
-            wrapped_kind=summary === nothing ? nothing : summary.kind,
-            page2_nonzero=length(page2),
-            issues=issues,
-        )
-        throw && !report.valid && _throw_invalid_derived_functor(:check_tor_spectral_sequence, issues)
-        return report
-    end
-
+    """Check the Tor summary, page 2 and limit dimensions without computing higher pages."""
+    check_tor_spectral_sequence(ss::TorSpectralSequence; throw::Bool=false) =
+        _check_spectral_sequence(ss, :tor_spectral_sequence, :check_tor_spectral_sequence, throw)
 end

@@ -172,6 +172,19 @@ stores the connecting map in degree `s`, including the map to zero at
 
 ### Spectral sequences and quotient coordinates
 
+`TorSpectralSequence` now reports homological bidegrees and total degrees
+in summaries and convergence reports. The entry at index `t+1` of
+`total_homology_dims` gives the dimension of Tor in degree `t`. For the
+underlying cochain convention, use `wrapped_spectral_sequence`. Incompatible
+coefficient fields now raise `ArgumentError`.
+
+`ExtSpectralSequence(M, N; page=2)` and `TorSpectralSequence(R, L; page=2)`
+return the dimensions of the nonzero terms on that page. Omit `page` and
+`output` for the full sequence. As with `spectral_sequence(DC; page=r)`,
+use `output=:terms` or `output=:differentials` to request those objects.
+Dimension queries use ranks of blocks of the total differential. Only
+explicit limit terms and full sequences require total cohomology.
+
 `ExtDoubleComplex(F, dF, E, dE; cache)` now uses the supplied differentials
 even when the resolution terms are unchanged. Previously, reusing a cache
 after changing `dF` or `dE` could return the old horizontal or vertical maps.

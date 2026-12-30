@@ -42,19 +42,22 @@ function _ss_limit_dims(DC, first, images)
     return dims
 end
 
-function _ss_einf_spaces!(ss::SpectralSequence{K}) where {K}
-    cached = ss.Einf_spaces.value
-    cached === nothing || return cached
-    spaces = Matrix{SubquotientData{K}}(undef, size(ss.Einf_dims))
+function _ss_limit_spaces(first, dims, images::Matrix{Matrix{K}}) where {K}
+    spaces = Matrix{SubquotientData{K}}(undef, size(dims))
     for j in axes(spaces, 2), i in axes(spaces, 1)
-        ip, it = _ss_indices(ss.first, i, j)
-        spaces[i, j] = if ss.Einf_dims[i, j] == 0
-            _zero_subquotient(K, ss.Htot_dims[it])
+        ip, it = _ss_indices(first, i, j)
+        spaces[i, j] = if dims[i, j] == 0
+            _zero_subquotient(K, size(images[ip, it], 1))
         else
             # Both images already have ordered independent bases.
-            _cycle_quotient(ss.filt_img[ip, it], ss.filt_img[ip + 1, it])
+            _cycle_quotient(images[ip, it], images[ip + 1, it])
         end
     end
-    ss.Einf_spaces.value = spaces
     return spaces
+end
+
+function _ss_einf_spaces!(ss::SpectralSequence)
+    cached = ss.Einf_spaces.value
+    cached === nothing || return cached
+    return ss.Einf_spaces.value = _ss_limit_spaces(ss.first, ss.Einf_dims, ss.filt_img)
 end

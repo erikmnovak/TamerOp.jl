@@ -354,6 +354,8 @@ module Backends
     """
     function ExtSpectralSequence(FG1::Flange{K}, FG2::Flange{K};
                                  first::Symbol = :vertical,
+                                 page::Union{Nothing,Int,Symbol}=nothing,
+                                 output::Symbol=page === nothing ? :full : :dims,
                                  method::Symbol = :regions,
                                  a = nothing,
                                  b = nothing,
@@ -367,7 +369,7 @@ module Backends
         (a === nothing || b === nothing) && throw(ArgumentError("ExtSpectralSequence(method=:box): provide box corners a and b."))
         M = pmodule_on_box(FG1; a=a, b=b)
         N = pmodule_on_box(FG2; a=a, b=b)
-        return ExtSpectralSequence(M, N; maxlen=maxlen, first=first, cache=cache)
+        return ExtSpectralSequence(M, N; maxlen, first, page, output, cache)
     end
 
     """
@@ -384,6 +386,8 @@ module Backends
     """
     function ExtSpectralSequence(FG1::Flange{K}, FG2::Flange{K}, enc::EncodingOptions;
                                  first::Symbol = :vertical,
+                                 page::Union{Nothing,Int,Symbol}=nothing,
+                                 output::Symbol=page === nothing ? :full : :dims,
                                  method::Symbol = :regions,
                                  a = nothing,
                                  b = nothing,
@@ -391,14 +395,14 @@ module Backends
                                  cache::Union{Nothing,ResolutionCache}=nothing) where {K}
         if method == :box
             M, N = _encoded_modules_on_box(FG1, FG2, enc, a, b)
-            return ExtSpectralSequence(M, N; maxlen=maxlen, first=first, cache=cache)
+            return ExtSpectralSequence(M, N; maxlen, first, page, output, cache)
         elseif method != :regions
             throw(ArgumentError("ExtSpectralSequence: expected method=:box or :regions."))
         end
         _require_encoding_backend(enc, :zn, "ExtSpectralSequence(Zn)")
         _, Hs, _ = ZnEncoding.encode_from_flanges(FG1, FG2, enc)
         M, N = pmodule_from_fringe(Hs[1]), pmodule_from_fringe(Hs[2])
-        return ExtSpectralSequence(M, N; maxlen=maxlen, first=first, cache=cache)
+        return ExtSpectralSequence(M, N; maxlen, first, page, output, cache)
     end
 
     """
@@ -446,16 +450,20 @@ module Backends
     """
     function ExtSpectralSequence(PL1::PLFringe, PL2::PLFringe, enc::EncodingOptions;
                                  first::Symbol = :vertical,
+                                 page::Union{Nothing,Int,Symbol}=nothing,
+                                 output::Symbol=page === nothing ? :full : :dims,
                                  maxlen::Union{Nothing,Int} = nothing,
                                  cache::Union{Nothing,ResolutionCache}=nothing)
         _require_encoding_backend(enc, :pl, "ExtSpectralSequence(Rn)")
         _, Hs, _ = PLPolyhedra.encode_from_PL_fringes(PL1, PL2, enc)
         M, N = pmodule_from_fringe(Hs[1]), pmodule_from_fringe(Hs[2])
-        return ExtSpectralSequence(M, N; maxlen=maxlen, first=first, cache=cache)
+        return ExtSpectralSequence(M, N; maxlen, first, page, output, cache)
     end
 
     function ExtSpectralSequence(PL1::PLFringe, PL2::PLFringe;
                                  first::Symbol = :vertical,
+                                 page::Union{Nothing,Int,Symbol}=nothing,
+                                 output::Symbol=page === nothing ? :full : :dims,
                                  maxlen::Union{Nothing,Int} = nothing,
                                  cache::Union{Nothing,ResolutionCache}=nothing)
         error("ExtSpectralSequence(PL1, PL2; ...): pass EncodingOptions explicitly: ExtSpectralSequence(PL1, PL2, enc; first=first, maxlen=maxlen).")

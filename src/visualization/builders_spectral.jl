@@ -10,23 +10,18 @@ _visual_request_cost(::_SpectralVisualInput, ::Symbol) =
        compute_false=:stored_results_only, selection=:kernel_image_and_next_page,
        structure_maps=:supplied_matrices_only, timing=:not_measured)
 
-_spectral_base(ss::ChainComplexes.SpectralSequence) = ss
-_spectral_base(ss::DerivedFunctors.TorSpectralSequence) = DerivedFunctors.wrapped_spectral_sequence(ss)
 _spectral_homological(ss) = ss isa DerivedFunctors.TorSpectralSequence
 _spectral_label(r) = r === :inf ? "E_inf" : "E_$r"
 _spectral_page_valid(r) = (r isa Int && r > 0) || r === :inf
 _spectral_pair_valid(p) = p isa Tuple && length(p)==2 && all(x->x isa Int,p)
 
 function _spectral_ranges(ss)
-    ranges=ChainComplexes.spectral_sequence_summary(_spectral_base(ss)).bidegree_ranges
-    if _spectral_homological(ss)
-        return ((-ranges.a[2],-ranges.a[1]),(-ranges.b[2],-ranges.b[1]))
-    end
+    ranges=ChainComplexes.spectral_sequence_summary(ss).bidegree_ranges
     return (ranges.a,ranges.b)
 end
 _spectral_contains(ranges,p) = all(i->ranges[i][1]<=p[i]<=ranges[i][2],1:2)
 function _spectral_known(ss,r; differential=false)
-    info=ChainComplexes.spectral_sequence_summary(_spectral_base(ss))
+    info=ChainComplexes.spectral_sequence_summary(ss)
     (r === :inf || r >= info.convergence_bound) && return true
     return differential ? r in info.cached_differentials : r in (1,2) || r in info.cached_pages
 end
@@ -36,11 +31,11 @@ function _spectral_dimensions(ss,r,compute)
 end
 function _spectral_target(ss,r,p;incoming=false)
     r === :inf && return nothing
-    r >= ChainComplexes.spectral_sequence_summary(_spectral_base(ss)).convergence_bound && return nothing
+    r >= ChainComplexes.spectral_sequence_summary(ss).convergence_bound && return nothing
     return incoming ? ChainComplexes.dr_source(ss,r,p) : ChainComplexes.dr_target(ss,r,p)
 end
 function _spectral_matrix(ss,r,p,dims)
-    field=ChainComplexes.spectral_sequence_summary(_spectral_base(ss)).field
+    field=ChainComplexes.spectral_sequence_summary(ss).field
     K=CoreModules.coeff_type(field)
     n=dims[p]
     r === :inf && return zeros(K,0,n)
@@ -87,7 +82,7 @@ end
 function _spectral_supplied_maps(ss,dims,maps)
     isempty(maps) && return NamedTuple[]
     dims === nothing && throw(ArgumentError("Supplied structure maps require a computed page."))
-    field=ChainComplexes.spectral_sequence_summary(_spectral_base(ss)).field
+    field=ChainComplexes.spectral_sequence_summary(ss).field
     K=CoreModules.coeff_type(field)
     records=NamedTuple[]
     for m in maps
@@ -146,7 +141,7 @@ function _spectral_chart(ss,r,dims,window,maps;source=nothing,selected=nothing)
     if selected !== nothing && target !== nothing && _spectral_contains(window,target)
         _spectral_arrow_layers!(layers,source,target,:selected;dashed=selected.rank==0)
     end
-    info=ChainComplexes.spectral_sequence_summary(_spectral_base(ss))
+    info=ChainComplexes.spectral_sequence_summary(ss)
     homological=_spectral_homological(ss)
     first=info.first
     shift=homological ? (first === :vertical ? "(-r, r-1)" : "(r-1, -r)") :
@@ -225,7 +220,7 @@ linear maps, not a product computation or an inferred Leibniz certificate.
 """
 function _visual_spec(ss::_SpectralVisualInput,kind::Symbol;page=2,source=nothing,window=nothing,
         compute=true,truncated=false,matrix_limit=(12,12),max_terms=400,structure_maps=())
-    info=ChainComplexes.spectral_sequence_summary(_spectral_base(ss))
+    info=ChainComplexes.spectral_sequence_summary(ss)
     ranges=_spectral_ranges(ss)
     window=window === nothing ? ranges : window
     prod(BigInt(w[2])-w[1]+1 for w in window)<=max_terms ||

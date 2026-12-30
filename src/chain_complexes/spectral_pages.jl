@@ -16,27 +16,58 @@ end
 
 # ip and it index F^p and total degree t in the table of supported rows.
 # The first row is the whole complex. Steps past the last row are zero.
+function _ss_page_ranges(Tot, ranges, first, r, ip, it)
+    n = Tot.dims[it]
+    high = ranges[ip, it]
+    deeper = ranges[ip + 1, it]
+    next = get(ranges, (ip + r, it + 1), 1:0)
+    domain = get(ranges, (max(1, ip - r + 1), it - 1), 1:0)
+    return (; high, deeper, domain, low=_ss_low_range(first, n, high),
+            low_deeper=_ss_low_range(first, n, deeper),
+            low_next=_ss_low_range(first, get(Tot.dims, it + 1, 0), next))
+end
+
 function _ss_page_term(Tot::CochainComplex{K}, ranges, first, r, ip, it) where {K}
     t = Tot.tmin + it - 1
     n = Tot.dims[it]
-    high = ranges[ip, it]
+    (; high, domain, low, low_deeper, low_next) = _ss_page_ranges(Tot, ranges, first, r, ip, it)
     isempty(high) && return _zero_subquotient(K, n)
 
     # Z consists of vectors in F^p whose differential lands in F^(p+r).
-    next = get(ranges, (ip + r, it + 1), 1:0)
-    low_next = _ss_low_range(first, _dim_at(Tot, t + 1), next)
     block = FieldLinAlg.nullspace(view(_diff_at(Tot, t), low_next, high))
     Z = _supported_subspace(n, high, block)
 
     # The kernel of restriction to rows outside F^(p+1) already gives
     # coordinates in Z. Only the incoming boundaries need a solve.
-    low_deeper = _ss_low_range(first, n, ranges[ip + 1, it])
     intersection = FieldLinAlg.nullspace(view(Z.basis, low_deeper, :))
-    domain = get(ranges, (max(1, ip - r + 1), it - 1), 1:0)
-    B = _ss_boundaries(Tot, t, domain, _ss_low_range(first, n, high))
+    B = _ss_boundaries(Tot, t, domain, low)
     # Keeping boundaries first preserves the order of independent columns.
     generators = isempty(B) ? intersection : hcat(_subspace_coordinates(Z, B), intersection)
     return _subquotient_from_coordinates(Z, generators)
+end
+
+# Project cycles and boundaries to F^p / F^(p+1). Each projected
+# dimension is a difference of nullities, so no basis is needed.
+function _ss_page_dims(DC, Tot, ranges, first, r)
+    dims = copy(DC.dims)
+    for j in axes(dims, 2), i in axes(dims, 1)
+        iszero(dims[i, j]) && continue
+        ip, it = _ss_indices(first, i, j)
+        rows = _ss_page_ranges(Tot, ranges, first, r, ip, it)
+        if !isempty(rows.low_next)
+            d = Tot.d[it]
+            # Only the cycles with a nonzero leading component survive.
+            dims[i, j] -= FieldLinAlg.rank(view(d, rows.low_next, rows.high)) -
+                          FieldLinAlg.rank(view(d, rows.low_next, rows.deeper))
+        end
+        if !isempty(rows.domain)
+            d = Tot.d[it - 1]
+            # Subtract boundaries landing in F^p modulo those in F^(p+1).
+            dims[i, j] -= FieldLinAlg.rank(view(d, rows.low_deeper, rows.domain)) -
+                          FieldLinAlg.rank(view(d, rows.low, rows.domain))
+        end
+    end
+    return dims
 end
 
 # E2 dimensions are already determined by d1. Skip the known zero terms
@@ -47,7 +78,9 @@ function _ss_compute_page_data(DC::DoubleComplex{K}, Tot, ranges, first, r;
     spaces = Matrix{SubquotientData{K}}(undef, size(dims))
     for j in axes(dims, 2), i in axes(dims, 1)
         ip, it = _ss_indices(first, i, j)
-        spaces[i, j] = if known_dims !== nothing && known_dims[i, j] == 0
+        # The model for a zero term must not depend on whether the
+        # caller previously inspected dimensions on a higher page.
+        spaces[i, j] = if r == 2 && known_dims !== nothing && known_dims[i, j] == 0
             _zero_subquotient(K, Tot.dims[it])
         else
             _ss_page_term(Tot, ranges, first, r, ip, it)
@@ -88,13 +121,18 @@ function _ss_E2_dims_from_d1(first, dims, d1)
             for i in axes(dims, 1), j in axes(dims, 2)]
 end
 
-# Dimension requests and differential requests can reuse a page without
-# committing to retaining its terms. The caller decides what to cache.
-function _ss_finite_page(ss::SpectralSequence, r::Int; retain::Bool=true)
+# Dimensions can be cached on their own. An explicit term request upgrades
+# the same page. A differential may use the terms without retaining them.
+function _ss_finite_page(ss::SpectralSequence{K}, r::Int; terms=true, retain=true) where {K}
     cached = get(ss.page_cache, r, nothing)
-    cached === nothing || return cached
-    data = _ss_compute_page_data(ss.DC, ss.Tot, ss.fp_ranges, ss.first, r;
-                                 known_dims=r == 2 ? ss.E2_dims : nothing)
+    cached !== nothing && (!terms || cached.spaces !== nothing) && return cached
+    if terms
+        known_dims = cached !== nothing ? cached.dims : r == 2 ? ss.E2_dims : nothing
+        data = _ss_compute_page_data(ss.DC, ss.Tot, ss.fp_ranges, ss.first, r; known_dims)
+    else
+        dims = _ss_page_dims(ss.DC, ss.Tot, ss.fp_ranges, ss.first, r)
+        data = SSPageData{K}(r, dims, nothing)
+    end
     retain && (ss.page_cache[r] = data)
     return data
 end

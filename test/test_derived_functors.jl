@@ -3830,6 +3830,8 @@ end
         @test only(filter(H -> H.t == 0, ss.Htot)).dimH == 1
         @test all(H -> H.t == 0 || H.dimH == 0, ss.Htot)
     end
+    @test DF.ExtSpectralSequence(flange, flange, enc; page=2) == Dict((0,0) => 1)
+    @test DF.ExtSpectralSequence(flange, flange; method=:box, a=(0,), b=(1,), page=2) == Dict((0,0) => 1)
     # Raw truncated bicomplexes remain available under their explicit contract.
     raw = DF.ExtDoubleComplex(flange, flange; method=:box, a=(0,), b=(1,), maxlen=0)
     @test CC.spectral_sequence(raw; output=:full) isa CC.SpectralSequence
@@ -3839,6 +3841,7 @@ end
     encpl = OPT.EncodingOptions(backend=:pl, field=field)
     @test_throws ArgumentError DF.ExtSpectralSequence(fringe, fringe, encpl; maxlen=0)
     ss = DF.ExtSpectralSequence(fringe, fringe, encpl)
+    @test DF.ExtSpectralSequence(fringe, fringe, encpl; page=:inf) == CC.page_dims_dict(ss, :inf)
     @test only(filter(H -> H.t == 0, ss.Htot)).dimH == 1
     @test all(H -> H.t == 0 || H.dimH == 0, ss.Htot)
 end

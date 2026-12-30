@@ -1827,7 +1827,7 @@ end
 struct SSPageData{K}
     r::Int
     dims::Matrix{Int}
-    spaces::Array{SubquotientData{K},2}
+    spaces::Union{Nothing,Matrix{SubquotientData{K}}}
 end
 
 struct SSSplitData{K}
@@ -1840,6 +1840,9 @@ end
 mutable struct _LazyValue{T}
     value::Union{Nothing,T}
 end
+
+# Public views may reverse both degrees while retaining the native cochain data.
+abstract type _AbstractSpectralSequence{K} <: _CoefficientObject{K} end
 
 """
     SpectralSequence{K}
@@ -1866,7 +1869,7 @@ Implementation note:
 the stored bicomplex axes are still indexed internally in matrix order, but the
 public-facing accessors use spectral notation `(p,q)`.
 """
-struct SpectralSequence{K} <: _CoefficientObject{K}
+struct SpectralSequence{K} <: _AbstractSpectralSequence{K}
     DC::DoubleComplex{K}
     first::Symbol
 
@@ -2119,19 +2122,15 @@ end
 
 include("chain_complexes/filtration_images.jl")
 
-function _spectral_sequence_full(DC::DoubleComplex{K}; first::Symbol=:vertical) where {K}
-    _ss_check_first(first)
-    Tot, blocks = _total_complex_with_blocks(DC)
+function _ss_limit(DC, Tot, ranges, first)
     Htot = cohomology_data(Tot)
-    Htot_dims = [H.dimH for H in Htot]
-
-    # Include the zero filtration step so every graded piece has a successor.
-    pmin = _ss_p(first, DC.amin, DC.bmin)
-    pmax = _ss_p(first, DC.amax, DC.bmax) + 1
-    ranges = _ss_fp_ranges(Tot, blocks, first, pmin, pmax)
     images = _ss_filtration_images(Tot, Htot, ranges)
-    Einf_dims = _ss_limit_dims(DC, first, images)
+    return Htot, images, _ss_limit_dims(DC, first, images)
+end
 
+function _spectral_sequence_full(DC::DoubleComplex{K}, Tot, ranges, first, pmin, pmax) where {K}
+    Htot, images, Einf_dims = _ss_limit(DC, Tot, ranges, first)
+    Htot_dims = [H.dimH for H in Htot]
     E1 = _ss_compute_page_data(DC, Tot, ranges, first, 1)
     d1 = _ss_compute_differential(Tot, first, E1)
     E2_dims = _ss_E2_dims_from_d1(first, E1.dims, d1)
@@ -2157,14 +2156,61 @@ function _ss_page_key(ss, r)
     return (key === :inf || key >= ss.rmax_possible) ? :inf : key
 end
 
-function _ss_dictionary(ss, entries::AbstractMatrix{T}, nonzero_only, is_empty) where {T}
+_ss_native(ss::SpectralSequence) = ss
+_ss_degree(::SpectralSequence, n) = n
+_ss_bidegree(ss, ab) = map(n -> _ss_degree(ss, n), ab)
+
+function _ss_dictionary(DC::DoubleComplex, entries::AbstractMatrix{T}, nonzero_only, is_empty, degree=identity) where {T}
     out = Dict{Tuple{Int,Int},T}()
-    for (i, a) in enumerate(a_range(ss.DC)), (j, b) in enumerate(b_range(ss.DC))
+    for (i, a) in enumerate(a_range(DC)), (j, b) in enumerate(b_range(DC))
         value = entries[i, j]
         nonzero_only && is_empty(value) && continue
-        out[(a, b)] = value
+        out[(degree(a), degree(b))] = value
     end
     return out
+end
+
+_ss_dictionary(ss::_AbstractSpectralSequence, entries, nonzero_only, is_empty) =
+    _ss_dictionary(_ss_native(ss).DC, entries, nonzero_only, is_empty, n -> _ss_degree(ss, n))
+
+_ss_zero_maps(::DoubleComplex{K}, dims) where {K} = map(n -> spzeros(K, 0, n), dims)
+_ss_empty_map(d) = size(d) == (0, 0)
+_ss_empty_term(term) = term.dimH == 0
+
+# Validate the request before building resolutions. For a bounded filtration,
+# the width suffices even for the limit, so never add an unbounded page index.
+function _ss_request(build, first, page, output, degree=identity)
+    _validate_chain_output("spectral_sequence", output, (:dims, :terms, :differentials, :full))
+    _ss_check_first(first)
+    key = _ss_page_selector(something(page, 2))
+    DC = build()
+    Tot, blocks = _total_complex_with_blocks(DC)
+    pmin = _ss_p(first, DC.amin, DC.bmin)
+    pmax = _ss_p(first, DC.amax, DC.bmax) + 1  # include the zero filtration step
+    ranges = _ss_fp_ranges(Tot, blocks, first, pmin, pmax)
+    output === :full && return _spectral_sequence_full(DC, Tot, ranges, first, pmin, pmax)
+
+    width = pmax - pmin
+    r = key === :inf ? width : min(key, width)
+    if output === :dims
+        dims = _ss_page_dims(DC, Tot, ranges, first, r)
+        return _ss_dictionary(DC, dims, true, iszero, degree)
+    elseif r == width
+        # Limit terms carry coordinates in total cohomology. Limit maps
+        # are zero and need only the dimensions of their sources.
+        if output === :terms
+            _, images, dims = _ss_limit(DC, Tot, ranges, first)
+            terms = _ss_limit_spaces(first, dims, images)
+            return _ss_dictionary(DC, terms, true, _ss_empty_term, degree)
+        end
+        dims = _ss_page_dims(DC, Tot, ranges, first, r)
+        maps = _ss_zero_maps(DC, dims)
+    else
+        data = _ss_compute_page_data(DC, Tot, ranges, first, r)
+        output === :terms && return _ss_dictionary(DC, data.spaces, true, _ss_empty_term, degree)
+        maps = _ss_compute_differential(Tot, first, data)
+    end
+    return _ss_dictionary(DC, maps, true, _ss_empty_map, degree)
 end
 
 """
@@ -2178,19 +2224,21 @@ By default only maps between two zero spaces are omitted. A zero matrix
 with a nonzero source or target still records their dimensions. Use
 `nonzero_only=false` to include every bidegree.
 """
-function page_differentials(ss::SpectralSequence{K}, r::Union{Int,Symbol}; nonzero_only::Bool=true) where {K}
+function page_differentials(ss::_AbstractSpectralSequence, r::Union{Int,Symbol}; nonzero_only::Bool=true)
     # A zero map with a nonzero source or target carries dimension data.
-    return _ss_dictionary(ss, differential(ss, r), nonzero_only, d -> size(d) == (0, 0))
+    return _ss_dictionary(ss, differential(ss, r), nonzero_only, _ss_empty_map)
 end
 
-function page_differentials(ss::SpectralSequence{K}; page::Union{Int,Symbol}=1, nonzero_only::Bool=true) where {K}
+function page_differentials(ss::_AbstractSpectralSequence; page::Union{Int,Symbol}=1, nonzero_only::Bool=true)
     return page_differentials(ss, page; nonzero_only=nonzero_only)
 end
 
 """
     spectral_sequence(DC; page=2, output=:dims, first=:vertical)
 
-Compute a page of the spectral sequence of a bounded double complex.
+Compute just the requested page of a bounded double complex. Dimensions
+use ranks of blocks of the total differential. Only explicit limit terms
+and the full sequence require total cohomology.
 
 If your input is naturally described by filtration index and total cohomological
 degree, first build a bicomplex with `filtered_cochain_complex(...)`.
@@ -2214,27 +2262,19 @@ function spectral_sequence(DC::DoubleComplex{K};
                            page::Union{Int,Symbol}=2,
                            output::Symbol=:dims,
                            first::Symbol=:vertical) where {K}
-    _validate_chain_output("spectral_sequence", output, (:dims, :terms, :differentials, :full))
-    page = _ss_page_selector(page)
-    ss = _spectral_sequence_full(DC; first=first)
-    if output === :dims
-        return page_dims_dict(ss, page)
-    elseif output === :terms
-        return page_terms_dict(ss, page)
-    elseif output === :differentials
-        return page_differentials(ss, page)
-    end
-    return ss
+    return _ss_request(() -> DC, first, page, output)
 end
 
 @inline _page_label(r::Int) = string(r)
 @inline _page_label(r::Symbol) = (r == :inf || r == :infty) ? "\\infty" : string(r)
 
-function _ss_checked_index(ss, r, ab, fn)
-    index = _ss_index(ss, ab)
-    index === nothing && error(
-        "$fn: requested term E_$(_page_label(r))^$ab is outside the supported bidegree window " *
-        "a in [$(ss.DC.amin), $(ss.DC.amax)], b in [$(ss.DC.bmin), $(ss.DC.bmax)]")
+function _ss_checked_index(view, r, ab, fn)
+    index = _ss_index(_ss_native(view), _ss_bidegree(view, ab))
+    if index === nothing
+        a, b = spectral_sequence_summary(view).bidegree_ranges
+        error("$fn: requested term E_$(_page_label(r))^$ab is outside the supported bidegree window " *
+              "a in [$(a[1]), $(a[2])], b in [$(b[1]), $(b[2])]")
+    end
     return index
 end
 
@@ -2245,7 +2285,7 @@ function page(ss::SpectralSequence, r::Union{Int,Symbol})
     elseif key == 2
         ss.E2_dims
     else
-        _ss_finite_page(ss, key).dims
+        _ss_finite_page(ss, key; terms=false).dims
     end
     return SpectralPage(ss, key, dims)
 end
@@ -2257,13 +2297,13 @@ Named-keyword access to a spectral-sequence page.
 
 This is equivalent to `page(ss, page)`.
 """
-function page(ss::SpectralSequence{K}; page::Union{Int,Symbol}=2) where {K}
+function page(ss::_AbstractSpectralSequence; page::Union{Int,Symbol}=2)
     return ChainComplexes.page(ss, page)
 end
 
-function term(ss::SpectralSequence, r::Union{Int,Symbol}, ab::Tuple{Int,Int})
+function term(ss::_AbstractSpectralSequence, r::Union{Int,Symbol}, ab::Tuple{Int,Int})
     index = _ss_checked_index(ss, r, ab, "term")
-    return page_terms(ss, r)[index]
+    return page_terms(_ss_native(ss), r)[index]
 end
 
 """
@@ -2274,23 +2314,24 @@ Named-keyword access to a single spectral-sequence term.
 This is equivalent to `term(ss, page, (p, q))`, but is easier to read in
 mathematical notation.
 """
-function term(ss::SpectralSequence{K};
+function term(ss::_AbstractSpectralSequence;
               page::Union{Int,Symbol}=2,
               p::Int,
-              q::Int) where {K}
+              q::Int)
     return term(ss, page, (p, q))
 end
 
-function differential(ss::SpectralSequence{K}, r::Union{Int,Symbol}) where {K}
+function differential(view::_AbstractSpectralSequence, r::Union{Int,Symbol})
+    ss = _ss_native(view)
     key = _ss_page_key(ss, r)
-    key === :inf && return map(n -> spzeros(K, 0, n), ss.Einf_dims)
+    key === :inf && return _ss_zero_maps(ss.DC, ss.Einf_dims)
     return get!(ss.diff_cache, key) do
         data = _ss_finite_page(ss, key; retain=false)
         _ss_compute_differential(ss.Tot, ss.first, data)
     end
 end
 
-function differential(ss::SpectralSequence, r::Union{Int,Symbol}, ab::Tuple{Int,Int})
+function differential(ss::_AbstractSpectralSequence, r::Union{Int,Symbol}, ab::Tuple{Int,Int})
     index = _ss_checked_index(ss, r, ab, "differential")
     return differential(ss, r)[index]
 end
@@ -2302,10 +2343,10 @@ Named-keyword access to a single spectral-sequence differential component.
 
 This is equivalent to `differential(ss, page, (p, q))`.
 """
-function differential(ss::SpectralSequence{K};
+function differential(ss::_AbstractSpectralSequence;
                       page::Union{Int,Symbol}=1,
                       p::Int,
-                      q::Int) where {K}
+                      q::Int)
     return differential(ss, page, (p, q))
 end
 
@@ -2318,14 +2359,14 @@ end
 
 Alias for `page(ss, r)`. This matches the common notation `E_r`.
 """
-E_r(ss::SpectralSequence{K}, r::Union{Int,Symbol}) where {K} = page(ss, r)
+E_r(ss::_AbstractSpectralSequence, r::Union{Int,Symbol}) = page(ss, r)
 
 """
     E_r(ss; page=2)
 
 Named-keyword alias for `page(ss; page=page)`.
 """
-E_r(ss::SpectralSequence{K}; page::Union{Int,Symbol}=2) where {K} = ChainComplexes.E_r(ss, page)
+E_r(ss::_AbstractSpectralSequence; page::Union{Int,Symbol}=2) = ChainComplexes.E_r(ss, page)
 
 """
     page_terms(ss, r) -> Array{SubquotientData{K},2}
@@ -2352,8 +2393,15 @@ end
 
 Named-keyword access to the explicit term models on page `page`.
 """
-function page_terms(ss::SpectralSequence{K}; page::Union{Int,Symbol}=2) where {K}
+function page_terms(ss::_AbstractSpectralSequence; page::Union{Int,Symbol}=2)
     return ChainComplexes.page_terms(ss, page)
+end
+
+function _ss_neighbor(view, r, ab, shift)
+    ss = _ss_native(view)
+    _ss_page_key(ss, r) === :inf && return nothing
+    other = shift.(_ss_bidegree(view, ab), _ss_dr_step(ss.first, r))
+    return _ss_index(ss, other) === nothing ? nothing : _ss_bidegree(view, other)
 end
 
 """
@@ -2367,15 +2415,11 @@ Conventions:
 
 Returns `nothing` if the target lies outside the bidegree window of `ss.DC`.
 """
-function dr_target(ss::SpectralSequence, r::Int, ab::Tuple{Int,Int})
-    _ss_page_key(ss, r) === :inf && return nothing
-    target = ab .+ _ss_dr_step(ss.first, r)
-    return _ss_index(ss, target) === nothing ? nothing : target
-end
+dr_target(ss::_AbstractSpectralSequence, r::Int, ab::Tuple{Int,Int}) = _ss_neighbor(ss, r, ab, +)
 
-dr_target(ss::SpectralSequence{K}, r::Int, a::Int, b::Int) where {K} = dr_target(ss, r, (a, b))
+dr_target(ss::_AbstractSpectralSequence, r::Int, a::Int, b::Int) = dr_target(ss, r, (a, b))
 
-dr_target(ss::SpectralSequence{K}; page::Int, p::Int, q::Int) where {K} = dr_target(ss, page, (p, q))
+dr_target(ss::_AbstractSpectralSequence; page::Int, p::Int, q::Int) = dr_target(ss, page, (p, q))
 
 """
     dr_source(ss, r, (a,b)) -> Union{Tuple{Int,Int},Nothing}
@@ -2388,19 +2432,15 @@ This is the inverse of `dr_target` on bidegrees:
 
 Returns `nothing` if the source lies outside the bidegree window of `ss.DC`.
 """
-function dr_source(ss::SpectralSequence, r::Int, ab::Tuple{Int,Int})
-    _ss_page_key(ss, r) === :inf && return nothing
-    source = ab .- _ss_dr_step(ss.first, r)
-    return _ss_index(ss, source) === nothing ? nothing : source
-end
+dr_source(ss::_AbstractSpectralSequence, r::Int, ab::Tuple{Int,Int}) = _ss_neighbor(ss, r, ab, -)
 
-dr_source(ss::SpectralSequence{K}, r::Int, a::Int, b::Int) where {K} = dr_source(ss, r, (a, b))
+dr_source(ss::_AbstractSpectralSequence, r::Int, a::Int, b::Int) = dr_source(ss, r, (a, b))
 
-dr_source(ss::SpectralSequence{K}; page::Int, p::Int, q::Int) where {K} = dr_source(ss, page, (p, q))
+dr_source(ss::_AbstractSpectralSequence; page::Int, p::Int, q::Int) = dr_source(ss, page, (p, q))
 
 # Allow `ss[r]` and `ss[r,(a,b)]` for quick interactive exploration.
-Base.getindex(ss::SpectralSequence{K}, r::Union{Int,Symbol}) where {K} = page(ss, r)
-Base.getindex(ss::SpectralSequence{K}, r::Union{Int,Symbol}, ab::Tuple{Int,Int}) where {K} = page(ss, r)[ab]
+Base.getindex(ss::_AbstractSpectralSequence, r::Union{Int,Symbol}) = page(ss, r)
+Base.getindex(ss::_AbstractSpectralSequence, r::Union{Int,Symbol}, ab::Tuple{Int,Int}) = page(ss, r)[ab]
 
 # -----------------------------------------------------------------------------
 # Multiplicative structures (optional)
@@ -2791,14 +2831,14 @@ end
 
 Named-keyword access to explicit page terms.
 """
-E_r_terms(ss::SpectralSequence{K}; page::Union{Int,Symbol}=2) where {K} = ChainComplexes.E_r_terms(ss, page)
+E_r_terms(ss::_AbstractSpectralSequence; page::Union{Int,Symbol}=2) = ChainComplexes.E_r_terms(ss, page)
 
 """
     E2_terms(ss) -> SpectralTermsPage
 
 Convenience wrapper for the E2 page as subquotient objects.
 """
-E2_terms(ss::SpectralSequence{K}) where {K} = E_r_terms(ss, 2)
+E2_terms(ss::_AbstractSpectralSequence) = E_r_terms(ss, 2)
 
 """
     page_terms_dict(ss, r; nonzero_only=true)
@@ -2810,8 +2850,8 @@ term models on the `E_r` page.
 By default, omit terms of dimension zero. Pass `nonzero_only=false` for
 the entire bidegree window, or use `page_dims_dict` for dimensions alone.
 """
-function page_terms_dict(ss::SpectralSequence{K}, r::Union{Int,Symbol}; nonzero_only::Bool=true) where {K}
-    return _ss_dictionary(ss, page_terms(ss, r), nonzero_only, term -> term.dimH == 0)
+function page_terms_dict(ss::_AbstractSpectralSequence, r::Union{Int,Symbol}; nonzero_only::Bool=true)
+    return _ss_dictionary(ss, page_terms(ss, r), nonzero_only, _ss_empty_term)
 end
 
 """
@@ -2819,9 +2859,9 @@ end
 
 Named-keyword dictionary view of explicit page terms.
 """
-function page_terms_dict(ss::SpectralSequence{K};
+function page_terms_dict(ss::_AbstractSpectralSequence;
                          page::Union{Int,Symbol}=2,
-                         nonzero_only::Bool=true) where {K}
+                         nonzero_only::Bool=true)
     return ChainComplexes.page_terms_dict(ss, page; nonzero_only=nonzero_only)
 end
 
@@ -2833,7 +2873,7 @@ dimensions on the `E_r` page.
 
 This is the cheap dimension-only companion to `page_terms_dict`.
 """
-function page_dims_dict(ss::SpectralSequence{K}, r::Union{Int,Symbol}; nonzero_only::Bool=true) where {K}
+function page_dims_dict(ss::_AbstractSpectralSequence, r::Union{Int,Symbol}; nonzero_only::Bool=true)
     return _ss_dictionary(ss, page_dims(ss, r), nonzero_only, iszero)
 end
 
@@ -2842,9 +2882,9 @@ end
 
 Named-keyword dictionary view of page dimensions.
 """
-function page_dims_dict(ss::SpectralSequence{K};
+function page_dims_dict(ss::_AbstractSpectralSequence;
                         page::Union{Int,Symbol}=2,
-                        nonzero_only::Bool=true) where {K}
+                        nonzero_only::Bool=true)
     return ChainComplexes.page_dims_dict(ss, page; nonzero_only=nonzero_only)
 end
 
@@ -2853,7 +2893,7 @@ end
 
 Alias for `page_dims_dict`; returns E_r dimensions keyed by bidegree `(a,b)`.
 """
-page_dict(ss::SpectralSequence{K}, r::Union{Int,Symbol}; nonzero_only::Bool=true) where {K} =
+page_dict(ss::_AbstractSpectralSequence, r::Union{Int,Symbol}; nonzero_only::Bool=true) =
     page_dims_dict(ss, r; nonzero_only=nonzero_only)
 
 """
@@ -2861,17 +2901,19 @@ page_dict(ss::SpectralSequence{K}, r::Union{Int,Symbol}; nonzero_only::Bool=true
 
 Named-keyword alias for `page_dims_dict(ss; page=page, ...)`.
 """
-page_dict(ss::SpectralSequence{K}; page::Union{Int,Symbol}=2, nonzero_only::Bool=true) where {K} =
+page_dict(ss::_AbstractSpectralSequence; page::Union{Int,Symbol}=2, nonzero_only::Bool=true) =
     ChainComplexes.page_dict(ss, page; nonzero_only=nonzero_only)
 
 """
     page_dims(ss, r)
     page_dims(ss; page=2)
 
-Return the raw dimension matrix of page `E_r`.
+Return the raw dimension matrix of page `E_r`. As for `page_terms`, matrix
+indices follow the underlying cochain order. For homological bidegrees on
+a Tor sequence, use `page_dims_dict` or `page(ss, r)[a,b]`.
 """
-page_dims(ss::SpectralSequence{K}, r::Union{Int,Symbol}) where {K} = page(ss, r).dims
-page_dims(ss::SpectralSequence{K}; page::Union{Int,Symbol}=2) where {K} = page_dims(ss, page)
+page_dims(ss::_AbstractSpectralSequence, r::Union{Int,Symbol}) = page(_ss_native(ss), r).dims
+page_dims(ss::_AbstractSpectralSequence; page::Union{Int,Symbol}=2) = page_dims(ss, page)
 
 """
     term_dims(ss, r; nonzero_only=true)
@@ -2879,9 +2921,9 @@ page_dims(ss::SpectralSequence{K}; page::Union{Int,Symbol}=2) where {K} = page_d
 
 Return page dimensions keyed by bidegree.
 """
-term_dims(ss::SpectralSequence{K}, r::Union{Int,Symbol}; nonzero_only::Bool=true) where {K} =
+term_dims(ss::_AbstractSpectralSequence, r::Union{Int,Symbol}; nonzero_only::Bool=true) =
     page_dims_dict(ss, r; nonzero_only=nonzero_only)
-term_dims(ss::SpectralSequence{K}; page::Union{Int,Symbol}=2, nonzero_only::Bool=true) where {K} =
+term_dims(ss::_AbstractSpectralSequence; page::Union{Int,Symbol}=2, nonzero_only::Bool=true) =
     term_dims(ss, page; nonzero_only=nonzero_only)
 
 """
@@ -2890,12 +2932,12 @@ term_dims(ss::SpectralSequence{K}; page::Union{Int,Symbol}=2, nonzero_only::Bool
 
 Return the nonzero bidegrees on page `E_r`, sorted lexicographically.
 """
-function nonzero_terms(ss::SpectralSequence{K}, r::Union{Int,Symbol}) where {K}
+function nonzero_terms(ss::_AbstractSpectralSequence, r::Union{Int,Symbol})
     ks = collect(keys(page_dims_dict(ss, r; nonzero_only=true)))
     sort!(ks)
     return ks
 end
-nonzero_terms(ss::SpectralSequence{K}; page::Union{Int,Symbol}=2) where {K} = nonzero_terms(ss, page)
+nonzero_terms(ss::_AbstractSpectralSequence; page::Union{Int,Symbol}=2) = nonzero_terms(ss, page)
 
 """
     convergence_page(ss) -> Int
@@ -2905,7 +2947,7 @@ This explicit computation may populate intermediate page terms. For inspection
 without additional computation, use `describe(ss).convergence_page`, which is
 `nothing` until the stored dimension tables certify the first stable page.
 """
-convergence_page(ss::SpectralSequence{K}) where {K} = collapse_page(ss)
+convergence_page(ss::_AbstractSpectralSequence) = collapse_page(ss)
 
 # Earlier pages must all be known before identifying the *first* stable page.
 # Equality at a later cached page alone does not certify earliest convergence.
@@ -2926,18 +2968,21 @@ function _cached_convergence_page(ss::SpectralSequence)
     return ss.rmax_possible
 end
 
-describe(ss::SpectralSequence{K}) where {K} = (
-    kind=:spectral_sequence,
-    field=ss.DC.field,
-    first=ss.first,
-    bidegree_ranges=(a=(ss.DC.amin, ss.DC.amax), b=(ss.DC.bmin, ss.DC.bmax)),
-    p_range=(ss.pmin, ss.pmax),
-    total_degree_range=(ss.Tot.tmin, ss.Tot.tmax),
-    convergence_page=_cached_convergence_page(ss),
-    convergence_bound=ss.rmax_possible,
-    cached_pages=sort!(collect(keys(ss.page_cache))),
-    cached_differentials=sort!(collect(keys(ss.diff_cache))),
-    total_cohomology_dims=ss.Htot_dims,
+function _ss_summary(view::_AbstractSpectralSequence)
+    ss = _ss_native(view)
+    orient(lo, hi) = minmax(_ss_degree(view, lo), _ss_degree(view, hi))
+    return (field=ss.DC.field, first=ss.first,
+            bidegree_ranges=(a=orient(ss.DC.amin, ss.DC.amax), b=orient(ss.DC.bmin, ss.DC.bmax)),
+            total_degree_range=orient(ss.Tot.tmin, ss.Tot.tmax),
+            convergence_page=_cached_convergence_page(ss),
+            convergence_bound=ss.rmax_possible,
+            cached_pages=sort!(collect(keys(ss.page_cache))),
+            cached_differentials=sort!(collect(keys(ss.diff_cache))))
+end
+
+describe(ss::SpectralSequence) = (;
+    kind=:spectral_sequence, _ss_summary(ss)...,
+    p_range=(ss.pmin, ss.pmax), total_cohomology_dims=copy(ss.Htot_dims),
 )
 
 """
@@ -2983,7 +3028,9 @@ If `t` is omitted, checks all total degrees in the range of the total complex.
 This is necessary but not sufficient for convergence; it is a very useful
 workflow/diagnostic check (and a good regression test).
 """
-function diagonal_criterion(ss::SpectralSequence{K}, t::Int; r::Union{Int,Symbol}=:inf) where {K}
+function diagonal_criterion(view::_AbstractSpectralSequence, degree::Int; r::Union{Int,Symbol}=:inf)
+    ss = _ss_native(view)
+    t = _ss_degree(view, degree)
     if t < ss.Tot.tmin || t > ss.Tot.tmax
         return true
     end
@@ -3000,16 +3047,17 @@ function diagonal_criterion(ss::SpectralSequence{K}, t::Int; r::Union{Int,Symbol
     return s == hdim
 end
 
-function diagonal_criterion(ss::SpectralSequence{K};
+function diagonal_criterion(ss::_AbstractSpectralSequence;
                             degree::Union{Nothing,Int}=nothing,
                             page::Union{Nothing,Int,Symbol}=nothing,
-                            r::Union{Nothing,Int,Symbol}=nothing) where {K}
+                            r::Union{Nothing,Int,Symbol}=nothing)
     page !== nothing && r !== nothing &&
         error("diagonal_criterion: use either page=... or r=..., not both")
     target = page === nothing ? (r === nothing ? :inf : r) : page
     if degree === nothing
-        for t in ss.Tot.tmin:ss.Tot.tmax
-            if !diagonal_criterion(ss, t; r=target)
+        native = _ss_native(ss)
+        for t in native.Tot.tmin:native.Tot.tmax
+            if !diagonal_criterion(native, t; r=target)
                 return false
             end
         end
@@ -3271,9 +3319,9 @@ expressed in the chosen basis of `H^{a+b}(Tot)`.
 The output is a matrix of size (dimH x dimEinf), whose columns are coordinate
 vectors in `H^{a+b}(Tot)` representing a basis of the graded piece.
 """
-edge_inclusion(ss::SpectralSequence{K}, ab::Tuple{Int,Int}) where {K} = term(ss, :inf, ab).Hrep
+edge_inclusion(ss::_AbstractSpectralSequence, ab::Tuple{Int,Int}) = term(ss, :inf, ab).Hrep
 
-edge_inclusion(ss::SpectralSequence{K}; p::Int, q::Int) where {K} = edge_inclusion(ss, (p, q))
+edge_inclusion(ss::_AbstractSpectralSequence; p::Int, q::Int) = edge_inclusion(ss, (p, q))
 
 """
     edge_projection(ss, (a,b)) -> Matrix{K}
@@ -3289,10 +3337,9 @@ used by `edge_inclusion`.
 This projection is defined by the explicit splitting returned by
 `split_total_cohomology(ss, a+b)`.
 """
-function edge_projection(ss::SpectralSequence{K}, ab::Tuple{Int,Int}) where {K}
-    a, b = ab
-    t = a + b
-    sd = _ss_split_tot_cohomology!(ss, t)
+function edge_projection(view::_AbstractSpectralSequence{K}, degree::Tuple{Int,Int}) where {K}
+    ab = _ss_bidegree(view, degree)
+    sd = _ss_split_tot_cohomology!(_ss_native(view), sum(ab))
 
     dimH = size(sd.Binv, 1)
     if dimH == 0
@@ -3307,10 +3354,11 @@ function edge_projection(ss::SpectralSequence{K}, ab::Tuple{Int,Int}) where {K}
     return sd.Binv[rng, :]
 end
 
-edge_projection(ss::SpectralSequence{K}; p::Int, q::Int) where {K} = edge_projection(ss, (p, q))
+edge_projection(ss::_AbstractSpectralSequence; p::Int, q::Int) = edge_projection(ss, (p, q))
 
 
-function collapse_page(ss::SpectralSequence{K}) where {K}
+function collapse_page(view::_AbstractSpectralSequence)
+    ss = _ss_native(view)
     for r in 1:ss.rmax_possible
         if page(ss, r).dims == ss.Einf_dims
             return r
@@ -3319,68 +3367,42 @@ function collapse_page(ss::SpectralSequence{K}) where {K}
     return ss.rmax_possible
 end
 
-function convergence_report(ss::SpectralSequence{K}; verbose::Bool=false) where {K}
+function convergence_report(view::_AbstractSpectralSequence; verbose::Bool=false)
+    ss = _ss_native(view)
+    info = spectral_sequence_summary(view)
+    a, b = info.bidegree_ranges
     io = IOBuffer()
     println(io, "SpectralSequence report")
     println(io, "  first = ", ss.first)
-    println(io, "  a in [", ss.DC.amin, ", ", ss.DC.amax, "]")
-    println(io, "  b in [", ss.DC.bmin, ", ", ss.DC.bmax, "]")
+    println(io, "  a in [", a[1], ", ", a[2], "]")
+    println(io, "  b in [", b[1], ", ", b[2], "]")
     println(io, "  rmax_possible = ", ss.rmax_possible)
     println(io, "  collapse_page (dims) = ", collapse_page(ss))
-
-    # Diagonal bookkeeping: for each total degree t,
-    #   sum_{a+b=t} dim(E_infty^{a,b})  should equal  dim(H^t(Tot)).
-    ok = true
-    for t in ss.Tot.tmin:ss.Tot.tmax
-        s = 0
-        for a in ss.DC.amin:ss.DC.amax
-            b = t - a
-            if b < ss.DC.bmin || b > ss.DC.bmax
-                continue
-            end
-            s += ss.Einf_dims[a - ss.DC.amin + 1, b - ss.DC.bmin + 1]
-        end
-        dimH = ss.Htot_dims[t - ss.Tot.tmin + 1]
-        if s != dimH
-            ok = false
-        end
-    end
-    println(io, "  diagonal check (sum dim E_inf on a+b=t equals dim H^t): ", ok ? "OK" : "FAILED")
+    println(io, "  diagonal check: ", diagonal_criterion(ss) ? "OK" : "FAILED")
 
     if verbose
+        homological = view !== ss
+        pg = page(view, :inf)
         println(io, "  per-total-degree summary:")
-        for t in ss.Tot.tmin:ss.Tot.tmax
-            tidx = t - ss.Tot.tmin + 1
-            dimH = ss.Htot_dims[tidx]
-            println(io, "    t = ", t, "  dim H^t = ", dimH)
-            if dimH == 0
-                continue
-            end
-
+        for n in UnitRange(info.total_degree_range...)
+            t = _ss_degree(view, n)
+            dimH = ss.Htot_dims[t - ss.Tot.tmin + 1]
+            println(io, "    t = ", n, homological ? "  dim Tor_$n" : "  dim H^$n", " = ", dimH)
+            dimH == 0 && continue
             pieces = String[]
-            for a in ss.DC.amin:ss.DC.amax
-                b = t - a
-                if b < ss.DC.bmin || b > ss.DC.bmax
-                    continue
-                end
-                d = ss.Einf_dims[a - ss.DC.amin + 1, b - ss.DC.bmin + 1]
-                if d > 0
-                    push!(pieces, "(" * string(a) * "," * string(b) * "):" * string(d))
-                end
+            for i in UnitRange(a...)
+                j = n - i
+                b[1] <= j <= b[2] || continue
+                d = pg[(i, j)]
+                d > 0 && push!(pieces, "($i,$j):$d")
             end
-            println(io, "      E_inf pieces: ", isempty(pieces) ? "(none)" : join(pieces, ", "))
-
+            println(io, "      E_inf pieces: ", join(pieces, ", "))
+            label = homological ? "F_" : "F^"
             fd = filtration_dims(ss, t)
-            fparts = String[]
-            for p in ss.pmin:ss.pmax
-                if haskey(fd, p)
-                    push!(fparts, "F^" * string(p) * "=" * string(fd[p]))
-                end
-            end
-            println(io, "      filtration dims: ", isempty(fparts) ? "(none)" : join(fparts, ", "))
+            parts = [string(label, p, "=", fd[_ss_degree(view, p)]) for p in UnitRange(info.p_range...)]
+            println(io, "      filtration dims: ", join(parts, ", "))
         end
     end
-
     return String(take!(io))
 end
 
@@ -3686,7 +3708,7 @@ function Base.show(io::IO, ::MIME"text/plain", ep::ExtensionProblem{K}) where {K
 end
 
 
-total_cohomology_dims(ss::SpectralSequence{K}) where {K} = ss.Htot_dims
+total_cohomology_dims(ss::SpectralSequence{K}) where {K} = copy(ss.Htot_dims)
 
 
 

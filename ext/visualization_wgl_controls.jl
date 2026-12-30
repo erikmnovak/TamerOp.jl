@@ -81,16 +81,31 @@ function _inspection_control_bindings(observers, closed, closing)
     listen, mirror
 end
 
-# A server refresh updates the thumb without echoing a synthetic user request.
-# Bonito's two-observable Slider also sends index->value updates from the
-# browser, which can otherwise replace an exact event with a rounded tick.
+struct _InspectionRangeInput{A}
+    value::WGLMakie.Makie.Observable{Int}
+    attributes::A
+end
+
+function WGLMakie.Bonito.jsrender(session::WGLMakie.Bonito.Session, input::_InspectionRangeInput)
+    B = WGLMakie.Bonito
+    selected = input.value
+    node = B.DOM.input(;type="range", value=selected[], input.attributes...,
+        oninput=WGLMakie.Bonito.js"""event => $(selected).notify(event.target.valueAsNumber)""")
+    # Bonito suppresses a return trip to the sender on the original observable.
+    # A reactive value attribute maps it to a second observable, so an old tick
+    # can move the thumb back just before the next key press.
+    B.onjs(session, selected, WGLMakie.Bonito.js"""
+        tick => Bonito.update_node_attribute($(node), "value", tick)
+    """)
+    B.jsrender(session, node)
+end
+
 function _inspection_range(values;value=first(values),style=nothing,kwargs...)
     B=WGLMakie.Bonito
     selected=WGLMakie.Makie.Observable(Int(value))
     width=B.Styles("width"=>"100%")
     range_style=style===nothing ? width : B.Styles(style,width)
-    node=B.DOM.input(;type="range",min=first(values),max=last(values),step=1,value=selected,style=range_style,
-        oninput=WGLMakie.Bonito.js"""event => $(selected).notify(event.target.valueAsNumber)""",kwargs...)
+    node=_InspectionRangeInput(selected,(;min=first(values),max=last(values),step=1,style=range_style,kwargs...))
     (;node,value=selected,values)
 end
 

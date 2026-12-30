@@ -14,9 +14,11 @@ test('A126 graphcode edges, exact coefficients, linked clients and recovery',asy
  await control(page,'source').fill('1');await control(page,'target').fill('2');await apply(page);expect((await state(page)).coefficient).toBe(0);
  await expect(control(page,'readout')).toContainText('Selected coefficient: 0');
  const linked=await context.newPage();await openInspector(linked,`${base}/graphcode`,errors);
+ await expect(control(linked,'row-slider')).toHaveValue('1');
  await control(page,'target').fill('1');await apply(page);await expect.poll(async()=>(await state(linked)).coefficient).toBe(1);
  const previous=(await state(page)).selection;await control(page,'source').fill('99');await keyboardActivate(control(page,'apply'));await expect(control(page,'error')).toContainText('source interval');expect((await state(page)).selection).toEqual(previous);
  await keyboardActivate(control(page,'reset'));await expect.poll(async()=>(await state(page)).selection.row).toBe(2);await settled(page);await expect(control(page,'hover')).toBeEmpty();
+ await expect(control(linked,'row-slider')).toHaveValue('2');
  const bar=(await state(page)).ui.pick_targets.find(t=>t.label.startsWith('Row 4, interval 2:'));
  await canvas.scrollIntoViewIfNeeded();const currentBox=await canvas.boundingBox();const bx=0.75*bar.segment[0].x+0.25*bar.segment[1].x;
  await page.mouse.click(currentBox.x+bx*currentBox.width,currentBox.y+bar.segment[0].y*currentBox.height);
@@ -34,8 +36,22 @@ test('A126 compression, terminal rows and rapid keyboard selection retain the ca
  await capture(page,info,'graphcode-compressed');
  const row=control(page,'row-slider');await row.focus();await row.press('End');await expect.poll(async()=>(await state(page)).selection.row).toBe(4);await settled(page);
  expect((await state(page)).active_target).toEqual([]);await expect(control(page,'readout')).toContainText('final row has no outgoing map');
- const col=control(page,'column-slider');await col.focus();for(let i=0;i<6;i++)await col.press(i%2?'Home':'End');await col.press('End');await expect.poll(async()=>(await state(page)).selection.column).toBe(4);await settled(page);
+ const col=control(page,'column-slider');
+ await expect(col).toHaveValue('2');
+ const before=(await state(page)).summary.requests.submitted;
+ const keys=['End','Home','End','Home','End','Home','End'];
+ await col.focus();
+ for(const key of keys)await col.press(key);
+ // The first End also selects column 4. Wait for the whole burst before checking the result.
+ await expect.poll(async()=>(await state(page)).summary.requests.submitted-before).toBe(keys.length);
+ await settled(page);
+ expect((await state(page)).selection.column).toBe(4);
+ await expect(col).toHaveValue('4');
+ await expect(control(page,'column')).toHaveValue('4');
  expect((await state(page)).active_source).toEqual([1]);expect(await canvas.evaluate(el=>el.isConnected)).toBe(true);expect((await state(page)).ui.rebuild_count).toBe(1);expect((await state(page)).ui.update_count).toBeGreaterThan(0);
+ await keyboardActivate(control(page,'reset'));
+ await expect(col).toHaveValue('2');
+ await settled(page);
  await keyboardActivate(control(page,'close'));await expect.poll(async()=>(await state(page)).summary.closed).toBe(true);expect(errors).toEqual([]);
 });
 

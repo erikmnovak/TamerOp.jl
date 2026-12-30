@@ -75,6 +75,15 @@ function _apply_blocks(M::PModule{K}, blocks::_ProjectiveBlocks{K}, source, targ
     return out
 end
 
+# Evaluate the map once when several representatives share it.
+function _apply_blocks(M::PModule{K}, blocks::_ProjectiveBlocks{K}, source, target,
+                       X::AbstractMatrix{K}) where {K}
+    size(X, 1) == source[end] || throw(DimensionMismatch("expected $(source[end]) source rows"))
+    size(X, 2) == 0 && return zeros(K, target[end], 0)
+    size(X, 2) == 1 && return reshape(_apply_blocks(M, blocks, source, target, view(X, :, 1)), :, 1)
+    return _projective_matrix(M, blocks, source, target) * X
+end
+
 function _hom_on_projectives(N, dom, cod, dom_offsets, cod_offsets, C)
     return _projective_matrix(N, _hom_blocks(dom, cod, C), cod_offsets, dom_offsets)
 end

@@ -138,6 +138,25 @@ For degrees through `d`, the complex and its maps use terms through
 `d+1`. Longer resolutions now work even for degree zero. A shorter
 resolution raises `ArgumentError`.
 
+### Ext and Tor products
+
+`ext_action_on_tor(A, T, x; opts=opts)` now accepts the same options as
+`ext_action_on_tor(A, T, x, opts)`. Both calls lift `x` once for the
+requested range. Use `s` to request a single source degree.
+
+For a Yoneda product in degree `p+q`, compute the two Ext classes through
+degrees `p` and `q`, respectively. The resolution of the right factor must
+reach degree `p+q` when you supply the target Ext space. Otherwise,
+`yoneda_product` computes the target through degree `p+q`, which requires
+a resolution through degree `p+q+1`.
+
+Multiplying two Ext or Tor classes no longer builds a table for every
+pair of basis vectors. For Tor, the supplied chain product must still
+preserve cycles and boundaries on all inputs. Use
+`multiplication_matrix(A, p, q)` to cache a table for repeated products
+and skip repeated checks. For Ext, `precompute!(A)` caches every table
+through the chosen degree.
+
 ### Connecting homomorphisms
 
 For a connecting map in Ext from degree `t` to `t+1`, compute the source

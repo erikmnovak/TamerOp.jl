@@ -170,8 +170,6 @@ Tor(Rop, L; opts::DerivedFunctorOptions=DerivedFunctorOptions(), res=nothing, ca
     Tor(Rop, L, opts; res=res, cache=cache)
 ExtAlgebra(M; opts::DerivedFunctorOptions=DerivedFunctorOptions()) =
     ExtAlgebra(M, opts)
-ext_action_on_tor(A, T, x; opts::DerivedFunctorOptions=DerivedFunctorOptions()) =
-    ext_action_on_tor(A, T, x, opts)
 
 TorSpectralSequence(Rop, L; maxlen=nothing, maxlenR=nothing, maxlenL=nothing,
                     first::Symbol=:vertical, cache=nothing) =

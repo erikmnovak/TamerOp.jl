@@ -2,11 +2,6 @@
 
 """
 Algebras: multiplicative structures (Yoneda products, Ext/Tor algebras, actions).
-
-This submodule should contain:
-- Yoneda product computation
-- Ext algebra / Tor algebra structures
-- precomputed multiplication tables/caches (when appropriate)
 """
 module Algebras
     import ...FieldLinAlg
@@ -16,19 +11,17 @@ module Algebras
 
     using ...CoreModules: _CoefficientObject, coerce
     using ...Options: DerivedFunctorOptions
-    using ...Modules: PModule, PMorphism
+    using ...Modules: PModule
     using ...ChainComplexes
-    using ...FiniteFringe: FringeModule, cover_edges, nvertices, poset_equal
+    using ...FiniteFringe: FringeModule
     using ...IndicatorResolutions: pmodule_from_fringe
 
-    import ..Utils: compose
-    import ..Resolutions: _same_projective_resolution_model, _same_poset
+    import ..Resolutions: _same_projective_resolution_model, _check_projective_coordinates
     import ..ExtTorSpaces:
-        Ext, Tor,
-        ExtSpaceProjective, ExtSpaceInjective,
+        Ext, ExtSpaceProjective, _same_pmodule,
         TorSpace, TorSpaceSecond,
         _cochain_vector_from_morphism, _Ext_projective,
-        _hom_blocks, _tensor_blocks, _hom_on_projectives, _projective_matrix, _apply_blocks
+        _hom_blocks, _tensor_blocks, _apply_blocks
     import ..Functoriality: _lift_cocycle_to_chainmap_coeff, _projective_comparison
 
     # Graded-space interface (shared function objects).
@@ -41,207 +34,101 @@ module Algebras
                               cached_product_degrees, _derived_validation_report,
                               _throw_invalid_derived_functor
 
-    # =============================================================================
-    # Yoneda product on Ext (projective-resolution model)
-    # =============================================================================
-
-    # -----------------------------------------------------------------------------
-    # Poset/module compatibility checks (do not assume FinitePoset has a `covers` field)
-    # -----------------------------------------------------------------------------
-
-    function _assert_same_pmodule_structure(A::PModule{K}, B::PModule{K}, ctx::String) where {K}
-        A.field == B.field || error("$ctx: modules use different coefficient fields.")
-        if !_same_poset(A.Q, B.Q)
-            error("$ctx: modules live on different posets.")
-        end
-        if A.dims != B.dims
-            error("$ctx: modules have different fiber dimensions.")
+    # The factors need classes in degrees p and q. Lifting the right one
+    # uses P(L) through r = p+q. Only the target needs cohomology in degree r.
+    function _yoneda_target(left, p, right, q, target)
+        p in degree_range(left) || error("yoneda_product: missing left class in degree $p.")
+        q in degree_range(right) || error("yoneda_product: missing right class in degree $q.")
+        r = p + q
+        res = right.res
+        _assert_same_pmodule_structure(right.N, left.M, "middle module")
+        if target === nothing
+            r < length(res.d_mor) || error(
+                "yoneda_product: computing the target needs a resolution through degree $(r+1).")
+            return Ext(res, left.N; maxdeg=r), nothing
         end
 
-        # Compare cover-edge structure maps.
-        # Fast path when the poset object is shared: compare store-aligned arrays in lockstep
-        # (no tuple keys, no searching, no allocating default zeros).
-        if A.Q === B.Q && (A.edge_maps.succs === B.edge_maps.succs)
-            storeA = A.edge_maps
-            storeB = B.edge_maps
-            succs = storeA.succs
-            mapsA = storeA.maps_to_succ
-            mapsB = storeB.maps_to_succ
+        _assert_same_pmodule_structure(target.M, right.M, "target source")
+        _assert_same_pmodule_structure(target.N, left.N, "target codomain")
+        r in degree_range(target) || error("yoneda_product: missing target in degree $r.")
+        _same_projective_resolution_model(res, target.res) && return target, nothing
 
-            @inbounds for u in 1:nvertices(A.Q)
-                su = succs[u]
-                Au = mapsA[u]
-                Bu = mapsB[u]
-                for j in eachindex(su)
-                    v = su[j]
-                    if Au[j] != Bu[j]
-                        error("$ctx: modules have different structure maps on cover edge ($u,$v).")
-                    end
-                end
-            end
-        else
-            # Safe path for structurally-equal but not pointer-equal posets.
-            for (u, v) in cover_edges(A.Q)
-                if A.edge_maps[u, v] != B.edge_maps[u, v]
-                    error("$ctx: modules have different structure maps on cover edge ($u,$v).")
-                end
-            end
-        end
-        return nothing
+        # Ext checked the right resolution only through right.tmax + 1.
+        # A longer lift must also check the previously unused differentials.
+        r > right.tmax + 1 && _check_projective_coordinates(res, r)
+        comparison = _projective_comparison(target.res, res, r)
+        return target, last(comparison)
     end
 
-    # -----------------------------------------------------------------------------
-    # Internal: compose a chain-map component into a cocycle for Hom(P_{p+q}(L), N).
-    # -----------------------------------------------------------------------------
-
-    function _compose_into_module_cocycle(E_MN, p, E_LM, q, Fp, beta, E_LN)
-        blocks = _hom_blocks(E_LM.res.gens[p+q+1], E_MN.res.gens[p+1], Fp)
-        return _apply_blocks(E_MN.N, blocks, E_MN.offsets[p+1], E_LN.offsets[p+q+1], beta)
+    function _assert_same_pmodule_structure(A, B, role)
+        A === B || _same_pmodule(A, B) || error("yoneda_product: incompatible $role.")
     end
 
-
-    # -----------------------------------------------------------------------------
-    # Public API: Yoneda product
-    # -----------------------------------------------------------------------------
+    # Compose P_target(L)[p+q] -> P(L)[p+q] -> P(M)[p] before applying Hom.
+    # The first map is the comparison over id_L when the resolutions differ.
+    function _yoneda_cocycle(left, p, beta, right, q, alpha, target, comparison)
+        lift = _lift_cocycle_to_chainmap_coeff(right.res, left.res, right, q, alpha; upto=p)
+        coeff = comparison === nothing ? last(lift) : last(lift) * comparison
+        k = p + q + 1
+        blocks = _hom_blocks(target.res.gens[k], left.res.gens[p+1], coeff)
+        return _apply_blocks(left.N, blocks, left.offsets[p+1], target.offsets[k], beta)
+    end
 
     """
-        yoneda_product(E_MN, p, beta_coords, E_LM, q, alpha_coords; ELN=nothing, return_cocycle=false)
+        yoneda_product(E_MN, p, beta, E_LM, q, alpha; ELN=nothing, return_cocycle=false)
 
-    Compute the Yoneda product
+    Compose a class in `Ext^p(M,N)` with one in `Ext^q(L,M)`, in that order.
+    Supply coordinate vectors in the bases of the projective Ext spaces.
+    The result is `(target, coords)` in degree `p+q` of `Ext(L,N)`. Set
+    `return_cocycle=true` to receive `(target, coords, cocycle)` in the same
+    target resolution. No extra sign is inserted.
 
-        Ext^p(M, N) x Ext^q(L, M) -> Ext^{p+q}(L, N).
-
-    Inputs:
-    - `E_MN` is an `ExtSpaceProjective` for (M,N).
-    - `E_LM` is an `ExtSpaceProjective` for (L,M).
-    - `beta_coords` are coordinates of a class in Ext^p(M,N) in the basis used by `E_MN`.
-    - `alpha_coords` are coordinates of a class in Ext^q(L,M) in the basis used by `E_LM`.
-
-    Output:
-    - `(E_LN, coords)` where `coords` are coordinates of the product class in Ext^{p+q}(L,N)
-    in the basis used by `E_LN`.
-    - If `return_cocycle=true`, returns `(E_LN, coords, cocycle)` where `cocycle` is an explicit
-    representative in the cochain space Hom(P_{p+q}(L), N).
-
-    Cheap-first workflow
-    - Use `ExtAlgebra` and homogeneous element multiplication when you plan to multiply many
-      classes in the same module.
-    - Set `return_cocycle=true` only when you actually need an explicit chain-level
-      representative of the product.
-
-    Notes for mathematicians:
-    - This implements the classical Yoneda product by constructing a comparison map
-    between projective resolutions and composing at the chain level.
-    - The result is well-defined in cohomology; chain-level representatives depend on
-    deterministic but non-canonical lift choices (as always).
-    - If `ELN` uses another projective resolution of L, an identity comparison map
-      transports the product into that resolution before coordinates are taken.
-      The optional returned cocycle belongs to the returned `E_LN` model.
-
-    Technical requirements:
-    - `E_MN` must have `tmax >= p`.
-    - `E_LM` must have `tmax >= p+q` (because we need P_{p+q}(L)).
-    - The "middle" module M used by `E_MN.res` and the second argument of `E_LM` must agree
-    as poset-modules (same fibers and structure maps).
+    Compute the two inputs through degrees `p` and `q` respectively. The
+    resolution of `L` in `E_LM` must reach degree `p+q` for the lift.
+    Supply `ELN` computed through degree `p+q`, possibly in a different
+    resolution of `L`. If omitted, the target is computed from the right
+    resolution, which then needs the next differential in degree `p+q+1`.
     """
-    function yoneda_product(E_MN::ExtSpaceProjective{K},
-                            p::Int, beta_coords::AbstractVector{K},
-                            E_LM::ExtSpaceProjective{K},
-                            q::Int, alpha_coords::AbstractVector{K};
+    function yoneda_product(E_MN::ExtSpaceProjective{K}, p::Int, beta_coords::AbstractVector{K},
+                            E_LM::ExtSpaceProjective{K}, q::Int, alpha_coords::AbstractVector{K};
                             ELN::Union{Nothing,ExtSpaceProjective{K}}=nothing,
                             return_cocycle::Bool=false) where {K}
-        target, source, transfer = _yoneda_models(E_MN, p, E_LM, q, ELN)
+        target, comparison = _yoneda_target(E_MN, p, E_LM, q, ELN)
         beta = representative(E_MN, p, beta_coords)
         alpha = representative(E_LM, q, alpha_coords)
-        F = _lift_cocycle_to_chainmap_coeff(E_LM.res, E_MN.res, E_LM, q, alpha; upto=p)
-        coords, cocycle = _yoneda_compose(E_MN, p, beta, E_LM, q, F[p+1],
-                                          target, source, transfer)
-        return return_cocycle ? (target, coords, cocycle) : (target, coords)
+        z = _yoneda_cocycle(E_MN, p, beta, E_LM, q, alpha, target, comparison)
+        coords = coordinates(target, p + q, z)
+        return return_cocycle ? (target, coords, z) : (target, coords)
     end
 
-    function _yoneda_models(E_MN, p, E_LM, q, ELN)
-        if p < 0 || q < 0
-            error("yoneda_product: degrees p and q must be >= 0.")
+    # Each right class gives one lift acting on all the left representatives.
+    # Both batch results and explicit multiplication tables use this ordering.
+    function _yoneda_columns!(products, cocycles, left, p, betas, right, q, alphas, target, comparison)
+        for (i, alpha) in enumerate(eachcol(alphas))
+            z = _yoneda_cocycle(left, p, betas, right, q, alpha, target, comparison)
+            products[:, :, i] = ChainComplexes.cohomology_coordinates(target.cohom[p+q+1], z)
+            cocycles === nothing || (cocycles[:, :, i] = z)
         end
-        if p > E_MN.tmax
-            error("yoneda_product: E_MN.tmax is too small for p = $p.")
-        end
-        if (p + q) > E_LM.tmax
-            error("yoneda_product: E_LM.tmax is too small for p+q = $(p+q).")
-        end
-
-        resM = E_MN.res
-        resL = E_LM.res
-        N = E_MN.N
-
-        # Compatibility: the middle module in Ext^q(L,M) must match the resolved module M.
-        _assert_same_pmodule_structure(E_LM.N, resM.M, "yoneda_product (middle module check)")
-
-        # Build (or validate) the target Ext space Ext(L,N).
-        if ELN === nothing
-            ELN_use = Ext(resL, N)
-        else
-            ELN_use = ELN
-            # Very conservative checks: same resolved L and same N.
-            _assert_same_pmodule_structure(ELN_use.N, N, "yoneda_product (target N check)")
-            _assert_same_pmodule_structure(ELN_use.res.M, resL.M, "yoneda_product (target L check)")
-            if ELN_use.tmax < (p + q)
-                error("yoneda_product: provided ELN has tmax < p+q.")
-            end
-        end
-
-        # The composition is initially a cochain on resL, even if the requested
-        # target uses a differently based or nonminimal resolution of L.
-        same_model = _same_projective_resolution_model(resL, ELN_use.res)
-        source_model = same_model ? ELN_use : Ext(resL, N; maxdeg=p+q)
-        transfer = nothing
-        if !same_model
-            # Ext is contravariant in the resolved module: lift id_L from the
-            # requested target resolution to resL, then precompose the cocycle.
-            comparison = _projective_comparison(ELN_use.res, resL, p+q)
-            transfer = _hom_on_projectives(
-                N, ELN_use.res.gens[p+q+1], resL.gens[p+q+1],
-                ELN_use.offsets[p+q+1], source_model.offsets[p+q+1],
-                comparison[p+q+1])
-        end
-
-        return ELN_use, source_model, transfer
-    end
-
-    function _yoneda_compose(E_MN, p, beta, E_LM, q, Fp, target, source, transfer)
-        cocycle = _compose_into_module_cocycle(E_MN, p, E_LM, q, Fp, beta, source)
-        transfer === nothing || (cocycle = FieldLinAlg._matmul(transfer, cocycle))
-        return coordinates(target, p+q, cocycle), cocycle
+        return products
     end
 
     """
         yoneda_product(E_MN, p, B::AbstractMatrix, E_LM, q, A::AbstractMatrix;
                        ELN=nothing, return_cocycle=false)
 
-    Multiply every column of `B` in Ext^p(M,N) by every column of `A` in
-    Ext^q(L,M). Returns `(E_LN, C)`, where `C[:, j, i]` gives the coordinates
-    of `B[:, j]` composed with `A[:, i]`. Thus `size(C)` is
-    `(dim(E_LN,p+q), size(B,2), size(A,2))`.
+    Compose each column of `B` with each column of `A`. The result is
+    `(target, C)`, where `C[:, j, i]` represents `B[:, j]` after `A[:, i]`.
+    The dimensions are `(dim(target,p+q), size(B,2), size(A,2))`.
 
-    Once a finite module and its Ext spaces are available, this form answers
-    several product questions together: each right-hand class is lifted once
-    and used with all left-hand classes. This preparation lasts only for the
-    request. No earlier product answers are needed. All columns must use the
-    same bases as the corresponding scalar call.
-
-    With `return_cocycle=true`, returns `(E_LN, C, Z)`, where `Z[:,j,i]` is
-    the corresponding cocycle in the returned target resolution. Empty column
-    collections are allowed. Degree, module and coordinate-size checks still
-    apply. For repeated multiplication within Ext^*(M,M), use `ExtAlgebra`,
-    which retains its completed basis product tables.
+    Each right class is lifted once. With `return_cocycle=true`, the third
+    result stores target cocycles in the same order. Empty column collections
+    are allowed and the degree, module and coordinate checks still apply.
     """
-    function yoneda_product(E_MN::ExtSpaceProjective{K},
-                            p::Int, B::AbstractMatrix{K},
-                            E_LM::ExtSpaceProjective{K},
-                            q::Int, A::AbstractMatrix{K};
+    function yoneda_product(E_MN::ExtSpaceProjective{K}, p::Int, B::AbstractMatrix{K},
+                            E_LM::ExtSpaceProjective{K}, q::Int, A::AbstractMatrix{K};
                             ELN::Union{Nothing,ExtSpaceProjective{K}}=nothing,
                             return_cocycle::Bool=false) where {K}
-        target, source, transfer = _yoneda_models(E_MN, p, E_LM, q, ELN)
+        target, comparison = _yoneda_target(E_MN, p, E_LM, q, ELN)
         size(B, 1) == dim(E_MN, p) || throw(DimensionMismatch("yoneda_product: wrong number of rows in beta coordinates"))
         size(A, 1) == dim(E_LM, q) || throw(DimensionMismatch("yoneda_product: wrong number of rows in alpha coordinates"))
         nb, na = size(B, 2), size(A, 2)
@@ -249,56 +136,20 @@ module Algebras
         cocycles = return_cocycle ? Array{K}(undef, target.offsets[p+q+1][end], nb, na) : nothing
         if nb > 0 && na > 0
             betas = ChainComplexes.cohomology_representative(E_MN.cohom[p+1], B)
-            for i in axes(A, 2)
-                alpha = representative(E_LM, q, view(A, :, i))
-                F = _lift_cocycle_to_chainmap_coeff(E_LM.res, E_MN.res, E_LM, q, alpha; upto=p)
-                for j in axes(B, 2)
-                    coords, cocycle = _yoneda_compose(E_MN, p, view(betas, :, j),
-                        E_LM, q, F[p+1], target, source, transfer)
-                    products[:, j, i] = coords
-                    return_cocycle && (cocycles[:, j, i] = cocycle)
-                end
-            end
+            alphas = ChainComplexes.cohomology_representative(E_LM.cohom[q+1], A)
+            _yoneda_columns!(products, cocycles, E_MN, p, betas, E_LM, q, alphas, target, comparison)
         end
         return return_cocycle ? (target, products, cocycles) : (target, products)
     end
 
-    # =============================================================================
-    # Ext algebra: Ext^*(M,M) with cached Yoneda multiplication
-    # =============================================================================
-
     """
-        ExtAlgebra(M::PModule{K}; maxdeg::Int=3) -> ExtAlgebra{K}
-        ExtAlgebra(M::FringeModule{K}; maxdeg::Int=3) -> ExtAlgebra{K}
+        ExtAlgebra(M; opts=DerivedFunctorOptions())
 
-    Construct the truncated graded Ext algebra Ext^*(M,M) up to degree `maxdeg`,
-    with multiplication given by the Yoneda product.
-
-    This wrapper is intentionally "mathematician-facing":
-
-    - It chooses (once) a projective resolution and Ext bases via `Ext(M,M; maxdeg=...)`.
-    - It exposes homogeneous elements as `ExtElement` objects.
-    - It supports `*` for Ext multiplication and caches the structure constants.
-
-    Caching model (key point):
-    For each bidegree (p,q) with p+q <= tmax, we cache a matrix
-
-        MU[p,q] : Ext^p(M,M) x Ext^q(M,M) -> Ext^{p+q}(M,M)
-
-    in coordinate bases as a linear map on the Kronecker product coordinates.
-
-    Column convention:
-    If dim_p = dim Ext^p and dim_q = dim Ext^q, we index basis pairs (i,j) by
-
-        col = (i-1)*dim_q + j
-
-    and we use Julia's `kron(x, y)` to build the vector of coefficients x_i*y_j
-    in the same ordering.  This makes multiplication a single matrix-vector product:
-
-        coords(x * y) = MU[p,q] * kron(coords(x), coords(y)).
-
-    Truncation:
-    The product is only defined when deg(x) + deg(y) <= A.tmax.
+    Compute the graded algebra `Ext^*(M,M)` in a single projective resolution.
+    The product `x * y` composes the two classes directly unless a table for
+    their degrees is already cached. To build tables for repeated products,
+    call `multiplication_matrix(A, p, q)` for one pair or `precompute!(A)`
+    for all pairs within the truncation.
     """
     mutable struct ExtAlgebra{K} <: _CoefficientObject{K}
         lock::ReentrantLock
@@ -367,8 +218,8 @@ module Algebras
 
     Return the currently cached Yoneda-product degree pairs for `A`.
 
-    The result is cheap and reflects only products already computed or
-    precomputed. It does not trigger new multiplication work.
+    Only explicit requests via `multiplication_matrix` or `precompute!`
+    populate the cache. Inspecting it does no multiplication.
     """
     @inline cached_product_degrees(A::ExtAlgebra) = lock(() -> sort!(collect(keys(A.mult_cache))), A.lock)
 
@@ -491,9 +342,8 @@ module Algebras
     Internally this chooses (once) a projective resolution and computes Ext using the
     projective-resolution model. Multiplication is via Yoneda products.
 
-    The returned ExtAlgebra caches multiplication matrices so repeated products are fast.
-    Concurrent queries may compute a missing product independently; only complete
-    matrices are published, and subsequent queries share the published result.
+    Use `multiplication_matrix(A, p, q)` to cache a table for repeated products.
+    Concurrent requests share the first completed table for each degree pair.
 
     Cheap-first workflow
     - Start with `algebra_summary(A)`, `nonzero_degrees(A)`, and
@@ -688,151 +538,116 @@ module Algebras
         end
     end
 
-    # ----------------------------
-    # Cached multiplication: ExtElement * ExtElement
-    # ----------------------------
+    @inline _product_degrees(p::Int, q::Int, n::Int) = 0 <= p <= n && 0 <= q <= n - p
 
-    # Ensure the multiplication matrix MU[p,q] is present in the cache.
-    function _ensure_mult_cache!(A::ExtAlgebra{K}, p::Int, q::Int) where {K}
-        key = (p, q)
-        cached = lock(() -> get(A.mult_cache, key, nothing), A.lock)
-        cached === nothing || return cached
-
-        if p < 0 || q < 0
-            error("_ensure_mult_cache!: degrees must be nonnegative.")
-        end
-        if p + q > A.tmax
-            error("_ensure_mult_cache!: requested product degree p+q=$(p+q) exceeds truncation tmax=$(A.tmax).")
-        end
-
-        dp = dim(A, p)
-        dq = dim(A, q)
-        dr = dim(A, p + q)
-
-        MU = zeros(K, dr, dp * dq)
-
-        # Cache even the trivial cases so repeated calls are O(1).
-        if dp == 0 || dq == 0 || dr == 0
-            return lock(() -> get!(A.mult_cache, key, MU), A.lock)
-        end
-
-        # A table request lifts each right basis class once. Preserve the
-        # existing kron(x,y) column order: the right index varies fastest.
-        _, products = yoneda_product(A.E, p, Matrix{K}(I, dp, dp),
-                                     A.E, q, Matrix{K}(I, dq, dq); ELN=A.E)
-        for i in 1:dp, j in 1:dq
-            MU[:, (i - 1) * dq + j] = view(products, :, i, j)
-        end
-
-        return lock(() -> get!(A.mult_cache, key, MU), A.lock)
+    function _cached_product(A::ExtAlgebra, p, q)
+        _product_degrees(p, q, A.tmax) ||
+            throw(ArgumentError("Yoneda product degrees exceed the computed range $(degree_range(A))."))
+        return lock(() -> get(A.mult_cache, (p, q), nothing), A.lock)
     end
 
     """
         multiplication_matrix(A::ExtAlgebra, p, q)
 
     Compute or reuse the Yoneda structure constants for one degree pair.
-    Target basis vectors index rows; column `(i-1)*dim(A,q)+j` is the product
-    of left basis vector `i` with right basis vector `j`. Thus the matrix acts
-    on `kron(left, right)`, with the right index varying fastest. Only degrees
-    with `p,q >= 0` and `p+q` in the computed range are accepted. The returned
-    cached matrix is read-only; copy it before editing. No extra Koszul sign
-    is inserted in this composition convention.
+    Column `(i-1)*dim(A,q)+j` is the product of left basis vector `i` with
+    right basis vector `j`, so the matrix acts on `kron(left, right)`.
+    Both degrees and their sum must lie in the computed range. Copy the
+    returned matrix before editing it as the algebra shares this cache.
     """
-    function multiplication_matrix(A::ExtAlgebra, p::Int, q::Int)
-        p >= 0 && q >= 0 && p <= A.tmax && q <= A.tmax-p ||
-            throw(ArgumentError("Yoneda product degrees exceed the computed range $(degree_range(A))."))
-        return _ensure_mult_cache!(A, p, q)
+    function multiplication_matrix(A::ExtAlgebra{K}, p::Int, q::Int) where {K}
+        cached = _cached_product(A, p, q)
+        cached === nothing || return cached
+        dp, dq, dr = dim(A, p), dim(A, q), dim(A, p+q)
+        table = Matrix{K}(undef, dr, dp * dq)
+        if !isempty(table)
+            E = A.E
+            betas = ChainComplexes.basis(E.cohom[p+1])
+            alphas = ChainComplexes.basis(E.cohom[q+1])
+            # Write directly into the table. The right index varies fastest
+            # in kron(x, y), while batches are indexed by (output, left, right).
+            products = PermutedDimsArray(reshape(table, dr, dq, dp), (1, 3, 2))
+            _yoneda_columns!(products, nothing, E, p, betas, E, q, alphas, E, nothing)
+        end
+        return lock(() -> get!(A.mult_cache, (p, q), table), A.lock)
     end
 
-
     """
-        multiply(A::ExtAlgebra{K}, p::Int, x::AbstractVector{K}, q::Int, y::AbstractVector{K}) -> Vector{K}
+        multiply(A::ExtAlgebra, p, x, q, y)
 
-    Multiply two homogeneous elements given by coordinate vectors x in Ext^p and y in Ext^q.
-    Returns the coordinate vector in Ext^{p+q}.
+    Multiply the coordinate vectors of two homogeneous classes. Use an
+    existing multiplication matrix if available. Otherwise lift only `y`
+    and compose with `x`, leaving the table cache unchanged.
     """
     function multiply(A::ExtAlgebra{K}, p::Int, x::AbstractVector{K}, q::Int, y::AbstractVector{K}) where {K}
-        dp = dim(A, p)
-        dq = dim(A, q)
-        if length(x) != dp
-            error("multiply: left coordinate vector has length $(length(x)) but dim Ext^$p = $dp.")
-        end
-        if length(y) != dq
-            error("multiply: right coordinate vector has length $(length(y)) but dim Ext^$q = $dq.")
-        end
-
-        MU = _ensure_mult_cache!(A, p, q)
-
-        # kron(x,y) uses exactly the ordering we used for MU columns.
-        v = kron(Vector{K}(x), Vector{K}(y))
-        out = FieldLinAlg._matmul(MU, v)
-        return Vector{K}(out)
+        table = _cached_product(A, p, q)
+        dp, dq, dr = dim(A, p), dim(A, q), dim(A, p+q)
+        length(x) == dp || error("multiply: expected $dp left coordinates, got $(length(x)).")
+        length(y) == dq || error("multiply: expected $dq right coordinates, got $(length(y)).")
+        (dp == 0 || dq == 0 || dr == 0) && return zeros(K, dr)
+        table === nothing && return last(yoneda_product(A.E, p, x, A.E, q, y; ELN=A.E))
+        return Vector{K}(FieldLinAlg._matmul(table, kron(x, y)))
     end
 
-
     """
-        precompute!(A::ExtAlgebra{K}) -> ExtAlgebra{K}
+        precompute!(A::ExtAlgebra)
 
-    Eagerly compute and cache all multiplication matrices MU[p,q] with p+q <= A.tmax.
-    This is optional. Most users will rely on lazy caching via `*`.
+    Compute and cache all multiplication matrices with `p+q <= A.tmax`.
     """
-    function precompute!(A::ExtAlgebra{K}) where {K}
-        for p in 0:A.tmax
-            for q in 0:(A.tmax - p)
-                _ensure_mult_cache!(A, p, q)
-            end
+    function precompute!(A::ExtAlgebra)
+        for p in 0:A.tmax, q in 0:(A.tmax - p)
+            multiplication_matrix(A, p, q)
         end
         return A
     end
 
-
-    # The user-facing multiplication on homogeneous Ext elements.
     function Base.:*(x::ExtElement{K}, y::ExtElement{K}) where {K}
-        if x.A !== y.A
-            error("ExtElement *: elements live in different ExtAlgebra objects.")
-        end
-        A = x.A
-        p = x.deg
-        q = y.deg
-        if p + q > A.tmax
-            error("ExtElement *: degree p+q=$(p+q) exceeds truncation tmax=$(A.tmax).")
-        end
-        coords = multiply(A, p, x.coords, q, y.coords)
-        return ExtElement{K}(A, p + q, coords)
+        x.A === y.A || error("ExtElement *: elements live in different ExtAlgebra objects.")
+        coords = multiply(x.A, x.deg, x.coords, y.deg, y.coords)
+        return ExtElement{K}(x.A, x.deg + y.deg, coords)
     end
 
-    # ----------------------------------------------------------------------
-    # Ext action on Tor (cap/action flavor)
-    # ----------------------------------------------------------------------
+    # Tensor the component P_s -> P_{s-m} with the right module.
+    function _tor_action(T::TorSpaceSecond{K}, s, m, coeffs) where {K}
+        s < m && return zeros(K, 0, dim(T, s))
+        j, k = s + 1, s - m + 1
+        blocks = _tensor_blocks(T.resL.gens[j], T.resL.gens[k], coeffs[k])
+        reps = ChainComplexes.basis(T.homol[j])
+        images = _apply_blocks(T.Rop, blocks, T.offsets[j], T.offsets[k], reps)
+        return ChainComplexes.homology_coordinates(T.homol[k], images)
+    end
 
     """
         ext_action_on_tor(A, T, x; s)
+        ext_action_on_tor(A, T, x; opts=DerivedFunctorOptions())
+        ext_action_on_tor(A, T, x, opts)
 
-    Given:
-    - `A::ExtAlgebra` for a module L (so A computes Ext^*(L,L)),
-    - `T::TorSpaceSecond` computing Tor_*(Rop, L) using the *same* projective resolution of L,
-    - an `ExtElement` x in degree m,
+    For a class `x` in degree `m` of `A = Ext^*(L,L)`, return the matrix
+    from `Tor_s(Rop,L)` to `Tor_{s-m}(Rop,L)` in the homology bases of `T`.
+    The matrix has zero rows for `s < m`. Construct Tor in the second
+    variable with `res=A.E.res` to use the same resolution coordinates.
 
-    return the induced degree-lowering action matrix:
-        x cap - : Tor_s(Rop, L) -> Tor_{s-m}(Rop, L)
+    Specify either one source degree `s` or options for the range
+    `0:opts.maxdeg`. The range form returns a vector indexed by `s+1`
+    and shares a single lift of `x`. All source degrees must exist in `T`.
 
-    in the homology bases of `T`.
-
-    Notes:
-    - This is implemented by lifting a cocycle representative of x to a chain map of the resolution
-    (via `_lift_cocycle_to_chainmap_coeff`) and then tensoring that chain map with Rop.
-    - For s < m, the target degree is negative, so the action is the zero map.
-    - The source degree must be computed by `T`, and `x` must belong to `A`.
-      The resolution models must agree in their generator, differential and
-      augmentation coordinates; construct `T` with `res=A.E.res` to share them.
-    - With this Yoneda convention, `action(x*y, s)` equals
-      `action(x, s-deg(y)) * action(y, s)` whenever all source degrees exist.
-      The Ext unit acts as the identity. No Tor multiplication is required.
+    The unit acts by the identity. The action of `x*y` applies `y` first,
+    then `x` in degree `s-deg(y)`. No Tor multiplication is required.
     """
-    function ext_action_on_tor(A::ExtAlgebra{K}, T::TorSpaceSecond{K}, x::ExtElement{K}; s::Int) where {K}
+    function ext_action_on_tor(A::ExtAlgebra{K}, T::TorSpaceSecond{K}, x::ExtElement{K};
+                               s::Union{Nothing,Int}=nothing,
+                               opts::Union{Nothing,DerivedFunctorOptions}=nothing) where {K}
+        maxdeg = if s === nothing
+            df = isnothing(opts) ? DerivedFunctorOptions() : opts
+            _validate_native_derived_options(df, "ext_action_on_tor", :second)
+            df.maxdeg
+        else
+            opts === nothing || throw(ArgumentError("ext_action_on_tor: specify either s or opts."))
+            s
+        end
+        maxdeg in degree_range(T) || throw(ArgumentError(
+            "ext_action_on_tor: source degree $maxdeg is outside $(degree_range(T))."))
         x.A === A || throw(ArgumentError("ext_action_on_tor: x must belong to the supplied Ext algebra."))
-        s in degree_range(T) || throw(ArgumentError(
-            "ext_action_on_tor: source degree s=$s is outside $(degree_range(T))."))
         m = x.deg
         m in degree_range(A) || throw(ArgumentError(
             "ext_action_on_tor: Ext degree m=$m is outside $(degree_range(A))."))
@@ -840,52 +655,17 @@ module Algebras
             "ext_action_on_tor: expected $(dim(A, m)) Ext coordinates, got $(length(x.coords))."))
         _same_projective_resolution_model(A.E.res, T.resL) || throw(ArgumentError(
             "ext_action_on_tor: the resolution models differ; construct Tor with res=A.E.res."))
-        if s < m
-            return zeros(K, 0, dim(T, s))
+
+        coeffs = if maxdeg >= m
+            alpha = representative(A.E, m, x.coords)
+            _lift_cocycle_to_chainmap_coeff(A.E.res, A.E.res, A.E, m, alpha; upto=maxdeg-m)
         end
-
-        # Choose a cocycle representative alpha in cochain degree m.
-        alpha = reshape(representative(A.E, m, x.coords), :, 1)
-
-        # Lift to a chain map P_{m+k} -> P_k, for k up to s-m.
-        coeffs = _lift_cocycle_to_chainmap_coeff(A.E.res, A.E.res, A.E, m, alpha; upto=(s - m))
-
-        # We need the coefficient matrix at k = s-m, which maps P_s -> P_{s-m}.
-        coeff = coeffs[(s - m) + 1]
-
-        dom_bases = T.resL.gens[s + 1]
-        cod_bases = T.resL.gens[(s - m) + 1]
-        reps = ChainComplexes.basis(T.homol[s + 1])
-        target_offsets = T.offsets[(s - m) + 1]
-        source_offsets = T.offsets[s + 1]
-        blocks = _tensor_blocks(dom_bases, cod_bases, coeff)
-        images = if size(reps, 2) == 0
-            zeros(K, target_offsets[end], 0)
-        elseif size(reps, 2) == 1
-            reshape(_apply_blocks(T.Rop, blocks, source_offsets, target_offsets, view(reps, :, 1)), :, 1)
-        else
-            # The same map serves every representative.
-            _projective_matrix(T.Rop, blocks, source_offsets, target_offsets) * reps
-        end
-        return ChainComplexes.homology_coordinates(T.homol[(s - m) + 1], images)
+        s === nothing || return _tor_action(T, s, m, coeffs)
+        return [_tor_action(T, t, m, coeffs) for t in 0:maxdeg]
     end
 
-    # Convenience: compute action matrices for s = 0..df.maxdeg.
-    function ext_action_on_tor(A::ExtAlgebra{K}, T::TorSpaceSecond{K}, x::ExtElement{K}, df::DerivedFunctorOptions) where {K}
-        _validate_native_derived_options(df, "ext_action_on_tor", :second)
-        maxavail = last(degree_range(T))
-        maxdeg = df.maxdeg
-        maxdeg >= 0 || throw(ArgumentError("ext_action_on_tor: df.maxdeg must be nonnegative."))
-        if maxdeg > maxavail
-            throw(ArgumentError("ext_action_on_tor: df.maxdeg=$(maxdeg) exceeds available Tor degrees $(maxavail)"))
-        end
-        mats = Vector{Matrix{K}}(undef, maxdeg + 1)
-        for s in 0:maxdeg
-            mats[s + 1] = ext_action_on_tor(A, T, x; s=s)
-        end
-        return mats
-    end
-
+    ext_action_on_tor(A::ExtAlgebra{K}, T::TorSpaceSecond{K}, x::ExtElement{K},
+                      df::DerivedFunctorOptions) where {K} = ext_action_on_tor(A, T, x; opts=df)
 
     # ============================================================
     # TorAlgebra with lazy mu_chain generation (generator + cache)
@@ -1074,7 +854,7 @@ module Algebras
         n = last(degree_range(snapshot))
         original_pairs = Tuple(cached_product_degrees(snapshot))
         for ((p, q), MU) in snapshot.mu_H_cache
-            if !_tor_product_degrees(p, q, n)
+            if !_product_degrees(p, q, n)
                 push!(issues, "cached homology product ($p,$q) is outside degrees 0:$n.")
             else
                 expected = (dim(snapshot, p + q), dim(snapshot, p) * dim(snapshot, q))
@@ -1128,57 +908,67 @@ module Algebras
         end
     end
 
-    @inline _tor_product_degrees(p::Int, q::Int, n::Int) = 0 <= p <= n && 0 <= q <= n - p
     function _tor_check_chain_product(T, p::Int, q::Int, mu)
         n = length(T.dims) - 1
-        _tor_product_degrees(p, q, n) ||
+        _product_degrees(p, q, n) ||
             throw(ArgumentError("Tor chain product ($p,$q) is outside available chain degrees 0:$n."))
         expected = (T.dims[p + q + 1], T.dims[p + 1] * T.dims[q + 1])
         size(mu) == expected || throw(ArgumentError("Tor chain product ($p,$q) has size $(size(mu)); expected $expected."))
         return nothing
     end
 
-    # Stream columns instead of materializing a tensor product of basis matrices.
-    function _tor_product_images(mu::AbstractMatrix{K}, X, Y) where {K}
-        out = Matrix{K}(undef, size(mu, 1), size(X, 2) * size(Y, 2))
-        col = 0
-        for i in axes(X, 2), j in axes(Y, 2)
-            col += 1
-            out[:, col] = mu * kron(view(X, :, i), view(Y, :, j))
+    # For fixed x, stream the right columns. The right index varies
+    # fastest, as in kron(x, y). No tensor product of basis matrices is needed.
+    function _tor_product_columns(H, mu::AbstractMatrix{K}, x, Y, p, q) where {K}
+        images = Matrix{K}(undef, H.dimC, size(Y, 2))
+        for (j, y) in enumerate(eachcol(Y))
+            images[:, j] = mu * kron(x, y)
         end
-        return out
-    end
-
-    function _tor_homology_coordinates(H, z)
-        c = ChainComplexes.homology_coordinates(H, z)
-        return c
-    end
-
-    function _tor_product_coordinates(A::TorAlgebra{K}, p::Int, q::Int, mu) where {K}
-        _tor_check_chain_product(A.T, p, q, mu)
-        Hp, Hq, Hr = A.T.homol[p + 1], A.T.homol[q + 1], A.T.homol[p + q + 1]
-        # Z = B + span(Hrep): these two ideal conditions plus the Hrep products
-        # certify every cycle product and independence of both representatives.
-        Rp = ChainComplexes.basis(Hp)
-        for (X, Y) in ((Hp.B, Hq.Z), (Rp, Hq.B))
-            (size(X, 2) == 0 || size(Y, 2) == 0) && continue
-            z = _tor_product_images(mu, X, Y)
-            c = try
-                _tor_homology_coordinates(Hr, z)
-            catch err
-                (err isa ErrorException || err isa ArgumentError) || rethrow()
-                throw(ArgumentError("Tor product ($p,$q) does not preserve cycles: $(sprint(showerror, err))"))
-            end
-            iszero(c) ||
-                throw(ArgumentError("Tor product ($p,$q) does not preserve boundaries; it is not independent of representatives."))
-        end
-        z = _tor_product_images(mu, Rp, ChainComplexes.basis(Hq))
         return try
-            _tor_homology_coordinates(Hr, z)
+            ChainComplexes.homology_coordinates(H, images)
         catch err
             (err isa ErrorException || err isa ArgumentError) || rethrow()
             throw(ArgumentError("Tor product ($p,$q) does not preserve cycles: $(sprint(showerror, err))"))
         end
+    end
+
+    function _tor_product_coordinates(T, p, q, mu::AbstractMatrix{K}, factors) where {K}
+        _tor_check_chain_product(T, p, q, mu)
+        Hp, Hq, Hr = T.homol[p+1], T.homol[q+1], T.homol[p+q+1]
+        Rp, Rq = ChainComplexes.basis(Hp), ChainComplexes.basis(Hq)
+        # Z = B + span(R). These two conditions check independence of
+        # representatives on both sides, even for a single requested product.
+        for (X, Y) in ((Hp.B, Hq.Z), (Rp, Hq.B))
+            size(Y, 2) == 0 && continue
+            for x in eachcol(X)
+                iszero(_tor_product_columns(Hr, mu, x, Y, p, q)) ||
+                    throw(ArgumentError("Tor product ($p,$q) does not preserve boundaries."))
+            end
+        end
+
+        if factors === nothing
+            # Projection of every column below also checks that it is a cycle.
+            X, Y = Rp, Rq
+        else
+            # Certify the whole map without computing all its coordinates.
+            # If every chain in the target is a cycle this is automatic.
+            if Hr.dimZ < Hr.dimC
+                d = T.bd[p+q]
+                for x in eachcol(Rp), y in eachcol(Rq)
+                    iszero(d * (mu * kron(x, y))) ||
+                        throw(ArgumentError("Tor product ($p,$q) does not preserve cycles."))
+                end
+            end
+            a, b = factors
+            X = ChainComplexes.homology_representative(Hp, a)
+            Y = ChainComplexes.homology_representative(Hq, b)
+        end
+        n = size(Y, 2)
+        out = Matrix{K}(undef, Hr.dimH, size(X, 2) * n)
+        for (i, x) in enumerate(eachcol(X))
+            out[:, (i-1)*n+1:i*n] = _tor_product_columns(Hr, mu, x, Y, p, q)
+        end
+        return out
     end
 
     function _check_tor_algebraic!(issues, A::TorAlgebra{K}) where {K}
@@ -1224,8 +1014,8 @@ module Algebras
         u === nothing && return nothing
         for p in degree_range(A)
             Ip = Matrix{K}(I, dim(A, p), dim(A, p))
-            lhs = multiplication_matrix(A, 0, p) * kron(u, Ip)
-            rhs = multiplication_matrix(A, p, 0) * kron(Ip, u)
+            lhs = _tor_products(A, 0, p, (u, Ip))
+            rhs = _tor_products(A, p, 0, (Ip, u))
             lhs == Ip || push!(issues, "left unit identity fails in degree $p.")
             rhs == Ip || push!(issues, "right unit identity fails in degree $p.")
         end
@@ -1234,7 +1024,7 @@ module Algebras
 
     # Internal: obtain a chain-level multiplication map, generating it if needed.
     function _get_mu_chain(A::TorAlgebra{K}, p::Int, q::Int) where {K}
-        _tor_product_degrees(p, q, length(A.T.dims) - 1) ||
+        _product_degrees(p, q, length(A.T.dims) - 1) ||
             throw(ArgumentError("Tor chain product degrees ($p,$q) are outside the available range."))
         key = (p,q)
         cached, generator, generation = lock(A.lock) do
@@ -1394,21 +1184,21 @@ module Algebras
     The returned matrix is cached and must be treated as read-only. Copy it before
     editing its entries.
     """
-    function multiplication_matrix(A::TorAlgebra{K}, p::Int, q::Int) where {K}
-        # Both supported models expose the same typed homology vector, so
-        # checking the degree range does not allocate on cached queries.
-        n = length(A.T.homol)
-        _tor_product_degrees(p, q, n - 1) ||
+    multiplication_matrix(A::TorAlgebra, p::Int, q::Int) = _tor_products(A, p, q, nothing)
+
+    # Only an explicit request for all basis pairs publishes a homology table.
+    function _tor_products(A::TorAlgebra, p, q, factors)
+        _product_degrees(p, q, length(A.T.homol) - 1) ||
             throw(ArgumentError("Tor product ($p,$q) is outside computed homology degrees $(degree_range(A))."))
-        key = (p,q)
+        key = (p, q)
         cached = lock(() -> get(A.mu_H_cache, key, nothing), A.lock)
-        cached === nothing || return cached
+        if cached !== nothing
+            return factors === nothing ? cached : cached * kron(factors...)
+        end
 
-        # Get chain-level multiplication map (possibly generated lazily)
         mu, generation = _get_mu_chain(A, p, q)
-
-        out = _tor_product_coordinates(A, p, q, mu)
-
+        out = _tor_product_coordinates(A.T, p, q, mu, factors)
+        factors === nothing || return out
         return lock(A.lock) do
             A.generation == generation ? get!(A.mu_H_cache, key, out) : out
         end
@@ -1417,7 +1207,10 @@ module Algebras
     """
         multiply(A, x, y)
 
-    Multiply Tor elements using the registered chain-level product.
+    Multiply Tor elements using the registered chain product. If no table
+    is cached, check that the product descends to homology and compute the
+    requested coordinates. Use `multiplication_matrix` to retain a table
+    and avoid repeating the checks for the same degrees.
     """
     function multiply(A::TorAlgebra{K}, x::TorElement{K}, y::TorElement{K}) where {K}
         x.A === A && y.A === A || throw(ArgumentError("Tor factors must belong to the supplied algebra."))
@@ -1425,9 +1218,8 @@ module Algebras
         p in degree_range(A) && q in degree_range(A) || throw(ArgumentError("Tor factor degree is outside the computed range."))
         length(x.coords) == dim(A, p) && length(y.coords) == dim(A, q) ||
             throw(DimensionMismatch("Tor factor coordinate lengths do not match their degrees."))
-        M = multiplication_matrix(A, p, q)
-        out_coords = M * kron(x.coords, y.coords)
-        return TorElement{K}(A, p + q, out_coords)
+        out = _tor_products(A, p, q, (x.coords, y.coords))
+        return TorElement{K}(A, p + q, vec(out))
     end
 
 end
